@@ -9,9 +9,10 @@
 
 namespace labut2
 {
-	// Bind engine-owned SPIR-V before mounting a project's working directory.
+	// Bind the installed engine's Assets directory before mounting a project.
+	void set_engine_asset_directory( const std::filesystem::path& directory );
+	std::filesystem::path engine_asset_path( const std::filesystem::path& relative );
 	// Explicit shader paths (for example GPU test fixtures) remain unchanged.
-	void set_shader_directory( const std::filesystem::path& directory );
 	std::vector<std::uint32_t> load_file_u32( char const* aPath );
 }
 

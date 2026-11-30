@@ -69,8 +69,9 @@ struct PortalShardEmitter {
 
     bool followRider = true;
     int count = 12;
+    float worldLockedFraction = 1.0f / 3.0f;
     float duration = 8.8f;
-    float emissionDuration = 0.5f;
+    float emissionDuration = 1.5f;
     float fadeIn = 0.22f;
     float fadeOut = 1.2f;
     glm::vec2 spawnRadius{2.02f, 3.0f};
@@ -85,6 +86,10 @@ struct PortalShardEmitter {
     PortalFilterSettings screenFilter;
     PortalWaveSettings crossingWave;
 
+    int WorldLockedShardCount() const {
+        return int(std::lround(count * worldLockedFraction));
+    }
+
     bool IsValid() const {
         const auto in = [](float value, float min, float max) {
             return value >= min && value <= max;
@@ -92,7 +97,7 @@ struct PortalShardEmitter {
         const auto range = [&](const glm::vec2& values, float min, float max) {
             return in(values.x, min, values.y) && in(values.y, min, max);
         };
-        return count >= 1 && count <= kMaxCount && in(duration, 0.1f, kMaxDuration) &&
+        return count >= 1 && count <= kMaxCount && in(worldLockedFraction, 0, 1) && in(duration, 0.1f, kMaxDuration) &&
             in(emissionDuration, 0, kMaxDuration) && in(fadeIn, 0, kMaxDuration) && in(fadeOut, 0, kMaxDuration) &&
             range(spawnRadius, 0, kMaxDistance) && range(travelDistance, 0, kMaxDistance) &&
             range(spawnHeight, -kMaxDistance, kMaxDistance) && range(riseDistance, -kMaxDistance, kMaxDistance) &&
@@ -114,6 +119,26 @@ struct PortalShardVisual {
     glm::mat4 transform;
     PortalShardMaterial material;
     PortalShardClearance riderClearance;
+};
+
+struct PortalShardSpawnView {
+    glm::mat4 clipFromWorld;
+    glm::mat4 worldFromClip;
+    glm::vec3 position;
+    glm::vec3 forward;
+    float nearPlane;
+    float farPlane;
+};
+
+struct PortalShardAnchor {
+    glm::mat4 frame;
+    float sizeScale;
+    float emitterBound;
+};
+
+struct PortalShardBurst {
+    uint32_t seed = 0;
+    std::vector<std::optional<PortalShardAnchor>> anchors;
 };
 
 struct PortalShardFraming {
@@ -156,10 +181,56 @@ private:
     glm::vec3 mCameraPosition{0.0f};
 };
 
+namespace portal_shards {
+inline uint32_t Hash(uint32_t value) {
+    value = (value ^ (value >> 16)) * 0x7feb352du;
+    value = (value ^ (value >> 15)) * 0x846ca68bu;
+    return value ^ (value >> 16);
+}
+
+inline glm::vec3 AnchorInView(const PortalShardSpawnView& view, const glm::vec3& spawnPosition,
+    const glm::vec3& emitterPosition, float radius, float depthRadius, const PortalShardFraming& framing, uint32_t seed) {
+    const glm::vec4 clip = view.clipFromWorld * glm::vec4(spawnPosition, 1.0f);
+    const float depthPadding = std::min(depthRadius * 1.2f, (view.farPlane - view.nearPlane) * 0.15f);
+    const float minDepth = view.nearPlane + depthPadding;
+    const float maxDepth = view.farPlane - depthPadding;
+    if (clip.w > minDepth && clip.w < maxDepth && clip.z > 0.0f && clip.z < clip.w) {
+        const glm::vec2 ndc = glm::vec2(clip) / clip.w;
+        if (std::abs(ndc.x) < 0.78f && std::abs(ndc.y) < 0.65f &&
+            (std::abs(ndc.x) > 0.36f || std::abs(ndc.y) > 0.36f) &&
+            !framing.FullyHidden(spawnPosition, radius))
+            return spawnPosition;
+    }
+
+    const auto random = [&](uint32_t salt) {
+        return float(Hash(seed ^ salt) >> 8) / 16777216.0f;
+    };
+    // Keep fallback spawns away from the near plane and the center of the view.
+    const float emitterDepth = glm::dot(emitterPosition - view.position, view.forward);
+    const float referenceDepth = std::max({clip.w, emitterDepth, view.nearPlane + 2.0f});
+    const float depth = std::clamp(referenceDepth * glm::mix(0.88f, 1.20f, random(0xc2b2ae35u))
+        + depthPadding * 0.35f, minDepth, maxDepth);
+    const float x = glm::mix(0.50f, 0.74f, random(0x9e3779b9u)) * (random(0x85ebca6bu) < 0.5f ? -1.0f : 1.0f);
+    const float y = glm::mix(-0.58f, 0.38f, random(0x165667b1u));
+    const glm::vec4 depthClip = view.clipFromWorld * glm::vec4(view.position + view.forward * depth, 1.0f);
+    const glm::vec4 world = view.worldFromClip * glm::vec4(x, y, depthClip.z / depthClip.w, 1.0f);
+    return glm::vec3(world) / world.w;
+}
+} // namespace portal_shards
+
 inline void AppendPortalShardVisuals(const PortalShardEmitter& emitter, float elapsed,
     const glm::mat4& emitterToWorld, std::vector<PortalShardVisual>& shards,
-    std::optional<glm::vec3> cameraPosition = std::nullopt) {
-    if (elapsed < 0.0f || elapsed >= emitter.duration || emitter.material.opacity <= 0.0f) return;
+    std::optional<glm::vec3> cameraPosition = std::nullopt,
+    PortalShardBurst* burst = nullptr, const PortalShardSpawnView* spawnView = nullptr, float crossingElapsed = -1.0f) {
+    const auto fadeOutAt = [&](float phaseElapsed) {
+        if (phaseElapsed < 0.0f || phaseElapsed >= emitter.duration) return 0.0f;
+        return emitter.fadeOut > 0.0f
+            ? 1.0f - glm::smoothstep(std::max(0.0f, emitter.duration - emitter.fadeOut), emitter.duration, phaseElapsed)
+            : 1.0f;
+    };
+    const float openingFade = fadeOutAt(elapsed);
+    const float crossingFade = fadeOutAt(crossingElapsed);
+    if ((openingFade <= 0.0f && crossingFade <= 0.0f) || emitter.material.opacity <= 0.0f) return;
     const PortalShardFraming framing(glm::vec3(emitterToWorld[3]), emitter.followRider ? cameraPosition : std::nullopt);
     // The mesh fits inside a unit sphere. This upper bound also handles scaled or sheared parents.
     const glm::vec3 x(emitterToWorld[0]), y(emitterToWorld[1]), z(emitterToWorld[2]);
@@ -171,31 +242,65 @@ inline void AppendPortalShardVisuals(const PortalShardEmitter& emitter, float el
     const int delayStep = step(7);
     const int variationStep = step(11);
     const int heightStep = step(5);
+    const int lockedCount = burst && spawnView ? emitter.WorldLockedShardCount() : 0;
+    const uint32_t seed = lockedCount ? portal_shards::Hash(burst->seed) : 0u;
+    const int lockStep = lockedCount ? step(int(seed % emitter.count) + 1) : 1;
+    const int lockOffset = int((seed >> 8) % emitter.count);
+    if (lockedCount && crossingFade > 0.0f) burst->anchors.resize(emitter.count);
     const float lastIndex = float(std::max(emitter.count - 1, 1));
-    const float fadeOut = emitter.fadeOut > 0.0f
-        ? 1.0f - glm::smoothstep(std::max(0.0f, emitter.duration - emitter.fadeOut), emitter.duration, elapsed)
-        : 1.0f;
+    const float lockedLastIndex = float(std::max(lockedCount - 1, 1));
+    // Keep time for the last fixed shard to appear when emission is set longer than the effect.
+    const float lockedSpan = std::min(emitter.emissionDuration, emitter.duration * 0.9f);
     const auto sample = [](const glm::vec2& range, float factor) {
         return glm::mix(range.x, range.y, factor);
     };
     shards.reserve(shards.size() + emitter.count);
     for (int i = 0; i < emitter.count; ++i) {
-        const float age = elapsed - emitter.emissionDuration * float((i * delayStep) % emitter.count) / lastIndex;
+        const int lockRank = (i * lockStep + lockOffset) % emitter.count;
+        const bool worldLocked = lockRank < lockedCount;
+        const float fadeOut = worldLocked ? crossingFade : openingFade;
+        if (fadeOut <= 0.0f) continue;
+        const float age = worldLocked ? crossingElapsed - lockedSpan * float(lockRank) / lockedLastIndex
+            : elapsed - emitter.emissionDuration * float((i * delayStep) % emitter.count) / lastIndex;
         if (age <= 0.0f) continue;
 
         const float variation = float((i * variationStep) % emitter.count) / lastIndex;
-        const float angle = float(i) * glm::two_pi<float>() / float(emitter.count) + emitter.orbitSpeed * age;
+        const float angle = float(i) * glm::two_pi<float>() / float(emitter.count) +
+            (worldLocked ? 0.0f : emitter.orbitSpeed * age);
         const glm::vec3 radial(std::cos(angle), 0.0f, std::sin(angle));
-        const float expansion = 1.0f - std::exp(-emitter.expansionSpeed * age);
+        const float expansion = worldLocked ? 0.0f : 1.0f - std::exp(-emitter.expansionSpeed * age);
         const float radius = sample(emitter.spawnRadius, variation) + expansion * sample(emitter.travelDistance, variation);
         const float height = sample(emitter.spawnHeight, float((i * heightStep) % emitter.count) / lastIndex)
             + expansion * sample(emitter.riseDistance, variation);
         const float fadeIn = emitter.fadeIn > 0.0f ? glm::smoothstep(0.0f, emitter.fadeIn, age) : 1.0f;
         const float fade = fadeIn * fadeOut;
-        const float size = sample(emitter.size, variation) * glm::mix(0.5f, 1.0f, fade) * framing.sizeScale;
-        auto transform = glm::translate(emitterToWorld,
-            (radial * radius + glm::vec3(0.0f, height, 0.0f)) * framing.rangeScale);
-        if (framing.FullyHidden(glm::vec3(transform[3]), size * emitterBound)) continue;
+        const float authoredSize = sample(emitter.size, variation);
+        const glm::vec3 offset = radial * radius + glm::vec3(0.0f, height, 0.0f);
+        auto transform = glm::translate(emitterToWorld, offset * framing.rangeScale);
+        float sizeScale = framing.sizeScale;
+        float bound = emitterBound;
+        if (worldLocked) {
+            auto& anchor = burst->anchors[i];
+            if (!anchor) {
+                const auto emitterPosition = glm::vec3(emitterToWorld[3]);
+                const PortalShardFraming birthFraming(emitterPosition, emitter.followRider
+                    ? std::optional<glm::vec3>(spawnView->position) : std::nullopt);
+                transform = glm::translate(emitterToWorld, offset * birthFraming.rangeScale);
+                const glm::vec3 alongView(glm::dot(spawnView->forward, x),
+                    glm::dot(spawnView->forward, y), glm::dot(spawnView->forward, z));
+                const float meshScale = authoredSize * birthFraming.sizeScale;
+                const glm::vec3 position = portal_shards::AnchorInView(*spawnView, glm::vec3(transform[3]),
+                    emitterPosition, meshScale * emitterBound, meshScale * glm::length(alongView),
+                    birthFraming, seed + uint32_t(i));
+                transform[3] = glm::vec4(position, 1.0f);
+                anchor = PortalShardAnchor{transform, birthFraming.sizeScale, emitterBound};
+            }
+            transform = anchor->frame;
+            sizeScale = anchor->sizeScale;
+            bound = anchor->emitterBound;
+        }
+        const float size = authoredSize * glm::mix(0.5f, 1.0f, fade) * sizeScale;
+        if (framing.FullyHidden(glm::vec3(transform[3]), size * bound)) continue;
         auto material = emitter.material;
         material.opacity *= fade;
         if (material.opacity <= 0.0f) continue;

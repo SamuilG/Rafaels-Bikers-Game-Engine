@@ -19,29 +19,53 @@ public:
     const SceneEffects& State() const { return mState; }
 
     void ResetForNewRun() {
+        const uint32_t openingSequence = mState.portalOpeningSequence;
+        const uint32_t crossingSequence = mState.portalShardCrossingSequence;
         mState = SceneEffects{};
-        mPortalWaveStarted = false;
+        mState.portalOpeningSequence = openingSequence;
+        mState.portalShardCrossingSequence = crossingSequence;
+        mPortalTraversalStarted = false;
+        mNewlyOpenedTimeRemaining = 0.0f;
     }
 
     void BeginPortalOpening() {
+        ++mState.portalOpeningSequence;
         mState.portalOpeningAge = 0.0f;
+        mState.portalCrossingShardAge = -1.0f;
         mState.portalFilter = {};
+        mNewlyOpenedTimeRemaining = 0.0f;
     }
 
     void SetPortalOpeningProgress(float progress) {
-        if (mState.portalFilter.fadeElapsed < 0.0f)
-            mState.portalFilter.opening = progress;
+        auto& filter = mState.portalFilter;
+        if (filter.fadeElapsed >= 0.0f) return;
+        if (filter.opening < 1.0f && progress >= 1.0f)
+            mNewlyOpenedTimeRemaining = kNewlyOpenedPortalDuration;
+        filter.opening = progress;
     }
 
     void FadePortalFilter() {
+        mNewlyOpenedTimeRemaining = 0.0f;
         if (mState.portalFilter.fadeElapsed < 0.0f)
             mState.portalFilter.fadeElapsed = 0.0f;
     }
 
-    void OnPortalTraversal(const glm::vec3& feetAtExit) {
-        FadePortalFilter();
+    void OnPortalTraversal(const glm::vec3& feetAtExit, bool highSpeed = false) {
+        if (highSpeed && mNewlyOpenedTimeRemaining > 0.0f) {
+            mState.portalFilter.highSpeedCrossing = true;
+            mState.portalFilter.fadeElapsed = 0.0f;
+            mNewlyOpenedTimeRemaining = 0.0f;
+        } else {
+            // An older door can still have its opening tint on the approach.
+            // Clear that tint on a fast crossing without starting a new fade.
+            if (highSpeed && !mState.portalFilter.highSpeedCrossing)
+                mState.portalFilter.opening = 0.0f;
+            FadePortalFilter();
+        }
         mState.portalWave = {feetAtExit, 0.0f};
-        mPortalWaveStarted = true;
+        mState.portalCrossingShardAge = 0.0f;
+        ++mState.portalShardCrossingSequence;
+        mPortalTraversalStarted = true;
     }
 
     void CancelPortalOpening() {
@@ -64,23 +88,33 @@ public:
         // Preserve the previous 5*dt response, while keeping long frames bounded.
         mState.speedFactor += (target - mState.speedFactor) * std::min(5.0f * dt, 1.0f);
         mState.portalEffectTime += dt;
-        if (mPortalWaveStarted) {
-            mPortalWaveStarted = false;
-        } else if (mState.portalWave.age >= 0.0f) {
+        const bool justTraversed = mPortalTraversalStarted;
+        mPortalTraversalStarted = false;
+        if (!justTraversed && mState.portalWave.age >= 0.0f) {
             mState.portalWave.age += dt;
             if (mState.portalWave.age >= kPortalWaveMaxDuration) mState.portalWave = {};
         }
         if (!player.isAlive || bodyId == UINT32_MAX) {
             mState.portalOpeningAge = -1.0f;
+            mState.portalCrossingShardAge = -1.0f;
             mState.portalFilter = {};
+            mNewlyOpenedTimeRemaining = 0.0f;
             return;
         }
+        mNewlyOpenedTimeRemaining = std::max(0.0f, mNewlyOpenedTimeRemaining - dt);
         if (mState.portalOpeningAge >= 0.0f) {
             mState.portalOpeningAge += dt;
             if (mState.portalOpeningAge >= PortalShardEmitter::kMaxDuration)
                 mState.portalOpeningAge = -1.0f;
         }
-        if (mState.portalFilter.fadeElapsed >= 0.0f)
+        if (!justTraversed && mState.portalCrossingShardAge >= 0.0f) {
+            mState.portalCrossingShardAge += dt;
+            if (mState.portalCrossingShardAge >= PortalShardEmitter::kMaxDuration)
+                mState.portalCrossingShardAge = -1.0f;
+        }
+        const bool startsHighSpeedFade = justTraversed && mState.portalFilter.highSpeedCrossing &&
+            mState.portalFilter.fadeElapsed == 0.0f;
+        if (mState.portalFilter.fadeElapsed >= 0.0f && !startsHighSpeedFade)
             mState.portalFilter.fadeElapsed = std::min(mState.portalFilter.fadeElapsed + dt, kPortalFilterMaxFade);
     }
 
@@ -133,7 +167,8 @@ private:
     }
 
     SceneEffects mState;
-    bool mPortalWaveStarted = false;
+    bool mPortalTraversalStarted = false;
+    float mNewlyOpenedTimeRemaining = 0.0f;
 };
 
 } // namespace engine

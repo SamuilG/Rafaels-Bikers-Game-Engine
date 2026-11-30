@@ -20,7 +20,7 @@ ApplicationOptions CreateOptions(const ProjectDescriptor& project, bool editor) 
     // Check core content before constructing Vulkan/physics systems.
     for (const auto* relative : {
         "Models/Level.glb", "Models/tbikeWithAnchor.glb", "Models/character.glb",
-        "Models/respawnPoint.glb", "ui/MainMenu.ui.json", "ui/HUD.ui.json",
+        "ui/MainMenu.ui.json", "ui/HUD.ui.json",
         "ui/AbilityUnlock.ui.json", "ui/PauseMenu.ui.json", "ui/Settings.ui.json",
         "ui/Win.ui.json", "ui/RespawnPrompt.ui.json", "Sounds/BikeChain.mp3" }) {
         const auto path = project.assetRoot / relative;

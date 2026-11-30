@@ -63,6 +63,7 @@ namespace engine {
         // Mapping Setup
         // map a keyboard mapping to an action
         void MapKeyboardAction(const std::string& actionName, int glfwKeyCode);
+        void UnmapKeyboardAction(const std::string& actionName, int glfwKeyCode);
         // map a gamepad button to an action
         void MapGamepadButtonAction(const std::string& actionName, int glfwGamepadButton);
         // map a gamepad axis to an action

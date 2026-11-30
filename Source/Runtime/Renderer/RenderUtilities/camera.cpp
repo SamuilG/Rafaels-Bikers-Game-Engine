@@ -20,7 +20,7 @@ void update_camera(engine::CameraController& controller, const engine::PlayerSta
         if (acceptsInput) {
             const glm::vec2 mouse = inputSys->IsMouseCaptured() ? inputSys->GetMouseDelta() : glm::vec2(0.0f);
             input.lookDelta = mouse * cfg::kCameraMouseSensitivity + inputSys->GetGamepadRightStick() * (2.5f * dt);
-            input.distanceDelta = -inputSys->GetScrollY() * 9.0f;
+            input.distanceDelta = controller.FollowScrollDelta(-inputSys->GetScrollY());
             input.fovDelta = ((inputSys->IsActionHeld("ZoomOut") ? 1.0f : 0.0f) -
                               (inputSys->IsActionHeld("ZoomIn") ? 1.0f : 0.0f)) * 70.0f * dt;
             const float speed = cfg::kCameraBaseSpeed *

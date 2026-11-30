@@ -22,7 +22,6 @@ inline void InitializeDefaultGameCamera(CameraController& camera, const PlayerSt
     const glm::vec3& position = {0.0f, 2.0f, 5.0f}, const glm::vec3& target = {0.0f, 2.0f, 0.0f}) {
     CameraSettings settings;
     settings.mode = CameraMode::Free;
-    settings.automaticFov = false;
     settings.fov = 75.0f;
     camera.ApplySettings(settings,
         glm::inverse(glm::lookAt(position, target, glm::vec3(0.0f, 1.0f, 0.0f))), player);

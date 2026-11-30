@@ -1,4 +1,7 @@
 #include "rendering.hpp"
+#include "DeferredRendering.hpp"
+#include "SceneComposition.hpp"
+#include "Transparency.hpp"
 
 #include "../../Rhi/commands.hpp"
 #include "../../Rhi/synch.hpp"
@@ -180,7 +183,11 @@ void record_commands(
 	std::uint32_t aGpuTimerSlot,
 	const engine::AntiAliasingFrame* aAntiAliasing,
 	engine::FrameGraph* aFrameGraph,
-	const PortalShardPass* aPortalShards
+	const PortalShardPass* aPortalShards,
+	const CheckpointSurfacePass* aCheckpointSurface,
+	engine::DeferredRendering* aDeferred,
+	engine::SceneComposition* aComposition,
+	lut::GpuPassTimer* aPassTimer
 )
 {
 	// Begin command buffer
@@ -196,8 +203,18 @@ void record_commands(
 	}
 
 	if (aGpuTimer) aGpuTimer->Begin(aCmdBuff, aGpuTimerSlot);
+	if (aFrameGraph && aPassTimer) {
+		if (aPassTimer->Begin(aCmdBuff, aGpuTimerSlot, aFrameGraph->frame)) {
+			aFrameGraph->recording.owner = aPassTimer;
+			aFrameGraph->recording.pass = [](void* owner, uint32_t id, bool measured) {
+				static_cast<lut::GpuPassTimer*>(owner)->Pass(id, measured);
+			};
+			aFrameGraph->timingState = engine::FrameGraph::TimingState::Pending;
+		} else aFrameGraph->timingState = engine::FrameGraph::TimingState::Unsupported;
+	}
 
 	engine::FrameGraphCapture graph(aFrameGraph);
+	graph.Pass("Frame setup / uploads", "Setup");
 	using GraphAccess = engine::FrameGraph::Access;
 	if (graph) {
 		graph.Image(aOffscreenColor.image, "Scene color", aImageExtent);
@@ -304,9 +321,10 @@ void record_commands(
 			VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
 			VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, VK_ACCESS_2_NONE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, range);
 
-		if (aGpuTimer) aGpuTimer->End(aCmdBuff, aGpuTimerSlot);
 		graph.Pass("Present", "Present");
 		graph.Use(aSwapchainAttach.image, GraphAccess::Present);
+		if (aFrameGraph && aPassTimer) aPassTimer->End();
+		if (aGpuTimer) aGpuTimer->End(aCmdBuff, aGpuTimerSlot);
 		if (aFrameGraph) aFrameGraph->Compile();
 		if (auto const res = vkEndCommandBuffer(aCmdBuff); VK_SUCCESS != res)
 		{
@@ -493,7 +511,7 @@ void record_commands(
 			VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
 			VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, colorRange);
 	};
-	const auto uploadGroundBuffer = [&](VkBuffer buffer, std::span<const std::byte> data) {
+	const auto uploadVertexStorage = [&](VkBuffer buffer, std::span<const std::byte> data) {
 		if (data.empty()) return;
 		lut::buffer_barrier(aCmdBuff, buffer, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT,
 			VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
@@ -503,8 +521,10 @@ void record_commands(
 		lut::buffer_barrier(aCmdBuff, buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
 			VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
 	};
-	uploadGroundBuffer(aPortalWave.groundBuffer, std::as_bytes(aPortalWave.groundUpload));
-	uploadGroundBuffer(aPortalWave.groundMaterialBuffer, std::as_bytes(aPortalWave.groundMaterialUpload));
+	uploadVertexStorage(aPortalWave.groundBuffer, std::as_bytes(aPortalWave.groundUpload));
+	uploadVertexStorage(aPortalWave.groundMaterialBuffer, std::as_bytes(aPortalWave.groundMaterialUpload));
+	if (aCheckpointSurface && aCheckpointSurface->upload)
+		uploadVertexStorage(aCheckpointSurface->buffer, std::as_bytes(aCheckpointSurface->particles));
 
 	const auto drawDisplacedGround = [&](VkDescriptorSet descriptor, VkImage color, VkImage depth,
 		const glm::mat4& viewProjection, float colorMode, float exposure, std::string_view prefix) {
@@ -559,6 +579,53 @@ void record_commands(
 	// ---------------------------
 	// Only the light matrices vary by view. Never substitute camera-culled
 	// geometry here, including for recursive portal views and the spotlight.
+    auto depthRead = [&](const ImageAndView& depth, VkImageLayout before, VkImageLayout after) {
+        lut::image_barrier(aCmdBuff, depth.image, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+            VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT, before,
+            VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT, after,
+            {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1});
+    };
+    auto drawTransparency = [&](const glsl::SceneUniform& camera, uint32_t view,
+        const std::vector<RenderBatch>& rigid, const ImageAndView& depth, VkImageLayout before) {
+        if (!aComposition) return;
+        depthRead(depth, before, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+        const auto skin = aSkinnedBatches ? std::span<const RenderBatch>(*aSkinnedBatches) : std::span<const RenderBatch>{};
+        const auto draws = engine::SortTransparency(rigid, skin, aMaterials, aMeshInfos, camera.camera, view != 0);
+        const bool temporal = aAntiAliasing && (view == 0 ? aAntiAliasing->temporal != nullptr : aAntiAliasing->portals[view < 3 ? 0 : 1] != nullptr);
+        if (!draws.empty() || temporal || (view == 0 && aDeferred))
+            aComposition->SeedReactive(aCmdBuff, view, view != 0 && aPortalWave.wave.strength > 0.f, aFrameGraph);
+        if (draws.empty()) return;
+        aComposition->BeginTransparency(aCmdBuff, view, depth, aFrameGraph);
+        for (const auto& draw : draws) {
+            const auto& batch = *draw.batch;
+            const auto mesh = batch.meshIndex, material = batch.materialIndex;
+            if (material >= aMaterialDescriptors.size() || mesh >= aMeshPositions.size() || mesh >= aMeshIndices.size()) continue;
+            if (draw.skinned && (!aMeshJoints || !aMeshWeights || !aMeshJoints->contains(mesh) || !aMeshWeights->contains(mesh) || !aBoneDescriptorSet)) continue;
+            const auto layout = draw.skinned ? aSkinnedPipeLayout : aGraphicsLayout;
+            vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, draw.skinned ? aComposition->SkinnedPipeline() : aComposition->RigidPipeline());
+            const VkDescriptorSet sets[]{aSceneDescriptors, aMaterialDescriptors[material]};
+            vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 2, sets, 0, nullptr);
+            if (draw.skinned) vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 2, 1, &aBoneDescriptorSet, 0, nullptr);
+            const auto& mat = aMaterials[material];
+            ObjectPC pc{}; pc.transform = batch.transform; pc.baseColorFactor = mat.baseColorFactor;
+            pc.emissiveFactor = glm::vec4(glm::vec3(mat.emissiveFactor), batch.ditherFade);
+            pc.metallicFactor = mat.metallicFactor; pc.roughnessFactor = mat.roughnessFactor; pc.alphaCutoff = 0.f;
+            pc.boneBaseIndex = draw.skinned ? batch.boneBaseIndex : 0; pc.clipPlane = batch.clipPlane;
+            if (batch.mainViewOnly && aSceneUniform.checkpointWave.Active()) pc.boneBaseIndex |= glsl::kCheckpointWaveDrawBit;
+            vkCmdPushConstants(aCmdBuff, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+            const VkDeviceSize zero = 0;
+            vkCmdBindVertexBuffers(aCmdBuff, 0, 1, &aMeshPositions[mesh].buffer, &zero);
+            vkCmdBindVertexBuffers(aCmdBuff, 1, 1, &aMeshTexCoords[mesh].buffer, &zero);
+            vkCmdBindVertexBuffers(aCmdBuff, 2, 1, &aMeshNormals[mesh].buffer, &zero);
+            if (draw.skinned) {
+                vkCmdBindVertexBuffers(aCmdBuff, 3, 1, &aMeshJoints->at(mesh).buffer, &zero);
+                vkCmdBindVertexBuffers(aCmdBuff, 4, 1, &aMeshWeights->at(mesh).buffer, &zero);
+            }
+            vkCmdBindIndexBuffer(aCmdBuff, aMeshIndices[mesh].buffer, 0, VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexed(aCmdBuff, uint32_t(aMeshInfos[mesh].indices.size()), 1, 0, 0, 0);
+        }
+        vkCmdEndRendering(aCmdBuff);
+    };
 	auto renderShadowMap = [&](glsl::SceneUniform const& shadowSceneUniform) {
 		const VkPipelineStageFlags2 shadowOldStage =
 			(shadowMapLayout == VK_IMAGE_LAYOUT_UNDEFINED)
@@ -625,6 +692,7 @@ void record_commands(
 				}
 				uint32_t meshIdx = batch.meshIndex;
 				uint32_t matIdx = batch.materialIndex;
+				if (aComposition && engine::IsBlendMaterial(matIdx, aMaterials)) continue;
 				// 銆愬叧閿€戯細杩欓噷涓€瀹氳涔樹笂 lightVP锛岀畻鍑烘姇褰辩┖闂寸煩闃碉紒
 				glm::mat4 lightModel = shadowSceneUniform.lightVP[i] * batch.transform;
 
@@ -667,6 +735,7 @@ void record_commands(
 					}
 					uint32_t meshIdx = batch.meshIndex;
 					uint32_t matIdx = batch.materialIndex;
+					if (aComposition && engine::IsBlendMaterial(matIdx, aMaterials)) continue;
 
 					auto jIt = aMeshJoints->find(meshIdx);
 					auto wIt = aMeshWeights->find(meshIdx);
@@ -796,17 +865,6 @@ void record_commands(
 		if (glm::dot(camera.portalClipPlane, glm::vec4(wave.origin, 1.0f)) < -reach ||
 			!engine::IntersectsAabb(engine::BuildFrustum(camera.projCam), wave.origin - bounds, wave.origin + bounds))
 			return;
-
-		const VkImageSubresourceRange depthRange{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
-		lut::image_barrier(aCmdBuff, depth.image,
-			VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT |
-				VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-			VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-			VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-			VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT |
-				VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-			VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
-			VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, depthRange);
 
 		const std::string prefix = std::string(graphView) + " / ";
 		VkRenderingAttachmentInfo colorAtt{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
@@ -939,7 +997,9 @@ void record_commands(
 		const std::vector<RenderBatch>& batchesForPortal = portalBatches ? *portalBatches : aBatches;
 		for (const auto& batch : batchesForPortal)
 		{
+			if (batch.mainViewOnly) continue;
 			uint32_t matIdx = batch.materialIndex;
+			if (aComposition && engine::IsBlendMaterial(matIdx, aMaterials)) continue;
 			uint32_t meshIdx = batch.meshIndex;
 			if (meshIdx >= aMeshInfos.size() || matIdx >= aMaterialDescriptors.size()) {
 				continue;
@@ -993,8 +1053,10 @@ void record_commands(
 			vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSkinnedPipeLayout, 2, 1, &aBoneDescriptorSet, 0, nullptr);
 
 			for (const auto& batch : *aSkinnedBatches) {
+				if (batch.mainViewOnly) continue;
 				uint32_t meshIdx = batch.meshIndex;
 				uint32_t matIdx = batch.materialIndex;
+				if (aComposition && engine::IsBlendMaterial(matIdx, aMaterials)) continue;
 				if (meshIdx >= aMeshInfos.size() || matIdx >= aMaterialDescriptors.size()) {
 					continue;
 				}
@@ -1079,7 +1141,12 @@ void record_commands(
 
 		vkCmdEndRendering(aCmdBuff);
 
-		renderPortalWave(portalSceneUniform, portalColor, portalDepth, waveDescriptor);
+		const uint32_t compositionView = portalColor.image == (aPortalColor ? aPortalColor->image : VK_NULL_HANDLE) ? 1u :
+            portalColor.image == (aPortalRecursiveColor ? aPortalRecursiveColor->image : VK_NULL_HANDLE) ? 2u :
+            portalColor.image == (aPortal2Color ? aPortal2Color->image : VK_NULL_HANDLE) ? 3u : 4u;
+        drawTransparency(portalSceneUniform, compositionView, batchesForPortal, portalDepth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        if (!aComposition) depthRead(portalDepth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+        renderPortalWave(portalSceneUniform, portalColor, portalDepth, waveDescriptor);
 		lut::image_barrier(aCmdBuff, portalColor.image,
 			VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
 			VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -1187,7 +1254,7 @@ void record_commands(
 		const PortalTargetSet portal2Targets[2] = { portal2FinalTarget, portal2ScratchTarget };
 		const uint32_t deepestLayer = layerCount - 1u;
 
-		uint32_t readIndex = 1;
+		uint32_t readIndex = layerCount % 2 == 0 ? 1u : 0u;
 		if (portalReady) {
 			renderPortalOne(portalTargets[readIndex], portalLayerUniform(std::min(deepestLayer, portalLayerCount - 1u)), {}, {});
 		}
@@ -1195,7 +1262,7 @@ void record_commands(
 			renderPortalTwo(portal2Targets[readIndex], portal2LayerUniform(std::min(deepestLayer, portal2LayerCount - 1u)), {}, {});
 		}
 
-		uint32_t writeIndex = 0;
+		uint32_t writeIndex = 1u - readIndex;
 		for (uint32_t step = 1; step < layerCount; ++step) {
 			const uint32_t layer = deepestLayer - step;
 			if (portalReady) {
@@ -1241,7 +1308,24 @@ void record_commands(
 			renderPortalTwo(portal2FinalTarget, *aPortal2SceneUniform, {}, {});
 		}
 	}
-	graphView = "Main";
+    // Final linked views have independent histories; recursive scratch views are current-frame inputs.
+    if (aAntiAliasing && aAntiAliasing->geometry && aComposition) {
+        const ImageAndView* colors[]{aPortalColor, aPortal2Color};
+        const ImageAndView* depths[]{aPortalDepth, aPortal2Depth};
+        const bool ready[]{portalReady, portal2Ready};
+        for (uint32_t i = 0; i < 2; ++i) if (ready[i] && aAntiAliasing->portals[i]) {
+            const auto& color = *colors[i];
+            lut::image_barrier(aCmdBuff, color.image, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1});
+            aAntiAliasing->portals[i]->Resolve(aCmdBuff, aAntiAliasing->slot, color.image, *aAntiAliasing->geometry,
+                depths[i]->image, aFrameGraph, aComposition->Reactive(i == 0 ? 1 : 3).image, true, i == 0 ? "Portal A" : "Portal B");
+            lut::image_barrier(aCmdBuff, color.image, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1});
+        }
+    }
+    graphView = "Main";
 	renderShadowMap(aSceneUniform);
 	uploadSceneUniform(aSceneUniform);
     if (aSceneUniform.renderMode == engine::view_mode::Shadow) {
@@ -1325,15 +1409,21 @@ void record_commands(
 	mrtInfo.pColorAttachments = colorAtts;
 	mrtInfo.pDepthAttachment = &depthAttachmentInfo;
 
-	if (aAntiAliasing && aAntiAliasing->msaa)
-		aAntiAliasing->msaa->Attach(aCmdBuff, colorAtts, depthAttachmentInfo);
-	graphMrt("Forward MRT (opaque / skinned / skybox)", aOffscreenColor.image,
-		aBrightColor.image, aNormalImage.image, aDepthAttach.image);
-	graphShadows(aSceneUniform);
-	vkCmdBeginRendering(aCmdBuff, &mrtInfo);
+	const bool deferred = aDeferred && aSceneUniform.renderMode == engine::view_mode::Default;
+	const VkPipeline mainOpaquePipeline = deferred ? aDeferred->GeometryPipeline() : aGraphicsPipe;
+	const VkPipeline mainSkinnedPipeline = deferred ? aDeferred->SkinnedPipeline() : aSkinnedPipe;
+	if (deferred) aDeferred->BeginGeometry(aCmdBuff, aNormalImage, aDepthAttach, aFrameGraph);
+	else {
+		if (aAntiAliasing && aAntiAliasing->msaa)
+			aAntiAliasing->msaa->Attach(aCmdBuff, colorAtts, depthAttachmentInfo);
+		graphMrt("Forward MRT (opaque / skinned / skybox)", aOffscreenColor.image,
+			aBrightColor.image, aNormalImage.image, aDepthAttach.image);
+		graphShadows(aSceneUniform);
+		vkCmdBeginRendering(aCmdBuff, &mrtInfo);
+	}
 
 	// Bind pipelines / descriptors and draw scene as before (render to offscreen + bright)
-	vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsPipe);
+	vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, mainOpaquePipeline);
 	vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 0, 1, &aSceneDescriptors, 0, nullptr);
 
 	// Viewport / scissor
@@ -1345,24 +1435,27 @@ void record_commands(
 	VkRect2D scissor{ {0,0}, aImageExtent };
 	vkCmdSetScissor(aCmdBuff, 0, 1, &scissor);
 
-	VkPipeline currentPipeline = aGraphicsPipe;
+	VkPipeline currentPipeline = mainOpaquePipeline;
 	VkDeviceSize kZeroOffset = 0;
 	// 闃舵 1锛氬厛鐢汇€愬疄蹇冦€戠墿浣?(鍖呮嫭鏍戝彾 Mask)
-	vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsPipe);
+	vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, mainOpaquePipeline);
 	vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 0, 1, &aSceneDescriptors, 0, nullptr);
 
 	for (const auto& batch : aBatches)
 	{
 		uint32_t matIdx = batch.materialIndex;
+		if (aComposition && engine::IsBlendMaterial(matIdx, aMaterials)) continue;
 		uint32_t meshIdx = batch.meshIndex;
 
-		vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsPipe);
+		vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, mainOpaquePipeline);
 		auto const& meshInfo = aMeshInfos[meshIdx];
 
 		// --- 瀹屽叏銆佸共鍑€鍦板垵濮嬪寲 ObjectPC ---
 		ObjectPC pcData{};
 		pcData.transform = batch.transform;
 		pcData.clipPlane = batch.clipPlane;
+		if (batch.mainViewOnly && aSceneUniform.checkpointWave.Active())
+			pcData.boneBaseIndex = glsl::kCheckpointWaveDrawBit;
 
 		if (matIdx < aMaterials.size()) {
 			pcData.baseColorFactor = aMaterials[matIdx].baseColorFactor;
@@ -1394,75 +1487,78 @@ void record_commands(
 		vkCmdDrawIndexed(aCmdBuff, static_cast<uint32_t>(meshInfo.indices.size()), 1, 0, 0, 0);
 	}
 
-	if (portalReady && aPortalMainVisible)
-	{
-		graphPortalRead(aPortalSurfaceDesc);
-		uint32_t meshIdx = aPortalMeshIndex;
-		PortalSurfacePC portalPc{};
-		portalPc.transform = *aPortalSurfaceTransform;
-		portalPc.portalParams = glm::vec4(aPortalEffectTime, 0.0f, 0.0f, 0.0f);
-		vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aPortalSurfacePipe);
-		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 0, 1, &aSceneDescriptors, 0, nullptr);
-		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 1, 1, &aPortalSurfaceDesc, 0, nullptr);
-		vkCmdPushConstants(aCmdBuff, aGraphicsLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PortalSurfacePC), &portalPc);
-		vkCmdBindVertexBuffers(aCmdBuff, 0, 1, &aMeshPositions[meshIdx].buffer, &kZeroOffset);
-		vkCmdBindVertexBuffers(aCmdBuff, 1, 1, &aMeshTexCoords[meshIdx].buffer, &kZeroOffset);
-		vkCmdBindVertexBuffers(aCmdBuff, 2, 1, &aMeshNormals[meshIdx].buffer, &kZeroOffset);
-		vkCmdBindIndexBuffer(aCmdBuff, aMeshIndices[meshIdx].buffer, 0, VK_INDEX_TYPE_UINT32);
-		vkCmdDrawIndexed(aCmdBuff, static_cast<uint32_t>(aMeshInfos[meshIdx].indices.size()), 1, 0, 0, 0);
-	}
-	if (portal2Ready && aPortal2MainVisible)
-	{
-		graphPortalRead(aPortal2SurfaceDesc);
-		uint32_t meshIdx = aPortalMeshIndex;
-		PortalSurfacePC portalPc{};
-		portalPc.transform = *aPortal2SurfaceTransform;
-		portalPc.portalParams = glm::vec4(aPortalEffectTime, 5.37f, 0.0f, 0.0f);
-		vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aPortalSurfacePipe);
-		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 0, 1, &aSceneDescriptors, 0, nullptr);
-		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 1, 1, &aPortal2SurfaceDesc, 0, nullptr);
-		vkCmdPushConstants(aCmdBuff, aGraphicsLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PortalSurfacePC), &portalPc);
-		vkCmdBindVertexBuffers(aCmdBuff, 0, 1, &aMeshPositions[meshIdx].buffer, &kZeroOffset);
-		vkCmdBindVertexBuffers(aCmdBuff, 1, 1, &aMeshTexCoords[meshIdx].buffer, &kZeroOffset);
-		vkCmdBindVertexBuffers(aCmdBuff, 2, 1, &aMeshNormals[meshIdx].buffer, &kZeroOffset);
-		vkCmdBindIndexBuffer(aCmdBuff, aMeshIndices[meshIdx].buffer, 0, VK_INDEX_TYPE_UINT32);
-		vkCmdDrawIndexed(aCmdBuff, static_cast<uint32_t>(aMeshInfos[meshIdx].indices.size()), 1, 0, 0, 0);
-	}
+	auto drawForwardSurfaces = [&]() {
+		if (portalReady && aPortalMainVisible)
+		{
+			graphPortalRead(aPortalSurfaceDesc);
+			uint32_t meshIdx = aPortalMeshIndex;
+			PortalSurfacePC portalPc{};
+			portalPc.transform = *aPortalSurfaceTransform;
+			portalPc.portalParams = glm::vec4(aPortalEffectTime, 0.0f, 0.0f, 0.0f);
+			vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aPortalSurfacePipe);
+			vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 0, 1, &aSceneDescriptors, 0, nullptr);
+			vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 1, 1, &aPortalSurfaceDesc, 0, nullptr);
+			vkCmdPushConstants(aCmdBuff, aGraphicsLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PortalSurfacePC), &portalPc);
+			vkCmdBindVertexBuffers(aCmdBuff, 0, 1, &aMeshPositions[meshIdx].buffer, &kZeroOffset);
+			vkCmdBindVertexBuffers(aCmdBuff, 1, 1, &aMeshTexCoords[meshIdx].buffer, &kZeroOffset);
+			vkCmdBindVertexBuffers(aCmdBuff, 2, 1, &aMeshNormals[meshIdx].buffer, &kZeroOffset);
+			vkCmdBindIndexBuffer(aCmdBuff, aMeshIndices[meshIdx].buffer, 0, VK_INDEX_TYPE_UINT32);
+			vkCmdDrawIndexed(aCmdBuff, static_cast<uint32_t>(aMeshInfos[meshIdx].indices.size()), 1, 0, 0, 0);
+		}
+		if (portal2Ready && aPortal2MainVisible)
+		{
+			graphPortalRead(aPortal2SurfaceDesc);
+			uint32_t meshIdx = aPortalMeshIndex;
+			PortalSurfacePC portalPc{};
+			portalPc.transform = *aPortal2SurfaceTransform;
+			portalPc.portalParams = glm::vec4(aPortalEffectTime, 5.37f, 0.0f, 0.0f);
+			vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aPortalSurfacePipe);
+			vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 0, 1, &aSceneDescriptors, 0, nullptr);
+			vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 1, 1, &aPortal2SurfaceDesc, 0, nullptr);
+			vkCmdPushConstants(aCmdBuff, aGraphicsLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PortalSurfacePC), &portalPc);
+			vkCmdBindVertexBuffers(aCmdBuff, 0, 1, &aMeshPositions[meshIdx].buffer, &kZeroOffset);
+			vkCmdBindVertexBuffers(aCmdBuff, 1, 1, &aMeshTexCoords[meshIdx].buffer, &kZeroOffset);
+			vkCmdBindVertexBuffers(aCmdBuff, 2, 1, &aMeshNormals[meshIdx].buffer, &kZeroOffset);
+			vkCmdBindIndexBuffer(aCmdBuff, aMeshIndices[meshIdx].buffer, 0, VK_INDEX_TYPE_UINT32);
+			vkCmdDrawIndexed(aCmdBuff, static_cast<uint32_t>(aMeshInfos[meshIdx].indices.size()), 1, 0, 0, 0);
+		}
 
-	// =====================================================================
-	// 闃舵 1.5锛氱敾銆愬ぉ绌虹洅銆?(姝ゆ椂鍒╃敤 Early-Z 鍓旈櫎琚缓绛戞尅浣忕殑澶╃┖鍍忕礌锛屾€ц兘鏋侀珮锛?
-	// =====================================================================
-	if (aSceneUniform.renderMode == engine::view_mode::Default && !aEditorBackdrop && skyboxPipe != VK_NULL_HANDLE && skyboxVBO != VK_NULL_HANDLE) {
-		vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, skyboxPipe);
+		// =====================================================================
+		// 闃舵 1.5锛氱敾銆愬ぉ绌虹洅銆?(姝ゆ椂鍒╃敤 Early-Z 鍓旈櫎琚缓绛戞尅浣忕殑澶╃┖鍍忕礌锛屾€ц兘鏋侀珮锛?
+		// =====================================================================
+		if (aSceneUniform.renderMode == engine::view_mode::Default && !aEditorBackdrop && skyboxPipe != VK_NULL_HANDLE && skyboxVBO != VK_NULL_HANDLE) {
+			vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, skyboxPipe);
 
-		// 鏄惧紡璁剧疆瑙嗗彛鍜岃鍓尯鍩?
-		VkViewport viewport{};
-		viewport.x = 0.0f;
-		viewport.y = 0.0f;
-		viewport.width = (float)aImageExtent.width;
-		viewport.height = (float)aImageExtent.height;
-		viewport.minDepth = 0.0f;
-		viewport.maxDepth = 1.0f;
-		vkCmdSetViewport(aCmdBuff, 0, 1, &viewport);
+			// 鏄惧紡璁剧疆瑙嗗彛鍜岃鍓尯鍩?
+			VkViewport viewport{};
+			viewport.x = 0.0f;
+			viewport.y = 0.0f;
+			viewport.width = (float)aImageExtent.width;
+			viewport.height = (float)aImageExtent.height;
+			viewport.minDepth = 0.0f;
+			viewport.maxDepth = 1.0f;
+			vkCmdSetViewport(aCmdBuff, 0, 1, &viewport);
 
-		VkRect2D scissor{};
-		scissor.offset = { 0, 0 };
-		scissor.extent = aImageExtent;
-		vkCmdSetScissor(aCmdBuff, 0, 1, &scissor);
+			VkRect2D scissor{};
+			scissor.offset = { 0, 0 };
+			scissor.extent = aImageExtent;
+			vkCmdSetScissor(aCmdBuff, 0, 1, &scissor);
 
-		// 缁戝畾澶╃┖鐩掔殑绠＄嚎甯冨眬鍜屾弿杩扮锛屽崰鐢?Set 0
-		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, skyboxPipeLayout, 0, 1, &skyboxDescSet, 0, nullptr);
-		VkDeviceSize offsets[1] = { 0 };
-		vkCmdBindVertexBuffers(aCmdBuff, 0, 1, &skyboxVBO, offsets);
+			// 缁戝畾澶╃┖鐩掔殑绠＄嚎甯冨眬鍜屾弿杩扮锛屽崰鐢?Set 0
+			vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, skyboxPipeLayout, 0, 1, &skyboxDescSet, 0, nullptr);
+			VkDeviceSize offsets[1] = { 0 };
+			vkCmdBindVertexBuffers(aCmdBuff, 0, 1, &skyboxVBO, offsets);
 
-		vkCmdDraw(aCmdBuff, 36, 1, 0, 0);
-	}
+			vkCmdDraw(aCmdBuff, 36, 1, 0, 0);
+		}
+	};
+	if (!deferred) drawForwardSurfaces();
 
 	// =====================================================================
 	// 銆愭柊澧炪€戯細鍦?MRT 缁撴潫鍓嶏紝琛ヤ笂涓嶉€忔槑鐨勯楠煎姩鐢伙紒
 	// 杩欐牱瀹冧滑鎵嶈兘鎶婃繁搴﹀拰娉曠嚎鍐欏叆 G-Buffer锛屽弬涓?SSR 鍜?SSAO
 	// =====================================================================
-	if (aSkinnedPipe != VK_NULL_HANDLE && aSkinnedBatches && !aSkinnedBatches->empty() && aMeshJoints && aMeshWeights && aBoneDescriptorSet != VK_NULL_HANDLE)
+	if (mainSkinnedPipeline != VK_NULL_HANDLE && aSkinnedBatches && !aSkinnedBatches->empty() && aMeshJoints && aMeshWeights && aBoneDescriptorSet != VK_NULL_HANDLE)
 	{
 		struct alignas(16) SkinnedPC {
 			glm::mat4 transform;        // offset 0
@@ -1474,18 +1570,21 @@ void record_commands(
 			uint32_t boneBaseIndex;     // offset 108
 			glm::vec4 clipPlane;        // offset 112
 		};
-		vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSkinnedPipe);
+		vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, mainSkinnedPipeline);
 		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSkinnedPipeLayout, 0, 1, &aSceneDescriptors, 0, nullptr);
 		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSkinnedPipeLayout, 2, 1, &aBoneDescriptorSet, 0, nullptr);
 
 		for (const auto& batch : *aSkinnedBatches) {
 			uint32_t meshIdx = batch.meshIndex; uint32_t matIdx = batch.materialIndex;
+			if (aComposition && engine::IsBlendMaterial(matIdx, aMaterials)) continue;
 			auto jIt = aMeshJoints->find(meshIdx); auto wIt = aMeshWeights->find(meshIdx);
 			if (jIt == aMeshJoints->end() || wIt == aMeshWeights->end()) continue;
 
 			SkinnedPC pc{};
 			pc.transform = batch.transform; pc.boneBaseIndex = batch.boneBaseIndex;
 			pc.clipPlane = batch.clipPlane;
+			if (batch.mainViewOnly && aSceneUniform.checkpointWave.Active())
+				pc.boneBaseIndex |= glsl::kCheckpointWaveDrawBit;
 			if (matIdx < aMaterials.size()) {
 				pc.baseColorFactor = aMaterials[matIdx].baseColorFactor;
 				pc.emissiveFactor = aMaterials[matIdx].emissiveFactor;
@@ -1509,11 +1608,55 @@ void record_commands(
 		}
 	}
 
+	if (aCheckpointSurface) {
+		const auto& pass = *aCheckpointSurface;
+		vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, deferred ? aDeferred->CheckpointPipeline() : pass.pipeline);
+		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, pass.layout, 0, 1, &aSceneDescriptors, 0, nullptr);
+		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, pass.layout, 2, 1, &pass.descriptor, 0, nullptr);
+		for (size_t end = 0; end < pass.particles.size();) {
+			const size_t first = end++;
+			const auto materialIndex = pass.particles[first].materialIndex;
+			while (end < pass.particles.size() && pass.particles[end].materialIndex == materialIndex) ++end;
+			if (materialIndex >= aMaterials.size() || materialIndex >= aMaterialDescriptors.size()
+				|| !aMaterialDescriptors[materialIndex]) continue;
+
+			const auto& material = aMaterials[materialIndex];
+			ObjectPC pc{};
+			pc.baseColorFactor = material.baseColorFactor;
+			pc.emissiveFactor = glm::vec4(glm::vec3(material.emissiveFactor), 1.0f);
+			pc.metallicFactor = material.metallicFactor;
+			pc.roughnessFactor = material.roughnessFactor;
+			pc.alphaCutoff = material.alphaCutoff;
+			vkCmdPushConstants(aCmdBuff, pass.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+			vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, pass.layout, 1, 1,
+				&aMaterialDescriptors[materialIndex], 0, nullptr);
+			vkCmdDraw(aCmdBuff, 3, static_cast<uint32_t>(end - first), 0, static_cast<uint32_t>(first));
+		}
+	}
+
 	vkCmdEndRendering(aCmdBuff); // <---- 鐪熸鐨?MRT 闃舵缁撴潫锛?
+	if (deferred) {
+		aDeferred->Light(aCmdBuff, aSceneUniform, aSceneDescriptors, aOffscreenColor, aBrightColor,
+			aNormalImage, aDepthAttach, aShadowMap.image, colorAtts[0].clearValue.color, aFrameGraph);
+		for (auto& attachment : colorAtts) attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+		depthAttachmentInfo.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+		graph.Pass("Forward surfaces (skybox / portals)", "Forward compatibility");
+		for (const auto image : {aOffscreenColor.image, aBrightColor.image, aNormalImage.image})
+			graph.Use(image, GraphAccess::LoadColor);
+		graph.Use(aDepthAttach.image, GraphAccess::LoadDepth);
+		vkCmdBeginRendering(aCmdBuff, &mrtInfo);
+		vkCmdSetViewport(aCmdBuff, 0, 1, &vp); vkCmdSetScissor(aCmdBuff, 0, 1, &scissor);
+		drawForwardSurfaces();
+		vkCmdEndRendering(aCmdBuff);
+	}
 
 	// ==========================================================
 	// 鍑嗗杩涘叆 SSR 闃舵锛氬皢鍒氬垰鐢诲ソ鐨勬硶绾裤€佹繁搴︺€侀鑹茶浆涓哄彧璇婚噰鏍风姸鎬?
 	// ==========================================================
+    if (!deferred && aComposition) {
+        drawTransparency(aSceneUniform, 0, aBatches, aDepthAttach, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        depthRead(aDepthAttach, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    }
 	VkImageSubresourceRange range{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
 	VkImageSubresourceRange depthRange{ VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 };
 
@@ -1664,6 +1807,19 @@ void record_commands(
 
 
 
+    const bool temporalActive = aAntiAliasing && aAntiAliasing->temporal && aAntiAliasing->geometry;
+    if (deferred && aComposition) {
+        aComposition->ApplyHdrEffects(aCmdBuff, aEditorBackdrop, aFrameGraph);
+        drawTransparency(aSceneUniform, 0, aBatches, aDepthAttach, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        if (temporalActive)
+            aAntiAliasing->temporal->Resolve(aCmdBuff, aAntiAliasing->slot, aOffscreenColor.image,
+                *aAntiAliasing->geometry, aDepthAttach.image, aFrameGraph, aComposition->Reactive(0).image, true);
+        lut::image_barrier(aCmdBuff, aOffscreenColor.image, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+            VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, range);
+        depthRead(aDepthAttach, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        aComposition->ExtractBloom(aCmdBuff, aFrameGraph);
+    }
 	// ==========================================================
 	// Blur pass: Horizontal (Bright -> BlurTemp)
 	// ==========================================================
@@ -1806,25 +1962,27 @@ void record_commands(
 	vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aCompositePipe);
 	vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aCompositeLayout, 0, 1, &aCompositeDS, 0, nullptr);
 	const auto compositeParams = engine::MakeCompositeParameters(aExposure, aBloomStrength,
-		aEditorBackdrop, imguiRenderer.UsesSrgbOutput(), aToneMapping);
+		aEditorBackdrop, imguiRenderer.UsesSrgbOutput(), aToneMapping, deferred && aComposition);
 	vkCmdPushConstants(aCmdBuff, aCompositeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(compositeParams), &compositeParams);
 	vkCmdSetViewport(aCmdBuff, 0, 1, &vp);
 	vkCmdSetScissor(aCmdBuff, 0, 1, &scissor);
 	vkCmdDraw(aCmdBuff, 3, 1, 0, 0);
 
 	const bool resolveTemporal = aAntiAliasing && aAntiAliasing->temporal && aAntiAliasing->geometry;
+	glm::mat4 overlayViewProjection = aSceneUniform.projCam;
 	const bool drawGroundWave = !aPortalWave.groundDraws.empty();
 	const bool copyScene = aPortalShards || drawGroundWave;
 	if (resolveTemporal || copyScene) vkCmdEndRendering(aCmdBuff);
 	if (resolveTemporal) {
-		aAntiAliasing->temporal->Resolve(aCmdBuff, aAntiAliasing->slot, aCompositeOutput.image,
-			*aAntiAliasing->geometry, aDepthAttach.image, aFrameGraph);
+		if (!deferred) aAntiAliasing->temporal->Resolve(aCmdBuff, aAntiAliasing->slot, aCompositeOutput.image,
+			*aAntiAliasing->geometry, aDepthAttach.image, aFrameGraph, aComposition ? aComposition->Reactive(0).image : VK_NULL_HANDLE);
 		glsl::SceneUniform overlayUniform = aSceneUniform;
 		glm::mat4 unjitter(1.0f);
 		unjitter[3][0] = -2.0f * aAntiAliasing->temporal->Jitter().x / float(aImageExtent.width);
 		unjitter[3][1] = -2.0f * aAntiAliasing->temporal->Jitter().y / float(aImageExtent.height);
 		overlayUniform.projection = unjitter * overlayUniform.projection;
 		overlayUniform.projCam = overlayUniform.projection * overlayUniform.camera;
+		overlayViewProjection = overlayUniform.projCam;
 		uploadSceneUniform(overlayUniform);
 	}
 	if (copyScene)
@@ -1836,7 +1994,7 @@ void record_commands(
 	}
 	if (drawGroundWave)
 		drawDisplacedGround(aPortalWave.descriptor, aCompositeOutput.image, aDepthAttach.image,
-			aSceneUniform.projCam, compositeParams.srgbOutput, compositeParams.exposure, "");
+			overlayViewProjection, compositeParams.srgbOutput, compositeParams.exposure, "");
 	if (aPortalShards) {
 		graph.Pass("Portal shard refraction", "Overlay");
 		graph.Use(aPortalShards->sceneCopy, GraphAccess::Sample);
@@ -1931,6 +2089,11 @@ void record_commands(
 	graph.Use(aFinalSceneColor.image, GraphAccess::Color);
 	auto cameraEffects = aCameraEffects;
 	cameraEffects.srgbOutput = compositeParams.srgbOutput;
+	if (cameraEffects.portalStrength > 0.0f && cameraEffects.highSpeedPortalGrade == 0.0f &&
+		((portalReady && aPortalMainVisible) || (portal2Ready && aPortal2MainVisible))) {
+		cameraEffects.portalSurfaceGrade = 1.0f;
+		graph.Use(aBrightColor.image, GraphAccess::Sample);
+	}
 	const auto& wave = aPortalWave.wave;
 	if (wave.strength > 0.0f) {
 		graph.Use(aPortalWave.maskImage, GraphAccess::Sample);

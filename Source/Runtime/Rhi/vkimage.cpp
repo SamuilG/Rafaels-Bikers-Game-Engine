@@ -6,6 +6,7 @@
 #include <vector>
 #include <utility>
 #include <algorithm>
+#include <cstdio>
 
 #include <cassert>
 #include <cstring> // for std::memcpy()
@@ -99,16 +100,31 @@ namespace labut2
 {
 	Image load_image_texture2d( char const* aPath, VulkanContext const& aContext, VkCommandPool aCmdPool, Allocator const& aAllocator, VkFormat format )
 	{
+		return load_image_texture2d(std::filesystem::path(aPath), aContext, aCmdPool, aAllocator, format);
+	}
+
+	Image load_image_texture2d( std::filesystem::path const& aPath, VulkanContext const& aContext, VkCommandPool aCmdPool, Allocator const& aAllocator, VkFormat format )
+	{
 		// load base image
 		int width = 0, height = 0, channels = 0;
 		stbi_set_flip_vertically_on_load( true );
-		stbi_uc* data = stbi_load( aPath, &width, &height, &channels, 4 );
+#ifdef _WIN32
+		std::FILE* file = _wfopen(aPath.c_str(), L"rb");
+#else
+		std::FILE* file = std::fopen(aPath.c_str(), "rb");
+#endif
+		const auto pathText = [&] {
+			const auto utf8 = std::filesystem::absolute(aPath).generic_u8string();
+			return std::string(utf8.begin(), utf8.end());
+		};
+		if (!file) throw Error("Cannot open image '{}' for reading", pathText());
+		stbi_uc* data = stbi_load_from_file(file, &width, &height, &channels, 4);
+		std::fclose(file);
 
 		if( !data )
 		{
-			throw Error( "Unable to load image '{}'\n"
-				"stbi_load() returned NULL", aPath
-			);
+			const char* reason = stbi_failure_reason();
+			throw Error("Unable to decode image '{}': {}", pathText(), reason ? reason : "unknown error");
 		}
 
         // create staging buffer

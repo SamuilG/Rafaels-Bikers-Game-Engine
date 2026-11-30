@@ -10,22 +10,27 @@
 namespace labut2
 {
 	namespace {
-		std::filesystem::path shaderDirectory;
+		std::filesystem::path engineAssetDirectory;
 	}
 
-	void set_shader_directory( const std::filesystem::path& directory )
+	void set_engine_asset_directory( const std::filesystem::path& directory )
 	{
-		shaderDirectory = directory.empty() ? directory : std::filesystem::absolute(directory).lexically_normal();
+		engineAssetDirectory = std::filesystem::absolute(directory).lexically_normal();
+	}
+
+	std::filesystem::path engine_asset_path( const std::filesystem::path& relative )
+	{
+		return (engineAssetDirectory.empty() ? std::filesystem::path("Assets") : engineAssetDirectory) / relative;
 	}
 
 	std::vector<std::uint32_t> load_file_u32( char const* aPath )
 	{
 		assert( aPath );
 		auto path = std::filesystem::path(aPath).lexically_normal();
-		if (!shaderDirectory.empty() && !path.is_absolute()) {
+		if (!path.is_absolute()) {
 			const auto relative = path.lexically_relative("Assets/Shaders/spirv");
 			if (!relative.empty() && relative != "." && *relative.begin() != "..")
-				path = shaderDirectory / relative;
+				path = engine_asset_path("Shaders/spirv" / relative);
 		}
 		const auto displayPath = path.generic_u8string();
 		const std::string pathText(displayPath.begin(), displayPath.end());

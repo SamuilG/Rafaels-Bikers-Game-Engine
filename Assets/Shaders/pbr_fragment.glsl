@@ -1,0 +1,201 @@
+#include "pbr_common.glsl"
+#include "tonemap.glsl"
+#include "environment.glsl"
+#include "checkpoint_wave.glsl"
+
+// ==========================================
+// 1. 结构体定义 (必须与 C++ 严格对齐)
+// ==========================================
+layout(push_constant) uniform PushConstants {
+    mat4 transform;        // Offset 0
+    vec4 baseColorFactor;  // Offset 64
+    vec4 emissiveFactor;   // Offset 80
+    float metallicFactor;  // Offset 96
+    float roughnessFactor; // Offset 100
+    float alphaCutoff;     // Offset 104
+    uint drawFlags;        // Offset 108 (high bit)
+    vec4 clipPlane;        // Offset 112
+} pc;
+#ifdef PBR_GBUFFER
+layout(location = 0) out vec4 oGAlbedo;
+layout(location = 1) out vec4 oGNormal;
+layout(location = 2) out vec4 oGEmissive;
+layout(location = 3) out vec4 oGMaterial;
+#else
+layout( location = 0 ) out vec4 oColor;       // 正常场景颜色
+layout( location = 1 ) out vec4 oBrightColor; // 提取的亮度颜
+#ifdef PBR_TRANSPARENT
+layout(location = 2) out float oReactive;
+#else
+layout( location = 2 ) out vec4 oNormal;
+#endif
+
+#endif
+layout( location = 0 ) in vec2 v2fTexCoord;
+layout( location = 1 ) in vec3 v2fNormal;
+layout( location = 2 ) in vec3 v2fPos;
+
+layout( location = 3 ) in vec4 v2fLightProjPos;
+layout(location = 4) flat in float v2fCoverage;
+
+layout( set = 1, binding = 0 ) uniform sampler2D uTexColor;
+layout( set = 1, binding = 1 ) uniform sampler2D uTexRoughness;
+layout( set = 1, binding = 2 ) uniform sampler2D uTexMetalness;
+layout( set = 1, binding = 3 ) uniform sampler2D uTexEmissive;
+layout( set = 1, binding = 4 ) uniform sampler2D uTexNormal;
+layout( set = 1, binding = 5 ) uniform sampler2D uTexAO;
+
+#include "pbr_scene.glsl"
+layout(constant_id = 0) const bool kLdrOutput = false;
+
+const float PI = 3.14159265359;
+
+vec3 LIGHT_POS = uScene.lightPos.xyz;
+vec3 LIGHT_COLOR = uScene.lightColor.rgb;
+
+
+#ifndef PBR_GBUFFER
+#include "pbr_lighting.glsl"
+#endif
+
+// Ordered 4x4 dither used by the camera occlusion fade.  The object stays in
+// the opaque, depth-writing pipeline; only individual fragments are removed.
+float ditherThreshold4x4(vec2 fragCoord)
+{
+    ivec2 cell = ivec2(mod(floor(fragCoord), 4.0));
+    int index = cell.x + cell.y * 4;
+    const float bayer[16] = float[](
+         0.0,  8.0,  2.0, 10.0,
+        12.0,  4.0, 14.0,  6.0,
+         3.0, 11.0,  1.0,  9.0,
+        15.0,  7.0, 13.0,  5.0
+    );
+    return (bayer[index] + 0.5) / 16.0;
+}
+
+vec3 getNormalFromMap(float ringFlash)
+{
+    vec3 sampled = texture(uTexNormal, v2fTexCoord).xyz;
+    vec3 tangentNormal = sampled * 2.0 - 1.0;
+
+    float normalScale = 2.5;
+    tangentNormal.xy *= normalScale;
+    tangentNormal = normalize(tangentNormal);
+
+    vec3 q1  = dFdx(v2fPos);
+    vec3 q2  = dFdy(v2fPos);
+    vec2 st1 = dFdx(v2fTexCoord);
+    vec2 st2 = dFdy(v2fTexCoord);
+
+    vec3 N   = normalize(v2fNormal);
+    if ((pc.drawFlags & checkpointWaveDrawBit) != 0u) {
+        vec3 face = cross(q1, q2);
+        if (dot(face, face) > 1e-12) {
+            face = normalize(face);
+            CheckpointSpiralPosition point = checkpointSpiralPosition(v2fPos - uScene.checkpointCenterAndRadius.xyz);
+            float pulse = abs(checkpointWavePulse(point, uScene.checkpointCenterAndRadius.w,
+                uScene.checkpointShape.x, uScene.checkpointShape.w)) * uScene.checkpointShape.z;
+            float faceWeight = min(pulse + ringFlash, 1.0) * 0.22;
+            N = normalize(mix(N, dot(N, face) < 0.0 ? -face : face, faceWeight));
+        }
+    }
+    vec3 T   = normalize(q1 * st2.t - q2 * st1.t);
+    vec3 B   = -normalize(cross(N, T));
+    mat3 TBN = mat3(T, B, N);
+
+    return normalize(TBN * tangentNormal);
+}
+
+void main()
+{
+    // --- 1. 材质属性采样 ---
+    vec4 texColor = texture(uTexColor, v2fTexCoord);
+    vec3 baseColor = (texColor * pc.baseColorFactor).rgb;
+
+    float finalAlpha = texColor.a * pc.baseColorFactor.a;
+
+    vec3 emissive = texture(uTexEmissive, v2fTexCoord).rgb * pc.emissiveFactor.rgb;
+    float emissiveIntensity = 5.0;
+    emissive *= emissiveIntensity;
+    float ringFlash = 0.0;
+    if ((pc.drawFlags & checkpointWaveDrawBit) != 0u) {
+        float radius = length(v2fPos - uScene.checkpointCenterAndRadius.xyz);
+        ringFlash = checkpointRingPulse(radius, uScene.checkpointCenterAndRadius.w,
+            uScene.checkpointShape.x, uScene.checkpointShape.w) * uScene.checkpointShape.z;
+        emissive += mix(vec3(0.035), baseColor, 0.78) * (0.38 * ringFlash);
+    }
+
+    // --- ORM 贴图解析 ---
+    vec4 pbrSample = texture(uTexRoughness, v2fTexCoord);
+    vec4 aoSample  = texture(uTexAO, v2fTexCoord);
+
+    float roughness = clamp(pbrSample.g * pc.roughnessFactor, 0.02, 1.0);
+    float metalness = clamp(pbrSample.b * pc.metallicFactor, 0.0, 1.0);
+    float ao        = aoSample.r;
+
+
+    // --- 2. 几何向量计算 ---
+    vec3 N = getNormalFromMap(ringFlash);
+    vec3 V = normalize(uScene.cameraPos.xyz - v2fPos);
+    // =================================================================
+    // 【核心修复】：高光抗锯齿 (Specular Anti-Aliasing)
+    // 动态侦测法线变化率，抹平闪烁的高光点！
+    // =================================================================
+    vec3 dNdX = dFdx(N);
+    vec3 dNdY = dFdy(N);
+    // 计算法线的方差（变化有多剧烈）
+    float normalVariance = (dot(dNdX, dNdX) + dot(dNdY, dNdY));
+
+    // 根据方差动态补偿一层“几何粗糙度”
+    // 这里的 0.35 是控制抗锯齿强度的系数，你可以根据喜好在 0.2 ~ 0.5 之间微调
+    float geomRoughness = normalVariance * 0.05;
+
+    // 最终粗糙度：取材质本身粗糙度和几何补偿粗糙度的最大值
+    roughness = clamp(max(roughness, geomRoughness), 0.02, 1.0);
+
+
+    // --- 3. 阴影计算 ---
+    // Derivatives are evaluated uniformly before alpha/dither/clip discard.
+    // Forward and G-buffer must use the same helper invocations at cut edges.
+    if (dot(uScene.portalClipPlane.xyz, uScene.portalClipPlane.xyz) > 0.0001 &&
+        dot(vec4(v2fPos, 1.0), uScene.portalClipPlane) < 0.0) {
+        discard;
+    }
+    if (dot(pc.clipPlane.xyz, pc.clipPlane.xyz) > 0.0001 &&
+        dot(vec4(v2fPos, 1.0), pc.clipPlane) < 0.0) {
+        discard;
+    }
+
+    if (finalAlpha < pc.alphaCutoff) {
+        discard;
+    }
+#ifdef PBR_TRANSPARENT
+    if (finalAlpha <= 0.00001) discard;
+#endif
+
+    // emissiveFactor.a is unused by the material model and carries the
+    // per-instance dither coverage for both static and skinned meshes.
+    float ditherFade = clamp(pc.emissiveFactor.a * v2fCoverage, 0.0, 1.0);
+    if (ditherFade < 0.9999 && ditherFade <= ditherThreshold4x4(gl_FragCoord.xy)) {
+        discard;
+    }
+
+#ifdef PBR_GBUFFER
+    oGAlbedo = vec4(baseColor, finalAlpha);
+    oGNormal = vec4(normalize(N), roughness);
+    oGEmissive = vec4(clamp(emissive, vec3(0.0), vec3(65504.0)), metalness);
+    oGMaterial = vec4(ao, 1.0, 0.0, 0.0);
+#else
+    vec3 finalColor = evaluatePbr(baseColor, metalness, roughness, ao, emissive, N);
+#ifdef PBR_TRANSPARENT
+    oColor = vec4(finalColor * finalAlpha, finalAlpha);
+    oBrightColor = vec4(pbrBloom(finalColor) * finalAlpha, finalAlpha);
+    oReactive = 1.0;
+#else
+    oBrightColor = vec4(pbrBloom(finalColor), 1.0);
+    vec3 outputColor = kLdrOutput ? linearToSrgb(toneMapAces(finalColor)) : finalColor;
+    oColor = vec4(outputColor * finalAlpha, finalAlpha);
+    oNormal = vec4(normalize(N), roughness);
+#endif
+#endif
+}

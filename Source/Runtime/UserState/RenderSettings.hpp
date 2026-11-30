@@ -6,6 +6,7 @@
 #include "ModelResourceStatistics.hpp"
 
 namespace engine {
+enum class RenderPath : uint32_t { Forward, Deferred };
 struct EnvironmentLightingSettings {
     float intensity = 1.0f;
     float diffuseIntensity = 1.0f;
@@ -22,6 +23,7 @@ struct ToneMappingSettings {
     bool operator==(const ToneMappingSettings&) const = default;
 };
 struct RenderSettings {
+    RenderPath path = RenderPath::Forward;
     bool vsyncEnabled = true; // Requests display synchronization; actual mode is a capability.
     uint32_t msaaSamples = 1; // 1 disables MSAA; supported choices are published by the renderer.
     bool taaEnabled = false;
@@ -41,6 +43,9 @@ struct RenderSettings {
     float bloomStrength = 1.2f;      // Keep GGX highlights from washing out nearby detail.
     bool operator==(const RenderSettings&) const = default;
 };
+inline uint32_t RequestedSceneSamples(const RenderSettings& settings) {
+    return settings.path == RenderPath::Deferred ? 1u : settings.msaaSamples;
+}
 struct RenderCapabilities {
     uint32_t msaaSampleCounts = 1; // Bit mask of supported sample counts (1, 2, 4, 8).
     uint32_t activeMsaaSamples = 1;

@@ -54,6 +54,65 @@ with controlled Vulkan responses; `run-gpu-frame-timer-device-tests.ps1` exercis
 real device timestamps without opening a window. GPU results are consumed only
 after the renderer's existing per-frame fence has completed, without a query WAIT flag.
 
+## Pass GPU profiling and reproducible path comparisons
+
+Open **Frame Graph > GPU timings**. The caption and Pass rows refer to the same
+captured frame, not to the newest CPU frame with older GPU numbers overlaid.
+Last/mean/peak values retain a 120-sample rolling window per matching Pass layout;
+the Forward/Deferred summary also shows frame P95. A comparison delta requires
+at least 30 completed samples per path, equal rendering settings and a stable
+scene/camera throughout both windows. Different MSAA levels are shown as
+separate conditions and are not treated as a matched comparison.
+
+Sequential completion timestamps partition the recorded graphics commands.
+Their intervals include synchronization, layout transitions and stalls assigned
+to those sections; they are not isolated shader timings. Logical sub-stages
+inside one rendering instance can be measured separately. The Pass-profiler
+total excludes its query-pool reset before the first timestamp; Diagnostics'
+existing whole-frame interval can therefore be slightly larger. Host acquire,
+presentation blocking and scanout are not Pass GPU execution. This follows the
+[Vulkan timestamp synchronization scope](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdWriteTimestamp.html).
+
+The pool reserves up to 512 Passes per in-flight slot. Overflow keeps measured
+rows and the complete frame total, with N/A for the remaining rows. Unsupported
+queues/pools and unavailable results remain N/A. Query reads occur only after
+the existing frame fence, without `VK_QUERY_RESULT_WAIT_BIT` or a profiling
+`vkDeviceWaitIdle`. Profiling runs when the panel captures a frame or when a
+benchmark explicitly enables it.
+
+After building Release, run:
+
+```powershell
+Tests/Rendering/run-rendering-performance-benchmark.ps1
+```
+
+The optimized harness loads Bikers' actual `Assets/Models/Level.glb` at the same
+2x transform as `level::Init`, with the Bikers editor camera fixed at
+`(-145, 10, -72)` toward `(-152, 3, -84)`. It freezes simulation and shader time,
+disables particles and requests unlimited presentation. It tests 1280x720 and
+1920x1080, 2 versus 16 lights, and a recursive Portal case. A hidden undecorated
+window avoids native title-bar limits reducing the requested client extent;
+every measured block checks the actual render-target size and light count.
+
+Both main paths use 1x+TAA with the same SSR/SSAO/Bloom/ACES/IBL settings. Each
+condition uses Forward/Deferred/Deferred/Forward (ABBA), followed by a Forward
+4x+TAA reference. Each block warms up 60 frames and records 120 distinct completed
+GPU frames. Deferred's Portal case includes its independent Portal HDR histories;
+Forward's Portal path has a different temporal quality/cost, which must be
+considered when interpreting that comparison. Profiling stays enabled for both.
+
+CSV frame samples, ordered per-Pass aggregates, block means/P95 and logs are
+written under `Intermediate/Diagnostics/rendering-performance`. This is a frozen
+environment workload with controlled lights and Portals, not a full gameplay
+benchmark: it excludes rider animation, gameplay/physics/audio and does not
+claim a CPU frame time or game FPS. GPU clocks and desktop scheduling are not
+locked. Run measurements without another rendering test or editor consuming
+the GPU. Use Pass bottlenecks and repeated-block variation when deciding
+whether a small difference is meaningful.
+
+The retained [2026-11-30 Forward/Deferred assessment](RenderingPerformance.md)
+includes raw data, Pass bottlenecks and the Tile/Cluster/Deferred-MSAA evaluation.
+
 ## Model asset lifetime
 
 Imported models are cached by normalized source path, file size and modification

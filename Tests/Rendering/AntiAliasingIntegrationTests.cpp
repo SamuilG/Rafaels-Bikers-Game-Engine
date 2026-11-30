@@ -34,6 +34,14 @@ void RunEditorRegression() {
             .set<MeshComponent>({index})
             .set<MaterialComponent>({renderer.get_runtime_mat_index()})
             .set<EntityStatus>({true,false});
+        EngineMaterial glass; glass.alphaBlend = true; glass.baseColorFactor = {.2f,.6f,1.f,.35f};
+        const auto glassMesh = renderer.add_runtime_mesh(mesh, glass);
+        auto transparent = scene.get_world().entity("HDR transparent moving sphere")
+            .set<LocalTransform>({glm::translate(glm::mat4(1),glm::vec3(.6f,0,1)) * glm::scale(glm::mat4(1),glm::vec3(.5f))})
+            .set<WorldTransform>({glm::mat4(1)})
+            .set<MeshComponent>({glassMesh})
+            .set<MaterialComponent>({renderer.get_runtime_mat_index()})
+            .set<EntityStatus>({true,false});
         uint32_t presented=0;
         auto frame=[&]() {
             glfwPollEvents(); scene.Update(1.f/60); renderer.Update(1.f/60);
@@ -117,11 +125,130 @@ void RunEditorRegression() {
         glfwSetWindowSize(renderer.GetGLFWWindow(),800,600); glfwPollEvents(); frame(); frame(); frame();
         Require(state.editor.sceneCamera.SetFreeTransform(glm::translate(glm::mat4(1),glm::vec3(0,0,20))),"Cannot cut scene camera"); frame(); frame();
         state.render.msaaSamples=1; state.render.taaEnabled=false; frame(); frame();
+        const auto forwardPreference = SelectMsaaSamples(4, state.capabilities.msaaSampleCounts);
+        state.render.msaaSamples = forwardPreference;
+        Require(state.editor.sceneCamera.SetFreeTransform(glm::translate(glm::mat4(1),glm::vec3(0,0,4))), "Cannot restore camera for Deferred");
+        auto hasDeferred = [&]() { return std::any_of(renderer.GetFrameGraph().passes.begin(), renderer.GetFrameGraph().passes.end(),
+            [](const auto& pass) { return pass.name == "Deferred lighting (PBR / shadows / IBL)"; }); };
+        for (int iteration = 0; iteration < 3; ++iteration) {
+            state.render.path = RenderPath::Deferred; frame(); frame(); frame();
+            Require(hasDeferred(), "Deferred path did not record its lighting pass");
+            Require(state.capabilities.activeMsaaSamples == 1 && state.render.msaaSamples == forwardPreference,
+                "Deferred changed the retained Forward MSAA preference");
+            Require(std::count_if(renderer.GetFrameGraph().textures.begin(), renderer.GetFrameGraph().textures.end(),
+                [](const auto& target) { return target.name.starts_with("G-buffer") && target.firstUse != FrameGraph::Invalid; }) == 3,
+                "Deferred material G-buffer targets were not consumed");
+            const auto& graph = renderer.GetFrameGraph();
+            const auto geometry = std::find_if(graph.passes.begin(), graph.passes.end(),
+                [](const auto& pass) { return pass.name == "G-buffer (opaque / skinned)"; });
+            const auto lighting = std::find_if(graph.passes.begin(), graph.passes.end(),
+                [](const auto& pass) { return pass.name == "Deferred lighting (PBR / shadows / IBL)"; });
+            Require(geometry != graph.passes.end() && geometry->uses.size() == 5, "G-buffer pass lost an attachment");
+            for (const auto& output : geometry->uses)
+                Require(output.output != FrameGraph::Invalid && std::any_of(lighting->uses.begin(), lighting->uses.end(),
+                    [&](const auto& input) { return input.texture == output.texture && input.access == FrameGraph::Access::Sample && input.input == output.output; }),
+                    "Lighting did not consume the geometry pass's attachment contents");
+            state.render.path = RenderPath::Forward; frame(); frame();
+            Require(!hasDeferred() && state.capabilities.activeMsaaSamples == forwardPreference, "Forward path / MSAA was not restored");
+        }
+        state.render.path = RenderPath::Deferred;
+        state.render.taaEnabled = true; frame(); frame();
+        auto passIndex = [&](const char* name) {
+            const auto& passes = renderer.GetFrameGraph().passes;
+            const auto found = std::find_if(passes.begin(),passes.end(),[&](const auto& pass){ return pass.name == name; });
+            Require(found != passes.end(), name);
+            return size_t(found-passes.begin());
+        };
+        auto checkHdr = [&]() {
+            const std::vector<const char*> order{"G-buffer (opaque / skinned)","Deferred lighting (PBR / shadows / IBL)",
+                "Deferred HDR effects (SSR / SSAO)","Forward transparency (HDR)","TAA history resolve","TAA write HDR color",
+                "Bloom extract (resolved HDR)","Bloom horizontal","Composite / tone mapping","Particles / debug overlays","Camera effects / viewport output"};
+            size_t previous=0;
+            for(size_t i=0;i<order.size();++i){const auto next=passIndex(order[i]);Require(i==0||next>previous,"Deferred HDR composition order is incorrect");previous=next;}
+            const auto& graph=renderer.GetFrameGraph();
+            const auto& alpha=graph.passes[passIndex("Forward transparency (HDR)")];
+            Require(std::count_if(alpha.uses.begin(),alpha.uses.end(),[](const auto& use){return use.access==FrameGraph::Access::DepthRead;})==1,
+                "Transparency must read opaque depth without overwriting it");
+            for(const auto& use:alpha.uses) Require(graph.textures[use.texture].name!="Normals + roughness", "Transparency overwrote opaque normals");
+            const auto& taa=graph.passes[passIndex("TAA history resolve")];
+            Require(std::any_of(taa.uses.begin(),taa.uses.end(),[&](const auto& use){return graph.textures[use.texture].name=="Temporal reactive mask"&&use.access==FrameGraph::Access::Sample;}),
+                "HDR TAA did not sample transparent/portal reactivity");
+        };
+        checkHdr();
+        for (bool effects : {false, true}) {
+            state.render.ssrEnabled=effects; state.render.ssaoEnabled=effects;
+            state.render.bloomEnabled=effects; state.render.toneMapping.acesEnabled=effects;
+            transparent.set<LocalTransform>({glm::translate(glm::mat4(1),glm::vec3(effects?.6f:-.6f,0,1))});
+            frame(); frame(); checkHdr();
+            passIndex(effects?"SSR":"SSR clear (disabled)"); passIndex(effects?"SSAO":"SSAO clear (disabled)");
+        }
+        glfwSetWindowSize(renderer.GetGLFWWindow(),864,576); glfwPollEvents(); frame(); frame(); frame();
+        Require(hasDeferred(), "Resize lost Deferred resources");
+        renderer.SetPortalPreviewPair(glm::translate(glm::mat4(1),glm::vec3(-1,0,-1)), {0,0,4}, {0,0,0},
+            glm::translate(glm::mat4(1),glm::vec3(1,0,-1)),
+            {0,0,-4}, {0,0,0});
+        frame(); frame();
+        Require(hasDeferred() && std::any_of(renderer.GetFrameGraph().passes.begin(), renderer.GetFrameGraph().passes.end(),
+            [](const auto& pass) { return pass.name == "Portal A forward MRT"; }), "Deferred main view lost Forward Portal views");
+        checkHdr();
+        Require(passIndex("Portal A / TAA write HDR color")<passIndex("G-buffer (opaque / skinned)") &&
+            passIndex("Portal B / TAA write HDR color")<passIndex("G-buffer (opaque / skinned)"), "Main view sampled unresolved Portal history");
+        Require(std::count_if(renderer.GetFrameGraph().textures.begin(),renderer.GetFrameGraph().textures.end(),[](const auto& target){
+            return target.firstUse!=FrameGraph::Invalid && (target.name.starts_with("Portal A / TAA history")||target.name.starts_with("Portal B / TAA history"));})==4,
+            "Linked portals did not retain four independent history images");
+        glfwSetWindowSize(renderer.GetGLFWWindow(),900,600); glfwPollEvents(); frame(); frame(); frame(); checkHdr();
+        passIndex("Portal A / TAA history resolve"); passIndex("Portal B / TAA history resolve");
+        renderer.SetPortalPreviewPair(glm::translate(glm::mat4(1),glm::vec3(0,0,-1)), {0,0,4}, {0,0,0},
+            glm::translate(glm::mat4(1),glm::vec3(0,0,1)) * glm::rotate(glm::mat4(1),glm::radians(180.f),glm::vec3(0,1,0)),
+            {0,0,-4}, {0,0,0});
+        frame(); frame(); checkHdr();
+        Require(std::any_of(renderer.GetFrameGraph().textures.begin(),renderer.GetFrameGraph().textures.end(),[](const auto& texture){
+            return texture.name.find("scratch color")!=std::string::npos&&texture.firstUse!=FrameGraph::Invalid;}), "Deferred Portal recursion lost scratch targets");
+        for(const char* portal:{"Portal A","Portal B"}) {
+            auto has=[&](const std::string& name){return std::any_of(renderer.GetFrameGraph().passes.begin(),renderer.GetFrameGraph().passes.end(),[&](const auto& pass){return pass.name==name;});};
+            Require(has(std::string(portal)+" forward MRT")==has(std::string(portal)+" / TAA history resolve"),"Culled Portal advanced temporal history without rendering");
+        }
+        std::cout<<"PASS Deferred HDR order, transparent depth/normal preservation, reactive TAA, effect toggles and independent Portal histories after resize\n";
+        renderer.DisablePortalPreview();
+        frame(); frame();
+        Require(std::none_of(renderer.GetFrameGraph().passes.begin(),renderer.GetFrameGraph().passes.end(),[](const auto& pass){
+            return pass.name=="Portal A / TAA history resolve"||pass.name=="Portal B / TAA history resolve";}),"Disabled Portal retained an active history resolve");
+        editor_viewport::SelectSceneViewMode(state.editor, view_mode::Normals); frame(); frame();
+        Require(!hasDeferred(), "Diagnostic views must retain their existing rendering path");
+        editor_viewport::SelectSceneViewMode(state.editor, view_mode::Default); frame(); frame();
+        Require(hasDeferred(), "Returning from diagnostics lost Deferred path");
+        state.render.path = RenderPath::Forward; state.render.msaaSamples = 1; state.render.taaEnabled = false; frame(); frame();
+        // Flush both rolling windows after previous camera/effect changes, then
+        // prove that the actual renderer's context fingerprints allow a match.
+        for(int i=0;i<130;++i) frame();
+        state.render.path=RenderPath::Deferred;
+        for(int i=0;i<130;++i) frame();
+        const auto& profiles=renderer.GetFrameGraph().comparison;
+        if(!ComparableProfiles(profiles[0],profiles[1]))
+            std::cerr<<"Profile contexts "<<profiles[0].context.settings<<'/'<<profiles[1].context.settings
+                <<" scene "<<profiles[0].context.sceneCamera<<'/'<<profiles[1].context.sceneCamera
+                <<" stable "<<profiles[0].stableScene<<'/'<<profiles[1].stableScene<<'\n';
+        Require(ComparableProfiles(profiles[0],profiles[1]),"Static Forward/Deferred renderer captures were not comparable");
+        state.render.path=RenderPath::Forward;frame();frame();
+        std::cout<<"PASS real Forward / Deferred matching scene-camera-settings rolling comparison\n";
+        for(int i=0;i<8;++i) frame();
+        const auto& timed=renderer.GetFrameGraph();
+        Require(timed.timingState==FrameGraph::TimingState::Ready && timed.gpu.milliseconds && timed.gpu.samples>0,"Completed Pass GPU timestamps were not published");
+        double passSum=0;
+        for(const auto& pass:timed.passes) {
+            if(pass.category=="Present") Require(!pass.gpu.milliseconds,"Host presentation was reported as GPU execution");
+            else {Require(pass.gpu.milliseconds&&std::isfinite(*pass.gpu.milliseconds)&&*pass.gpu.milliseconds>=0,"A recorded Pass lost its timestamp");passSum+=*pass.gpu.milliseconds;}
+        }
+        Require(passSum<=*timed.gpu.milliseconds+.001,"Pass timestamps overlapped or were attached to another frame");
+        const auto frozenGpu=timed.gpu.milliseconds;
+        std::cout<<"PASS exact-frame Pass GPU timing, finite checkpoints, non-GPU Present and completed snapshot publication\n";
+        std::cout << "PASS Deferred / Forward hot switching, preserved MSAA, G-buffer resources, resize, TAA, Portal and diagnostics\n";
         const auto frozenFrame = renderer.GetFrameGraph().frame;
         state.editor.freezeFrameGraph=true; frame(); frame();
         Require(renderer.GetFrameGraph().frame == frozenFrame, "Frozen frame graph changed");
         glfwSetWindowSize(renderer.GetGLFWWindow(),960,640); glfwPollEvents(); frame(); frame();
         Require(renderer.GetFrameGraph().frame == frozenFrame, "Resize invalidated the frozen graph snapshot");
+        Require(renderer.GetFrameGraph().gpu.milliseconds==frozenGpu,"Freeze changed the captured GPU timings");
         state.editor.freezeFrameGraph=false; frame(); frame();
         Require(renderer.GetFrameGraph().frame > frozenFrame, "Frame graph did not resume capture");
         Require(presented>=30,"Too few frames reached actual Vulkan presentation");
@@ -173,6 +300,8 @@ int main(int argc, char** argv) {
         std::filesystem::current_path(project.root);
         Require(!std::filesystem::exists("Assets/Shaders/spirv/taa_motion.vert.spv"),
             "Legacy fixture unexpectedly contains TAA shaders");
+        Require(!std::filesystem::exists(std::filesystem::path("Assets") / cfg::kPortalWaveMaskPath),
+            "Legacy fixture unexpectedly contains the engine's portal wave mask");
         for (const char* file : {"default.vert.spv", "composite.frag.spv", "taa_motion.vert.spv",
             "taa_motion_skinned.vert.spv", "taa_motion.frag.spv", "taa.frag.spv"}) {
             const auto relative = std::filesystem::path("Assets/Shaders/spirv") / file;
@@ -191,7 +320,7 @@ int main(int argc, char** argv) {
         Require(std::filesystem::current_path() == project.root, "Shader loading changed the project asset mount");
         Require(std::filesystem::file_size("Assets/Shaders/spirv/composite.frag.spv") == sizeof(uint32_t),
             "Engine shader loading overwrote the project's shader copy");
-        std::cout << "PASS editor reinitialization in an older project: missing TAA and stale shaders, MSAA/TAA toggles\n";
+        std::cout << "PASS editor reinitialization in an older project with stale shaders and no portal wave mask\n";
         return 0;
     } catch(const std::exception& e) { std::cerr<<"FAIL: "<<e.what()<<'\n'; return 1; }
 }

@@ -1,0 +1,2018 @@
+{
+  "conditions": [
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "lights": 16,
+      "path": "Deferred",
+      "msaa": 1,
+      "mean_ms": 8.339875200000003,
+      "p95_ms": 10.031712,
+      "samples": 240,
+      "block_mean_min_ms": 8.26039,
+      "block_mean_max_ms": 8.419361,
+      "active_rt_mib": 363.226562,
+      "device": "NVIDIA GeForce RTX 2060 SUPER"
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "lights": 16,
+      "path": "Forward",
+      "msaa": 1,
+      "mean_ms": 10.681672266666672,
+      "p95_ms": 12.934624,
+      "samples": 240,
+      "block_mean_min_ms": 10.55837,
+      "block_mean_max_ms": 10.804974,
+      "active_rt_mib": 335.101562,
+      "device": "NVIDIA GeForce RTX 2060 SUPER"
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "lights": 16,
+      "path": "Forward",
+      "msaa": 4,
+      "mean_ms": 11.530652799999995,
+      "p95_ms": 13.265088,
+      "samples": 120,
+      "block_mean_min_ms": 11.530653,
+      "block_mean_max_ms": 11.530653,
+      "active_rt_mib": 433.539062,
+      "device": "NVIDIA GeForce RTX 2060 SUPER"
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "lights": 16,
+      "path": "Deferred",
+      "msaa": 1,
+      "mean_ms": 15.312014533333338,
+      "p95_ms": 18.807968,
+      "samples": 240,
+      "block_mean_min_ms": 14.926873,
+      "block_mean_max_ms": 15.697156,
+      "active_rt_mib": 497.259766,
+      "device": "NVIDIA GeForce RTX 2060 SUPER"
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "lights": 16,
+      "path": "Forward",
+      "msaa": 1,
+      "mean_ms": 20.565815333333337,
+      "p95_ms": 23.174208,
+      "samples": 240,
+      "block_mean_min_ms": 19.971002,
+      "block_mean_max_ms": 21.160628,
+      "active_rt_mib": 433.978516,
+      "device": "NVIDIA GeForce RTX 2060 SUPER"
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "lights": 16,
+      "path": "Forward",
+      "msaa": 4,
+      "mean_ms": 21.147387200000004,
+      "p95_ms": 24.510496,
+      "samples": 120,
+      "block_mean_min_ms": 21.147387,
+      "block_mean_max_ms": 21.147387,
+      "active_rt_mib": 655.462891,
+      "device": "NVIDIA GeForce RTX 2060 SUPER"
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "lights": 2,
+      "path": "Deferred",
+      "msaa": 1,
+      "mean_ms": 7.163218133333329,
+      "p95_ms": 9.101312,
+      "samples": 240,
+      "block_mean_min_ms": 6.905625,
+      "block_mean_max_ms": 7.420811,
+      "active_rt_mib": 363.226562,
+      "device": "NVIDIA GeForce RTX 2060 SUPER"
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "lights": 2,
+      "path": "Forward",
+      "msaa": 1,
+      "mean_ms": 7.797086000000004,
+      "p95_ms": 10.2136,
+      "samples": 240,
+      "block_mean_min_ms": 7.678478,
+      "block_mean_max_ms": 7.915694,
+      "active_rt_mib": 335.101562,
+      "device": "NVIDIA GeForce RTX 2060 SUPER"
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "lights": 2,
+      "path": "Forward",
+      "msaa": 4,
+      "mean_ms": 8.450592533333328,
+      "p95_ms": 9.641856,
+      "samples": 120,
+      "block_mean_min_ms": 8.450593,
+      "block_mean_max_ms": 8.450593,
+      "active_rt_mib": 433.539062,
+      "device": "NVIDIA GeForce RTX 2060 SUPER"
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "lights": 2,
+      "path": "Deferred",
+      "msaa": 1,
+      "mean_ms": 13.718468533333338,
+      "p95_ms": 16.549536,
+      "samples": 240,
+      "block_mean_min_ms": 12.941414,
+      "block_mean_max_ms": 14.495523,
+      "active_rt_mib": 497.259766,
+      "device": "NVIDIA GeForce RTX 2060 SUPER"
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "lights": 2,
+      "path": "Forward",
+      "msaa": 1,
+      "mean_ms": 14.99500426666667,
+      "p95_ms": 17.403456,
+      "samples": 240,
+      "block_mean_min_ms": 14.902846,
+      "block_mean_max_ms": 15.087163,
+      "active_rt_mib": 433.978516,
+      "device": "NVIDIA GeForce RTX 2060 SUPER"
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "lights": 2,
+      "path": "Forward",
+      "msaa": 4,
+      "mean_ms": 15.804947466666668,
+      "p95_ms": 19.241376,
+      "samples": 120,
+      "block_mean_min_ms": 15.804947,
+      "block_mean_max_ms": 15.804947,
+      "active_rt_mib": 655.462891,
+      "device": "NVIDIA GeForce RTX 2060 SUPER"
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "lights": 2,
+      "path": "Deferred",
+      "msaa": 1,
+      "mean_ms": 29.972236799999983,
+      "p95_ms": 33.605152,
+      "samples": 240,
+      "block_mean_min_ms": 29.222652,
+      "block_mean_max_ms": 30.721822,
+      "active_rt_mib": 434.417969,
+      "device": "NVIDIA GeForce RTX 2060 SUPER"
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "lights": 2,
+      "path": "Forward",
+      "msaa": 1,
+      "mean_ms": 29.37495346666668,
+      "p95_ms": 32.795456,
+      "samples": 240,
+      "block_mean_min_ms": 28.322558,
+      "block_mean_max_ms": 30.427349,
+      "active_rt_mib": 385.199219,
+      "device": "NVIDIA GeForce RTX 2060 SUPER"
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "lights": 2,
+      "path": "Forward",
+      "msaa": 4,
+      "mean_ms": 33.54546533333333,
+      "p95_ms": 36.359648,
+      "samples": 120,
+      "block_mean_min_ms": 33.545465,
+      "block_mean_max_ms": 33.545465,
+      "active_rt_mib": 483.636719,
+      "device": "NVIDIA GeForce RTX 2060 SUPER"
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "lights": 2,
+      "path": "Deferred",
+      "msaa": 1,
+      "mean_ms": 43.14608106666664,
+      "p95_ms": 48.49952,
+      "samples": 240,
+      "block_mean_min_ms": 42.246921,
+      "block_mean_max_ms": 44.045242,
+      "active_rt_mib": 657.44043,
+      "device": "NVIDIA GeForce RTX 2060 SUPER"
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "lights": 2,
+      "path": "Forward",
+      "msaa": 1,
+      "mean_ms": 43.2827356,
+      "p95_ms": 48.09088,
+      "samples": 240,
+      "block_mean_min_ms": 42.682624,
+      "block_mean_max_ms": 43.882847,
+      "active_rt_mib": 546.698242,
+      "device": "NVIDIA GeForce RTX 2060 SUPER"
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "lights": 2,
+      "path": "Forward",
+      "msaa": 4,
+      "mean_ms": 46.30203440000001,
+      "p95_ms": 50.5208,
+      "samples": 120,
+      "block_mean_min_ms": 46.302034,
+      "block_mean_max_ms": 46.302034,
+      "active_rt_mib": 768.182617,
+      "device": "NVIDIA GeForce RTX 2060 SUPER"
+    }
+  ],
+  "categories": [
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Deferred geometry",
+      "mean_ms": 0.5601285
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Deferred lighting",
+      "mean_ms": 1.146137
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Forward compatibility",
+      "mean_ms": 0.0042325
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "HDR composition",
+      "mean_ms": 0.065551
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "HDR temporal AA",
+      "mean_ms": 0.0479095
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Overlay",
+      "mean_ms": 0.00073
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Post process",
+      "mean_ms": 2.209771
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Setup",
+      "mean_ms": 0.005521
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Shadow",
+      "mean_ms": 3.532207
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Temporal AA",
+      "mean_ms": 0.6042215
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Transfer",
+      "mean_ms": 0.058877
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Transparency",
+      "mean_ms": 0.023435
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "UI",
+      "mean_ms": 0.081151
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Graphics MRT",
+      "mean_ms": 3.7742865
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Overlay",
+      "mean_ms": 0.0009190000000000001
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Post process",
+      "mean_ms": 2.2945009999999995
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Setup",
+      "mean_ms": 0.005451
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Shadow",
+      "mean_ms": 3.7583555
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Temporal AA",
+      "mean_ms": 0.6847334999999999
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Transfer",
+      "mean_ms": 0.045833
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Transparency",
+      "mean_ms": 0.044816499999999995
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "UI",
+      "mean_ms": 0.0727685
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Graphics + MSAA resolve",
+      "mean_ms": 4.078089
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Overlay",
+      "mean_ms": 0.000827
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Post process",
+      "mean_ms": 2.6185009999999997
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Setup",
+      "mean_ms": 0.005519
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Shadow",
+      "mean_ms": 3.788862
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Temporal AA",
+      "mean_ms": 0.858492
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Transfer",
+      "mean_ms": 0.059846
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Transparency",
+      "mean_ms": 0.024345
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "UI",
+      "mean_ms": 0.096163
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Deferred geometry",
+      "mean_ms": 1.2061074999999999
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Deferred lighting",
+      "mean_ms": 2.797399
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Forward compatibility",
+      "mean_ms": 0.004956
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "HDR composition",
+      "mean_ms": 0.10104650000000001
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "HDR temporal AA",
+      "mean_ms": 0.140682
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Overlay",
+      "mean_ms": 0.001213
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Post process",
+      "mean_ms": 4.950861499999999
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Setup",
+      "mean_ms": 0.005586
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Shadow",
+      "mean_ms": 4.1065495
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Temporal AA",
+      "mean_ms": 1.657039
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Transfer",
+      "mean_ms": 0.090922
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Transparency",
+      "mean_ms": 0.0218325
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "UI",
+      "mean_ms": 0.227813
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Graphics MRT",
+      "mean_ms": 8.1171065
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Overlay",
+      "mean_ms": 0.0352345
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Post process",
+      "mean_ms": 5.492554
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Setup",
+      "mean_ms": 0.005679999999999999
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Shadow",
+      "mean_ms": 4.5369530000000005
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Temporal AA",
+      "mean_ms": 1.8864385
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Transfer",
+      "mean_ms": 0.3211445
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Transparency",
+      "mean_ms": 0.0283765
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "UI",
+      "mean_ms": 0.14231500000000002
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Graphics + MSAA resolve",
+      "mean_ms": 8.332548
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Overlay",
+      "mean_ms": 0.022775
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Post process",
+      "mean_ms": 5.829322
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Setup",
+      "mean_ms": 0.005744
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Shadow",
+      "mean_ms": 4.215287
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Temporal AA",
+      "mean_ms": 1.783487
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Transfer",
+      "mean_ms": 0.457342
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Transparency",
+      "mean_ms": 0.335434
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "UI",
+      "mean_ms": 0.165447
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Deferred geometry",
+      "mean_ms": 0.5055069999999999
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Deferred lighting",
+      "mean_ms": 0.49353749999999996
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Forward compatibility",
+      "mean_ms": 0.0037465
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "HDR composition",
+      "mean_ms": 0.050573
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "HDR temporal AA",
+      "mean_ms": 0.21537450000000002
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Overlay",
+      "mean_ms": 0.0007559999999999999
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Post process",
+      "mean_ms": 1.9731
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Setup",
+      "mean_ms": 0.0247755
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Shadow",
+      "mean_ms": 3.345715
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Temporal AA",
+      "mean_ms": 0.4070515
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Transfer",
+      "mean_ms": 0.0387595
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Transparency",
+      "mean_ms": 0.0411695
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "UI",
+      "mean_ms": 0.06314
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Graphics MRT",
+      "mean_ms": 1.375833
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Overlay",
+      "mean_ms": 0.0006635
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Post process",
+      "mean_ms": 2.046484
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Setup",
+      "mean_ms": 0.0052035
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Shadow",
+      "mean_ms": 3.621106
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Temporal AA",
+      "mean_ms": 0.4066915
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Transfer",
+      "mean_ms": 0.2627855
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Transparency",
+      "mean_ms": 0.0232095
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "UI",
+      "mean_ms": 0.055101
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Graphics + MSAA resolve",
+      "mean_ms": 1.855993
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Overlay",
+      "mean_ms": 0.000678
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Post process",
+      "mean_ms": 2.3160670000000003
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Setup",
+      "mean_ms": 0.005207
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Shadow",
+      "mean_ms": 3.458393
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Temporal AA",
+      "mean_ms": 0.67031
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Transfer",
+      "mean_ms": 0.051298
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Transparency",
+      "mean_ms": 0.023693
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "UI",
+      "mean_ms": 0.068952
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Deferred geometry",
+      "mean_ms": 1.2627385000000002
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Deferred lighting",
+      "mean_ms": 1.6434225
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Forward compatibility",
+      "mean_ms": 0.008203
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "HDR composition",
+      "mean_ms": 0.1079635
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "HDR temporal AA",
+      "mean_ms": 0.10326550000000001
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Overlay",
+      "mean_ms": 0.001072
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Post process",
+      "mean_ms": 4.697530499999999
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Setup",
+      "mean_ms": 0.00568
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Shadow",
+      "mean_ms": 4.1213815
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Temporal AA",
+      "mean_ms": 1.5021684999999998
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Transfer",
+      "mean_ms": 0.085362
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Transparency",
+      "mean_ms": 0.0300485
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "UI",
+      "mean_ms": 0.1496255
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Graphics MRT",
+      "mean_ms": 3.2161825
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Overlay",
+      "mean_ms": 0.0189215
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Post process",
+      "mean_ms": 4.956495
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Setup",
+      "mean_ms": 0.005695
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Shadow",
+      "mean_ms": 4.355522
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Temporal AA",
+      "mean_ms": 1.7723415
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Transfer",
+      "mean_ms": 0.37968
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Transparency",
+      "mean_ms": 0.0281085
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "UI",
+      "mean_ms": 0.26205449999999997
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Graphics + MSAA resolve",
+      "mean_ms": 3.638412
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Overlay",
+      "mean_ms": 0.015194
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Post process",
+      "mean_ms": 5.527182999999999
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Setup",
+      "mean_ms": 0.005863
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Shadow",
+      "mean_ms": 4.5576039999999995
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Temporal AA",
+      "mean_ms": 1.7407380000000001
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Transfer",
+      "mean_ms": 0.154247
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Transparency",
+      "mean_ms": 0.028343
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "UI",
+      "mean_ms": 0.137351
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Deferred geometry",
+      "mean_ms": 0.5867519999999999
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Deferred lighting",
+      "mean_ms": 0.7190894999999999
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Forward compatibility",
+      "mean_ms": 0.013201000000000001
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Graphics MRT",
+      "mean_ms": 6.2835335
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "HDR composition",
+      "mean_ms": 0.06866
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "HDR temporal AA",
+      "mean_ms": 0.130496
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Overlay",
+      "mean_ms": 0.0008955
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Post process",
+      "mean_ms": 2.3045454999999997
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Setup",
+      "mean_ms": 0.0056195
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Shadow",
+      "mean_ms": 18.275732499999997
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Temporal AA",
+      "mean_ms": 1.25281
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Transfer",
+      "mean_ms": 0.047111
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Transparency",
+      "mean_ms": 0.1471675
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "UI",
+      "mean_ms": 0.136614
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Graphics MRT",
+      "mean_ms": 7.800834
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Overlay",
+      "mean_ms": 0.0009889999999999999
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Post process",
+      "mean_ms": 2.036225
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Setup",
+      "mean_ms": 0.0055505
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Shadow",
+      "mean_ms": 18.334950499999998
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Temporal AA",
+      "mean_ms": 0.9010585
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Transfer",
+      "mean_ms": 0.081249
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Transparency",
+      "mean_ms": 0.1349585
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "UI",
+      "mean_ms": 0.079128
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Graphics + MSAA resolve",
+      "mean_ms": 10.289157
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Overlay",
+      "mean_ms": 0.001172
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Post process",
+      "mean_ms": 2.2477209999999994
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Setup",
+      "mean_ms": 0.005701
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Shadow",
+      "mean_ms": 19.47722
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Temporal AA",
+      "mean_ms": 1.253908
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Transfer",
+      "mean_ms": 0.050421
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Transparency",
+      "mean_ms": 0.135035
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "UI",
+      "mean_ms": 0.085126
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Deferred geometry",
+      "mean_ms": 1.2116175
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Deferred lighting",
+      "mean_ms": 1.4649475
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Forward compatibility",
+      "mean_ms": 0.016293000000000002
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Graphics MRT",
+      "mean_ms": 11.8621355
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "HDR composition",
+      "mean_ms": 0.11704800000000001
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "HDR temporal AA",
+      "mean_ms": 0.176457
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Overlay",
+      "mean_ms": 0.0012215
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Post process",
+      "mean_ms": 4.703412499999999
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Setup",
+      "mean_ms": 0.005551
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Shadow",
+      "mean_ms": 20.1876745
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Temporal AA",
+      "mean_ms": 3.015015
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Transfer",
+      "mean_ms": 0.07933
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "Transparency",
+      "mean_ms": 0.1531595
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Deferred",
+      "msaa": 1,
+      "category": "UI",
+      "mean_ms": 0.15221800000000002
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Graphics MRT",
+      "mean_ms": 15.18612
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Overlay",
+      "mean_ms": 0.017862
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Post process",
+      "mean_ms": 4.766047
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Setup",
+      "mean_ms": 0.0056485
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Shadow",
+      "mean_ms": 20.925309000000006
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Temporal AA",
+      "mean_ms": 1.8514315
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Transfer",
+      "mean_ms": 0.16558299999999998
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "Transparency",
+      "mean_ms": 0.145843
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 1,
+      "category": "UI",
+      "mean_ms": 0.21888449999999998
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Graphics + MSAA resolve",
+      "mean_ms": 17.331962
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Overlay",
+      "mean_ms": 0.010051
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Post process",
+      "mean_ms": 5.196027999999999
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Setup",
+      "mean_ms": 0.011675
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Shadow",
+      "mean_ms": 21.484196
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Temporal AA",
+      "mean_ms": 1.7318909999999998
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Transfer",
+      "mean_ms": 0.195733
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "Transparency",
+      "mean_ms": 0.164499
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "path": "Forward",
+      "msaa": 4,
+      "category": "UI",
+      "mean_ms": 0.175997
+    }
+  ],
+  "comparisons": [
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1280,
+      "height": 720,
+      "forward_ms": 10.681672266666672,
+      "deferred_ms": 8.339875200000003,
+      "deferred_vs_forward_percent": -21.923506059762786
+    },
+    {
+      "scenario": "Bikers Level / 16 lights",
+      "width": 1920,
+      "height": 1080,
+      "forward_ms": 20.565815333333337,
+      "deferred_ms": 15.312014533333338,
+      "deferred_vs_forward_percent": -25.546280149100486
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1280,
+      "height": 720,
+      "forward_ms": 7.797086000000004,
+      "deferred_ms": 7.163218133333329,
+      "deferred_vs_forward_percent": -8.129548226948813
+    },
+    {
+      "scenario": "Bikers Level / 2 lights",
+      "width": 1920,
+      "height": 1080,
+      "forward_ms": 14.99500426666667,
+      "deferred_ms": 13.718468533333338,
+      "deferred_vs_forward_percent": -8.513073491889722
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1280,
+      "height": 720,
+      "forward_ms": 29.37495346666668,
+      "deferred_ms": 29.972236799999983,
+      "deferred_vs_forward_percent": 2.033308185529803
+    },
+    {
+      "scenario": "Bikers Level / recursive Portal",
+      "width": 1920,
+      "height": 1080,
+      "forward_ms": 43.2827356,
+      "deferred_ms": 43.14608106666664,
+      "deferred_vs_forward_percent": -0.31572526883758556
+    }
+  ]
+}

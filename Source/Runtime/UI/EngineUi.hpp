@@ -46,7 +46,7 @@ namespace engine {
 
         //================Editor workspace and scene snapshots================
 		// 绘制顶部主菜单栏//Draw the top main menu bar
-        static void DrawMainMenuBar(RenderSystem* renderSys, SceneManager* sceneManager, EditorState& editor, const RenderCapabilities& capabilities, bool& appRunning, EditorPlayController* play = nullptr);
+        static void DrawMainMenuBar(RenderSystem* renderSys, SceneManager* sceneManager, EditorState& editor, RenderSettings& render, const RenderCapabilities& capabilities, bool& appRunning, EditorPlayController* play = nullptr);
 
         static void DrawEditorWorkspace();
         static void ResetForNewProject();

@@ -7,21 +7,25 @@
 namespace engine {
 
 inline constexpr float kPortalOpeningDuration = 1.5f;
+inline constexpr float kNewlyOpenedPortalDuration = 1.5f;
 inline constexpr float kPortalFilterMaxFade = 10.0f;
 inline constexpr float kPortalWaveMaxDuration = 8.0f;
 
 struct PortalFilterTimeline {
     float opening = 0.0f;
     float fadeElapsed = -1.0f;
+    bool highSpeedCrossing = false;
 
     float Envelope(float fadeDuration) const {
-        return opening * (1.0f - glm::smoothstep(0.0f, fadeDuration, fadeElapsed));
+        const float startAmount = highSpeedCrossing ? 1.0f : opening;
+        return startAmount * (1.0f - glm::smoothstep(0.0f, fadeDuration, fadeElapsed));
     }
 };
 
 struct PortalFilterVisual {
     float amount = 0.0f;
     float time = 0.0f;
+    bool highSpeedCrossing = false;
 };
 
 struct PortalWaveTimeline {
@@ -58,6 +62,9 @@ struct SceneEffects {
     float portalEffectTime = 0.0f;
     PortalTransitionVisual portalTransition;
     float portalOpeningAge = -1.0f;
+    uint32_t portalOpeningSequence = 0;
+    float portalCrossingShardAge = -1.0f;
+    uint32_t portalShardCrossingSequence = 0;
     PortalFilterTimeline portalFilter;
     PortalWaveTimeline portalWave;
 };

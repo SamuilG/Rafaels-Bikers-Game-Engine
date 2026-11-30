@@ -328,6 +328,13 @@ namespace engine {
         return 0.0f;
     }
 
+    void InputSystem::UnmapKeyboardAction(const std::string& actionName, int glfwKeyCode) {
+        auto binding = mActionBindings.find(actionName);
+        if (binding != mActionBindings.end()) {
+            std::erase(binding->second.keyboardKeys, glfwKeyCode);
+        }
+    }
+
     void InputSystem::MapKeyboardAction(const std::string& actionName, int glfwKeyCode) {
         mActionBindings[actionName].keyboardKeys.push_back(glfwKeyCode);
     }

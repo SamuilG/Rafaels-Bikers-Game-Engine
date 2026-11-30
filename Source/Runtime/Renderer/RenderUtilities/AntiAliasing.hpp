@@ -4,6 +4,7 @@
 #include "../../Rhi/vkobject.hpp"
 #include "../../Scene/RenderBatch.hpp"
 #include "../../UserState/RenderSettings.hpp"
+#include "RenderParameters.hpp"
 #include <glm/glm.hpp>
 #include <array>
 #include <map>
@@ -57,12 +58,14 @@ public:
     void Prepare(const labut2::VulkanContext&, const labut2::Allocator&, size_t slot,
         const glm::mat4& jitteredViewProjection, const glm::mat4& jitteredProjection,
         const std::vector<RenderBatch>& opaque, const std::vector<RenderBatch>& skinned,
-        const std::vector<glm::mat4>& bones, VkImageView currentColor, VkImageView depth);
+        const std::vector<glm::mat4>& bones, VkImageView currentColor, VkImageView depth,
+        const glsl::CheckpointWaveParameters& checkpointWave = {}, VkImageView reactive = VK_NULL_HANDLE);
     // Input color is COLOR_ATTACHMENT_OPTIMAL and supports transfer destination.
     // Depth is DEPTH_STENCIL_READ_ONLY_OPTIMAL. Restores the input color layout.
     // History is saved before particles, debug overlays and camera effects.
     void Resolve(VkCommandBuffer, size_t slot, VkImage color, const TemporalGeometry&,
-        VkImage depth = VK_NULL_HANDLE, FrameGraph* graph = nullptr);
+        VkImage depth = VK_NULL_HANDLE, FrameGraph* graph = nullptr,
+        VkImage reactive = VK_NULL_HANDLE, bool preserveCoverage = false, const char* viewName = "");
     void Submitted();
     glm::vec2 Jitter() const { return mJitter; }
     bool HistoryValid() const { return mHistoryValid; }
@@ -74,10 +77,12 @@ private:
         glm::vec4 parameters; // history weight, valid history, width, height
         glm::mat4 inverseViewProjection;
         glm::vec4 currentCameraPosition, previousCameraPosition;
+        glsl::CheckpointWaveParameters checkpointWave;
+        glm::vec4 options; // Reactive mask is bound, reserved.
     };
     struct alignas(16) Object {
         glm::mat4 currentModel, previousModel;
-        glm::uvec4 bones; // current base, previous base, skinned, valid previous geometry
+        glm::uvec4 bones; // current base, previous base, vertex displacement, valid previous geometry
     };
     using Key = std::tuple<uint64_t, uint32_t, bool>;
     struct PreviousObject { glm::mat4 model; uint32_t boneBase; };
@@ -86,11 +91,12 @@ private:
         labut2::Buffer uniform, objects, bones;
         size_t objectCapacity = 0, boneCapacity = 0;
         VkDescriptorSet motionSet{}, resolveSets[2]{};
+        VkImageView colorView{};
         std::vector<Draw> draws;
     };
     labut2::DescriptorSetLayout mMotionSetLayout, mResolveSetLayout;
     labut2::PipelineLayout mMotionLayout, mResolveLayout;
-    labut2::Pipeline mMotionPipe, mSkinnedMotionPipe, mResolvePipe;
+    labut2::Pipeline mMotionPipe, mSkinnedMotionPipe, mResolvePipe, mCopyPipe;
     labut2::DescriptorPool mPool;
     labut2::Sampler mSampler, mDepthSampler;
     std::array<labut2::ImageWithView, 2> mHistory;
@@ -114,5 +120,6 @@ struct AntiAliasingFrame {
     TemporalAntiAliasing* temporal = nullptr;
     size_t slot = 0;
     const TemporalGeometry* geometry = nullptr;
+    std::array<TemporalAntiAliasing*, 2> portals{};
 };
 } // namespace engine

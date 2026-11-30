@@ -49,7 +49,7 @@ inline void UseRepositoryAssets(const std::filesystem::path& executable) {
     fs::path directory = fs::absolute(executable).parent_path();
     while (!directory.empty()) {
         if (hasAssets(directory)) {
-            labut2::set_shader_directory(directory / "Assets/Shaders/spirv");
+            labut2::set_engine_asset_directory(directory / "Assets");
             fs::current_path(directory);
             return;
         }
@@ -58,7 +58,7 @@ inline void UseRepositoryAssets(const std::filesystem::path& executable) {
         directory = parent;
     }
     if (hasAssets(fs::current_path())) {
-        labut2::set_shader_directory(fs::current_path() / "Assets/Shaders/spirv");
+        labut2::set_engine_asset_directory(fs::current_path() / "Assets");
         return;
     }
     throw std::runtime_error("Assets/Shaders not found beside the application or in its parent directories.");

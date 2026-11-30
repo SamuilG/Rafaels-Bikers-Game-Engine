@@ -170,6 +170,8 @@ void ModeAndTakeover() {
         "mode combo selects authored Free mode");
     Require(f.Camera().freeTransform == f.live.camera2world, "switching to Free retains the visible camera pose");
     Require(!items.contains(f.Id("Yaw")), "Free mode hides Follow orbit controls");
+    f.Click("Fov", 0.40f);
+    Require(f.Camera().settings.automaticFov, "editing the Free lens preserves automatic FOV for Follow mode");
     for (const auto mode : {engine::CameraMode::Portal, engine::CameraMode::Cinematic}) {
         f.live.mode = mode;
         f.Frame();

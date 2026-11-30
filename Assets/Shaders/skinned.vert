@@ -1,6 +1,8 @@
 #version 450
 
 #extension GL_EXT_scalar_block_layout : require
+#extension GL_GOOGLE_include_directive : require
+#include "checkpoint_wave.glsl"
 
 layout(location = 0) in vec3  iPosition;
 layout(location = 1) in vec2  iTexCoord;
@@ -32,6 +34,8 @@ layout(scalar, set = 0, binding = 0) uniform UScene
     uint      _pad1;
     mat4      lightVP[4];
     vec4      cascadeSplits;
+    layout(offset = 1632) vec4 checkpointCenterAndRadius;
+    vec4 checkpointShape;
 } uScene;
 
 // Bone matrices SSBO (set = 2, binding = 0)
@@ -55,23 +59,35 @@ layout(location = 0) out vec2 v2fTexCoord;
 layout(location = 1) out vec3 v2fNormal;
 layout(location = 2) out vec3 v2fPos;
 layout(location = 3) out vec4 v2fLightProjPos;
+layout(location = 4) flat out float v2fCoverage;
 
 void main()
 {
+    uint boneBase = pc.boneBaseIndex & ~checkpointWaveDrawBit;
     // Blend up to 4 bone influences
     mat4 skinMat =
-        iWeights.x * boneCB.bones[pc.boneBaseIndex + iJoints.x] +
-        iWeights.y * boneCB.bones[pc.boneBaseIndex + iJoints.y] +
-        iWeights.z * boneCB.bones[pc.boneBaseIndex + iJoints.z] +
-        iWeights.w * boneCB.bones[pc.boneBaseIndex + iJoints.w];
+        iWeights.x * boneCB.bones[boneBase + iJoints.x] +
+        iWeights.y * boneCB.bones[boneBase + iJoints.y] +
+        iWeights.z * boneCB.bones[boneBase + iJoints.z] +
+        iWeights.w * boneCB.bones[boneBase + iJoints.w];
 
     // Entity root transform applied on top of skeletal deformation
     mat4 finalMat = pc.transform * skinMat;
 
     vec4 worldPos  = finalMat * vec4(iPosition, 1.0);
+    if ((pc.boneBaseIndex & checkpointWaveDrawBit) != 0u) {
+        if (worldPos.w > 1e-6) {
+            worldPos /= worldPos.w;
+        } else {
+            finalMat = pc.transform;
+            worldPos = finalMat * vec4(iPosition, 1.0);
+        }
+        worldPos.xyz = displaceCheckpointVertex(worldPos.xyz, uScene.checkpointCenterAndRadius, uScene.checkpointShape);
+    }
     v2fPos         = worldPos.xyz;
     v2fNormal      = normalize(mat3(finalMat) * iNormal);
     v2fTexCoord    = iTexCoord;
+    v2fCoverage    = 1.0;
     gl_Position    = uScene.projCam * worldPos;
     v2fLightProjPos = uScene.lightVP[0] * worldPos;
 }

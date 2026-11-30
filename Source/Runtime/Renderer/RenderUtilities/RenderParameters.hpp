@@ -1,6 +1,8 @@
 #pragma once
 #include "../../UserState/RenderSettings.hpp"
+#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <glm/glm.hpp>
 
 namespace glsl {
@@ -22,6 +24,8 @@ struct CameraPostParameters {
     float portalStrength = 0.0f;
     float portalTime = 0.0f;
     float srgbOutput = 1.0f;
+    float highSpeedPortalGrade = 0.0f;
+    float portalSurfaceGrade = 0.0f;
     alignas(16) glm::mat4 waveWorldFromClip{1.0f};
     glm::vec4 waveOriginRadius{0.0f};
     glm::vec4 waveShape{0.0f};
@@ -43,13 +47,30 @@ struct PortalGroundMaterialMapping {
     glm::vec4 uAndSlab;
     glm::vec4 v;
 };
+struct CheckpointWaveParameters {
+    glm::vec4 centerAndRadius{0.0f};
+    glm::vec4 shape{0.0f}; // Width, amplitude, envelope, phase in radians
+
+    bool Active() const { return shape.y > 0.0f && shape.z > 0.0f; }
+};
+
+inline constexpr std::size_t kCheckpointDustHistorySize = 32;
+struct alignas(16) CheckpointDustMotion {
+    glm::vec4 timing{0.0f}; // Elapsed seconds, model radius, sample interval, latest sample time
+    std::array<glm::vec4, kCheckpointDustHistorySize> history{}; // Radius, width, effective strength, phase
+};
+// Bone indices occupy the low bits of the existing 128-byte mesh push constants.
+inline constexpr std::uint32_t kCheckpointWaveDrawBit = 0x80000000u;
 static_assert(sizeof(EnvironmentParameters) == 32);
 static_assert(sizeof(CompositeParameters) == 48);
+static_assert(offsetof(CameraPostParameters, highSpeedPortalGrade) == 20);
+static_assert(offsetof(CameraPostParameters, portalSurfaceGrade) == 24);
 static_assert(offsetof(CameraPostParameters, waveWorldFromClip) == 32);
 static_assert(sizeof(CameraPostParameters) == 128);
 static_assert(sizeof(PortalGroundParameters) == 128);
 static_assert(sizeof(PortalWaveSurfaceParameters) == 112);
 static_assert(sizeof(PortalGroundMaterialMapping) == 32);
+static_assert(sizeof(CheckpointWaveParameters) == 32);
 }
 
 namespace engine {
@@ -60,9 +81,9 @@ inline glsl::EnvironmentParameters MakeEnvironmentParameters(const EnvironmentLi
     };
 }
 inline glsl::CompositeParameters MakeCompositeParameters(float exposure, float bloomStrength,
-    bool editorBackdrop, bool srgbOutput, const ToneMappingSettings& settings) {
+    bool editorBackdrop, bool srgbOutput, const ToneMappingSettings& settings, bool screenSpaceEffectsApplied = false) {
     return {exposure, bloomStrength, editorBackdrop ? 1.0f : 0.0f, srgbOutput ? 1.0f : 0.0f,
         {settings.acesCurve[0], settings.acesCurve[1], settings.acesCurve[2], settings.acesCurve[3]},
-        {settings.acesCurve[4], settings.acesEnabled ? 1.0f : 0.0f, 0.0f, 0.0f}};
+        {settings.acesCurve[4], settings.acesEnabled ? 1.0f : 0.0f, screenSpaceEffectsApplied ? 1.0f : 0.0f, 0.0f}};
 }
 }

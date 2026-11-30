@@ -77,13 +77,13 @@ void main() {
     float ssao = texture(uSsaoMap, uv).r;
     
     // 将环境光遮蔽直接乘到场景底色上（正片叠底，压暗角落）
-    sceneColor *= ssao; 
+    if (params.acesOptions.z < 0.5) sceneColor *= ssao;
 
     // ==========================================
     // 2. 叠加 SSR 倒影（修正变量名与混合逻辑）
     // ==========================================
     // 使用线性插值 (mix)：在有反射的地方显示反射，无反射的地方保留被 SSAO 压暗的底色
-    sceneColor = mix(sceneColor, ssrData.rgb, ssrData.a);
+    if (params.acesOptions.z < 0.5) sceneColor = mix(sceneColor, ssrData.rgb, ssrData.a);
     
     // ==========================================
     // 3. 叠加 Bloom 并进行色调映射

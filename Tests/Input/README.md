@@ -11,6 +11,8 @@ middle-button edges, capture persistence, cursor-warp suppression, active
 viewport bounds/ownership, menu and Pause/Stop release, Shift+F1 and Escape,
 focus loss and return, neutralized held controls, and shutdown. It does not test
 native OS confinement; GLFW_CURSOR_DISABLED supplies that in the running host.
+It also checks keyboard reassignment for fuel test shortcuts: Up/Down press
+edges, held-key suppression, gameplay gating and preservation of W/S movement.
 
 The separate EditorUI layout suite executes the production CapturedInput helper
 against real ImGui widgets, checking that captured virtual input cannot click

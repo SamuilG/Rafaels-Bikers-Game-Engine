@@ -1,7 +1,10 @@
 # Runtime Frame Graph
 
 Open **Window > Frame Graph** in the editor. The panel captures the last
-recorded graphics frame for the active Scene or Game viewport.
+graphics frame for the active Scene or Game viewport. When timestamps are
+supported, the panel publishes a completed frame together with its own GPU
+results, normally a few frames after recording. A changed path can temporarily
+show its pending snapshot while that exact frame's queries complete.
 When Frame Graph shares the viewport dock, selecting its tab retains the last
 Scene/Game camera and render mode instead of silently switching camera routes.
 The frame caption identifies a hidden source viewport. A frozen capture keeps
@@ -22,12 +25,22 @@ its original source caption and conditional-pass statuses.
 - **Render targets** lists metadata and nominal image sizes. **Unused RTs**
   includes registered targets skipped by the current path. Search filters this
   list and the lifetime rows, and dims nonmatching graph nodes.
+- **GPU timings** sorts Passes by their captured GPU duration and shows last,
+  average, peak, frame share and sample count. Selecting a row opens its RT
+  details. Pass nodes and the detail pane also display GPU time. Histories keep
+  up to 120 completed samples with the same path/settings/Pass layout.
+  The comparison table retains the latest Forward and Deferred windows; a
+  percentage is shown only after 30 samples each with matching rendering settings
+  and an unchanged scene/camera. Target size, MSAA, TAA and light count are shown.
 - **Ordering edges** adds write-after-read and write-after-write constraints.
   Horizontal placement reflects dependency depth; Pass numbers retain actual
   command recording order. It does not indicate concurrent GPU execution.
 - **Freeze capture** retains a value-only snapshot while the scene continues.
   It remains safe across resizing and AA resource recreation. Unfreeze to
-  capture again. Capturing is disabled while the panel or editor is closed.
+  capture again. A pending frozen frame may receive its own completed queries
+  once; it never receives another frame's timings. Invalidated pending queries
+  show N/A. Capturing is disabled while the panel or editor is closed, except
+  when explicitly enabled by the benchmark API.
 
 The capture includes directional/spot shadow layers, recursive Portal views,
 Forward MRT, the shared MSAA scratch attachments and fixed-function resolves,
@@ -56,7 +69,12 @@ its Portal branch executes every frame.
 per-frame use intervals and unwritten-read diagnostics from access declarations
 at recording sites. The graph currently serves inspection and validation of
 the existing graphics command stream: it does not schedule passes, allocate or
-alias images, generate Vulkan barriers, or measure individual Pass GPU times.
+alias images or generate Vulkan barriers. Its GPU profiler writes sequential
+completion checkpoints when recording each logical Pass, including barriers and
+device-side stalls before the next checkpoint. Values are execution intervals,
+not isolated shader costs or a claim of concurrent Pass execution. Presentation
+is a host operation and shows N/A. Unsupported/unavailable queries and Passes
+beyond the query capacity also show N/A rather than zero.
 Its scope is render targets in the frame; uploaded model textures, IBL baking,
 thumbnail jobs, buffers and arbitrary texture descriptors used by ImGui are
 outside this capture. The displayed memory total counts used engine images
@@ -67,6 +85,8 @@ uncompressed texel bytes without allocation padding, tiling or heap overhead.
 
 ```powershell
 Tests/Rendering/run-frame-graph-tests.ps1
+Tests/Rendering/run-frame-graph-profiling-tests.ps1
+Tests/Rendering/run-gpu-pass-timer-tests.ps1
 Tests/Rendering/run-frame-graph-ui-tests.ps1
 Tests/Rendering/run-anti-aliasing-integration-tests.ps1
 ```
@@ -76,10 +96,16 @@ content versions, all three ordering hazards, read/write accesses, imported
 history, presentation, intervals, memory estimates, repeat compilation,
 snapshot isolation and invalid/unwritten uses.
 
-The standalone UI suite exercises the production panel's three tabs, selection,
+The standalone UI suite exercises the production panel's four tabs, selection,
 empty and reset states with a graph fixture. It software-rasterizes actual ImGui
 draw data to PNGs under `Intermediate/Diagnostics/frame-graph-ui` for layout
 review; those fixture images are not captures of the running game.
+
+GPU queries are reset per in-flight command-buffer slot and consumed only after
+the existing slot fence completes, without a query WAIT flag or an additional
+GPU wait. Recording callbacks are stripped from copies and detached before a
+snapshot is published. Freeze and resize never retain query-pool ownership.
+See [timing and benchmarking](Performance.md) for measurement scope.
 
 The Vulkan integration suite opens the actual panel and verifies captured
 paths for MSAA 1x/2x/4x/8x and TAA, diagnostics, a Portal, resizing, camera cuts,

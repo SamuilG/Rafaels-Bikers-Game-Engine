@@ -14,6 +14,7 @@ inline nlohmann::json SerializePortalShardEmitter(const PortalShardEmitter& e) {
     const auto& filter = e.screenFilter;
     const auto& wave = e.crossingWave;
     return {{"followRider", e.followRider}, {"count", e.count}, {"duration", e.duration},
+        {"worldLockedFraction", e.worldLockedFraction},
         {"emissionDuration", e.emissionDuration}, {"fadeIn", e.fadeIn}, {"fadeOut", e.fadeOut},
         {"spawnRadius", vec2(e.spawnRadius)}, {"travelDistance", vec2(e.travelDistance)},
         {"spawnHeight", vec2(e.spawnHeight)}, {"riseDistance", vec2(e.riseDistance)}, {"size", vec2(e.size)},
@@ -54,6 +55,7 @@ inline PortalShardEmitter DeserializePortalShardEmitter(const nlohmann::json& va
         e.count = value["count"].get<int>();
     }
     number(value, "duration", e.duration);
+    number(value, "worldLockedFraction", e.worldLockedFraction);
     number(value, "emissionDuration", e.emissionDuration);
     number(value, "fadeIn", e.fadeIn);
     number(value, "fadeOut", e.fadeOut);

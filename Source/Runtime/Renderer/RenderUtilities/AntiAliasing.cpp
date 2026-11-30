@@ -50,7 +50,7 @@ lut::PipelineLayout pipeLayout(VkDevice device, VkDescriptorSetLayout set) {
     return lut::PipelineLayout(device, result);
 }
 lut::Pipeline pipeline(VkDevice device, VkPipelineLayout layout, const char* directory, const char* vert,
-    const char* frag, bool motion, bool skinned) {
+    const char* frag, bool motion, bool skinned, bool rgbOnly = false) {
     using Shader = lut::UniqueHandle<VkShaderModule, VkDevice, vkDestroyShaderModule>;
     std::array<Shader, 2> modules;
     VkPipelineShaderStageCreateInfo stages[2]{};
@@ -82,7 +82,7 @@ lut::Pipeline pipeline(VkDevice device, VkPipelineLayout layout, const char* dir
     raster.polygonMode = VK_POLYGON_MODE_FILL; raster.cullMode = VK_CULL_MODE_NONE; raster.lineWidth = 1;
     VkPipelineMultisampleStateCreateInfo samples{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
     samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-    VkPipelineColorBlendAttachmentState blend{}; blend.colorWriteMask = 15;
+    VkPipelineColorBlendAttachmentState blend{}; blend.colorWriteMask = rgbOnly ? 7 : 15;
     VkPipelineColorBlendStateCreateInfo blending{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     blending.attachmentCount = 1; blending.pAttachments = &blend;
     const VkDynamicState states[]{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
@@ -165,7 +165,7 @@ void MsaaTargets::Attach(VkCommandBuffer cmd, VkRenderingAttachmentInfo* attachm
     depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
 }
 void TemporalAntiAliasing::Initialize(const lut::VulkanContext& context, const char* directory) {
-    static_assert(sizeof(Uniform) == 304 && sizeof(Object) == 144);
+    static_assert(sizeof(Uniform) == 352 && offsetof(Uniform, checkpointWave) == 304 && sizeof(Object) == 144);
     const auto both = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
     mMotionSetLayout = setLayout(context.device, {{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, both, nullptr},
         {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr},
@@ -174,12 +174,14 @@ void TemporalAntiAliasing::Initialize(const lut::VulkanContext& context, const c
     std::vector<VkDescriptorSetLayoutBinding> bindings;
     for (uint32_t i = 0; i < 4; ++i) bindings.push_back({i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr});
     bindings.push_back({4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr});
+    bindings.push_back({5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr});
     mResolveSetLayout = setLayout(context.device, bindings);
     mMotionLayout = pipeLayout(context.device, mMotionSetLayout.handle);
     mResolveLayout = pipeLayout(context.device, mResolveSetLayout.handle);
     mMotionPipe = pipeline(context.device, mMotionLayout.handle, directory, "taa_motion.vert.spv", "taa_motion.frag.spv", true, false);
     mSkinnedMotionPipe = pipeline(context.device, mMotionLayout.handle, directory, "taa_motion_skinned.vert.spv", "taa_motion.frag.spv", true, true);
     mResolvePipe = pipeline(context.device, mResolveLayout.handle, directory, "fullscreen.vert.spv", "taa.frag.spv", false, false);
+    mCopyPipe = pipeline(context.device, mResolveLayout.handle, directory, "fullscreen.vert.spv", "taa_copy.frag.spv", false, false, true);
     VkSamplerCreateInfo info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     info.minFilter = info.magFilter = VK_FILTER_LINEAR;
     info.addressModeU = info.addressModeV = info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
@@ -195,7 +197,7 @@ void TemporalAntiAliasing::Resize(const lut::VulkanContext& context, const lut::
     for (auto& history : mHistory) history = image(context, allocator, extent, VK_FORMAT_R16G16B16A16_SFLOAT, VK_SAMPLE_COUNT_1_BIT, usage);
     mMotion = image(context, allocator, extent, VK_FORMAT_R16G16B16A16_SFLOAT, VK_SAMPLE_COUNT_1_BIT,
         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
-    VkDescriptorPoolSize sizes[]{{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, uint32_t(slots * 9)},
+    VkDescriptorPoolSize sizes[]{{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, uint32_t(slots * 11)},
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, uint32_t(slots * 3)}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, uint32_t(slots * 2)}};
     VkDescriptorPoolCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     info.maxSets = uint32_t(slots * 3); info.poolSizeCount = 3; info.pPoolSizes = sizes;
@@ -218,7 +220,7 @@ void TemporalAntiAliasing::ResetHistory() {
 void TemporalAntiAliasing::Shutdown() {
     mFrames.clear(); mPool = {}; mMotion = {};
     for (auto& history : mHistory) history = {};
-    mMotionPipe = {}; mSkinnedMotionPipe = {}; mResolvePipe = {};
+    mMotionPipe = {}; mSkinnedMotionPipe = {}; mResolvePipe = {}; mCopyPipe = {};
     mMotionLayout = {}; mResolveLayout = {}; mMotionSetLayout = {}; mResolveSetLayout = {};
     mSampler = {}; mDepthSampler = {}; ResetHistory();
 }
@@ -244,8 +246,9 @@ bool TemporalAntiAliasing::BeginFrame(const RenderSettings& settings, const glm:
 }
 void TemporalAntiAliasing::Prepare(const lut::VulkanContext& context, const lut::Allocator& allocator, size_t slot,
     const glm::mat4& vp, const glm::mat4& projection, const std::vector<RenderBatch>& opaque,
-    const std::vector<RenderBatch>& skinned, const std::vector<glm::mat4>& bones, VkImageView color, VkImageView depth) {
-    auto& frame = mFrames.at(slot); frame.draws.clear(); mPendingObjects.clear();
+    const std::vector<RenderBatch>& skinned, const std::vector<glm::mat4>& bones, VkImageView color, VkImageView depth,
+    const glsl::CheckpointWaveParameters& checkpointWave, VkImageView reactive) {
+    auto& frame = mFrames.at(slot); frame.colorView = color; frame.draws.clear(); mPendingObjects.clear();
     std::vector<Object> objects;
     std::vector<glm::mat4> packedBones = bones;
     const uint32_t previousBase = uint32_t(packedBones.size());
@@ -261,8 +264,11 @@ void TemporalAntiAliasing::Prepare(const lut::VulkanContext& context, const lut:
             // boundary and dither coverage must not reuse another surface's history.
             valid &= !batch.isPortalClone && batch.ditherFade > 0.999f && glm::dot(batch.clipPlane, batch.clipPlane) < 0.0001f;
             if (skin && valid) valid &= old->second.boneBase < mPreviousBones.size();
+            const bool displaced = batch.mainViewOnly && checkpointWave.Active();
+            // A held sample can jump between poses. Keep the current depth coverage but reject its old color.
+            valid &= !displaced;
             Object object{batch.transform, valid ? old->second.model : batch.transform,
-                {batch.boneBaseIndex, valid && skin ? previousBase + old->second.boneBase : batch.boneBaseIndex, skin ? 1u : 0u, valid ? 1u : 0u}};
+                {batch.boneBaseIndex, valid && skin ? previousBase + old->second.boneBase : batch.boneBaseIndex, displaced ? 1u : 0u, valid ? 1u : 0u}};
             frame.draws.push_back({batch.meshIndex, uint32_t(objects.size()), skin}); objects.push_back(object);
             mPendingObjects[key] = {batch.transform, batch.boneBaseIndex};
         }
@@ -278,7 +284,7 @@ void TemporalAntiAliasing::Prepare(const lut::VulkanContext& context, const lut:
     ensure(frame.bones, frame.boneCapacity, packedBones.size() * sizeof(glm::mat4));
     Uniform uniform{vp, mHistoryValid ? mPreviousViewProjection : vp, glm::inverse(projection),
         {std::clamp(mLastSettings.taaHistoryWeight, 0.0f, 0.98f), mHistoryValid ? 1.0f : 0.0f, float(mExtent.width), float(mExtent.height)},
-        glm::inverse(vp), glm::inverse(mLastView)[3], mPreviousCameraPosition};
+        glm::inverse(vp), glm::inverse(mLastView)[3], mPreviousCameraPosition, checkpointWave, {reactive ? 1.f : 0.f, 0, 0, 0}};
     upload(allocator, frame.uniform, &uniform, sizeof(uniform));
     upload(allocator, frame.objects, objects.data(), objects.size() * sizeof(Object));
     upload(allocator, frame.bones, packedBones.data(), packedBones.size() * sizeof(glm::mat4));
@@ -299,13 +305,14 @@ void TemporalAntiAliasing::Prepare(const lut::VulkanContext& context, const lut:
     for (uint32_t history = 0; history < 2; ++history) {
         VkDescriptorImageInfo images[]{{mSampler.handle, color, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             {mSampler.handle, mHistory[history].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}, depthInfo,
-            {mDepthSampler.handle, mMotion.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+            {mDepthSampler.handle, mMotion.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {mDepthSampler.handle, reactive ? reactive : color, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
         writes.clear();
-        for (uint32_t i = 0; i < 5; ++i) {
+        for (uint32_t i = 0; i < 6; ++i) {
             VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             write.dstSet = frame.resolveSets[history]; write.dstBinding = i; write.descriptorCount = 1;
-            write.descriptorType = i < 4 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-            if (i < 4) write.pImageInfo = &images[i]; else write.pBufferInfo = &buffers[0];
+            write.descriptorType = i != 4 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            if (i != 4) write.pImageInfo = &images[i == 5 ? 4 : i]; else write.pBufferInfo = &buffers[0];
             writes.push_back(write);
         }
         vkUpdateDescriptorSets(context.device, uint32_t(writes.size()), writes.data(), 0, nullptr);
@@ -313,14 +320,15 @@ void TemporalAntiAliasing::Prepare(const lut::VulkanContext& context, const lut:
     mPendingViewProjection = vp; mPendingBones = bones;
 }
 void TemporalAntiAliasing::Resolve(VkCommandBuffer cmd, size_t slot, VkImage color, const TemporalGeometry& geometry,
-    VkImage depth, FrameGraph* frameGraph) {
+    VkImage depth, FrameGraph* frameGraph, VkImage reactive, bool preserveCoverage, const char* viewName) {
     if (!mEnabled) return;
     FrameGraphCapture graph(frameGraph);
     using Access = FrameGraph::Access;
-    graph.Image(mMotion.image, "TAA motion vectors", mExtent);
-    graph.Image(mHistory[0].image, "TAA history A", mExtent, VK_FORMAT_R16G16B16A16_SFLOAT, 1, true);
-    graph.Image(mHistory[1].image, "TAA history B", mExtent, VK_FORMAT_R16G16B16A16_SFLOAT, 1, true);
-    graph.Pass("TAA motion vectors", "Temporal AA");
+    const std::string prefix = viewName[0] ? std::string(viewName) + " / " : "";
+    graph.Image(mMotion.image, prefix + "TAA motion vectors", mExtent);
+    graph.Image(mHistory[0].image, prefix + "TAA history A", mExtent, VK_FORMAT_R16G16B16A16_SFLOAT, 1, true);
+    graph.Image(mHistory[1].image, prefix + "TAA history B", mExtent, VK_FORMAT_R16G16B16A16_SFLOAT, 1, true);
+    graph.Pass(prefix + "TAA motion vectors", "Temporal AA");
     graph.Use(depth, Access::Sample);
     graph.Use(mMotion.image, Access::Color);
     auto& frame = mFrames.at(slot);
@@ -350,7 +358,7 @@ void TemporalAntiAliasing::Resolve(VkCommandBuffer cmd, size_t slot, VkImage col
     vkCmdEndRendering(cmd);
     barrier(cmd, mMotion.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     for (uint32_t i = 0; i < 2; ++i) if (!mHistoryInitialized[i]) {
-        graph.Pass(i == 0 ? "Initialize TAA history A" : "Initialize TAA history B", "Transfer");
+        graph.Pass(i == 0 ? prefix + "Initialize TAA history A" : prefix + "Initialize TAA history B", "Transfer");
         graph.Use(mHistory[i].image, Access::CopyDestination);
         barrier(cmd, mHistory[i].image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         const VkClearColorValue clear{}; const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -360,24 +368,42 @@ void TemporalAntiAliasing::Resolve(VkCommandBuffer cmd, size_t slot, VkImage col
     }
     barrier(cmd, color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     const uint32_t write = 1 - mReadHistory;
-    graph.Pass("TAA history resolve", "Temporal AA");
+    graph.Pass(prefix + "TAA history resolve", "Temporal AA");
     for (const auto input : {color, depth, mMotion.image, mHistory[mReadHistory].image}) graph.Use(input, Access::Sample);
     graph.Use(mHistory[write].image, Access::Color);
+    if (reactive) {
+        graph.Use(reactive, Access::Sample);
+        barrier(cmd, reactive, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
     barrier(cmd, mHistory[write].image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     attachment.imageView = mHistory[write].view; attachment.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     vkCmdBeginRendering(cmd, &pass); vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mResolvePipe.handle);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mResolveLayout.handle, 0, 1, &frame.resolveSets[mReadHistory], 0, nullptr);
     vkCmdDraw(cmd, 3, 1, 0, 0); vkCmdEndRendering(cmd);
-    barrier(cmd, mHistory[write].image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    barrier(cmd, color, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    VkImageCopy copy{}; copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    graph.Pass("TAA copy to composite", "Transfer");
-    graph.Use(mHistory[write].image, Access::CopySource);
-    graph.Use(color, Access::CopyDestination);
-    copy.extent = {mExtent.width, mExtent.height, 1};
-    vkCmdCopyImage(cmd, mHistory[write].image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, color, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-    barrier(cmd, mHistory[write].image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    barrier(cmd, color, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    if (preserveCoverage) {
+        // History alpha stores linear depth. Copy RGB through a write mask so
+        // the HDR scene keeps its original geometry/editor-background coverage.
+        barrier(cmd, mHistory[write].image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        barrier(cmd, color, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        graph.Pass(prefix + "TAA write HDR color", "HDR temporal AA");
+        graph.Use(mHistory[write].image, Access::Sample); graph.Use(color, Access::LoadColor);
+        // The input color view is retained per frame alongside its descriptors.
+        attachment.imageView = frame.colorView; attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        vkCmdBeginRendering(cmd, &pass); vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mCopyPipe.handle);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mResolveLayout.handle, 0, 1, &frame.resolveSets[write], 0, nullptr);
+        vkCmdDraw(cmd, 3, 1, 0, 0); vkCmdEndRendering(cmd);
+    } else {
+        barrier(cmd, mHistory[write].image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        barrier(cmd, color, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkImageCopy copy{}; copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        graph.Pass(prefix + "TAA copy to composite", "Transfer");
+        graph.Use(mHistory[write].image, Access::CopySource); graph.Use(color, Access::CopyDestination);
+        copy.extent = {mExtent.width, mExtent.height, 1};
+        vkCmdCopyImage(cmd, mHistory[write].image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, color, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        barrier(cmd, mHistory[write].image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        barrier(cmd, color, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    }
+    if (reactive) barrier(cmd, reactive, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
 }
 void TemporalAntiAliasing::Submitted() {
     if (!mEnabled) return;

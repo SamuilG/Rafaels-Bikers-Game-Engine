@@ -63,7 +63,16 @@ namespace engine {
         flecs::entity m_springPickupEntity;
         flecs::entity m_hornPickupEntity;
         flecs::entity m_radioPickupEntity;
-        std::vector<flecs::entity> m_gasPickupEntities;
+        struct GasPickup {
+            flecs::entity entity;
+            glm::mat4 initialTransform = glm::mat4(1.0f);
+            bool collected = false;
+        };
+        std::vector<GasPickup> m_gasPickupEntities;
+        std::vector<size_t> m_collectedGasPickupIndices;
+        void CollectGasTank(size_t index);
+        void RemoveLastGasTank();
+        void RefreshGasCollectionState();
         std::vector<flecs::entity> m_radioPickupEntities;
         bool m_radioCollected;
         float m_checkpointCooldown = 0.0f;
@@ -80,14 +89,11 @@ namespace engine {
 
         // Rocket — hidden at start, mounted to rear frame on first gas tank collection
         flecs::entity m_rocketEntity;
-        flecs::entity m_checkpointGhost; // 玩家放置的复活点残影
         // 用于极速传送的固定出生点信息
         glm::vec3 m_initialSpawnPos = glm::vec3(-152.0f, 3.0f, -84.0f); // 替换为你的真实起点
         float m_initialSpawnYaw = 0.0f; // 根据你的起点朝向调整 (通常是 0 或 PI)
 
 
-        // 用于标记复活点的简单模型
-        flecs::entity m_checkpointBeacon;
         // Newspaper pickup — shows UFO image for 5s on trigger
         flecs::entity m_newspaperEntity;
         float         m_ufoDisplayTimer = -1.0f; // counts down from 5s; -1 = inactive

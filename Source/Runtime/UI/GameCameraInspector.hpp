@@ -45,7 +45,7 @@ inline bool DrawGameCameraInspector(flecs::entity entity, const CameraState& liv
     ImGui::SeparatorText(_SL("Lens"));
     changed |= ImGui::Checkbox(label("Automatic FOV", "AutomaticFov").c_str(), &settings.automaticFov);
     if (ImGui::SliderFloat(label("FOV", "Fov").c_str(), &settings.fov, 10.0f, 120.0f, "%.1f deg", ImGuiSliderFlags_AlwaysClamp)) {
-        settings.automaticFov = false;
+        if (settings.mode == CameraMode::Follow) settings.automaticFov = false;
         changed = true;
     }
     ImGui::TextDisabled(_SL("Current FOV: %.1f degrees"), live.cameraFov);

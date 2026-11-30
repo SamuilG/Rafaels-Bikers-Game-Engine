@@ -299,6 +299,7 @@ namespace engine {
 		ResetPortalCameraState();
 		if (m_render) {
 			m_render->DisablePortalPreview();
+			m_render->ClearCheckpointReplica();
 		}
 
 		m_audio->LoadSound("NextSong", "Assets/Sounds/Button.mp3");
@@ -308,39 +309,12 @@ namespace engine {
 		m_input->MapKeyboardAction("Mute", GLFW_KEY_M);
 		m_input->MapKeyboardAction("SetCheckpoint", GLFW_KEY_C);
 		m_input->MapKeyboardAction("ClosePortal", GLFW_KEY_Q);
-		// =========================================================
-		// 【降维打击】：预加载最简单的复活点信标
-		// =========================================================
-		m_checkpointBeacon = m_scene->LoadModel(
-			m_render, "Assets/Models/respawnPoint.glb", // 请确保这个模型文件存在！
-			engine::ModelPhysicsType::Static,
-			0.0f,
-			glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, -20000.0f, 0.0f)), // 扔到地底
-			engine::RenderLayer::Emissive
-		);
+		// Reserve Up/Down for fuel testing in this project; W/S still drive the bike.
+		m_input->UnmapKeyboardAction("MoveForward", GLFW_KEY_UP);
+		m_input->UnmapKeyboardAction("MoveBackward", GLFW_KEY_DOWN);
+		m_input->MapKeyboardAction("DebugAddFuel", GLFW_KEY_UP);
+		m_input->MapKeyboardAction("DebugRemoveFuel", GLFW_KEY_DOWN);
 
-		// 如果你确定这个模型不需要任何物理碰撞，可以加上这几行把它剥掉
-		// 如果你希望玩家能撞到复活点，那就把这几行注释掉
-		if (m_checkpointBeacon.is_valid()) {
-			auto& world = m_scene->get_world();
-			ScopedFlecsDefer defer(world);
-			world.query<const PhysicsBody>()
-				.each([&](flecs::entity e, const PhysicsBody& pb) {
-				// 只清理属于这个信标的物理体（这里假设信标比较简单，只有一个 Mesh）
-				// 为安全起见，这里提供一个简单的剥离：
-				if (e.has<PhysicsBody>() && e.id() == m_checkpointBeacon.id()) {
-					JPH::BodyID bid(e.get<PhysicsBody>().bodyID);
-					JPH::BodyInterface& bi = m_physics->GetJoltSystem()->GetBodyInterface();
-					if (bi.IsAdded(bid)) {
-						bi.RemoveBody(bid);
-						bi.DestroyBody(bid);
-					}
-					e.remove<PhysicsBody>();
-				}
-					});
-		}
-
-		
 		// load the terrain and static models
 		//m_scene->LoadModel(m_render, "Assets/Models/TScene.glb", engine::ModelPhysicsType::Static, 0.0f, glm::scale(glm::mat4(1.0f), glm::vec3(2.0f)));
 		m_scene->LoadModel(m_render, "Assets/Models/Level.glb", engine::ModelPhysicsType::Static, 0.0f, glm::scale(glm::mat4(1.0f), glm::vec3(2.0f)));
@@ -730,12 +704,6 @@ namespace engine {
 
 		{
 
-			uint32_t bikeBodyID_raw = JPH::BodyID::cInvalidBodyID;
-			if (bikeEntity.is_valid()) {
-				if (bikeEntity.has<CompoundParent>()) bikeBodyID_raw = bikeEntity.get<CompoundParent>().bodyID;
-				else if (bikeEntity.has<PhysicsBody>())  bikeBodyID_raw = bikeEntity.get<PhysicsBody>().bodyID;
-			}
-			
 			//280，47，513
 			//-175，-28，8
 			static const glm::vec3 kCollectPos[6] = {
@@ -746,6 +714,11 @@ namespace engine {
 			};
 			
 			constexpr int kTotalCollectibles = 6;
+			mState->level.totalCollectibles = kTotalCollectibles;
+			mState->level.collectedItems = 0;
+			mState->level.allCollected = false;
+			m_collectedGasPickupIndices.clear();
+			m_allCollectSoundDelay = -1.0f;
 
 			// Load GLB once to register mesh/material assets, then hide all created entities
 			flecs::entity gasAsset = m_scene->LoadModel(
@@ -780,16 +753,18 @@ namespace engine {
 			// Tilt applied once; spinning rotates around local (tilted) Y for wobble effect
 			const glm::mat4 kTankTilt = glm::rotate(glm::mat4(1.0f), glm::radians(35.0f), glm::vec3(1.0f, 0.0f, 0.0f));
 
-			// Create 15 physics-free visual entities, each with tilt
-		// Create 15 physics-free visual entities, each with tilt
+			// Create physics-free visual entities, each with tilt.
 			m_gasPickupEntities.resize(kTotalCollectibles);
 			for (int i = 0; i < kTotalCollectibles; ++i) {
 				std::string eName = "gas_tank_pickup_" + std::to_string(i);
 				glm::mat4 t = glm::translate(glm::mat4(1.0f), kCollectPos[i]) * kTankTilt;
-				m_gasPickupEntities[i] = m_scene->create_dynamic_entity(
+				auto& pickup = m_gasPickupEntities[i];
+				pickup.initialTransform = t;
+				pickup.collected = false;
+				pickup.entity = m_scene->create_dynamic_entity(
 					eName.c_str(), collectMeshIdx, collectMatIdx, t);
-				m_gasPickupEntities[i].set<EntityStatus>({ true, false });
-				m_gasPickupEntities[i].set<engine::LayerComponent>({ engine::RenderLayer::Emissive });
+				pickup.entity.set<EntityStatus>({ true, false });
+				pickup.entity.set<engine::LayerComponent>({ engine::RenderLayer::Emissive });
 
 				// =======================================================
 				// 【新增】：为每个收集物挂载一个点光源
@@ -809,14 +784,12 @@ namespace engine {
 					5.0f,                        // 影响半径：5 米范围，避免性能浪费
 					glm::vec3(0, -1, 0),         // 点光源方向随意
 					0.0f, 0.0f,                  // 聚光灯锥角随意
-					m_gasPickupEntities[i]       // 【核心】绑定为该收集物的子实体！
+					pickup.entity       // 【核心】绑定为该收集物的子实体！
 				);
 
 				// (可选) 如果你觉得这个光反光太抢眼，也可以像单车灯一样关掉高光
 				pickupLight.get_mut<engine::LightComponent>().specularMultiplier = 0.0f;
 			}
-
-			auto collectedCount = std::make_shared<int>(0);
 
 			for (int i = 0; i < kTotalCollectibles; ++i) {
 				size_t tid = Triggers().AddSphereTrigger(
@@ -825,69 +798,10 @@ namespace engine {
 					/*particleIndex=*/static_cast<size_t>(-1),
 					/*color=*/glm::vec3(1.0f, 0.85f, 0.0f),
 					/*isVisible=*/false,
-					/*oneShot=*/true
+					/*oneShot=*/false // Collected guard allows debug removal and recollection.
 				);
-				// ... 前面的代码保持不变 ...
 				Triggers().SetTriggerCallbacks(tid,
-					[this, i, collectedCount, kTotalCollectibles]() mutable {
-						ScopedFlecsDefer defer(m_scene->get_world());
-						if (i < static_cast<int>(m_gasPickupEntities.size()) && m_gasPickupEntities[i].is_valid()) {
-
-							// 关闭绑定的子光源
-							m_gasPickupEntities[i].children([&](flecs::entity child) {
-								if (child.has<engine::LightComponent>()) {
-									child.set<EntityStatus>({ false, false });
-								}
-								});
-
-							if (m_bikeEntity.is_valid()) {
-								// =========================================================
-								// 【核心修复】：获取它实际是第几个被收集到的（从 0 开始）
-								// =========================================================
-								int currentOrderIndex = *collectedCount;
-
-								// 基础位置
-								float startZ = -0.7f;
-								// 每个收集物之间的间距
-								float spacingZ = 0.15f;
-
-								// 【修复】：使用 currentOrderIndex 而不是 i 来计算 Z 轴偏移
-								glm::vec3 mountPos(-0.2f, 0.5f, startZ - (currentOrderIndex * spacingZ));
-
-								// 生成 Transform
-								glm::mat4 mountT =
-									glm::translate(glm::mat4(1.0f), mountPos) *
-									glm::scale(glm::mat4(1.0f), glm::vec3(0.45f));
-
-								m_gasPickupEntities[i].child_of(m_bikeEntity);
-								m_gasPickupEntities[i].set<LocalTransform>({ mountT });
-							}
-							else {
-								m_gasPickupEntities[i].set<EntityStatus>({ false, false });
-							}
-							m_gasPickupEntities[i] = {}; // stop spinning
-						}
-
-						// 挂载火箭的逻辑保持不变，但触发条件可以更严谨一点：
-						// 第一个被收集的物品 (currentOrderIndex == 0) 时触发火箭
-						if (*collectedCount == 0 && m_rocketEntity.is_valid() && m_bikeEntity.is_valid()) {
-							glm::mat4 rocketMountT =
-								glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.4f, -1.2f)) *
-								glm::scale(glm::mat4(1.0f), glm::vec3(0.3f));
-							m_rocketEntity.child_of(m_bikeEntity);
-							m_rocketEntity.set<LocalTransform>({ rocketMountT });
-							m_rocketEntity.set<EntityStatus>({ true, false });
-						}
-
-						// 更新总收集数并发送事件
-						int total = ++(*collectedCount);
-						m_event->QueueEvent(std::make_unique<ItemCollectedEvent>(i, total));
-						if (total >= kTotalCollectibles) {
-							m_event->QueueEvent(std::make_unique<AllItemsCollectedEvent>());
-						}
-					},
-					nullptr
-				);
+					[this, i]() { CollectGasTank(static_cast<size_t>(i)); });
 			}
 
 
@@ -927,10 +841,9 @@ namespace engine {
 				m_audio->PlayOneShot("ExtremeSpeed1");
 			}
 
-			m_event->Subscribe(EventType::ItemCollected, [this, bikeBodyID_raw](Event& e) {
+			m_event->Subscribe(EventType::ItemCollected, [this](Event& e) {
 				auto& col = static_cast<ItemCollectedEvent&>(e);
 				int collected = col.GetCurrentTotal();
-				mState->level.collectedItems = collected;
 				Log(std::format("[Collection] {}/{} collected\n",
 					collected, mState->level.totalCollectibles));
 
@@ -940,32 +853,11 @@ namespace engine {
 				if (collected % 5 == 0) {
 					m_allCollectSoundDelay = 0.6f;
 				}
-
-				// 2. 将减重逻辑移出 % 5 判断，使其每次收集必定触发
-				if (bikeBodyID_raw != JPH::BodyID::cInvalidBodyID) {
-
-					constexpr float kInitialMass = 90.0f;
-					constexpr float kMassDropPerItem = 8.0f; // 每次收集减去 3.0kg (相当于原来的 15/5)
-					constexpr float kMinMass = 45.0f;        // 【关键保护】单车不能无限变轻，设置一个 15kg 的保底重量
-
-					// 线性计算新重量，并限制不低于保底重量
-					float newMass = kInitialMass - (collected * kMassDropPerItem);
-					newMass = std::max(newMass, kMinMass);
-
-					// 更新 Jolt 物理引擎
-					JPH::BodyID bid(bikeBodyID_raw);
-					JPH::BodyLockWrite lock(m_physics->GetJoltSystem()->GetBodyLockInterface(), bid);
-					if (lock.Succeeded()) {
-						lock.GetBody().GetMotionProperties()->SetInverseMass(1.0f / newMass);
-						printf("[Collect] Bike mass -> %.1f kg (%d/%d)\n",
-							newMass, collected, mState->level.totalCollectibles);
-					}
-				}
-				});
+			});
 
 			// === 事件订阅：全部收集完毕 ===
 			m_event->Subscribe(EventType::AllItemsCollected, [this](Event& /*e*/) {
-				mState->level.allCollected = true;
+				if (!mState->level.allCollected) return;
 				Log(std::format("[Collection] ALL {} ITEMS COLLECTED!\n",
 					mState->level.totalCollectibles));
 				Toast("All gas tanks collected! Bike fully lightened!");
@@ -1348,6 +1240,7 @@ namespace engine {
 			);
 			Triggers().SetTriggerCallbacks(checkpointTrigger,
 				[this, kCheckpointPos]() {
+					if (m_render) m_render->ClearCheckpointReplica();
 					m_checkpointPos = kCheckpointPos;
 					m_checkpointYaw = 0.0f;
 					m_hasCheckpoint = true;
@@ -1373,6 +1266,7 @@ namespace engine {
 			);
 			Triggers().SetTriggerCallbacks(clearCheckpointTrigger,
 				[this]() {
+					if (m_render) m_render->ClearCheckpointReplica();
 					m_hasCheckpoint = false;
 					printf("[Checkpoint] Respawn reset to in-place\n");
 				},
@@ -1518,6 +1412,78 @@ namespace engine {
 			flameCfg.endSizeScale = 10.0f;
 			flameCfg.sphereRadius = 2.2f;
 			flameParticles[m_rocketFlameParticleIndex]->setEmitterShape(EmitterShape::Cone);
+		}
+	}
+
+	void level::CollectGasTank(size_t index) {
+		if (index >= m_gasPickupEntities.size()) return;
+		auto& pickup = m_gasPickupEntities[index];
+		if (pickup.collected || !pickup.entity.is_valid()) return;
+
+		ScopedFlecsDefer defer(m_scene->get_world());
+		pickup.entity.children([](flecs::entity child) {
+			if (child.has<LightComponent>()) child.set<EntityStatus>({ false, false });
+		});
+		if (m_bikeEntity.is_valid()) {
+			const float order = static_cast<float>(m_collectedGasPickupIndices.size());
+			const glm::vec3 mountPos(-0.2f, 0.5f, -0.7f - order * 0.15f);
+			pickup.entity.child_of(m_bikeEntity);
+			pickup.entity.set<LocalTransform>({
+				glm::translate(glm::mat4(1.0f), mountPos) *
+				glm::scale(glm::mat4(1.0f), glm::vec3(0.45f)) });
+		} else {
+			pickup.entity.set<EntityStatus>({ false, false });
+		}
+
+		if (m_collectedGasPickupIndices.empty() && m_rocketEntity.is_valid() && m_bikeEntity.is_valid()) {
+			m_rocketEntity.child_of(m_bikeEntity);
+			m_rocketEntity.set<LocalTransform>({
+				glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.4f, -1.2f)) *
+				glm::scale(glm::mat4(1.0f), glm::vec3(0.3f)) });
+			m_rocketEntity.set<EntityStatus>({ true, false });
+		}
+
+		pickup.collected = true;
+		m_collectedGasPickupIndices.push_back(index);
+		RefreshGasCollectionState();
+		m_event->QueueEvent(std::make_unique<ItemCollectedEvent>(static_cast<int>(index), mState->level.collectedItems));
+		if (mState->level.allCollected) m_event->QueueEvent(std::make_unique<AllItemsCollectedEvent>());
+	}
+
+	void level::RemoveLastGasTank() {
+		if (m_collectedGasPickupIndices.empty()) return;
+		auto& pickup = m_gasPickupEntities[m_collectedGasPickupIndices.back()];
+		m_collectedGasPickupIndices.pop_back();
+		pickup.collected = false;
+		ScopedFlecsDefer defer(m_scene->get_world());
+		if (pickup.entity.is_valid()) {
+			pickup.entity.remove(flecs::ChildOf, flecs::Wildcard);
+			pickup.entity.set<LocalTransform>({ pickup.initialTransform });
+			pickup.entity.set<EntityStatus>({ true, false });
+			pickup.entity.children([](flecs::entity child) {
+				if (child.has<LightComponent>()) child.set<EntityStatus>({ true, false });
+			});
+		}
+		if (m_collectedGasPickupIndices.empty() && m_rocketEntity.is_valid()) {
+			m_rocketEntity.set<EntityStatus>({ false, false });
+		}
+		m_allCollectSoundDelay = -1.0f;
+		RefreshGasCollectionState();
+		Log(std::format("[Collection Debug] Removed fuel: {}/{}\n",
+			mState->level.collectedItems, mState->level.totalCollectibles));
+	}
+
+	void level::RefreshGasCollectionState() {
+		const int collected = static_cast<int>(m_collectedGasPickupIndices.size());
+		mState->level.collectedItems = collected;
+		mState->level.allCollected = collected == mState->level.totalCollectibles;
+		const uint32_t bodyID = GetBikeBodyID();
+		if (!m_physics || bodyID == JPH::BodyID::cInvalidBodyID) return;
+		// Apply the same mass curve in both directions, including the 45 kg floor.
+		const float mass = std::max(90.0f - collected * 8.0f, 45.0f);
+		JPH::BodyLockWrite lock(m_physics->GetJoltSystem()->GetBodyLockInterface(), JPH::BodyID(bodyID));
+		if (lock.Succeeded() && lock.GetBody().IsDynamic()) {
+			lock.GetBody().GetMotionProperties()->SetInverseMass(1.0f / mass);
 		}
 	}
 
@@ -1781,7 +1747,7 @@ namespace engine {
 					glm::vec3(0.0f, 0.06f, 0.0f);
 				const JPH::Vec3 exitFeet = exitRot * JPH::Vec3(feetOffset.x, feetOffset.y, feetOffset.z);
 				mState->vehiclePresentation.OnPortalTraversal(mappedBodyPos +
-					glm::vec3(exitFeet.GetX(), exitFeet.GetY(), exitFeet.GetZ()));
+					glm::vec3(exitFeet.GetX(), exitFeet.GetY(), exitFeet.GetZ()), preserveExtremeTraversal);
 
 				mState->player.NotifyTeleported(
 					mappedYaw,
@@ -1835,6 +1801,20 @@ namespace engine {
 	}
 
 	void level::Update(float dt) {
+		if (mState->player.CanControl() && m_input) {
+			const bool addFuel = m_input->IsGameplayActionPressed("DebugAddFuel");
+			const bool removeFuel = m_input->IsGameplayActionPressed("DebugRemoveFuel");
+			if (addFuel && !removeFuel) {
+				for (size_t i = 0; i < m_gasPickupEntities.size(); ++i) {
+					if (!m_gasPickupEntities[i].collected && m_gasPickupEntities[i].entity.is_valid()) {
+						CollectGasTank(i);
+						break;
+					}
+				}
+			} else if (removeFuel && !addFuel) {
+				RemoveLastGasTank();
+			}
+		}
 
 		if (mState->player.CanControl() && m_input && m_input->IsGameplayActionPressed("ClosePortal")) {
 			CloseActivePortals(true);
@@ -1873,34 +1853,13 @@ namespace engine {
 					m_checkpointYaw = currentYaw;
 					m_hasCheckpoint = true;
 
-					// =========================================================
-					// 2. 将信标从地底“瞬移”到玩家当前位置
-					// =========================================================
-					if (m_checkpointBeacon.is_valid()) {
-
-						// 只取位置和 Y 轴旋转（Yaw），忽略单车的翻滚和倾斜，让信标永远垂直向上
-						glm::mat4 beaconTransform =
-							glm::translate(glm::mat4(1.0f), glm::vec3(currentPos.GetX(), currentPos.GetY(), currentPos.GetZ())) *
-							glm::rotate(glm::mat4(1.0f), currentYaw, glm::vec3(0.0f, 1.0f, 0.0f));
-
-						// 强制更新信标以及它可能存在的所有子节点的 Transform
-						std::function<void(flecs::entity)> forceUpdateTransform = [&](flecs::entity e) {
-							if (!e.is_valid()) return;
-
-							// 如果有 LocalTransform，就把矩阵塞进去并触发更新
-							if (e.has<LocalTransform>()) {
-								e.set<LocalTransform>({ beaconTransform });
-								e.modified<LocalTransform>();
-							}
-							e.children([&](flecs::entity child) { forceUpdateTransform(child); });
-							};
-
-						forceUpdateTransform(m_checkpointBeacon);
+					if (m_render) {
+						const auto position = glm::vec3(currentPos.GetX(), currentPos.GetY(), currentPos.GetZ());
+						m_render->CaptureCheckpointReplica(m_bikeEntity, bikeBodyID, position, currentYaw + glm::pi<float>());
 					}
 
-					// 3. UI 提示与音效反馈
 					Log("[Checkpoint] Manual checkpoint set at current position.\n");
-					Toast("Checkpoint Saved! Beacon Deployed.");
+					Toast("Checkpoint Saved!");
 
 					m_audio->LoadSound("res", "Assets/Sounds/respawn.mp3");
 					m_audio->PlayOneShot("res");
@@ -2014,7 +1973,9 @@ namespace engine {
 			};
 			spinPickup(m_springPickupEntity);
 			spinPickup(m_hornPickupEntity);
-			for (auto& ge : m_gasPickupEntities) spinPickup(ge);
+			for (auto& pickup : m_gasPickupEntities) {
+				if (!pickup.collected) spinPickup(pickup.entity);
+			}
 		}
 		// =========================================================
 		// 【新增】：收音机按键冷却计时器，防止按住键时一秒触发 60 次
@@ -2328,6 +2289,7 @@ namespace engine {
 							m_deployHoldTimer = 0.0f;
 							m_deployConsumedUntilRelease = true;
 							m_deployPortalCharging = false;
+							m_render->ClearCheckpointReplica();
 							if (m_audio) {
 								m_audio->PlayOneShot("PortalPlaced");
 							}
@@ -2427,6 +2389,7 @@ namespace engine {
 						}
 						mState->vehiclePresentation.BeginPortalOpening();
 						mState->vehiclePresentation.SetPortalOpeningProgress(1.0f);
+						m_render->ClearCheckpointReplica();
 						Toast("Portal Deployed");
 						portalDeployHandled = true;
 					}
@@ -2500,6 +2463,15 @@ namespace engine {
 	}
 
 	void level::Shutdown() {
+		if (m_render) m_render->ClearCheckpointReplica();
+		m_gasPickupEntities.clear();
+		m_collectedGasPickupIndices.clear();
+		if (m_input) {
+			m_input->UnmapKeyboardAction("DebugAddFuel", GLFW_KEY_UP);
+			m_input->UnmapKeyboardAction("DebugRemoveFuel", GLFW_KEY_DOWN);
+			m_input->MapKeyboardAction("MoveForward", GLFW_KEY_UP);
+			m_input->MapKeyboardAction("MoveBackward", GLFW_KEY_DOWN);
+		}
 		m_rocketFlameParticleIndex = static_cast<size_t>(-1);
 
 		RemoveWidget(kRespawnPromptUiPath);

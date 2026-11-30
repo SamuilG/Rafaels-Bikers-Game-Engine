@@ -4,7 +4,7 @@ $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/anti-aliasing'
 $shaderDirectory = Join-Path $outputDirectory 'shaders'
 New-Item -ItemType Directory -Force -Path $shaderDirectory | Out-Null
 $compiler = Join-Path $repoRoot 'glslc.exe'
-foreach ($shader in @('fullscreen.vert', 'taa.frag', 'taa_motion.vert', 'taa_motion_skinned.vert', 'taa_motion.frag', '../../Tests/Rendering/Shaders/aa_triangle.vert', '../../Tests/Rendering/Shaders/aa_triangle.frag')) {
+foreach ($shader in @('fullscreen.vert', 'taa.frag', 'taa_copy.frag', 'taa_motion.vert', 'taa_motion_skinned.vert', 'taa_motion.frag', '../../Tests/Rendering/Shaders/aa_triangle.vert', '../../Tests/Rendering/Shaders/aa_triangle.frag')) {
     & $compiler --target-env=vulkan1.3 ('-I' + (Join-Path $repoRoot 'Assets/Shaders')) (Join-Path $repoRoot "Assets/Shaders/$shader") -o (Join-Path $shaderDirectory ((Split-Path $shader -Leaf) + ".spv"))
     if ($LASTEXITCODE -ne 0) { throw "Production shader compilation failed: $shader" }
 }

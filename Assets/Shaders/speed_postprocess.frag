@@ -9,6 +9,7 @@ layout(location = 0) out vec4 FragColor;
 layout(set = 0, binding = 0) uniform sampler2D screenTexture;
 layout(set = 1, binding = 0) uniform sampler2D sceneDepth;
 layout(set = 1, binding = 1) uniform sampler2D waveCells;
+layout(set = 1, binding = 6) uniform sampler2D portalSurfaceMask;
 
 layout(push_constant) uniform PushConstants {
     float speedFactor;
@@ -16,6 +17,8 @@ layout(push_constant) uniform PushConstants {
     float portalStrength;
     float portalTime;
     float srgbOutput;
+    float highSpeedPortalGrade;
+    float portalSurfaceGrade;
     mat4 waveWorldFromClip;
     vec4 waveOriginRadius;
     vec4 waveShape; // width, strength, world texture repeats per metre, unused
@@ -52,19 +55,29 @@ void main() {
     const int samples = 12;
     float blurStrength = 0.1 * speedAmount;
     vec3 sceneColor = vec3(0.0);
+    float portalCoverage = 0.0;
     for (int i = 0; i < samples; ++i) {
         float t = float(i) / float(samples - 1);
         float scale = 1.0 - blurStrength * t;
+        vec2 sampleUv = center + (uvG - center) * scale;
         sceneColor.r += texture(screenTexture, center + (uvR - center) * scale).r;
-        sceneColor.g += texture(screenTexture, center + (uvG - center) * scale).g;
+        sceneColor.g += texture(screenTexture, sampleUv).g;
         sceneColor.b += texture(screenTexture, center + (uvB - center) * scale).b;
+        if (pc.portalSurfaceGrade > 0.5)
+            portalCoverage += clamp(texture(portalSurfaceMask, sampleUv).a - 1.0, 0.0, 1.0);
     }
     sceneColor /= float(samples);
 
     if (pc.portalStrength > 0.0 || pc.waveShape.y > 0.0) {
         bool encoded = pc.srgbOutput < 0.5;
         vec3 linear = encoded ? srgbToLinear(sceneColor) : sceneColor;
-        if (pc.portalStrength > 0.0) linear = mix(linear, gradePortalColor(linear), pc.portalStrength);
+        if (pc.portalStrength > 0.0) {
+            float daylightCoverage = max(pc.highSpeedPortalGrade, portalCoverage / float(samples));
+            vec3 graded = daylightCoverage >= 1.0 ? gradeDaylightPortalColor(linear) : gradePortalColor(linear);
+            if (daylightCoverage > 0.0 && daylightCoverage < 1.0)
+                graded = mix(graded, gradeDaylightPortalColor(linear), daylightCoverage);
+            linear = mix(linear, graded, pc.portalStrength);
+        }
         if (pc.waveShape.y > 0.0) {
             vec2 mask = portalWaveMask(distortedUV, sceneDepth, waveCells, pc.waveWorldFromClip,
                 pc.waveOriginRadius, pc.waveShape.xyz, vec4(0.0));

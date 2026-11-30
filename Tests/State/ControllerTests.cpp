@@ -206,7 +206,93 @@ namespace {
         Near(camera.State().targetFov, 55, 0.001f, "lens input changes the persistent target");
         Settle(camera, player);
         Near(camera.State().cameraFov, 55, 0.01f, "Free lens converges to the manual target");
+        camera.RequestFollow();
+        Settle(camera, player);
+        Near(camera.State().cameraFov, 43, 0.01f, "Follow restores its own manual lens after editing the Free lens");
         std::puts("PASS persistent manual lens/orbit targets and smooth Follow/Free camera updates");
+    }
+
+    void TestAutomaticFollowLensAfterFree() {
+        PlayerController player;
+        CameraController camera;
+        CameraSettings savedFree;
+        savedFree.mode = CameraMode::Free;
+        savedFree.automaticFov = false;
+        savedFree.fov = 75.0f;
+        Require(camera.ApplySettings(savedFree, glm::mat4(1.0f), player.State()), "accept the legacy Free camera settings");
+        CameraInput freeZoom;
+        freeZoom.fovDelta = -10.0f;
+        camera.Update(kDt, freeZoom, player.State());
+        Settle(camera, player);
+        Near(camera.State().cameraFov, 65.0f, 0.01f, "Free keeps its chosen lens while editing");
+
+        Require(camera.RequestFollow() && camera.State().automaticFov, "entering Follow restores automatic FOV");
+        Settle(camera, player);
+        const float nearFov = camera.State().cameraFov;
+        CameraInput scroll;
+        scroll.distanceDelta = 36.0f;
+        camera.Update(kDt, scroll, player.State());
+        Require(camera.State().Distance > 5.0f && camera.State().cameraFov < nearFov,
+            "distance and field of view start changing together");
+        Settle(camera, player);
+        Near(camera.State().Distance, 41.0f, 0.01f, "scroll pulls the camera back");
+        Require(camera.State().cameraFov < nearFov - 40.0f, "pulling back narrows the visible field of view");
+
+        scroll.distanceDelta = -36.0f;
+        camera.Update(kDt, scroll, player.State());
+        Settle(camera, player);
+        Near(camera.State().cameraFov, nearFov, 0.01f, "moving closer restores the wider lens");
+        Require(camera.ApplySettings(savedFree, glm::mat4(1.0f), player.State()), "reload the authored Free lens");
+        camera.ResetFollow();
+        Require(camera.State().automaticFov, "respawn restores the automatic Follow lens from Free");
+        Near(camera.State().cameraFov, nearFov, 0.01f, "respawn uses the lens for the restored follow distance");
+        std::puts("PASS follow FOV narrows with scroll after entering Follow from a fixed Free camera");
+    }
+
+    void TestFollowZoomFraming() {
+        PlayerState player;
+        CameraSettings settings;
+        CameraController camera;
+        Require(camera.ApplySettings(settings, glm::mat4(1.0f), player), "initialize the ordinary follow camera");
+        const auto halfHeight = [](const CameraState& state) {
+            return state.Distance * std::tan(glm::radians(state.cameraFov * 0.5f));
+        };
+        const float initialFraming = halfHeight(camera.State());
+        const float initialFov = camera.State().cameraFov;
+        CameraInput scroll;
+        scroll.distanceDelta = camera.FollowScrollDelta(1.0f);
+        Require(scroll.distanceDelta > 1.0f && scroll.distanceDelta < 2.0f, "the first notch makes a fine distance adjustment");
+        camera.Update(kDt, scroll, player);
+
+        CameraController lensAtRenderedDistance;
+        settings.distance = camera.State().Distance;
+        Require(lensAtRenderedDistance.ApplySettings(settings, glm::mat4(1.0f), player), "preview the current orbit");
+        Near(camera.State().cameraFov, lensAtRenderedDistance.State().cameraFov, 0.01f,
+            "the lens follows the rendered boom during a scroll, not the unsmoothed distance request");
+        for (int i = 0; i < 120; ++i) camera.Update(kDt, {}, player);
+        Require(initialFraming / halfHeight(camera.State()) > 0.75f, "one notch keeps the rider readable");
+
+        scroll.distanceDelta = camera.FollowScrollDelta(-1.0f);
+        camera.Update(kDt, scroll, player);
+        for (int i = 0; i < 120; ++i) camera.Update(kDt, {}, player);
+        Near(camera.State().Distance, 5.0f, 0.01f, "opposite wheel notches restore the starting distance");
+        Near(camera.State().cameraFov, initialFov, 0.01f, "opposite wheel notches restore the starting lens");
+
+        camera.SetOrbit(0.0f, 0.0f, 70.0f);
+        float previousSpan = halfHeight(camera.State());
+        float previousFov = camera.State().cameraFov;
+        for (int i = 0; i < 160; ++i) {
+            camera.Update(kDt, {}, player);
+            const float span = halfHeight(camera.State());
+            Require(span >= previousSpan - 0.0001f && camera.State().cameraFov <= previousFov + 0.0001f,
+                "pullback continually reveals more world with no reversal in apparent rider size");
+            previousSpan = span;
+            previousFov = camera.State().cameraFov;
+        }
+        Near(camera.State().Distance, 70.0f, 0.01f, "follow zoom preserves its far reach");
+        Near(camera.State().cameraFov, 20.0f, 0.01f, "follow zoom preserves its far lens");
+        Require(camera.FollowScrollDelta(-1.0f) < -10.0f, "far wheel steps keep an appreciable response");
+        std::puts("PASS follow zoom uses fine near steps and synchronized, monotonic perspective framing");
     }
 
     void TestFreeMovementAndInactiveTime() {
@@ -538,6 +624,8 @@ int main() {
     TestCameraCannotControlPlayerLife();
     TestExtremeSpeedAcrossCameraModes();
     TestManualLensAndOrbit();
+    TestAutomaticFollowLensAfterFree();
+    TestFollowZoomFraming();
     TestFreeMovementAndInactiveTime();
     TestCinematicPriorityAndRecovery();
     TestPortalCancellationAndPreemption();

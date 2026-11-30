@@ -1,5 +1,6 @@
 #include "EngineUi.hpp"
 #include "../Renderer/FrameGraph.hpp"
+#include "../Renderer/FrameGraphProfiling.hpp"
 #include "../UserState/EditorState.hpp"
 #include <algorithm>
 #include <cmath>
@@ -39,6 +40,9 @@ void Details(const Graph& graph) {
         const auto& pass = graph.passes[state.pass];
         ImGui::Text("#%d  %s", state.pass, pass.name.c_str());
         ImGui::TextDisabled("%s | %zu RT accesses", pass.category.c_str(), pass.uses.size());
+        if (pass.gpu.milliseconds)
+            ImGui::Text("GPU %.3f ms | avg %.3f | peak %.3f | %u samples", *pass.gpu.milliseconds, pass.gpu.averageMs, pass.gpu.peakMs, pass.gpu.samples);
+        else ImGui::TextDisabled(pass.category == "Present" ? "GPU N/A: presentation is a host operation" : "GPU N/A: no completed timestamp for this Pass");
         if (ImGui::BeginTable("accesses", 3, ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY, {0, 112})) {
             ImGui::TableSetupColumn("RT"); ImGui::TableSetupColumn("Access"); ImGui::TableSetupColumn("Content versions"); ImGui::TableHeadersRow();
             for (const auto& use : pass.uses) {
@@ -160,6 +164,10 @@ void DrawNodes(const Graph& graph) {
         const float font = std::max(5.f, ImGui::GetFontSize() * state.zoom);
         draw->AddText(ImGui::GetFont(), font, Add(p, {8 * state.zoom, 10 * state.zoom}), match ? IM_COL32_WHITE : IM_COL32(100, 100, 110, 255), title.c_str(), nullptr, 200 * state.zoom, &clip);
         draw->AddText(ImGui::GetFont(), font, Add(p, {8 * state.zoom, 38 * state.zoom}), color, secondary.c_str(), nullptr, 0, &clip);
+        if (node.pass && graph.passes[node.index].gpu.milliseconds) {
+            char timing[64]; std::snprintf(timing, sizeof(timing), "GPU %.3f ms", *graph.passes[node.index].gpu.milliseconds);
+            draw->AddText(ImGui::GetFont(), font, Add(p, {8 * state.zoom, 53 * state.zoom}), IM_COL32(139, 221, 170, 255), timing, nullptr, 0, &clip);
+        }
         if (hovered && Inside(io.MousePos, p, end)) {
             hit = true;
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
@@ -228,6 +236,63 @@ void DrawResources(const Graph& graph) {
     }
     ImGui::EndTable();
 }
+void DrawGpuTimings(const Graph& graph) {
+    const auto& context = graph.profileContext;
+    ImGui::TextWrapped("%s | %s | %u x %u | %ux MSAA | TAA %s | %u lights",
+        context.device.c_str(), context.renderer.c_str(), context.width, context.height, context.samples, context.taa ? "On" : "Off", context.lights);
+    if (ImGui::BeginTable("path-comparison", 5, ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg)) {
+        for (const char* column : {"Last path capture", "Target / AA", "GPU avg (ms)", "P95 (ms)", "Samples"}) ImGui::TableSetupColumn(column);
+        ImGui::TableHeadersRow();
+        for (size_t i = 0; i < graph.comparison.size(); ++i) {
+            const auto& profile = graph.comparison[i];
+            ImGui::TableNextRow(); ImGui::TableNextColumn(); ImGui::TextUnformatted(i ? "Deferred" : "Forward");
+            ImGui::TableNextColumn();
+            if (profile.samples) {
+                ImGui::Text("%ux%u | %ux / %s", profile.context.width, profile.context.height, profile.context.samples, profile.context.taa ? "TAA" : "Off");
+                ImGui::TableNextColumn(); ImGui::Text("%.3f", profile.averageMs);
+                ImGui::TableNextColumn(); ImGui::Text("%.3f", profile.p95Ms);
+                ImGui::TableNextColumn(); ImGui::Text("%u", profile.samples);
+            } else { ImGui::TextDisabled("Awaiting capture"); }
+        }
+        ImGui::EndTable();
+    }
+    const auto& forward = graph.comparison[0]; const auto& deferred = graph.comparison[1];
+    if (ComparableProfiles(forward, deferred) && forward.averageMs > 0)
+        ImGui::Text("Matched captures: Deferred GPU time %+.1f%% vs Forward", (deferred.averageMs / forward.averageMs - 1.0) * 100.0);
+    else ImGui::TextWrapped("Compare requires 30+ samples per path, matching resolution/AA/effects and an unchanged scene/camera. Pause simulation and keep the same camera while switching paths.");
+    ImGui::TextDisabled("Last 120 completed samples per matching Pass layout. Click a row to inspect its RTs.");
+    std::vector<uint32_t> order(graph.passes.size());
+    for (uint32_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&](auto a, auto b) {
+        return graph.passes[a].gpu.milliseconds.value_or(-1) > graph.passes[b].gpu.milliseconds.value_or(-1);
+    });
+    if (!ImGui::BeginTable("pass-gpu-timings", 7, ImGuiTableFlags_Resizable | ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY,
+        {0, std::max(120.f, ImGui::GetContentRegionAvail().y - 195.f)})) return;
+    ImGui::TableSetupColumn("Pass", ImGuiTableColumnFlags_WidthStretch, 3.5f);
+    ImGui::TableSetupColumn("Category", ImGuiTableColumnFlags_WidthStretch, 1.5f);
+    for (const char* column : {"GPU ms", "Avg ms", "Peak ms", "% frame", "Samples"})
+        ImGui::TableSetupColumn(column, ImGuiTableColumnFlags_WidthStretch, .8f);
+    ImGui::TableSetupScrollFreeze(0, 1); ImGui::TableHeadersRow();
+    for (auto id : order) {
+        const auto& pass = graph.passes[id]; if (!state.filter.PassFilter(pass.name.c_str())) continue;
+        ImGui::PushID(int(id)); ImGui::TableNextRow(); ImGui::TableNextColumn();
+        const auto label = "#" + std::to_string(id) + " " + pass.name;
+        if (ImGui::Selectable(label.c_str(), state.pass == int(id), ImGuiSelectableFlags_SpanAllColumns)) SelectPass(graph, int(id));
+        ImGui::TableNextColumn(); ImGui::TextUnformatted(pass.category.c_str());
+        ImGui::TableNextColumn();
+        if (pass.gpu.milliseconds) {
+            ImGui::Text("%.3f", *pass.gpu.milliseconds);
+            ImGui::TableNextColumn(); ImGui::Text("%.3f", pass.gpu.averageMs);
+            ImGui::TableNextColumn(); ImGui::Text("%.3f", pass.gpu.peakMs);
+            ImGui::TableNextColumn();
+            if (graph.gpu.milliseconds && *graph.gpu.milliseconds > 0) ImGui::Text("%.1f", *pass.gpu.milliseconds / *graph.gpu.milliseconds * 100.0);
+            else ImGui::TextDisabled("--");
+            ImGui::TableNextColumn(); ImGui::Text("%u", pass.gpu.samples);
+        } else ImGui::TextDisabled("N/A");
+        ImGui::PopID();
+    }
+    ImGui::EndTable();
+}
 } // namespace
 
 void EngineUi::ResetFrameGraphPanel() { state = PanelState{}; }
@@ -249,6 +314,11 @@ void EngineUi::DrawFrameGraph(EditorState& editor, const FrameGraph& graph) {
     state.filter.Draw("Search Pass / RT", 240);
     ImGui::TextWrapped("%s | frame %llu | %zu passes | %zu RT versions | %.2f MiB used RT estimate*",
         graph.view.c_str(), static_cast<unsigned long long>(graph.frame), graph.passes.size(), graph.versions.size(), double(graph.EstimatedBytes()) / 1048576.0);
+    if (graph.gpu.milliseconds)
+        ImGui::Text("GPU %.3f ms | avg %.3f ms (%u completed samples)", *graph.gpu.milliseconds, graph.gpu.averageMs, graph.gpu.samples);
+    else ImGui::TextDisabled(graph.timingState == Graph::TimingState::Unsupported ? "GPU timestamps unavailable on this device" :
+        graph.timingState == Graph::TimingState::Pending ? "Awaiting this frame's GPU timestamps" : "GPU timing N/A for this snapshot");
+    if (graph.timingState == Graph::TimingState::Overflow) ImGui::TextWrapped("Pass query capacity reached. Unprofiled rows show N/A; frame total includes the tail.");
     for (const auto& branch : graph.branches) {
         const auto prefix = branch.name + " forward MRT";
         const auto views = std::count_if(graph.passes.begin(), graph.passes.end(), [&](const auto& pass) { return pass.name.starts_with(prefix); });
@@ -262,6 +332,7 @@ void EngineUi::DrawFrameGraph(EditorState& editor, const FrameGraph& graph) {
         if (ImGui::BeginTabItem("Graph")) { DrawNodes(graph); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("RT lifetime")) { DrawLifetime(graph); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("Render targets")) { DrawResources(graph); ImGui::EndTabItem(); }
+        if (ImGui::BeginTabItem("GPU timings")) { DrawGpuTimings(graph); ImGui::EndTabItem(); }
         ImGui::EndTabBar();
         Details(graph);
     }
@@ -270,7 +341,7 @@ void EngineUi::DrawFrameGraph(EditorState& editor, const FrameGraph& graph) {
         if (ImGui::IsItemHovered()) { ImGui::BeginTooltip(); for (const auto& warning : graph.warnings) ImGui::TextUnformatted(warning.c_str()); ImGui::EndTooltip(); }
     }
     ImGui::PushTextWrapPos(0);
-    ImGui::TextDisabled("*Logical image bytes, excluding swapchain, padding and allocator overhead. Capture of the last recorded graphics frame.");
+    ImGui::TextDisabled("*Logical image bytes exclude swapchain/padding. GPU values belong to the captured frame; completion intervals include barriers and stalls, and exclude host presentation waits.");
     ImGui::PopTextWrapPos();
     ImGui::End();
 }

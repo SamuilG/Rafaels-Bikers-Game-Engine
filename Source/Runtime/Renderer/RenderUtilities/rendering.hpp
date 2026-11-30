@@ -15,19 +15,29 @@
 #include "../../Rhi/vkobject.hpp"
 #include "../../Rhi/vulkan_window.hpp"
 #include "../../Rhi/GpuFrameTimer.hpp"
+#include "../../Rhi/GpuPassTimer.hpp"
 #include "../../Rhi/vkbuffer.hpp"
 #include "../../Scene/SceneManager.hpp"
 #include "../../Particle/ParticleSystem.hpp"
 #include "../../Debug/DebugRenderer.hpp"
 
 namespace lut = labut2;
-namespace engine { class FrameGraph; }
+namespace engine { class FrameGraph; class DeferredRendering; class SceneComposition; }
 
 struct PortalShardPass {
 	std::span<const engine::PortalShardVisual> shards;
 	VkImage sceneCopy;
 	VkPipeline pipeline;
 	VkDescriptorSet sceneCopyDescriptor;
+};
+
+struct CheckpointSurfacePass {
+	std::span<const engine::CheckpointSurfaceParticle> particles;
+	bool upload;
+	VkBuffer buffer;
+	VkPipeline pipeline;
+	VkPipelineLayout layout;
+	VkDescriptorSet descriptor;
 };
 
 struct PortalGroundDraw {
@@ -194,7 +204,11 @@ void record_commands(
 	std::uint32_t aGpuTimerSlot = 0,
 	const engine::AntiAliasingFrame* aAntiAliasing = nullptr,
 	engine::FrameGraph* aFrameGraph = nullptr,
-	const PortalShardPass* aPortalShards = nullptr
+	const PortalShardPass* aPortalShards = nullptr,
+	const CheckpointSurfacePass* aCheckpointSurface = nullptr,
+	engine::DeferredRendering* aDeferred = nullptr,
+	engine::SceneComposition* aComposition = nullptr,
+	lut::GpuPassTimer* aPassTimer = nullptr
 );
 
 

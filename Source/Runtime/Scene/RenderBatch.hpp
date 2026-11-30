@@ -19,4 +19,6 @@ struct RenderBatch {
     std::uint64_t attachedEntityId = 0;
     glm::vec4 clipPlane = glm::vec4(0.0f);
     bool isPortalClone = false;
+    // Draw in the viewer's scene, including when portal views reuse its batch list.
+    bool mainViewOnly = false;
 };

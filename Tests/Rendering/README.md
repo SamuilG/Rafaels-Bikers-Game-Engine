@@ -1,5 +1,47 @@
 # Rendering GPU regression tests
 
+Pass profiling checks:
+
+```powershell
+Tests/Rendering/run-gpu-pass-timer-tests.ps1
+Tests/Rendering/run-frame-graph-profiling-tests.ps1
+Tests/Rendering/run-frame-graph-ui-tests.ps1
+Tests/Rendering/run-anti-aliasing-integration-tests.ps1
+```
+
+These check bounded per-slot query slices, availability without WAIT, exact
+frame IDs, overflow/unavailable/unsupported states, value-only snapshots,
+rolling and per-path statistics, comparison guards, the production timing UI,
+and real device publication/freeze/resize. Build Release first for the UI and
+integration suites. The benchmark is separate from regression tests:
+
+```powershell
+Tests/Rendering/run-rendering-performance-benchmark.ps1
+Tests/Rendering/summarize-rendering-performance.ps1
+```
+
+It uses an optimized harness and the real Bikers Level asset, static camera,
+2/16-light and recursive Portal cases, 720p/1080p, 1x+TAA on both paths, ABBA order,
+Forward 4x+TAA reference, 60 warmup frames and 120 measured frames per block.
+Run it without other GPU work. CSV and analysis output stay under
+`Intermediate/Diagnostics/rendering-performance`. See [Performance](../../Docs/Performance.md)
+for measurement scope and limitations.
+
+`run-deferred-gpu-tests.ps1` compares production Forward and Deferred shader
+outputs in fourteen controlled GPU cases, including material and normal packing,
+depth, PBR/IBL/shadows, alpha/dither/clip coverage, HDR and Bloom. It shares Vulkan
+fixture setup with the existing PBR suite in `PbrGpuHarness.hpp`. The AA integration
+suite additionally exercises the production renderer's Forward/Deferred hot
+switch, retained MSAA, G-buffer resources, resize, TAA, portals and diagnostics.
+See [Deferred rendering](../../Docs/DeferredRendering.md) for controls and scope.
+
+The shader suite also verifies premultiplied HDR transparency, low-alpha
+materials, opaque occlusion without depth writes, mixed rigid/skinned sorting,
+Portal exclusion from SSR/SSAO, reactive-mask seeding and post-TAA Bloom with
+preserved coverage. The integration suite checks HDR/TAA/Bloom/tone-map order,
+effect toggles, transparent depth/normal preservation and two independent Portal
+histories across resize. The AA GPU suite checks HDR history and reactive rejection.
+
 `run-frame-graph-tests.ps1` checks the CPU runtime graph model: content versions,
 RAW/WAR/WAW dependencies, array layers, use intervals, imported history,
 footprint estimates and frozen snapshots. The AA integration suite also opens
@@ -39,7 +81,7 @@ Bloom/normals retain their contents, and foreground depth blocks skybox drawing.
 Live controls are tested with global/diffuse/specular IBL gains, tint, saturation
 on the actual skybox, coordinated IBL/sky rotation, ACES bypass and all five curve
 coefficients. Tests use the production CPU parameter packing helpers; the PBR
-scene UBO is 1632 bytes and the composite push constants are 48 bytes.
+scene UBO is 1664 bytes and the composite push constants are 48 bytes.
 The harness builds its own pipeline and does not instantiate `RenderSystem`.
 See [PBR documentation](../../Docs/PBR.md) for the full suite and limitations.
 
@@ -95,7 +137,7 @@ and Overshading, no depth test/write for Overdraw, and `ONE + ONE` RGB blending
 with `ONE + ZERO` alpha for accumulation. Wireframe enables the physical device's
 `fillModeNonSolid` feature and uses line rasterization. The CSM sampler uses the
 production `LESS` comparison and clamp-to-white-border policy. These diagnostic
-shaders use the unchanged 1568-byte camera/light/clip prefix of the 1632-byte CPU
+shaders use the unchanged 1568-byte camera/light/clip prefix of the 1664-byte CPU
 scene layout; object push constants use the shared 128-byte layout. The harness
 constructs its own pipelines; it does **not** instantiate `RenderSystem`, verify
 the full engine's mode routing or post-processing bypass, or call its pipeline

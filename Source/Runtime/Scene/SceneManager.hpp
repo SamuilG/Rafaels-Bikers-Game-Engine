@@ -25,6 +25,7 @@
 #include "SceneLighting.hpp"
 #include "SceneAssetIdentity.hpp"
 #include "ModelAsset.hpp"
+#include "CheckpointSurface.hpp"
 
 // Forward declare EngineModel to avoid including engine_model.hpp here
 // 1. Avoid circular dependency
@@ -40,6 +41,16 @@ namespace cfg
 namespace engine {
     class PhysicsSystem; // forward declare PhysicsSystem
     class RenderSystem;
+
+    struct CheckpointReplica {
+        std::vector<RenderBatch> rigid;
+        std::vector<RenderBatch> skinned;
+        std::vector<glm::mat4> bones;
+        glm::vec3 origin{0.0f};
+        float radius = 1.0f;
+        std::vector<CheckpointSurfaceParticle> surfaceParticles;
+        std::uint32_t waveSeed = 0;
+    };
 
     enum class ModelPhysicsType {
         Static,   
@@ -174,6 +185,8 @@ namespace engine {
 
         // Build render batches for skinned entities.
         std::vector<RenderBatch> get_skinned_batches(glm::mat4* boneBuffer, size_t maxBones, size_t& outBoneCount);
+        CheckpointReplica CaptureCheckpointReplica(flecs::entity bike, std::uint32_t bodyId,
+            const glm::vec3& position, float yaw);
         std::vector<::RenderBatch> BuildSkinnedBatches(glm::mat4* boneBuffer,
             std::size_t maxBones, std::size_t& outBoneCount) override;
 

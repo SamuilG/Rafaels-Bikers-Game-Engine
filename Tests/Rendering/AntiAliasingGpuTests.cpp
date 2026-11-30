@@ -205,7 +205,7 @@ struct alignas(16) DrawPC { glm::mat4 mvp; glm::vec4 options; };
 void RenderGeometry(Gpu& gpu, uint32_t size, const std::array<Target,3>& colors, Target depth,
     engine::MsaaTargets& msaa, VkPipeline pipeline, VkPipelineLayout layout,
     VkBuffer positions, VkBuffer indices, uint32_t indexCount, const std::vector<RenderBatch>& batches,
-    const glm::mat4& vp, bool checker, const std::vector<glm::mat4>& bones = {}) {
+    const glm::mat4& vp, bool checker, const std::vector<glm::mat4>& bones = {}, float hdrScale = 1.f, float coverage = 1.f) {
     VkRenderingAttachmentInfo attachments[3]{};
     for(size_t i=0;i<3;++i) {
         gpu.Barrier(colors[i].image,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
@@ -223,7 +223,7 @@ void RenderGeometry(Gpu& gpu, uint32_t size, const std::array<Target,3>& colors,
     const VkDeviceSize zero=0; vkCmdBindVertexBuffers(gpu.command,0,1,&positions,&zero); vkCmdBindIndexBuffer(gpu.command,indices,0,VK_INDEX_TYPE_UINT32);
     for(const auto& batch:batches) {
         glm::mat4 skin = batch.isSkinned ? bones.at(batch.boneBaseIndex) : glm::mat4(1);
-        const DrawPC pc{vp*batch.transform*skin, {checker?1.f:0.f,float(batch.materialIndex),0,0}};
+        const DrawPC pc{vp*batch.transform*skin, {checker?1.f:0.f,float(batch.materialIndex),hdrScale,coverage}};
         vkCmdPushConstants(gpu.command,layout,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(pc),&pc);
         vkCmdDrawIndexed(gpu.command,indexCount,1,0,0,0);
     }
@@ -238,6 +238,7 @@ void Tests(Gpu& gpu) {
     constexpr uint32_t size=64;
     const std::array<Target,3> colors{TargetImage(gpu,size,VK_FORMAT_R16G16B16A16_SFLOAT),TargetImage(gpu,size,VK_FORMAT_R16G16B16A16_SFLOAT),TargetImage(gpu,size,VK_FORMAT_R16G16B16A16_SFLOAT)};
     const Target depth=TargetImage(gpu,size,VK_FORMAT_D32_SFLOAT);
+    const Target reactive=TargetImage(gpu,size,VK_FORMAT_R8_UNORM);
     const glm::vec3 triangle[]{{-.8f,-.8f,.5f},{.8f,-.8f,.5f},{-.8f,.8f,.5f}};
     const uint32_t triangleIndices[]{0,1,2};
     const VkBuffer triangleVB=gpu.Buffer(sizeof(triangle),VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,triangle).buffer;
@@ -281,16 +282,24 @@ void Tests(Gpu& gpu) {
     RenderSettings settings; settings.taaEnabled=true;
     const glm::mat4 projection=glm::perspectiveRH_ZO(glm::radians(60.f),1.f,.1f,10.f);
     uint32_t frame=0;
+    bool hdrMode = false;
+    float reactiveLevel = 0.f;
     auto render=[&](std::vector<RenderBatch> batches,const std::vector<glm::mat4>& bones=std::vector<glm::mat4>{}) {
         taa.BeginFrame(settings,glm::mat4(1),projection,glm::vec2(size),&gpu,true);
         glm::mat4 jitter(1); jitter[3][0]=2*taa.Jitter().x/size; jitter[3][1]=2*taa.Jitter().y/size;
         const glm::mat4 p=jitter*projection; std::vector<RenderBatch> opaque,skin;
         for(auto b:batches) (b.isSkinned?skin:opaque).push_back(b);
-        taa.Prepare(gpu.context,gpu.allocator,frame%2,p,p,opaque,skin,bones,colors[0].view,depth.view);
+        taa.Prepare(gpu.context,gpu.allocator,frame%2,p,p,opaque,skin,bones,colors[0].view,depth.view,{},hdrMode ? reactive.view : VK_NULL_HANDLE);
         auto pipe=GeometryPipeline(gpu,layout.handle,msaa.samples);
-        gpu.Begin(); RenderGeometry(gpu,size,colors,depth,msaa,pipe.handle,layout.handle,positions[0].buffer,indices[0].buffer,6,batches,p,true,bones);
+        gpu.Begin(); RenderGeometry(gpu,size,colors,depth,msaa,pipe.handle,layout.handle,positions[0].buffer,indices[0].buffer,6,batches,p,true,bones,hdrMode ? 10.f : 1.f,hdrMode ? .25f : 1.f);
+        if (hdrMode) {
+            gpu.Barrier(reactive.image,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            const VkClearColorValue value{reactiveLevel,0,0,0}; const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
+            vkCmdClearColorImage(gpu.command,reactive.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,&value,1,&range);
+            gpu.Barrier(reactive.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        }
         gpu.Barrier(depth.image,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,1,1,VK_IMAGE_ASPECT_DEPTH_BIT);
-        taa.Resolve(gpu.command,frame%2,colors[0].image,geometry);
+        taa.Resolve(gpu.command,frame%2,colors[0].image,geometry,depth.image,nullptr,hdrMode ? reactive.image : VK_NULL_HANDLE,hdrMode);
         gpu.Barrier(colors[0].image,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         gpu.Submit(); taa.Submitted(); ++frame; return gpu.Read(colors[0].image,size);
     };
@@ -313,6 +322,20 @@ void Tests(Gpu& gpu) {
         Require(std::abs(revealed[center][0]-.8f)<.01f,"Depth rejection prevents foreground ghosts on newly revealed geometry");
         std::cout<<"PASS TAA + "<<samples<<"x MSAA: first frame, accumulation, reset, object/bone motion, disocclusion\n";
     }
+    msaa.Configure(gpu.context,gpu.allocator,{size,size},1,support.depthResolve);
+    hdrMode = true; settings.path = RenderPath::Deferred; taa.ResetHistory();
+    auto hdrBatch = triangleBatch;
+    auto hdrFirst = render({hdrBatch});
+    Require(std::abs(hdrFirst[center][0]-2.f)<.02f && std::abs(hdrFirst[center][3]-.25f)<.002f,
+        "HDR TAA lost radiance or replaced surface coverage with linear depth");
+    hdrBatch.materialIndex=1; auto hdrAccumulated=render({hdrBatch});
+    Require(hdrAccumulated[center][0]>2.f && hdrAccumulated[center][0]<7.f && std::abs(hdrAccumulated[center][3]-.25f)<.002f,
+        "HDR TAA failed to accumulate while preserving coverage");
+    taa.ResetHistory(); hdrBatch.materialIndex=0; render({hdrBatch});
+    reactiveLevel=1.f; hdrBatch.materialIndex=1; auto rejected=render({hdrBatch});
+    Require(std::abs(rejected[center][0]-8.f)<.02f && std::abs(rejected[center][3]-.25f)<.002f,
+        "Reactive portal/transparent pixels reused stale history");
+    std::cout<<"PASS HDR TAA: radiance above display white, preserved coverage, reactive history rejection\n";
     glm::mat4 smoothProjection=projection; smoothProjection[0][0]*=1.001f; smoothProjection[1][1]*=1.001f;
     taa.BeginFrame(settings,glm::mat4(1),smoothProjection,glm::vec2(size),&gpu,true);
     Require(taa.HistoryValid(),"Smooth gameplay FOV changes must retain temporal history");

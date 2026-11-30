@@ -91,6 +91,12 @@ int main(int argc, char** argv) try {
     unsigned char* atlas = nullptr; int w, h; io.Fonts->GetTexDataAsRGBA32(&atlas, &w, &h); io.Fonts->SetTexID(ImTextureID(1));
     engine::EditorState editor; editor.showFrameGraph = true;
     auto graph = Fixture();
+    graph.profileContext.renderer="Forward";graph.profileContext.device="GPU timing fixture";
+    graph.profileContext.width=1280;graph.profileContext.height=720;graph.profileContext.taa=true;
+    graph.profileContext.settings=7;graph.profileContext.sceneCamera=11;
+    graph.timingState=Graph::TimingState::Ready;graph.gpu.milliseconds=2.4;graph.gpu.averageMs=2.5;graph.gpu.samples=120;
+    for(size_t i=0;i+1<graph.passes.size();++i)graph.passes[i].gpu={.milliseconds=.04*double(i+1),.averageMs=.04*double(i+1),.peakMs=.06*double(i+1),.samples=120};
+    for(size_t i=0;i<2;++i){auto& profile=graph.comparison[i];profile.context=graph.profileContext;profile.context.renderer=i?"Deferred":"Forward";profile.samples=120;profile.averageMs=i?2.1:2.5;profile.p95Ms=i?2.3:2.8;profile.stableScene=true;}
     auto pointInChild = [&](const char* name, ImVec2 offset) {
         for (auto* window : ImGui::GetCurrentContext()->Windows) if (window->Active && std::string(window->Name).find(name) != std::string::npos) {
             io.AddMousePosEvent(window->InnerRect.Min.x + offset.x, window->InnerRect.Min.y + offset.y); return;
@@ -105,7 +111,7 @@ int main(int argc, char** argv) try {
     frame(); frame();
     pointInChild("node-canvas", {50, 45}); io.AddMouseButtonEvent(0, true); frame();
     io.AddMouseButtonEvent(0, false); frame(); io.AddMousePosEvent(-100, -100); frame(); SaveImage(output / "graph.png");
-    for (const char* name : {"RT lifetime", "Render targets"}) {
+    for (const char* name : {"RT lifetime", "Render targets", "GPU timings"}) {
         bool found = false;
         auto& pool = ImGui::GetCurrentContext()->TabBars;
         for (int i = 0; i < pool.GetMapSize(); ++i) if (auto* bar = pool.TryGetMapData(i)) {
@@ -117,11 +123,13 @@ int main(int argc, char** argv) try {
         if (std::string(name) == "Render targets") {
             pointInChild("render-targets", {60, 30}); io.AddMouseButtonEvent(0, true); frame(); io.AddMouseButtonEvent(0, false); frame();
         }
-        SaveImage(output / (std::string(name) == "RT lifetime" ? "lifetime.png" : "resources.png"));
+        SaveImage(output / (std::string(name) == "RT lifetime" ? "lifetime.png" : std::string(name)=="GPU timings"?"gpu.png":"resources.png"));
     }
+    graph.gpu={};graph.comparison={};for(auto& pass:graph.passes)pass.gpu={};
+    graph.timingState=Graph::TimingState::Unsupported;frame();SaveImage(output/"gpu-unsupported.png");
     graph.Begin("Empty fixture", 43); frame();
     engine::EngineUi::ResetFrameGraphPanel(); frame();
     ImGui::DestroyContext();
-    std::cout << "PASS production Graph / RT lifetime / Render targets panel layouts and empty/reset states\n";
+    std::cout << "PASS production Graph / RT lifetime / Render targets / GPU timings layouts, matched comparisons and unsupported/empty/reset states\n";
     return 0;
 } catch (const std::exception& error) { std::cerr << "FAIL: " << error.what() << '\n'; return 1; }

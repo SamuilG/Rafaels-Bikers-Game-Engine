@@ -7,6 +7,7 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -596,6 +597,105 @@ namespace engine {
         return get_skinned_batches(boneBuffer, maxBones, outBoneCount);
     }
 
+    CheckpointReplica SceneManager::CaptureCheckpointReplica(flecs::entity bike, std::uint32_t bodyId,
+        const glm::vec3& position, float yaw) {
+        CheckpointReplica replica;
+        if (!IsEntityAlive(bike) || !bike.has<WorldTransform>() || bodyId == UINT32_MAX) return replica;
+        replica.origin = position;
+        auto bodyWorld = bike.get<WorldTransform>().matrix;
+        if (bike.has<CompoundParent>())
+            bodyWorld *= glm::inverse(bike.get<CompoundParent>().localOffset);
+        const auto sourcePosition = glm::vec3(bodyWorld[3]);
+        const auto forward = glm::vec2(-bodyWorld[2].x, -bodyWorld[2].z);
+        const float sourceYaw = glm::dot(forward, forward) > 0.0001f ? std::atan2(-forward.x, -forward.y) : 0.0f;
+        const glm::mat4 placement = glm::translate(glm::mat4(1.0f), position) *
+            glm::rotate(glm::mat4(1.0f), yaw - sourceYaw, glm::vec3(0.0f, 1.0f, 0.0f)) *
+            glm::translate(glm::mat4(1.0f), -sourcePosition);
+
+        const auto freeze = [&](RenderBatch batch) {
+            batch.transform = placement * batch.transform;
+            batch.ditherFade = 1.0f;
+            batch.entityId = 0;
+            batch.compoundBodyID = UINT32_MAX;
+            batch.attachedEntityId = 0;
+            batch.castShadow = false;
+            batch.mainViewOnly = true;
+            return batch;
+        };
+        glm::vec3 boundsMin(std::numeric_limits<float>::max());
+        glm::vec3 boundsMax(-std::numeric_limits<float>::max());
+        const auto includeBounds = [&](const glm::vec3& min, const glm::vec3& max) {
+            boundsMin = glm::min(boundsMin, min);
+            boundsMax = glm::max(boundsMax, max);
+        };
+        const auto includeMeshBounds = [&](const EngineMesh& mesh, const glm::mat4& transform) {
+            glm::vec3 min, max;
+            TransformAabb(mesh.localAabbMin, mesh.localAabbMax, transform, min, max);
+            includeBounds(min, max);
+        };
+        std::vector<CheckpointSurfaceTriangle> surface;
+        const auto addMeshTriangles = [&](const EngineMesh& mesh, uint32_t materialIndex, const auto& positionAt) {
+            const auto uvAt = [&](uint32_t index) {
+                return index < mesh.texcoords.size() ? mesh.texcoords[index] : glm::vec2(0.0f);
+            };
+            for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
+                const auto a = mesh.indices[i], b = mesh.indices[i + 1], c = mesh.indices[i + 2];
+                if (a >= mesh.positions.size() || b >= mesh.positions.size() || c >= mesh.positions.size()) continue;
+                surface.push_back({positionAt(a), positionAt(b), positionAt(c), uvAt(a), uvAt(b), uvAt(c), materialIndex});
+            }
+        };
+        for (const auto& batch : get_render_batches(nullptr, 0.0f, sourcePosition, false)) {
+            if (batch.compoundBodyID != bodyId && !scene_hierarchy::IsDescendant(m_world->entity(batch.entityId), bike))
+                continue;
+            const auto frozen = freeze(batch);
+            if (frozen.meshIndex < mModel.meshes.size()) {
+                const auto& mesh = mModel.meshes[frozen.meshIndex];
+                includeMeshBounds(mesh, frozen.transform);
+                addMeshTriangles(mesh, frozen.materialIndex, [&](uint32_t vertex) {
+                    return glm::vec3(frozen.transform * glm::vec4(mesh.positions[vertex], 1.0f));
+                });
+            }
+            replica.rigid.push_back(frozen);
+        }
+        size_t unusedBoneCount = 0;
+        for (const auto& batch : get_skinned_batches(nullptr, 0, unusedBoneCount)) {
+            if (batch.attachedEntityId != bike.id()) continue;
+            const auto& bones = m_world->entity(batch.entityId).get<SkinComponent>().boneMatrices;
+            auto frozen = freeze(batch);
+            frozen.boneBaseIndex = static_cast<uint32_t>(replica.bones.size());
+            replica.bones.insert(replica.bones.end(), bones.begin(), bones.end());
+            replica.skinned.push_back(frozen);
+            if (frozen.meshIndex >= mModel.meshes.size()) continue;
+            const auto& mesh = mModel.meshes[frozen.meshIndex];
+            if (mesh.positions.size() != mesh.jointIndices.size() || mesh.positions.size() != mesh.jointWeights.size()) {
+                includeMeshBounds(mesh, frozen.transform);
+                continue;
+            }
+            // Compute the frozen rider's bounds in the same posed space that the shaders use.
+            std::vector<glm::vec3> posedPositions;
+            posedPositions.reserve(mesh.positions.size());
+            for (size_t vertex = 0; vertex < mesh.positions.size(); ++vertex) {
+                const glm::vec4 local(mesh.positions[vertex], 1.0f);
+                const auto& joints = mesh.jointIndices[vertex];
+                const auto& weights = mesh.jointWeights[vertex];
+                glm::vec4 posed(0.0f);
+                for (int i = 0; i < 4; ++i)
+                    if (joints[i] < bones.size()) posed += (bones[joints[i]] * local) * weights[i];
+                // Quantized skin weights may sum to less than one. Project to a
+                // point before using the pose for world-space distances.
+                const auto world = glm::vec3(frozen.transform * (posed.w > 1e-6f ? posed / posed.w : local));
+                includeBounds(world, world);
+                posedPositions.push_back(world);
+            }
+            addMeshTriangles(mesh, frozen.materialIndex, [&](uint32_t vertex) { return posedPositions[vertex]; });
+        }
+        if (glm::all(glm::lessThanEqual(boundsMin, boundsMax))) {
+            replica.origin = (boundsMin + boundsMax) * 0.5f;
+            replica.radius = std::max(glm::length(boundsMax - boundsMin) * 0.5f, 0.5f);
+            replica.surfaceParticles = BuildCheckpointSurfaceParticles(std::move(surface), replica.origin, replica.radius);
+        }
+        return replica;
+    }
 
     // =========================================================================
     // 灯光与渲染数据提取

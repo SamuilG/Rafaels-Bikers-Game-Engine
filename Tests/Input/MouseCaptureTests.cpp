@@ -38,6 +38,36 @@ int main() {
         input.Init();
         input.SetWindow(reinterpret_cast<GLFWwindow*>(1));
         input.Update(0.016f);
+        input.UnmapKeyboardAction("MoveForward", GLFW_KEY_UP);
+        input.UnmapKeyboardAction("MoveBackward", GLFW_KEY_DOWN);
+        input.UnmapKeyboardAction("MissingAction", GLFW_KEY_UP);
+        input.MapKeyboardAction("DebugAddFuel", GLFW_KEY_UP);
+        input.MapKeyboardAction("DebugRemoveFuel", GLFW_KEY_DOWN);
+        keys[GLFW_KEY_UP] = GLFW_PRESS;
+        input.Update(0.016f);
+        Require(input.IsGameplayActionPressed("DebugAddFuel") && !input.IsActionHeld("MoveForward"),
+            "Up triggers fuel addition without driving the bike");
+        input.Update(0.016f);
+        Require(!input.IsGameplayActionPressed("DebugAddFuel"), "Holding Up must not add another tank");
+        keys.clear(); input.Update(0.016f);
+        keys[GLFW_KEY_DOWN] = GLFW_PRESS;
+        input.Update(0.016f);
+        Require(input.IsGameplayActionPressed("DebugRemoveFuel") && !input.IsActionHeld("MoveBackward"),
+            "Down triggers fuel removal without braking");
+        input.Update(0.016f);
+        Require(!input.IsGameplayActionPressed("DebugRemoveFuel"), "Holding Down must not remove another tank");
+        keys.clear(); input.Update(0.016f);
+        input.SetGameplayInputEnabled(false);
+        keys[GLFW_KEY_UP] = GLFW_PRESS; input.Update(0.016f);
+        Require(!input.IsGameplayActionPressed("DebugAddFuel"), "Disabled gameplay must block fuel testing");
+        keys.clear(); input.Update(0.016f);
+        input.SetGameplayInputEnabled(true);
+        keys[GLFW_KEY_W] = keys[GLFW_KEY_S] = GLFW_PRESS;
+        input.Update(0.016f);
+        Require(input.IsGameplayActionHeld("MoveForward") && input.IsGameplayActionHeld("MoveBackward"),
+            "Reassigning arrow keys preserves W/S movement");
+        keys.clear(); input.Update(0.016f);
+        std::cout << "PASS fuel shortcut edges, gameplay gating and independent W/S controls\n";
         Require(!input.IsMouseCaptured() && changes == 0, "Idle must not capture");
         middle = GLFW_PRESS;
         input.Update(0.016f);

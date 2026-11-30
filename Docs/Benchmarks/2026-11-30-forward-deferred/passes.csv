@@ -1,0 +1,923 @@
+scenario,width,height,lights,path,msaa,block,pass_id,pass,category,mean_ms,p95_ms,samples
+"Bikers Level / 2 lights",1280,720,2,Forward,1,0,0,"Frame setup / uploads","Setup",0.005196,0.006336,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,0,1,"Main shadow layer 0","Shadow",0.655619,0.660768,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,0,2,"Main shadow layer 1","Shadow",0.649124,0.656576,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,0,3,"Main shadow layer 2","Shadow",0.878199,1.632256,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,0,4,"Main shadow layer 3","Shadow",1.211623,2.216064,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,0,5,"Forward MRT (opaque / skinned / skybox)","Graphics MRT",1.376293,2.172928,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,0,6,"Portal reactive mask","Temporal AA",0.028316,0.029632,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,0,7,"Forward transparency (HDR)","Transparency",0.022942,0.024544,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,0,8,"SSR","Post process",0.032565,0.033248,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,0,9,"SSAO","Post process",1.788794,2.818048,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,0,10,"Bloom horizontal","Post process",0.045930,0.048672,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,0,11,"Bloom vertical","Post process",0.043576,0.044832,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,0,12,"Composite / tone mapping","Post process",0.035542,0.036864,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,0,13,"TAA motion vectors","Temporal AA",0.134016,0.136384,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,0,14,"TAA history resolve","Temporal AA",0.196382,0.468672,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,0,15,"TAA copy to composite","Transfer",0.364466,1.092512,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,0,16,"Particles / debug overlays","Overlay",0.000692,0.001536,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,0,17,"Camera effects / viewport output","Post process",0.154494,0.157696,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,0,18,"Editor / runtime UI","UI",0.054704,0.059616,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,1,0,"Frame setup / uploads","Setup",0.044273,0.012960,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,1,1,"Main shadow layer 0","Shadow",0.775014,1.345536,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,1,2,"Main shadow layer 1","Shadow",0.646911,0.655296,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,1,3,"Main shadow layer 2","Shadow",0.804664,1.535744,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,1,4,"Main shadow layer 3","Shadow",1.188945,1.790624,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,1,5,"G-buffer (opaque / skinned)","Deferred geometry",0.489564,0.495616,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,1,6,"Deferred lighting (PBR / shadows / IBL)","Deferred lighting",0.506814,1.105920,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,1,7,"Forward surfaces (skybox / portals)","Forward compatibility",0.003951,0.004224,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,1,8,"SSR","Post process",0.032163,0.032768,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,1,9,"SSAO","Post process",1.746661,2.539520,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,1,10,"Deferred HDR effects (SSR / SSAO)","HDR composition",0.050254,0.051712,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,1,11,"Copy HDR effects to scene","Transfer",0.038632,0.039008,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,1,12,"Portal reactive mask","Temporal AA",0.028728,0.029696,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,1,13,"Forward transparency (HDR)","Transparency",0.026775,0.019968,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,1,14,"TAA motion vectors","Temporal AA",0.176916,0.140896,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,1,15,"TAA history resolve","Temporal AA",0.167952,0.427872,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,1,16,"TAA write HDR color","HDR temporal AA",0.272637,1.083904,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,1,17,"Bloom extract (resolved HDR)","Post process",0.041115,0.042368,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,1,18,"Bloom horizontal","Post process",0.044214,0.045056,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,1,19,"Bloom vertical","Post process",0.052605,0.044704,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,1,20,"Composite / tone mapping","Post process",0.063600,0.038688,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,1,21,"Particles / debug overlays","Overlay",0.000721,0.001568,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,1,22,"Camera effects / viewport output","Post process",0.153533,0.155200,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,1,23,"Editor / runtime UI","UI",0.064165,0.061440,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,2,0,"Frame setup / uploads","Setup",0.005278,0.006464,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,2,1,"Main shadow layer 0","Shadow",0.707082,0.999904,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,2,2,"Main shadow layer 1","Shadow",0.652684,0.659456,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,2,3,"Main shadow layer 2","Shadow",0.759002,1.519904,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,2,4,"Main shadow layer 3","Shadow",1.157128,1.826816,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,2,5,"G-buffer (opaque / skinned)","Deferred geometry",0.521450,0.550912,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,2,6,"Deferred lighting (PBR / shadows / IBL)","Deferred lighting",0.480261,1.124352,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,2,7,"Forward surfaces (skybox / portals)","Forward compatibility",0.003542,0.004192,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,2,8,"SSR","Post process",0.035443,0.039936,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,2,9,"SSAO","Post process",1.456961,2.551808,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,2,10,"Deferred HDR effects (SSR / SSAO)","HDR composition",0.050892,0.053696,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,2,11,"Copy HDR effects to scene","Transfer",0.038887,0.039584,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,2,12,"Portal reactive mask","Temporal AA",0.032901,0.030144,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,2,13,"Forward transparency (HDR)","Transparency",0.055564,0.063552,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,2,14,"TAA motion vectors","Temporal AA",0.168451,0.142656,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,2,15,"TAA history resolve","Temporal AA",0.239155,0.840288,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,2,16,"TAA write HDR color","HDR temporal AA",0.158112,0.800640,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,2,17,"Bloom extract (resolved HDR)","Post process",0.049449,0.044032,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,2,18,"Bloom horizontal","Post process",0.044376,0.045056,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,2,19,"Bloom vertical","Post process",0.073896,0.045056,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,2,20,"Composite / tone mapping","Post process",0.042574,0.043776,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,2,21,"Particles / debug overlays","Overlay",0.000791,0.001664,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,2,22,"Camera effects / viewport output","Post process",0.109610,0.155648,120
+"Bikers Level / 2 lights",1280,720,2,Deferred,1,2,23,"Editor / runtime UI","UI",0.062115,0.059104,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,3,0,"Frame setup / uploads","Setup",0.005211,0.005984,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,3,1,"Main shadow layer 0","Shadow",0.792577,2.107392,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,3,2,"Main shadow layer 1","Shadow",0.808555,2.209792,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,3,3,"Main shadow layer 2","Shadow",0.938411,1.740800,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,3,4,"Main shadow layer 3","Shadow",1.308104,2.338208,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,3,5,"Forward MRT (opaque / skinned / skybox)","Graphics MRT",1.375373,2.181536,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,3,6,"Portal reactive mask","Temporal AA",0.029270,0.030496,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,3,7,"Forward transparency (HDR)","Transparency",0.023477,0.024448,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,3,8,"SSR","Post process",0.033452,0.034656,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,3,9,"SSAO","Post process",1.671517,2.474304,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,3,10,"Bloom horizontal","Post process",0.046455,0.049504,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,3,11,"Bloom vertical","Post process",0.044907,0.046400,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,3,12,"Composite / tone mapping","Post process",0.036312,0.037248,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,3,13,"TAA motion vectors","Temporal AA",0.196082,0.598016,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,3,14,"TAA history resolve","Temporal AA",0.229317,0.808352,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,3,15,"TAA copy to composite","Transfer",0.161105,0.939712,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,3,16,"Particles / debug overlays","Overlay",0.000635,0.001504,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,3,17,"Camera effects / viewport output","Post process",0.159424,0.162816,120
+"Bikers Level / 2 lights",1280,720,2,Forward,1,3,18,"Editor / runtime UI","UI",0.055498,0.059392,120
+"Bikers Level / 2 lights",1280,720,2,Forward,4,4,0,"Frame setup / uploads","Setup",0.005207,0.006016,120
+"Bikers Level / 2 lights",1280,720,2,Forward,4,4,1,"Main shadow layer 0","Shadow",0.690983,0.708608,120
+"Bikers Level / 2 lights",1280,720,2,Forward,4,4,2,"Main shadow layer 1","Shadow",0.694597,0.717216,120
+"Bikers Level / 2 lights",1280,720,2,Forward,4,4,3,"Main shadow layer 2","Shadow",0.863339,1.778432,120
+"Bikers Level / 2 lights",1280,720,2,Forward,4,4,4,"Main shadow layer 3","Shadow",1.209474,1.915520,120
+"Bikers Level / 2 lights",1280,720,2,Forward,4,4,5,"Forward MRT (opaque / skinned / skybox)","Graphics + MSAA resolve",1.855993,2.754080,120
+"Bikers Level / 2 lights",1280,720,2,Forward,4,4,6,"Portal reactive mask","Temporal AA",0.030127,0.030880,120
+"Bikers Level / 2 lights",1280,720,2,Forward,4,4,7,"Forward transparency (HDR)","Transparency",0.023693,0.024576,120
+"Bikers Level / 2 lights",1280,720,2,Forward,4,4,8,"SSR","Post process",0.047327,0.036448,120
+"Bikers Level / 2 lights",1280,720,2,Forward,4,4,9,"SSAO","Post process",1.974355,2.869248,120
+"Bikers Level / 2 lights",1280,720,2,Forward,4,4,10,"Bloom horizontal","Post process",0.048710,0.051200,120
+"Bikers Level / 2 lights",1280,720,2,Forward,4,4,11,"Bloom vertical","Post process",0.045869,0.047104,120
+"Bikers Level / 2 lights",1280,720,2,Forward,4,4,12,"Composite / tone mapping","Post process",0.037267,0.038752,120
+"Bikers Level / 2 lights",1280,720,2,Forward,4,4,13,"TAA motion vectors","Temporal AA",0.187849,0.440256,120
+"Bikers Level / 2 lights",1280,720,2,Forward,4,4,14,"TAA history resolve","Temporal AA",0.452334,1.169888,120
+"Bikers Level / 2 lights",1280,720,2,Forward,4,4,15,"TAA copy to composite","Transfer",0.051298,0.045760,120
+"Bikers Level / 2 lights",1280,720,2,Forward,4,4,16,"Particles / debug overlays","Overlay",0.000678,0.001536,120
+"Bikers Level / 2 lights",1280,720,2,Forward,4,4,17,"Camera effects / viewport output","Post process",0.162539,0.167328,120
+"Bikers Level / 2 lights",1280,720,2,Forward,4,4,18,"Editor / runtime UI","UI",0.068952,0.062528,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,0,0,"Frame setup / uploads","Setup",0.005334,0.006240,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,0,1,"Main shadow layer 0","Shadow",0.709745,0.714400,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,0,2,"Main shadow layer 1","Shadow",0.711292,0.722208,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,0,3,"Main shadow layer 2","Shadow",0.845513,1.762080,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,0,4,"Main shadow layer 3","Shadow",1.262394,1.824672,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,0,5,"Forward MRT (opaque / skinned / skybox)","Graphics MRT",3.887315,5.454080,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,0,6,"Portal reactive mask","Temporal AA",0.031018,0.032480,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,0,7,"Forward transparency (HDR)","Transparency",0.039111,0.024800,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,0,8,"SSR","Post process",0.035157,0.036224,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,0,9,"SSAO","Post process",2.028955,2.910720,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,0,10,"Bloom horizontal","Post process",0.050641,0.052640,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,0,11,"Bloom vertical","Post process",0.055386,0.048832,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,0,12,"Composite / tone mapping","Post process",0.038876,0.040000,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,0,13,"TAA motion vectors","Temporal AA",0.161239,0.150816,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,0,14,"TAA history resolve","Temporal AA",0.422912,1.094464,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,0,15,"TAA copy to composite","Transfer",0.044935,0.046432,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,0,16,"Particles / debug overlays","Overlay",0.000738,0.001600,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,0,17,"Camera effects / viewport output","Post process",0.166063,0.167936,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,0,18,"Editor / runtime UI","UI",0.061743,0.061440,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,1,0,"Frame setup / uploads","Setup",0.005418,0.006240,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,1,1,"Main shadow layer 0","Shadow",0.701581,0.719584,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,1,2,"Main shadow layer 1","Shadow",0.707398,0.728672,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,1,3,"Main shadow layer 2","Shadow",0.797381,1.621344,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,1,4,"Main shadow layer 3","Shadow",1.231368,1.939552,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,1,5,"G-buffer (opaque / skinned)","Deferred geometry",0.580578,0.950272,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,1,6,"Deferred lighting (PBR / shadows / IBL)","Deferred lighting",1.105837,2.115584,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,1,7,"Forward surfaces (skybox / portals)","Forward compatibility",0.004197,0.005120,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,1,8,"SSR","Post process",0.035337,0.036864,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,1,9,"SSAO","Post process",1.864086,2.795968,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,1,10,"Deferred HDR effects (SSR / SSAO)","HDR composition",0.071699,0.056800,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,1,11,"Copy HDR effects to scene","Transfer",0.059927,0.043008,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,1,12,"Portal reactive mask","Temporal AA",0.031030,0.032192,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,1,13,"Forward transparency (HDR)","Transparency",0.019314,0.020320,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,1,14,"TAA motion vectors","Temporal AA",0.152138,0.151552,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,1,15,"TAA history resolve","Temporal AA",0.394550,1.039392,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,1,16,"TAA write HDR color","HDR temporal AA",0.052633,0.038848,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,1,17,"Bloom extract (resolved HDR)","Post process",0.060715,0.045216,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,1,18,"Bloom horizontal","Post process",0.048003,0.049152,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,1,19,"Bloom vertical","Post process",0.051502,0.048608,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,1,20,"Composite / tone mapping","Post process",0.040183,0.041088,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,1,21,"Particles / debug overlays","Overlay",0.000726,0.001696,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,1,22,"Camera effects / viewport output","Post process",0.165755,0.169952,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,1,23,"Editor / runtime UI","UI",0.079031,0.064736,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,2,0,"Frame setup / uploads","Setup",0.005624,0.006624,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,2,1,"Main shadow layer 0","Shadow",0.707352,0.725376,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,2,2,"Main shadow layer 1","Shadow",0.714524,0.737344,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,2,3,"Main shadow layer 2","Shadow",0.932501,1.796096,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,2,4,"Main shadow layer 3","Shadow",1.272309,1.941152,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,2,5,"G-buffer (opaque / skinned)","Deferred geometry",0.539679,0.558528,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,2,6,"Deferred lighting (PBR / shadows / IBL)","Deferred lighting",1.186437,2.481184,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,2,7,"Forward surfaces (skybox / portals)","Forward compatibility",0.004268,0.005248,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,2,8,"SSR","Post process",0.035455,0.037312,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,2,9,"SSAO","Post process",1.738018,2.494080,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,2,10,"Deferred HDR effects (SSR / SSAO)","HDR composition",0.059403,0.056544,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,2,11,"Copy HDR effects to scene","Transfer",0.057827,0.044960,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,2,12,"Portal reactive mask","Temporal AA",0.039211,0.032544,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,2,13,"Forward transparency (HDR)","Transparency",0.027556,0.020480,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,2,14,"TAA motion vectors","Temporal AA",0.154206,0.153472,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,2,15,"TAA history resolve","Temporal AA",0.437308,1.358048,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,2,16,"TAA write HDR color","HDR temporal AA",0.043186,0.039520,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,2,17,"Bloom extract (resolved HDR)","Post process",0.055031,0.046240,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,2,18,"Bloom horizontal","Post process",0.066670,0.050240,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,2,19,"Bloom vertical","Post process",0.047573,0.049152,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,2,20,"Composite / tone mapping","Post process",0.044105,0.042176,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,2,21,"Particles / debug overlays","Overlay",0.000734,0.001600,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,2,22,"Camera effects / viewport output","Post process",0.167109,0.172032,120
+"Bikers Level / 16 lights",1280,720,16,Deferred,1,2,23,"Editor / runtime UI","UI",0.083271,0.066432,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,3,0,"Frame setup / uploads","Setup",0.005568,0.006432,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,3,1,"Main shadow layer 0","Shadow",0.735879,0.731136,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,3,2,"Main shadow layer 1","Shadow",0.732809,0.742304,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,3,3,"Main shadow layer 2","Shadow",1.025705,1.932352,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,3,4,"Main shadow layer 3","Shadow",1.493374,2.350848,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,3,5,"Forward MRT (opaque / skinned / skybox)","Graphics MRT",3.661258,4.710304,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,3,6,"Portal reactive mask","Temporal AA",0.038058,0.038912,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,3,7,"Forward transparency (HDR)","Transparency",0.050522,0.073728,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,3,8,"SSR","Post process",0.038617,0.044224,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,3,9,"SSAO","Post process",1.909260,2.890752,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,3,10,"Bloom horizontal","Post process",0.051332,0.053760,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,3,11,"Bloom vertical","Post process",0.048667,0.049344,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,3,12,"Composite / tone mapping","Post process",0.038779,0.040896,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,3,13,"TAA motion vectors","Temporal AA",0.187154,0.159744,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,3,14,"TAA history resolve","Temporal AA",0.529086,1.227264,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,3,15,"TAA copy to composite","Transfer",0.046731,0.048384,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,3,16,"Particles / debug overlays","Overlay",0.001100,0.002368,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,3,17,"Camera effects / viewport output","Post process",0.127269,0.172032,120
+"Bikers Level / 16 lights",1280,720,16,Forward,1,3,18,"Editor / runtime UI","UI",0.083794,0.065536,120
+"Bikers Level / 16 lights",1280,720,16,Forward,4,4,0,"Frame setup / uploads","Setup",0.005519,0.006336,120
+"Bikers Level / 16 lights",1280,720,16,Forward,4,4,1,"Main shadow layer 0","Shadow",0.723915,0.735328,120
+"Bikers Level / 16 lights",1280,720,16,Forward,4,4,2,"Main shadow layer 1","Shadow",0.734808,0.746208,120
+"Bikers Level / 16 lights",1280,720,16,Forward,4,4,3,"Main shadow layer 2","Shadow",0.939456,1.761280,120
+"Bikers Level / 16 lights",1280,720,16,Forward,4,4,4,"Main shadow layer 3","Shadow",1.390683,2.235904,120
+"Bikers Level / 16 lights",1280,720,16,Forward,4,4,5,"Forward MRT (opaque / skinned / skybox)","Graphics + MSAA resolve",4.078089,4.969760,120
+"Bikers Level / 16 lights",1280,720,16,Forward,4,4,6,"Portal reactive mask","Temporal AA",0.031855,0.032704,120
+"Bikers Level / 16 lights",1280,720,16,Forward,4,4,7,"Forward transparency (HDR)","Transparency",0.024345,0.024992,120
+"Bikers Level / 16 lights",1280,720,16,Forward,4,4,8,"SSR","Post process",0.036679,0.037600,120
+"Bikers Level / 16 lights",1280,720,16,Forward,4,4,9,"SSAO","Post process",2.219329,2.986752,120
+"Bikers Level / 16 lights",1280,720,16,Forward,4,4,10,"Bloom horizontal","Post process",0.073053,0.054432,120
+"Bikers Level / 16 lights",1280,720,16,Forward,4,4,11,"Bloom vertical","Post process",0.078668,0.050624,120
+"Bikers Level / 16 lights",1280,720,16,Forward,4,4,12,"Composite / tone mapping","Post process",0.039737,0.040960,120
+"Bikers Level / 16 lights",1280,720,16,Forward,4,4,13,"TAA motion vectors","Temporal AA",0.151809,0.155680,120
+"Bikers Level / 16 lights",1280,720,16,Forward,4,4,14,"TAA history resolve","Temporal AA",0.674828,1.686272,120
+"Bikers Level / 16 lights",1280,720,16,Forward,4,4,15,"TAA copy to composite","Transfer",0.059846,0.048512,120
+"Bikers Level / 16 lights",1280,720,16,Forward,4,4,16,"Particles / debug overlays","Overlay",0.000827,0.001696,120
+"Bikers Level / 16 lights",1280,720,16,Forward,4,4,17,"Camera effects / viewport output","Post process",0.171035,0.174336,120
+"Bikers Level / 16 lights",1280,720,16,Forward,4,4,18,"Editor / runtime UI","UI",0.096163,0.065856,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,0,"Frame setup / uploads","Setup",0.005479,0.006528,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,1,"Portal A shadow layer 0","Shadow",0.709076,0.722880,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,2,"Portal A shadow layer 1","Shadow",0.744868,0.765024,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,3,"Portal A shadow layer 2","Shadow",1.048351,2.132736,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,4,"Portal A shadow layer 3","Shadow",1.413493,2.079424,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,5,"Portal A forward MRT","Graphics MRT",1.424062,2.457536,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,6,"Portal A / Portal reactive mask","Temporal AA",0.031011,0.032416,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,7,"Portal A / Forward transparency (HDR)","Transparency",0.031881,0.069824,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,8,"Portal A shadow layer 0","Shadow",0.720319,0.735456,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,9,"Portal A shadow layer 1","Shadow",0.743907,0.765664,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,10,"Portal A shadow layer 2","Shadow",0.800688,1.973248,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,11,"Portal A shadow layer 3","Shadow",1.227137,2.154496,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,12,"Portal A forward MRT","Graphics MRT",1.527957,2.504704,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,13,"Portal A / Portal reactive mask","Temporal AA",0.031220,0.032576,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,14,"Portal A / Forward transparency (HDR)","Transparency",0.031933,0.065728,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,15,"Portal A shadow layer 0","Shadow",0.723337,0.738144,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,16,"Portal A shadow layer 1","Shadow",0.739117,0.759808,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,17,"Portal A shadow layer 2","Shadow",0.667044,1.495392,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,18,"Portal A shadow layer 3","Shadow",1.182527,2.011008,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,19,"Portal A forward MRT","Graphics MRT",1.423252,2.325024,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,20,"Portal A / Portal reactive mask","Temporal AA",0.031037,0.032096,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,21,"Portal A / Forward transparency (HDR)","Transparency",0.023431,0.063808,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,22,"Portal A shadow layer 0","Shadow",0.724105,0.740096,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,23,"Portal A shadow layer 1","Shadow",0.736538,0.757760,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,24,"Portal A shadow layer 2","Shadow",0.736566,1.562624,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,25,"Portal A shadow layer 3","Shadow",1.296610,2.251232,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,26,"Portal A forward MRT","Graphics MRT",1.509553,2.300096,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,27,"Portal A / Portal reactive mask","Temporal AA",0.035738,0.032480,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,28,"Portal A / Forward transparency (HDR)","Transparency",0.023397,0.057856,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,29,"Main shadow layer 0","Shadow",0.724562,0.740608,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,30,"Main shadow layer 1","Shadow",0.732187,0.752768,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,31,"Main shadow layer 2","Shadow",0.747451,1.740128,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,32,"Main shadow layer 3","Shadow",1.166843,1.896256,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,33,"Forward MRT (opaque / skinned / skybox)","Graphics MRT",1.461017,2.336768,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,34,"Portal reactive mask","Temporal AA",0.030843,0.032192,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,35,"Forward transparency (HDR)","Transparency",0.027579,0.060064,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,36,"SSR","Post process",0.036851,0.044224,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,37,"SSAO","Post process",1.881443,2.796928,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,38,"Bloom horizontal","Post process",0.054657,0.053024,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,39,"Bloom vertical","Post process",0.054432,0.049024,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,40,"Composite / tone mapping","Post process",0.037623,0.039968,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,41,"TAA motion vectors","Temporal AA",0.209923,0.553664,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,42,"TAA history resolve","Temporal AA",0.486163,1.212416,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,43,"TAA copy to composite","Transfer",0.099981,0.325632,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,44,"Particles / debug overlays","Overlay",0.000869,0.001696,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,45,"Camera effects / viewport output","Post process",0.148726,0.172480,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,0,46,"Editor / runtime UI","UI",0.077769,0.076064,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,0,"Frame setup / uploads","Setup",0.005662,0.006624,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,1,"Portal A shadow layer 0","Shadow",0.714798,0.743616,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,2,"Portal A shadow layer 1","Shadow",0.752392,0.795072,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,3,"Portal A shadow layer 2","Shadow",0.873466,1.697792,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,4,"Portal A shadow layer 3","Shadow",1.427326,2.247232,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,5,"Portal A forward MRT","Graphics MRT",1.524019,2.341120,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,6,"Portal A / Portal reactive mask","Temporal AA",0.031198,0.032480,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,7,"Portal A / Forward transparency (HDR)","Transparency",0.034693,0.070144,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,8,"Portal A shadow layer 0","Shadow",0.726005,0.756480,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,9,"Portal A shadow layer 1","Shadow",0.752318,0.793248,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,10,"Portal A shadow layer 2","Shadow",0.787058,1.909216,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,11,"Portal A shadow layer 3","Shadow",1.249321,2.219200,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,12,"Portal A forward MRT","Graphics MRT",1.543167,2.359488,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,13,"Portal A / Portal reactive mask","Temporal AA",0.031111,0.032704,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,14,"Portal A / Forward transparency (HDR)","Transparency",0.034994,0.069632,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,15,"Portal A shadow layer 0","Shadow",0.729027,0.756032,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,16,"Portal A shadow layer 1","Shadow",0.747175,0.782592,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,17,"Portal A shadow layer 2","Shadow",0.744078,1.659584,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,18,"Portal A shadow layer 3","Shadow",1.207119,2.068480,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,19,"Portal A forward MRT","Graphics MRT",1.584229,2.528832,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,20,"Portal A / Portal reactive mask","Temporal AA",0.031255,0.032768,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,21,"Portal A / Forward transparency (HDR)","Transparency",0.026362,0.061856,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,22,"Portal A shadow layer 0","Shadow",0.729935,0.757760,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,23,"Portal A shadow layer 1","Shadow",0.744339,0.780800,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,24,"Portal A shadow layer 2","Shadow",0.912617,1.910976,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,25,"Portal A shadow layer 3","Shadow",1.244495,1.975616,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,26,"Portal A forward MRT","Graphics MRT",1.484166,2.448928,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,27,"Portal A / Portal reactive mask","Temporal AA",0.034177,0.034816,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,28,"Portal A / Forward transparency (HDR)","Transparency",0.030399,0.066944,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,29,"Portal A / TAA motion vectors","Temporal AA",0.155210,0.159744,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,30,"Portal A / TAA history resolve","Temporal AA",0.207472,0.634592,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,31,"Portal A / TAA write HDR color","HDR temporal AA",0.059449,0.042880,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,32,"Main shadow layer 0","Shadow",0.794727,1.242816,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,33,"Main shadow layer 1","Shadow",0.847578,1.460224,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,34,"Main shadow layer 2","Shadow",0.501443,1.282592,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,35,"Main shadow layer 3","Shadow",1.211396,2.078496,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,36,"G-buffer (opaque / skinned)","Deferred geometry",0.574507,0.606208,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,37,"Deferred lighting (PBR / shadows / IBL)","Deferred lighting",0.649674,1.310656,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,38,"Forward surfaces (skybox / portals)","Forward compatibility",0.013406,0.014272,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,39,"SSR","Post process",0.048898,0.040736,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,40,"SSAO","Post process",1.996149,2.965120,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,41,"Deferred HDR effects (SSR / SSAO)","HDR composition",0.066362,0.059552,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,42,"Copy HDR effects to scene","Transfer",0.051337,0.045088,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,43,"Portal reactive mask","Temporal AA",0.031382,0.032640,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,44,"Forward transparency (HDR)","Transparency",0.025652,0.061440,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,45,"TAA motion vectors","Temporal AA",0.161961,0.160992,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,46,"TAA history resolve","Temporal AA",0.570491,1.472960,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,47,"TAA write HDR color","HDR temporal AA",0.055894,0.042176,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,48,"Bloom extract (resolved HDR)","Post process",0.045275,0.047264,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,49,"Bloom horizontal","Post process",0.048784,0.050976,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,50,"Bloom vertical","Post process",0.047800,0.049408,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,51,"Composite / tone mapping","Post process",0.041345,0.046336,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,52,"Particles / debug overlays","Overlay",0.000766,0.001664,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,53,"Camera effects / viewport output","Post process",0.152976,0.180224,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,1,54,"Editor / runtime UI","UI",0.125813,0.582784,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,0,"Frame setup / uploads","Setup",0.005577,0.007392,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,1,"Portal A shadow layer 0","Shadow",0.727163,0.731136,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,2,"Portal A shadow layer 1","Shadow",0.792391,0.788512,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,3,"Portal A shadow layer 2","Shadow",0.980249,2.082816,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,4,"Portal A shadow layer 3","Shadow",1.508877,2.535968,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,5,"Portal A forward MRT","Graphics MRT",1.590674,2.461920,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,6,"Portal A / Portal reactive mask","Temporal AA",0.031077,0.032512,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,7,"Portal A / Forward transparency (HDR)","Transparency",0.032521,0.069600,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,8,"Portal A shadow layer 0","Shadow",0.722733,0.743424,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,9,"Portal A shadow layer 1","Shadow",0.748040,0.775264,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,10,"Portal A shadow layer 2","Shadow",0.845723,1.788672,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,11,"Portal A shadow layer 3","Shadow",1.328079,2.265696,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,12,"Portal A forward MRT","Graphics MRT",1.628933,2.688608,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,13,"Portal A / Portal reactive mask","Temporal AA",0.031289,0.032704,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,14,"Portal A / Forward transparency (HDR)","Transparency",0.032543,0.069056,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,15,"Portal A shadow layer 0","Shadow",0.726315,0.746496,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,16,"Portal A shadow layer 1","Shadow",0.743159,0.768000,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,17,"Portal A shadow layer 2","Shadow",0.803235,1.865440,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,18,"Portal A shadow layer 3","Shadow",1.319427,2.396128,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,19,"Portal A forward MRT","Graphics MRT",1.646521,2.912256,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,20,"Portal A / Portal reactive mask","Temporal AA",0.031089,0.032608,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,21,"Portal A / Forward transparency (HDR)","Transparency",0.024779,0.059552,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,22,"Portal A shadow layer 0","Shadow",0.726734,0.748544,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,23,"Portal A shadow layer 1","Shadow",0.740094,0.766432,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,24,"Portal A shadow layer 2","Shadow",0.964878,2.021376,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,25,"Portal A shadow layer 3","Shadow",1.352426,2.363776,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,26,"Portal A forward MRT","Graphics MRT",1.565358,2.455072,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,27,"Portal A / Portal reactive mask","Temporal AA",0.030953,0.032320,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,28,"Portal A / Forward transparency (HDR)","Transparency",0.028643,0.065888,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,29,"Portal A / TAA motion vectors","Temporal AA",0.150648,0.156672,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,30,"Portal A / TAA history resolve","Temporal AA",0.170740,0.164736,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,31,"Portal A / TAA write HDR color","HDR temporal AA",0.104516,0.677056,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,32,"Main shadow layer 0","Shadow",0.898829,1.712832,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,33,"Main shadow layer 1","Shadow",0.826745,1.596672,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,34,"Main shadow layer 2","Shadow",0.745043,1.969248,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,35,"Main shadow layer 3","Shadow",1.354712,2.429088,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,36,"G-buffer (opaque / skinned)","Deferred geometry",0.598997,0.613312,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,37,"Deferred lighting (PBR / shadows / IBL)","Deferred lighting",0.788505,1.728992,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,38,"Forward surfaces (skybox / portals)","Forward compatibility",0.012996,0.014240,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,39,"SSR","Post process",0.040470,0.041600,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,40,"SSAO","Post process",1.905446,2.776064,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,41,"Deferred HDR effects (SSR / SSAO)","HDR composition",0.070958,0.058560,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,42,"Copy HDR effects to scene","Transfer",0.042885,0.044416,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,43,"Portal reactive mask","Temporal AA",0.031288,0.032640,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,44,"Forward transparency (HDR)","Transparency",0.023749,0.060128,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,45,"TAA motion vectors","Temporal AA",0.156962,0.157696,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,46,"TAA history resolve","Temporal AA",0.617317,1.456320,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,47,"TAA write HDR color","HDR temporal AA",0.041133,0.040576,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,48,"Bloom extract (resolved HDR)","Post process",0.045742,0.047104,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,49,"Bloom horizontal","Post process",0.048640,0.050208,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,50,"Bloom vertical","Post process",0.047515,0.049152,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,51,"Composite / tone mapping","Post process",0.040783,0.043008,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,52,"Particles / debug overlays","Overlay",0.001025,0.001760,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,53,"Camera effects / viewport output","Post process",0.099268,0.175968,120
+"Bikers Level / recursive Portal",1280,720,2,Deferred,1,2,54,"Editor / runtime UI","UI",0.147415,0.799008,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,0,"Frame setup / uploads","Setup",0.005622,0.007232,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,1,"Portal A shadow layer 0","Shadow",0.717496,0.743936,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,2,"Portal A shadow layer 1","Shadow",0.756226,0.789824,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,3,"Portal A shadow layer 2","Shadow",1.131362,2.107456,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,4,"Portal A shadow layer 3","Shadow",1.579834,2.589312,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,5,"Portal A forward MRT","Graphics MRT",1.597951,2.447360,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,6,"Portal A / Portal reactive mask","Temporal AA",0.031444,0.032768,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,7,"Portal A / Forward transparency (HDR)","Transparency",0.029707,0.030944,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,8,"Portal A shadow layer 0","Shadow",0.729003,0.756672,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,9,"Portal A shadow layer 1","Shadow",0.756049,0.788480,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,10,"Portal A shadow layer 2","Shadow",0.890462,1.852512,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,11,"Portal A shadow layer 3","Shadow",1.402104,2.508736,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,12,"Portal A forward MRT","Graphics MRT",1.681173,2.591360,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,13,"Portal A / Portal reactive mask","Temporal AA",0.031599,0.032768,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,14,"Portal A / Forward transparency (HDR)","Transparency",0.029607,0.031552,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,15,"Portal A shadow layer 0","Shadow",0.732784,0.757824,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,16,"Portal A shadow layer 1","Shadow",0.751157,0.783712,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,17,"Portal A shadow layer 2","Shadow",0.820594,1.861632,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,18,"Portal A shadow layer 3","Shadow",1.393378,2.478080,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,19,"Portal A forward MRT","Graphics MRT",1.670810,2.670624,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,20,"Portal A / Portal reactive mask","Temporal AA",0.031434,0.032736,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,21,"Portal A / Forward transparency (HDR)","Transparency",0.022387,0.024576,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,22,"Portal A shadow layer 0","Shadow",0.733163,0.757760,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,23,"Portal A shadow layer 1","Shadow",0.749141,0.787360,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,24,"Portal A shadow layer 2","Shadow",0.841929,1.851296,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,25,"Portal A shadow layer 3","Shadow",1.353102,2.484480,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,26,"Portal A forward MRT","Graphics MRT",1.680359,2.722880,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,27,"Portal A / Portal reactive mask","Temporal AA",0.031552,0.032896,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,28,"Portal A / Forward transparency (HDR)","Transparency",0.022140,0.023808,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,29,"Main shadow layer 0","Shadow",0.734281,0.763936,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,30,"Main shadow layer 1","Shadow",0.744278,0.776448,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,31,"Main shadow layer 2","Shadow",0.855327,1.853440,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,32,"Main shadow layer 3","Shadow",1.413505,2.527968,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,33,"Forward MRT (opaque / skinned / skybox)","Graphics MRT",1.625534,2.599040,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,34,"Portal reactive mask","Temporal AA",0.031365,0.032768,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,35,"Forward transparency (HDR)","Transparency",0.027855,0.030720,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,36,"SSR","Post process",0.045157,0.047104,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,37,"SSAO","Post process",1.634619,2.933184,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,38,"Bloom horizontal","Post process",0.050506,0.054560,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,39,"Bloom vertical","Post process",0.056191,0.050080,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,40,"Composite / tone mapping","Post process",0.033235,0.038912,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,41,"TAA motion vectors","Temporal AA",0.168616,0.161088,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,42,"TAA history resolve","Temporal AA",0.620172,1.549024,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,43,"TAA copy to composite","Transfer",0.062517,0.049280,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,44,"Particles / debug overlays","Overlay",0.001109,0.002048,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,45,"Camera effects / viewport output","Post process",0.039010,0.030976,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,1,3,46,"Editor / runtime UI","UI",0.080487,0.100352,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,0,"Frame setup / uploads","Setup",0.005701,0.007168,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,1,"Portal A shadow layer 0","Shadow",0.724417,0.724160,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,2,"Portal A shadow layer 1","Shadow",0.754584,0.767584,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,3,"Portal A shadow layer 2","Shadow",1.185140,2.125824,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,4,"Portal A shadow layer 3","Shadow",1.638414,2.569408,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,5,"Portal A forward MRT","Graphics + MSAA resolve",1.963205,2.742304,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,6,"Portal A / Portal reactive mask","Temporal AA",0.031287,0.032192,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,7,"Portal A / Forward transparency (HDR)","Transparency",0.029906,0.031136,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,8,"Portal A shadow layer 0","Shadow",0.728394,0.736736,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,9,"Portal A shadow layer 1","Shadow",0.755043,0.766272,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,10,"Portal A shadow layer 2","Shadow",0.802467,1.801728,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,11,"Portal A shadow layer 3","Shadow",1.405438,2.383872,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,12,"Portal A forward MRT","Graphics + MSAA resolve",2.037859,3.008928,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,13,"Portal A / Portal reactive mask","Temporal AA",0.039513,0.032512,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,14,"Portal A / Forward transparency (HDR)","Transparency",0.030203,0.031808,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,15,"Portal A shadow layer 0","Shadow",0.732005,0.739648,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,16,"Portal A shadow layer 1","Shadow",0.750169,0.761088,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,17,"Portal A shadow layer 2","Shadow",0.911847,1.975232,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,18,"Portal A shadow layer 3","Shadow",1.277298,2.375808,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,19,"Portal A forward MRT","Graphics + MSAA resolve",1.946566,2.890112,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,20,"Portal A / Portal reactive mask","Temporal AA",0.036445,0.033472,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,21,"Portal A / Forward transparency (HDR)","Transparency",0.022587,0.027200,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,22,"Portal A shadow layer 0","Shadow",0.732652,0.739680,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,23,"Portal A shadow layer 1","Shadow",0.747978,0.759808,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,24,"Portal A shadow layer 2","Shadow",0.888566,1.773184,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,25,"Portal A shadow layer 3","Shadow",1.286088,1.985056,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,26,"Portal A forward MRT","Graphics + MSAA resolve",2.071287,3.013248,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,27,"Portal A / Portal reactive mask","Temporal AA",0.031056,0.032096,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,28,"Portal A / Forward transparency (HDR)","Transparency",0.024882,0.025056,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,29,"Main shadow layer 0","Shadow",0.732625,0.740704,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,30,"Main shadow layer 1","Shadow",0.741713,0.753664,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,31,"Main shadow layer 2","Shadow",1.096773,2.224416,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,32,"Main shadow layer 3","Shadow",1.585609,2.553888,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,33,"Forward MRT (opaque / skinned / skybox)","Graphics + MSAA resolve",2.270240,3.583072,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,34,"Portal reactive mask","Temporal AA",0.031299,0.032352,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,35,"Forward transparency (HDR)","Transparency",0.027457,0.029760,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,36,"SSR","Post process",0.044459,0.046944,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,37,"SSAO","Post process",1.976477,3.008320,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,38,"Bloom horizontal","Post process",0.055098,0.053824,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,39,"Bloom vertical","Post process",0.077374,0.049440,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,40,"Composite / tone mapping","Post process",0.033244,0.039072,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,41,"TAA motion vectors","Temporal AA",0.164164,0.155776,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,42,"TAA history resolve","Temporal AA",0.920144,2.162368,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,43,"TAA copy to composite","Transfer",0.050421,0.050304,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,44,"Particles / debug overlays","Overlay",0.001172,0.002048,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,45,"Camera effects / viewport output","Post process",0.061069,0.172032,120
+"Bikers Level / recursive Portal",1280,720,2,Forward,4,4,46,"Editor / runtime UI","UI",0.085126,0.094784,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,0,0,"Frame setup / uploads","Setup",0.005610,0.006752,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,0,1,"Main shadow layer 0","Shadow",0.765819,0.783168,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,0,2,"Main shadow layer 1","Shadow",0.784309,0.797344,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,0,3,"Main shadow layer 2","Shadow",1.147740,2.422784,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,0,4,"Main shadow layer 3","Shadow",1.648069,2.636320,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,0,5,"Forward MRT (opaque / skinned / skybox)","Graphics MRT",3.315700,4.815104,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,0,6,"Portal reactive mask","Temporal AA",0.050553,0.051776,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,0,7,"Forward transparency (HDR)","Transparency",0.028503,0.032480,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,0,8,"SSR","Post process",0.092770,0.089152,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,0,9,"SSAO","Post process",4.180256,5.328704,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,0,10,"Bloom horizontal","Post process",0.112121,0.114912,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,0,11,"Bloom vertical","Post process",0.109119,0.111904,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,0,12,"Composite / tone mapping","Post process",0.069742,0.071680,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,0,13,"TAA motion vectors","Temporal AA",1.365971,2.277824,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,0,14,"TAA history resolve","Temporal AA",0.341594,0.339648,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,0,15,"TAA copy to composite","Transfer",0.603237,1.388480,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,0,16,"Particles / debug overlays","Overlay",0.014723,0.002048,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,0,17,"Camera effects / viewport output","Post process",0.124926,0.545376,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,0,18,"Editor / runtime UI","UI",0.142079,0.126976,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,1,0,"Frame setup / uploads","Setup",0.005864,0.007360,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,1,1,"Main shadow layer 0","Shadow",0.771060,0.803200,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,1,2,"Main shadow layer 1","Shadow",0.782974,0.819200,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,1,3,"Main shadow layer 2","Shadow",1.205821,2.335264,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,1,4,"Main shadow layer 3","Shadow",1.611171,2.605952,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,1,5,"G-buffer (opaque / skinned)","Deferred geometry",1.329630,2.005216,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,1,6,"Deferred lighting (PBR / shadows / IBL)","Deferred lighting",1.745378,3.404384,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,1,7,"Forward surfaces (skybox / portals)","Forward compatibility",0.011304,0.006144,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,1,8,"SSR","Post process",0.130457,0.098304,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,1,9,"SSAO","Post process",3.723265,4.866112,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,1,10,"Deferred HDR effects (SSR / SSAO)","HDR composition",0.099945,0.104480,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,1,11,"Copy HDR effects to scene","Transfer",0.087361,0.088000,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,1,12,"Portal reactive mask","Temporal AA",0.049622,0.051200,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,1,13,"Forward transparency (HDR)","Transparency",0.038739,0.024576,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,1,14,"TAA motion vectors","Temporal AA",1.213957,2.346752,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,1,15,"TAA history resolve","Temporal AA",0.381635,0.356992,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,1,16,"TAA write HDR color","HDR temporal AA",0.117650,0.123552,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,1,17,"Bloom extract (resolved HDR)","Post process",0.574263,1.414592,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,1,18,"Bloom horizontal","Post process",0.143102,0.118208,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,1,19,"Bloom vertical","Post process",0.109413,0.113632,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,1,20,"Composite / tone mapping","Post process",0.128868,0.454560,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,1,21,"Particles / debug overlays","Overlay",0.001027,0.001984,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,1,22,"Camera effects / viewport output","Post process",0.064997,0.058336,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,1,23,"Editor / runtime UI","UI",0.168018,0.450144,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,2,0,"Frame setup / uploads","Setup",0.005496,0.006592,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,2,1,"Main shadow layer 0","Shadow",0.752771,0.763904,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,2,2,"Main shadow layer 1","Shadow",0.767134,0.784128,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,2,3,"Main shadow layer 2","Shadow",0.932861,1.816576,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,2,4,"Main shadow layer 3","Shadow",1.418971,2.078720,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,2,5,"G-buffer (opaque / skinned)","Deferred geometry",1.195847,1.218912,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,2,6,"Deferred lighting (PBR / shadows / IBL)","Deferred lighting",1.541467,2.995616,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,2,7,"Forward surfaces (skybox / portals)","Forward compatibility",0.005102,0.006144,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,2,8,"SSR","Post process",0.100442,0.086400,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,2,9,"SSAO","Post process",3.510074,4.529344,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,2,10,"Deferred HDR effects (SSR / SSAO)","HDR composition",0.115982,0.102400,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,2,11,"Copy HDR effects to scene","Transfer",0.083363,0.080608,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,2,12,"Portal reactive mask","Temporal AA",0.049154,0.050112,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,2,13,"Forward transparency (HDR)","Transparency",0.021358,0.023040,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,2,14,"TAA motion vectors","Temporal AA",0.969166,1.802240,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,2,15,"TAA history resolve","Temporal AA",0.340803,0.317440,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,2,16,"TAA write HDR color","HDR temporal AA",0.088881,0.075584,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,2,17,"Bloom extract (resolved HDR)","Post process",0.519157,1.420704,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,2,18,"Bloom horizontal","Post process",0.107361,0.110144,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,2,19,"Bloom vertical","Post process",0.107251,0.109408,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,2,20,"Composite / tone mapping","Post process",0.119721,0.406528,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,2,21,"Particles / debug overlays","Overlay",0.001117,0.002048,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,2,22,"Camera effects / viewport output","Post process",0.056690,0.051904,120
+"Bikers Level / 2 lights",1920,1080,2,Deferred,1,2,23,"Editor / runtime UI","UI",0.131233,0.121792,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,3,0,"Frame setup / uploads","Setup",0.005780,0.006880,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,3,1,"Main shadow layer 0","Shadow",0.765149,0.782336,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,3,2,"Main shadow layer 1","Shadow",0.783883,0.798784,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,3,3,"Main shadow layer 2","Shadow",1.171014,2.336416,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,3,4,"Main shadow layer 3","Shadow",1.645061,2.821472,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,3,5,"Forward MRT (opaque / skinned / skybox)","Graphics MRT",3.116665,3.939040,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,3,6,"Portal reactive mask","Temporal AA",0.050402,0.051424,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,3,7,"Forward transparency (HDR)","Transparency",0.027714,0.030720,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,3,8,"SSR","Post process",0.084409,0.088320,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,3,9,"SSAO","Post process",4.341582,5.585728,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,3,10,"Bloom horizontal","Post process",0.112121,0.114944,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,3,11,"Bloom vertical","Post process",0.108824,0.110592,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,3,12,"Composite / tone mapping","Post process",0.080085,0.086144,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,3,13,"TAA motion vectors","Temporal AA",1.389501,2.252800,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,3,14,"TAA history resolve","Temporal AA",0.346662,0.321376,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,3,15,"TAA copy to composite","Transfer",0.156123,0.623232,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,3,16,"Particles / debug overlays","Overlay",0.023120,0.003200,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,3,17,"Camera effects / viewport output","Post process",0.497035,1.380928,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,1,3,18,"Editor / runtime UI","UI",0.382030,1.411072,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,4,4,0,"Frame setup / uploads","Setup",0.005863,0.007520,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,4,4,1,"Main shadow layer 0","Shadow",0.759284,0.773024,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,4,4,2,"Main shadow layer 1","Shadow",0.776884,0.795264,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,4,4,3,"Main shadow layer 2","Shadow",1.295132,2.650048,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,4,4,4,"Main shadow layer 3","Shadow",1.726304,2.953824,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,4,4,5,"Forward MRT (opaque / skinned / skybox)","Graphics + MSAA resolve",3.638412,5.425152,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,4,4,6,"Portal reactive mask","Temporal AA",0.049295,0.050688,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,4,4,7,"Forward transparency (HDR)","Transparency",0.028343,0.030624,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,4,4,8,"SSR","Post process",0.865154,1.800288,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,4,4,9,"SSAO","Post process",3.859229,5.148672,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,4,4,10,"Bloom horizontal","Post process",0.111497,0.118080,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,4,4,11,"Bloom vertical","Post process",0.129365,0.110592,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,4,4,12,"Composite / tone mapping","Post process",0.070936,0.084192,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,4,4,13,"TAA motion vectors","Temporal AA",1.323086,2.662400,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,4,4,14,"TAA history resolve","Temporal AA",0.368357,1.007840,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,4,4,15,"TAA copy to composite","Transfer",0.154247,0.653184,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,4,4,16,"Particles / debug overlays","Overlay",0.015194,0.002464,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,4,4,17,"Camera effects / viewport output","Post process",0.491002,1.354304,120
+"Bikers Level / 2 lights",1920,1080,2,Forward,4,4,18,"Editor / runtime UI","UI",0.137351,0.129024,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,0,0,"Frame setup / uploads","Setup",0.005735,0.007040,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,0,1,"Main shadow layer 0","Shadow",0.762323,0.776192,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,0,2,"Main shadow layer 1","Shadow",0.780431,0.794368,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,0,3,"Main shadow layer 2","Shadow",1.414155,2.397728,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,0,4,"Main shadow layer 3","Shadow",1.799480,2.840576,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,0,5,"Forward MRT (opaque / skinned / skybox)","Graphics MRT",8.266555,9.749184,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,0,6,"Portal reactive mask","Temporal AA",0.050233,0.052704,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,0,7,"Forward transparency (HDR)","Transparency",0.028360,0.031616,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,0,8,"SSR","Post process",0.085882,0.087744,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,0,9,"SSAO","Post process",4.615169,5.851136,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,0,10,"Bloom horizontal","Post process",0.114037,0.116352,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,0,11,"Bloom vertical","Post process",0.111879,0.113984,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,0,12,"Composite / tone mapping","Post process",0.071089,0.072192,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,0,13,"TAA motion vectors","Temporal AA",1.587632,2.467296,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,0,14,"TAA history resolve","Temporal AA",0.323475,0.322112,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,0,15,"TAA copy to composite","Transfer",0.221379,1.061344,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,0,16,"Particles / debug overlays","Overlay",0.045502,0.003104,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,0,17,"Camera effects / viewport output","Post process",0.728338,1.707552,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,0,18,"Editor / runtime UI","UI",0.148961,0.130496,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,1,0,"Frame setup / uploads","Setup",0.005567,0.006944,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,1,1,"Main shadow layer 0","Shadow",0.787264,0.802816,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,1,2,"Main shadow layer 1","Shadow",0.775213,0.819200,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,1,3,"Main shadow layer 2","Shadow",1.036581,2.264576,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,1,4,"Main shadow layer 3","Shadow",1.627596,2.749760,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,1,5,"G-buffer (opaque / skinned)","Deferred geometry",1.205680,1.271552,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,1,6,"Deferred lighting (PBR / shadows / IBL)","Deferred lighting",2.865760,4.577280,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,1,7,"Forward surfaces (skybox / portals)","Forward compatibility",0.005069,0.006528,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,1,8,"SSR","Post process",0.097641,0.090400,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,1,9,"SSAO","Post process",3.887568,5.190304,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,1,10,"Deferred HDR effects (SSR / SSAO)","HDR composition",0.101152,0.106496,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,1,11,"Copy HDR effects to scene","Transfer",0.081220,0.083360,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,1,12,"Portal reactive mask","Temporal AA",0.050174,0.052544,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,1,13,"Forward transparency (HDR)","Transparency",0.021944,0.024864,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,1,14,"TAA motion vectors","Temporal AA",1.285474,2.326560,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,1,15,"TAA history resolve","Temporal AA",0.359847,0.330368,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,1,16,"TAA write HDR color","HDR temporal AA",0.149194,0.471008,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,1,17,"Bloom extract (resolved HDR)","Post process",0.603351,1.790304,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,1,18,"Bloom horizontal","Post process",0.125305,0.115200,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,1,19,"Bloom vertical","Post process",0.110891,0.115904,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,1,20,"Composite / tone mapping","Post process",0.144003,0.394976,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,1,21,"Particles / debug overlays","Overlay",0.001101,0.002048,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,1,22,"Camera effects / viewport output","Post process",0.117165,0.405152,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,1,23,"Editor / runtime UI","UI",0.252387,1.078016,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,2,0,"Frame setup / uploads","Setup",0.005605,0.006784,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,2,1,"Main shadow layer 0","Shadow",0.756635,0.788480,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,2,2,"Main shadow layer 1","Shadow",0.773610,0.815808,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,2,3,"Main shadow layer 2","Shadow",0.970016,2.221760,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,2,4,"Main shadow layer 3","Shadow",1.486184,2.498560,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,2,5,"G-buffer (opaque / skinned)","Deferred geometry",1.206535,1.275744,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,2,6,"Deferred lighting (PBR / shadows / IBL)","Deferred lighting",2.729038,4.128864,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,2,7,"Forward surfaces (skybox / portals)","Forward compatibility",0.004843,0.006144,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,2,8,"SSR","Post process",0.114364,0.090112,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,2,9,"SSAO","Post process",3.848870,4.778240,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,2,10,"Deferred HDR effects (SSR / SSAO)","HDR composition",0.100941,0.105280,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,2,11,"Copy HDR effects to scene","Transfer",0.100624,0.083648,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,2,12,"Portal reactive mask","Temporal AA",0.060695,0.052960,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,2,13,"Forward transparency (HDR)","Transparency",0.021721,0.024000,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,2,14,"TAA motion vectors","Temporal AA",1.191717,2.168256,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,2,15,"TAA history resolve","Temporal AA",0.366171,0.820960,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,2,16,"TAA write HDR color","HDR temporal AA",0.132170,0.567296,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,2,17,"Bloom extract (resolved HDR)","Post process",0.453179,1.144288,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,2,18,"Bloom horizontal","Post process",0.109685,0.114496,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,2,19,"Bloom vertical","Post process",0.110701,0.114720,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,2,20,"Composite / tone mapping","Post process",0.113829,0.086016,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,2,21,"Particles / debug overlays","Overlay",0.001325,0.002528,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,2,22,"Camera effects / viewport output","Post process",0.065171,0.053664,120
+"Bikers Level / 16 lights",1920,1080,16,Deferred,1,2,23,"Editor / runtime UI","UI",0.203239,0.609792,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,3,0,"Frame setup / uploads","Setup",0.005625,0.006944,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,3,1,"Main shadow layer 0","Shadow",0.773850,0.803264,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,3,2,"Main shadow layer 1","Shadow",0.794285,0.827040,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,3,3,"Main shadow layer 2","Shadow",1.156833,2.177792,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,3,4,"Main shadow layer 3","Shadow",1.592549,2.351104,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,3,5,"Forward MRT (opaque / skinned / skybox)","Graphics MRT",7.967658,8.914528,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,3,6,"Portal reactive mask","Temporal AA",0.051140,0.053248,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,3,7,"Forward transparency (HDR)","Transparency",0.028393,0.030624,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,3,8,"SSR","Post process",0.086716,0.089824,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,3,9,"SSAO","Post process",4.327777,5.233600,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,3,10,"Bloom horizontal","Post process",0.115146,0.119360,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,3,11,"Bloom vertical","Post process",0.113262,0.116736,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,3,12,"Composite / tone mapping","Post process",0.073117,0.086880,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,3,13,"TAA motion vectors","Temporal AA",1.426562,2.156384,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,3,14,"TAA history resolve","Temporal AA",0.333835,0.329664,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,3,15,"TAA copy to composite","Transfer",0.420910,1.561728,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,3,16,"Particles / debug overlays","Overlay",0.024967,0.002464,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,3,17,"Camera effects / viewport output","Post process",0.542696,1.363968,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,1,3,18,"Editor / runtime UI","UI",0.135669,0.129696,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,4,4,0,"Frame setup / uploads","Setup",0.005744,0.007008,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,4,4,1,"Main shadow layer 0","Shadow",0.778211,0.822240,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,4,4,2,"Main shadow layer 1","Shadow",0.798400,0.847392,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,4,4,3,"Main shadow layer 2","Shadow",1.072188,2.185248,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,4,4,4,"Main shadow layer 3","Shadow",1.566488,2.415520,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,4,4,5,"Forward MRT (opaque / skinned / skybox)","Graphics + MSAA resolve",8.332548,9.240288,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,4,4,6,"Portal reactive mask","Temporal AA",0.098346,0.053632,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,4,4,7,"Forward transparency (HDR)","Transparency",0.335434,1.705120,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,4,4,8,"SSR","Post process",1.008084,2.051840,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,4,4,9,"SSAO","Post process",4.199639,5.639648,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,4,4,10,"Bloom horizontal","Post process",0.115820,0.121344,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,4,4,11,"Bloom vertical","Post process",0.113454,0.118592,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,4,4,12,"Composite / tone mapping","Post process",0.076090,0.088064,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,4,4,13,"TAA motion vectors","Temporal AA",1.356962,2.238112,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,4,4,14,"TAA history resolve","Temporal AA",0.328179,0.337920,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,4,4,15,"TAA copy to composite","Transfer",0.457342,1.445888,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,4,4,16,"Particles / debug overlays","Overlay",0.022775,0.305696,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,4,4,17,"Camera effects / viewport output","Post process",0.316235,1.202176,120
+"Bikers Level / 16 lights",1920,1080,16,Forward,4,4,18,"Editor / runtime UI","UI",0.165447,0.135168,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,0,"Frame setup / uploads","Setup",0.005620,0.006848,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,1,"Portal A shadow layer 0","Shadow",0.749350,0.777312,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,2,"Portal A shadow layer 1","Shadow",0.799215,0.837632,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,3,"Portal A shadow layer 2","Shadow",1.082782,1.862208,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,4,"Portal A shadow layer 3","Shadow",1.604834,2.252096,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,5,"Portal A forward MRT","Graphics MRT",2.879193,3.638368,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,6,"Portal A / Portal reactive mask","Temporal AA",0.050148,0.052800,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,7,"Portal A / Forward transparency (HDR)","Transparency",0.031365,0.033920,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,8,"Portal A shadow layer 0","Shadow",0.766779,0.800576,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,9,"Portal A shadow layer 1","Shadow",0.798770,0.840256,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,10,"Portal A shadow layer 2","Shadow",0.883367,1.658560,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,11,"Portal A shadow layer 3","Shadow",1.451156,2.242720,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,12,"Portal A forward MRT","Graphics MRT",3.087802,4.013280,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,13,"Portal A / Portal reactive mask","Temporal AA",0.050995,0.054368,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,14,"Portal A / Forward transparency (HDR)","Transparency",0.030888,0.032768,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,15,"Portal A shadow layer 0","Shadow",0.782880,0.806496,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,16,"Portal A shadow layer 1","Shadow",0.809437,0.839680,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,17,"Portal A shadow layer 2","Shadow",1.098129,1.980096,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,18,"Portal A shadow layer 3","Shadow",1.494431,2.417440,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,19,"Portal A forward MRT","Graphics MRT",3.035117,3.879200,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,20,"Portal A / Portal reactive mask","Temporal AA",0.050911,0.057344,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,21,"Portal A / Forward transparency (HDR)","Transparency",0.022928,0.024576,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,22,"Portal A shadow layer 0","Shadow",0.778581,0.806016,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,23,"Portal A shadow layer 1","Shadow",0.803417,0.833920,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,24,"Portal A shadow layer 2","Shadow",1.115113,2.060288,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,25,"Portal A shadow layer 3","Shadow",1.499371,2.394304,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,26,"Portal A forward MRT","Graphics MRT",2.966367,3.756000,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,27,"Portal A / Portal reactive mask","Temporal AA",0.056332,0.053088,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,28,"Portal A / Forward transparency (HDR)","Transparency",0.035371,0.024576,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,29,"Main shadow layer 0","Shadow",0.776544,0.802816,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,30,"Main shadow layer 1","Shadow",0.789446,0.819936,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,31,"Main shadow layer 2","Shadow",1.092533,1.978496,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,32,"Main shadow layer 3","Shadow",1.473340,2.310752,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,33,"Forward MRT (opaque / skinned / skybox)","Graphics MRT",3.064659,4.080736,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,34,"Portal reactive mask","Temporal AA",0.050745,0.052896,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,35,"Forward transparency (HDR)","Transparency",0.027998,0.029760,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,36,"SSR","Post process",0.086962,0.089984,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,37,"SSAO","Post process",3.935820,4.746368,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,38,"Bloom horizontal","Post process",0.112357,0.116736,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,39,"Bloom vertical","Post process",0.109769,0.114688,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,40,"Composite / tone mapping","Post process",0.070057,0.072960,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,41,"TAA motion vectors","Temporal AA",1.194321,2.117888,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,42,"TAA history resolve","Temporal AA",0.353890,0.342112,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,43,"TAA copy to composite","Transfer",0.166395,0.873440,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,44,"Particles / debug overlays","Overlay",0.020949,0.002048,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,45,"Camera effects / viewport output","Post process",0.326565,1.215232,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,0,46,"Editor / runtime UI","UI",0.209617,0.755296,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,0,"Frame setup / uploads","Setup",0.005472,0.006528,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,1,"Portal A shadow layer 0","Shadow",0.746659,0.770528,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,2,"Portal A shadow layer 1","Shadow",0.795346,0.828896,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,3,"Portal A shadow layer 2","Shadow",1.034647,1.872096,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,4,"Portal A shadow layer 3","Shadow",1.524490,2.297856,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,5,"Portal A forward MRT","Graphics MRT",2.892726,3.832448,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,6,"Portal A / Portal reactive mask","Temporal AA",0.052422,0.052960,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,7,"Portal A / Forward transparency (HDR)","Transparency",0.050439,0.038912,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,8,"Portal A shadow layer 0","Shadow",0.763396,0.788480,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,9,"Portal A shadow layer 1","Shadow",0.793708,0.823296,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,10,"Portal A shadow layer 2","Shadow",0.963721,1.776352,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,11,"Portal A shadow layer 3","Shadow",1.359492,2.044896,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,12,"Portal A forward MRT","Graphics MRT",3.078243,4.227072,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,13,"Portal A / Portal reactive mask","Temporal AA",0.050142,0.052576,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,14,"Portal A / Forward transparency (HDR)","Transparency",0.030531,0.032704,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,15,"Portal A shadow layer 0","Shadow",0.766998,0.792512,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,16,"Portal A shadow layer 1","Shadow",0.789836,0.817760,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,17,"Portal A shadow layer 2","Shadow",1.056284,2.254912,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,18,"Portal A shadow layer 3","Shadow",1.434287,2.313024,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,19,"Portal A forward MRT","Graphics MRT",2.889003,3.670016,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,20,"Portal A / Portal reactive mask","Temporal AA",0.056817,0.051200,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,21,"Portal A / Forward transparency (HDR)","Transparency",0.037338,0.024576,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,22,"Portal A shadow layer 0","Shadow",0.766996,0.792352,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,23,"Portal A shadow layer 1","Shadow",0.784602,0.815104,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,24,"Portal A shadow layer 2","Shadow",1.071952,2.063808,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,25,"Portal A shadow layer 3","Shadow",1.395243,2.299808,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,26,"Portal A forward MRT","Graphics MRT",2.875244,3.643392,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,27,"Portal A / Portal reactive mask","Temporal AA",0.049923,0.051904,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,28,"Portal A / Forward transparency (HDR)","Transparency",0.026595,0.028384,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,29,"Portal A / TAA motion vectors","Temporal AA",0.337189,0.324192,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,30,"Portal A / TAA history resolve","Temporal AA",0.941155,1.891872,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,31,"Portal A / TAA write HDR color","HDR temporal AA",0.071002,0.073696,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,32,"Main shadow layer 0","Shadow",0.774484,0.792096,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,33,"Main shadow layer 1","Shadow",0.865537,1.510560,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,34,"Main shadow layer 2","Shadow",0.688722,1.675264,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,35,"Main shadow layer 3","Shadow",1.286101,2.414592,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,36,"G-buffer (opaque / skinned)","Deferred geometry",1.213070,1.265120,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,37,"Deferred lighting (PBR / shadows / IBL)","Deferred lighting",1.372352,2.581312,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,38,"Forward surfaces (skybox / portals)","Forward compatibility",0.016165,0.017856,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,39,"SSR","Post process",0.102245,0.088928,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,40,"SSAO","Post process",3.689874,4.644800,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,41,"Deferred HDR effects (SSR / SSAO)","HDR composition",0.108916,0.104448,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,42,"Copy HDR effects to scene","Transfer",0.079438,0.082528,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,43,"Portal reactive mask","Temporal AA",0.049889,0.051200,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,44,"Forward transparency (HDR)","Transparency",0.021791,0.023584,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,45,"TAA motion vectors","Temporal AA",1.024392,1.911392,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,46,"TAA history resolve","Temporal AA",0.356658,0.664800,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,47,"TAA write HDR color","HDR temporal AA",0.089269,0.078048,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,48,"Bloom extract (resolved HDR)","Post process",0.441414,1.233216,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,49,"Bloom horizontal","Post process",0.108164,0.111232,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,50,"Bloom vertical","Post process",0.114301,0.112640,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,51,"Composite / tone mapping","Post process",0.152494,0.781216,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,52,"Particles / debug overlays","Overlay",0.001102,0.002048,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,53,"Camera effects / viewport output","Post process",0.056901,0.052576,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,1,54,"Editor / runtime UI","UI",0.141743,0.129024,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,0,"Frame setup / uploads","Setup",0.005630,0.006784,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,1,"Portal A shadow layer 0","Shadow",0.746091,0.776192,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,2,"Portal A shadow layer 1","Shadow",0.794041,0.835584,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,3,"Portal A shadow layer 2","Shadow",1.163531,2.142464,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,4,"Portal A shadow layer 3","Shadow",1.536673,2.185216,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,5,"Portal A forward MRT","Graphics MRT",2.807477,3.643392,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,6,"Portal A / Portal reactive mask","Temporal AA",0.068722,0.053216,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,7,"Portal A / Forward transparency (HDR)","Transparency",0.037770,0.034528,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,8,"Portal A shadow layer 0","Shadow",0.777624,0.801024,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,9,"Portal A shadow layer 1","Shadow",0.792791,0.831904,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,10,"Portal A shadow layer 2","Shadow",1.117898,2.078720,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,11,"Portal A shadow layer 3","Shadow",1.585944,2.498560,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,12,"Portal A forward MRT","Graphics MRT",3.067121,3.811392,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,13,"Portal A / Portal reactive mask","Temporal AA",0.062522,0.052608,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,14,"Portal A / Forward transparency (HDR)","Transparency",0.030727,0.032608,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,15,"Portal A shadow layer 0","Shadow",0.766391,0.798848,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,16,"Portal A shadow layer 1","Shadow",0.788519,0.829952,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,17,"Portal A shadow layer 2","Shadow",1.099811,1.996800,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,18,"Portal A shadow layer 3","Shadow",1.482802,2.352352,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,19,"Portal A forward MRT","Graphics MRT",3.046569,4.183712,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,20,"Portal A / Portal reactive mask","Temporal AA",0.049982,0.052416,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,21,"Portal A / Forward transparency (HDR)","Transparency",0.022631,0.024576,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,22,"Portal A shadow layer 0","Shadow",0.765950,0.792576,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,23,"Portal A shadow layer 1","Shadow",0.783168,0.815840,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,24,"Portal A shadow layer 2","Shadow",1.130208,2.054144,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,25,"Portal A shadow layer 3","Shadow",1.527291,2.441600,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,26,"Portal A forward MRT","Graphics MRT",3.067888,3.970272,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,27,"Portal A / Portal reactive mask","Temporal AA",0.059765,0.053120,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,28,"Portal A / Forward transparency (HDR)","Transparency",0.026424,0.028480,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,29,"Portal A / TAA motion vectors","Temporal AA",0.344518,0.321536,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,30,"Portal A / TAA history resolve","Temporal AA",1.011668,1.933024,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,31,"Portal A / TAA write HDR color","HDR temporal AA",0.073738,0.073728,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,32,"Main shadow layer 0","Shadow",0.781873,0.790720,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,33,"Main shadow layer 1","Shadow",0.796099,0.830880,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,34,"Main shadow layer 2","Shadow",0.867807,1.879616,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,35,"Main shadow layer 3","Shadow",1.408336,2.433248,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,36,"G-buffer (opaque / skinned)","Deferred geometry",1.210165,1.267712,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,37,"Deferred lighting (PBR / shadows / IBL)","Deferred lighting",1.557543,2.902752,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,38,"Forward surfaces (skybox / portals)","Forward compatibility",0.016421,0.018432,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,39,"SSR","Post process",0.111102,0.090240,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,40,"SSAO","Post process",3.733847,4.848640,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,41,"Deferred HDR effects (SSR / SSAO)","HDR composition",0.125180,0.108032,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,42,"Copy HDR effects to scene","Transfer",0.079222,0.082144,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,43,"Portal reactive mask","Temporal AA",0.049601,0.051360,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,44,"Forward transparency (HDR)","Transparency",0.022073,0.024512,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,45,"TAA motion vectors","Temporal AA",1.123086,1.918752,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,46,"TAA history resolve","Temporal AA",0.341579,0.324928,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,47,"TAA write HDR color","HDR temporal AA",0.118905,0.407936,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,48,"Bloom extract (resolved HDR)","Post process",0.506409,1.231936,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,49,"Bloom horizontal","Post process",0.108349,0.112640,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,50,"Bloom vertical","Post process",0.108081,0.112256,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,51,"Composite / tone mapping","Post process",0.118225,0.083328,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,52,"Particles / debug overlays","Overlay",0.001341,0.002048,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,53,"Camera effects / viewport output","Post process",0.055419,0.052800,120
+"Bikers Level / recursive Portal",1920,1080,2,Deferred,1,2,54,"Editor / runtime UI","UI",0.162693,0.135104,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,0,"Frame setup / uploads","Setup",0.005677,0.006784,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,1,"Portal A shadow layer 0","Shadow",0.751594,0.776192,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,2,"Portal A shadow layer 1","Shadow",0.810165,0.837472,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,3,"Portal A shadow layer 2","Shadow",1.181395,2.251840,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,4,"Portal A shadow layer 3","Shadow",1.588874,2.551808,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,5,"Portal A forward MRT","Graphics MRT",2.976894,3.973120,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,6,"Portal A / Portal reactive mask","Temporal AA",0.062758,0.054048,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,7,"Portal A / Forward transparency (HDR)","Transparency",0.034876,0.033984,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,8,"Portal A shadow layer 0","Shadow",0.771053,0.800640,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,9,"Portal A shadow layer 1","Shadow",0.803024,0.839680,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,10,"Portal A shadow layer 2","Shadow",1.159172,2.238464,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,11,"Portal A shadow layer 3","Shadow",1.520484,2.390016,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,12,"Portal A forward MRT","Graphics MRT",3.206802,4.313088,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,13,"Portal A / Portal reactive mask","Temporal AA",0.050817,0.053184,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,14,"Portal A / Forward transparency (HDR)","Transparency",0.031206,0.033216,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,15,"Portal A shadow layer 0","Shadow",0.776697,0.811712,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,16,"Portal A shadow layer 1","Shadow",0.802752,0.842496,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,17,"Portal A shadow layer 2","Shadow",1.133742,2.142976,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,18,"Portal A shadow layer 3","Shadow",1.528925,2.548256,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,19,"Portal A forward MRT","Graphics MRT",3.085885,4.084864,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,20,"Portal A / Portal reactive mask","Temporal AA",0.050314,0.052544,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,21,"Portal A / Forward transparency (HDR)","Transparency",0.022830,0.024768,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,22,"Portal A shadow layer 0","Shadow",0.775458,0.812640,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,23,"Portal A shadow layer 1","Shadow",0.795551,0.839168,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,24,"Portal A shadow layer 2","Shadow",1.062099,1.978496,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,25,"Portal A shadow layer 3","Shadow",1.528258,2.424608,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,26,"Portal A forward MRT","Graphics MRT",3.082987,4.089856,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,27,"Portal A / Portal reactive mask","Temporal AA",0.056094,0.052416,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,28,"Portal A / Forward transparency (HDR)","Transparency",0.022699,0.024352,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,29,"Main shadow layer 0","Shadow",0.775099,0.810272,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,30,"Main shadow layer 1","Shadow",0.787913,0.825984,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,31,"Main shadow layer 2","Shadow",1.125160,2.067936,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,32,"Main shadow layer 3","Shadow",1.523728,2.564384,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,33,"Forward MRT (opaque / skinned / skybox)","Graphics MRT",2.986534,3.973280,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,34,"Portal reactive mask","Temporal AA",0.050429,0.052608,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,35,"Forward transparency (HDR)","Transparency",0.031525,0.030720,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,36,"SSR","Post process",0.089841,0.090112,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,37,"SSAO","Post process",4.008475,5.158848,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,38,"Bloom horizontal","Post process",0.125715,0.116736,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,39,"Bloom vertical","Post process",0.109567,0.113824,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,40,"Composite / tone mapping","Post process",0.071478,0.084576,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,41,"TAA motion vectors","Temporal AA",1.302730,2.087456,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,42,"TAA history resolve","Temporal AA",0.322379,0.325504,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,43,"TAA copy to composite","Transfer",0.164771,0.977280,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,44,"Particles / debug overlays","Overlay",0.014775,0.003104,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,45,"Camera effects / viewport output","Post process",0.485488,1.650688,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,1,3,46,"Editor / runtime UI","UI",0.228152,0.937984,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,0,"Frame setup / uploads","Setup",0.011675,0.007168,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,1,"Portal A shadow layer 0","Shadow",0.751623,0.776256,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,2,"Portal A shadow layer 1","Shadow",0.802614,0.835584,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,3,"Portal A shadow layer 2","Shadow",1.127386,2.109440,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,4,"Portal A shadow layer 3","Shadow",1.656445,2.583328,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,5,"Portal A forward MRT","Graphics + MSAA resolve",3.405723,4.544576,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,6,"Portal A / Portal reactive mask","Temporal AA",0.055793,0.052608,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,7,"Portal A / Forward transparency (HDR)","Transparency",0.034167,0.035424,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,8,"Portal A shadow layer 0","Shadow",0.883172,1.853248,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,9,"Portal A shadow layer 1","Shadow",1.108281,2.460896,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,10,"Portal A shadow layer 2","Shadow",0.812110,1.976928,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,11,"Portal A shadow layer 3","Shadow",1.499524,2.213600,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,12,"Portal A forward MRT","Graphics + MSAA resolve",3.633192,4.934112,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,13,"Portal A / Portal reactive mask","Temporal AA",0.050099,0.052256,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,14,"Portal A / Forward transparency (HDR)","Transparency",0.045443,0.034816,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,15,"Portal A shadow layer 0","Shadow",0.898471,1.697472,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,16,"Portal A shadow layer 1","Shadow",1.054099,2.260640,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,17,"Portal A shadow layer 2","Shadow",0.806182,2.076416,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,18,"Portal A shadow layer 3","Shadow",1.566898,2.573984,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,19,"Portal A forward MRT","Graphics + MSAA resolve",3.476295,4.440960,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,20,"Portal A / Portal reactive mask","Temporal AA",0.070531,0.053024,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,21,"Portal A / Forward transparency (HDR)","Transparency",0.023008,0.025280,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,22,"Portal A shadow layer 0","Shadow",0.787902,0.799296,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,23,"Portal A shadow layer 1","Shadow",0.873150,1.295040,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,24,"Portal A shadow layer 2","Shadow",1.084728,2.148352,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,25,"Portal A shadow layer 3","Shadow",1.538738,2.503072,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,26,"Portal A forward MRT","Graphics + MSAA resolve",3.547806,4.419968,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,27,"Portal A / Portal reactive mask","Temporal AA",0.055733,0.051968,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,28,"Portal A / Forward transparency (HDR)","Transparency",0.022762,0.024576,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,29,"Main shadow layer 0","Shadow",0.789739,0.799744,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,30,"Main shadow layer 1","Shadow",0.841725,0.848288,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,31,"Main shadow layer 2","Shadow",1.044899,2.214240,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,32,"Main shadow layer 3","Shadow",1.556510,2.524384,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,33,"Forward MRT (opaque / skinned / skybox)","Graphics + MSAA resolve",3.268946,4.254240,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,34,"Portal reactive mask","Temporal AA",0.049972,0.051328,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,35,"Forward transparency (HDR)","Transparency",0.039119,0.036768,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,36,"SSR","Post process",0.755714,1.603584,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,37,"SSAO","Post process",3.752321,4.598016,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,38,"Bloom horizontal","Post process",0.117718,0.116736,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,39,"Bloom vertical","Post process",0.115123,0.112640,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,40,"Composite / tone mapping","Post process",0.084943,0.087776,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,41,"TAA motion vectors","Temporal AA",1.099376,2.017472,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,42,"TAA history resolve","Temporal AA",0.350387,0.328640,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,43,"TAA copy to composite","Transfer",0.195733,0.827520,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,44,"Particles / debug overlays","Overlay",0.010051,0.002176,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,45,"Camera effects / viewport output","Post process",0.370209,1.513920,120
+"Bikers Level / recursive Portal",1920,1080,2,Forward,4,4,46,"Editor / runtime UI","UI",0.175997,0.609728,120

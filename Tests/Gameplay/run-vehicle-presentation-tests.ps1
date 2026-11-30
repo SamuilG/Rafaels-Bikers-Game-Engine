@@ -10,6 +10,7 @@ New-Item -ItemType Directory -Force -Path $outputDirectory | Out-Null
 $arguments = @('/nologo', '/std:c++20', '/EHsc', '/MDd', '/Od', '/Zi', '/utf-8', '/W4', '/DGLM_ENABLE_EXPERIMENTAL')
 foreach ($include in @('Source', 'ThirdParty/glm/include')) { $arguments += '/I"' + (Join-Path $repoRoot $include) + '"' }
 $arguments += '"' + (Join-Path $repoRoot 'Tests/Gameplay/VehiclePresentationTests.cpp') + '"'
+$arguments += '"' + (Join-Path $repoRoot 'Source/Runtime/Scene/CheckpointSurface.cpp') + '"'
 $arguments += '/Fo"' + $outputDirectory + '\\"'
 $arguments += '/Fd"' + (Join-Path $outputDirectory 'compile.pdb') + '"'
 $arguments += '/Fe"' + (Join-Path $outputDirectory 'VehiclePresentationTests.exe') + '"'

@@ -6,6 +6,7 @@
 #include <glm/gtc/constants.hpp>
 #include <algorithm>
 #include <cmath>
+#include <optional>
 
 namespace engine {
 class CameraController {
@@ -46,9 +47,12 @@ public:
         mState.occlusionFadeSpeed = settings.occlusionFadeSpeed;
         mState.occlusionTargetHeight = settings.occlusionTargetHeight;
         mState.cameraFov = mState.targetFov = settings.automaticFov && settings.mode == CameraMode::Follow
-            ? 100.0f - (settings.distance - 2.0f) / 68.0f * 80.0f : settings.fov;
+            ? FollowFovForDistance(settings.distance) : settings.fov;
         if (settings.mode == CameraMode::Free) mState.camera2world = freeTransform;
-        else RefreshFollowPreview(player);
+        else {
+            UseAutomaticFov(settings.automaticFov);
+            RefreshFollowPreview(player);
+        }
         return true;
     }
     // Rebuild an authoring preview from the current orbit without simulating
@@ -76,6 +80,12 @@ public:
     bool RequestFree() { return RequestMode(CameraMode::Free); }
     void SetFollowTarget(const glm::vec3& target) { mState.followTargetPos = target; }
     void HoldAutoAlign() { mState.cameraIdleTimer = 0.0f; }
+    float FollowScrollDelta(float steps) const {
+        if (steps == 0.0f || !std::isfinite(steps)) return 0.0f;
+        const float distance = std::clamp(mState.targetDistance, 2.0f, 70.0f);
+        const float requested = std::clamp(distance * std::pow(1.32f, steps), 2.0f, 70.0f);
+        return requested - distance;
+    }
     void SetOrbit(float yaw, float pitch, float distance, bool snap = false) {
         if (IsTakenOver()) return;
         mState.targetYaw = yaw;
@@ -90,11 +100,15 @@ public:
     }
     void SetFov(float degrees) {
         if (mState.mode == CameraMode::Cinematic || !std::isfinite(degrees)) return;
-        mState.automaticFov = false;
         mState.targetFov = std::clamp(degrees, 10.0f, 120.0f);
+        // Free-camera lens edits should not disable the follow camera's distance mapping.
+        if (mBaseMode == CameraMode::Follow) UseAutomaticFov(false);
     }
     void UseAutomaticFov(bool enabled) {
-        if (mState.mode != CameraMode::Cinematic) mState.automaticFov = enabled;
+        if (mState.mode == CameraMode::Cinematic) return;
+        mState.automaticFov = enabled;
+        if (enabled) mFollowManualFov.reset();
+        else mFollowManualFov = mState.targetFov;
     }
 
     void SetOcclusionFadeEnabled(bool enabled) {
@@ -155,12 +169,10 @@ public:
     void ResetFollow() {
         const CameraState previous = mState;
         const glm::vec3 target = mState.followTargetPos;
-        const bool automaticFov = mState.automaticFov;
-        const float fov = mState.targetFov;
         mState = CameraState{};
         mState.followTargetPos = target;
-        mState.automaticFov = automaticFov;
-        mState.cameraFov = mState.targetFov = fov;
+        RestoreFollowLens();
+        mState.cameraFov = mState.targetFov;
         mState.nearPlane = previous.nearPlane;
         mState.farPlane = previous.farPlane;
         mState.occlusionFadeEnabled = previous.occlusionFadeEnabled;
@@ -251,12 +263,16 @@ public:
         }
         auto& cam = mState.camera2world;
         if (input.fovDelta != 0.0f) SetFov(mState.targetFov + input.fovDelta);
+        const bool autoFollowLens = mBaseMode == CameraMode::Follow && mState.automaticFov;
+        const bool trackOrbitLens = autoFollowLens && mState.thirdPersonMode &&
+            !player.isExtremeSpeed && !mState.portalCameraActive;
+        const float previousDistance = mState.Distance;
 	if (mState.thirdPersonMode)
 	{
 		if (player.isExtremeSpeed) {
 			float transitionSpeed = 7.5f;
 			mState.targetDistance += (0.5f - mState.targetDistance) * transitionSpeed * aElapsedTime;
-			if (mState.automaticFov) mState.targetFov += (120.0f - mState.targetFov) * transitionSpeed * aElapsedTime;
+			if (autoFollowLens) mState.targetFov += (120.0f - mState.targetFov) * transitionSpeed * aElapsedTime;
 		}
 		else {
 			if (mState.targetDistance < 2.0f) {
@@ -264,11 +280,7 @@ public:
 				mState.targetDistance += (2.0f - mState.targetDistance) * recoverySpeed * aElapsedTime;
 			}
 			if (input.distanceDelta != 0.0f) {
-				float scroll = input.distanceDelta;
-				if (scroll != 0.0f) {
-					mState.targetDistance += scroll;
-					mState.targetDistance = std::clamp(mState.targetDistance, 2.0f, 70.0f);
-				}
+				mState.targetDistance = std::clamp(mState.targetDistance + input.distanceDelta, 2.0f, 70.0f);
 			}
 			constexpr float kPortalAutoPullActivationDistance = 8.0f;
 			if (mState.portalCameraActive && mState.Distance > kPortalAutoPullActivationDistance) {
@@ -285,9 +297,7 @@ public:
 					70.0f);
 				mState.targetDistance = std::min(mState.targetDistance, pulledDistance);
 			}
-			float safeDist = std::max(mState.targetDistance, 2.0f);
-			float distRatio = (safeDist - 2.0f) / (70.0f - 2.0f);
-			if (mState.automaticFov) mState.targetFov = 100.0f - distRatio * (100.0f - 20.0f);
+			if (autoFollowLens) mState.targetFov = FollowFovForDistance(mState.targetDistance);
 		}
 		mState.targetFov = std::clamp(mState.targetFov, 10.0f, 120.0f);
 		bool hasCameraInput = (std::abs(dx) > 0.001f || std::abs(dy) > 0.001f);
@@ -422,16 +432,50 @@ public:
             }
             if (input.allowFreeMovement) cam = cam * glm::translate(glm::mat4(1.0f), input.localMove * aElapsedTime);
         }
-        mState.cameraFov += (mState.targetFov - mState.cameraFov) * 6.0f * aElapsedTime;
+        const float lensStep = 6.0f * aElapsedTime;
+        if (trackOrbitLens) {
+            // Follow the nonlinear curve at the rendered distance and ease out any lens
+            // offset left by a mode switch, portal handoff or the extreme-speed camera.
+            const float lensOffset = mState.cameraFov - FollowFovForDistance(previousDistance);
+            mState.cameraFov = std::clamp(FollowFovForDistance(mState.Distance)
+                + lensOffset * (1.0f - lensStep), 10.0f, 120.0f);
+        } else {
+            mState.cameraFov += (mState.targetFov - mState.cameraFov) * lensStep;
+        }
     }
 private:
     bool IsTakenOver() const { return mState.mode == CameraMode::Portal || mState.mode == CameraMode::Cinematic; }
     bool RequestMode(CameraMode mode) {
         if (IsTakenOver()) return false;
+        if (mode == CameraMode::Follow && mBaseMode != CameraMode::Follow) RestoreFollowLens();
         mBaseMode = mState.mode = mode;
         mState.thirdPersonMode = mode == CameraMode::Follow;
         HoldAutoAlign();
         return true;
+    }
+    static float FollowFovForDistance(float distance) {
+        constexpr float minDistance = 2.0f, defaultDistance = 5.0f, maxDistance = 70.0f;
+        constexpr float nearFov = 100.0f, farFov = 20.0f;
+        constexpr float degreesPerMeter = (nearFov - farFov) / (maxDistance - minDistance);
+        const float orbitDistance = std::clamp(distance, minDistance, maxDistance);
+        if (orbitDistance <= defaultDistance)
+            return nearFov - degreesPerMeter * (orbitDistance - minDistance);
+
+        // Ease the visible half-height at the rider's depth toward the far framing.
+        // Interpolating this span keeps the rider shrinking throughout the pullback.
+        constexpr float defaultFov = nearFov - degreesPerMeter * (defaultDistance - minDistance);
+        static const float defaultHalfHeight = defaultDistance * std::tan(glm::radians(defaultFov * 0.5f));
+        static const float farHalfHeight = maxDistance * std::tan(glm::radians(farFov * 0.5f));
+        constexpr float travel = maxDistance - defaultDistance;
+        constexpr float easeDistance = 7.5f;
+        const float beyondDefault = orbitDistance - defaultDistance;
+        const float framing = (beyondDefault / (beyondDefault + easeDistance)) * ((travel + easeDistance) / travel);
+        const float halfHeight = std::lerp(defaultHalfHeight, farHalfHeight, framing);
+        return glm::degrees(2.0f * std::atan(halfHeight / orbitDistance));
+    }
+    void RestoreFollowLens() {
+        mState.automaticFov = !mFollowManualFov.has_value();
+        mState.targetFov = mFollowManualFov.value_or(FollowFovForDistance(mState.targetDistance));
     }
     static glm::mat4 portal_half_turn() {
         return glm::rotate(glm::mat4(1.0f), glm::pi<float>(), glm::vec3(0,1,0));
@@ -450,6 +494,7 @@ private:
     }
     CameraState mState;
     CameraState mCinematicReturn;
+    std::optional<float> mFollowManualFov;
     CameraMode mBaseMode = CameraMode::Follow;
 };
 } // namespace engine

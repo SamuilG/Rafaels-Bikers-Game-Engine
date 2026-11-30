@@ -15,4 +15,21 @@ vec3 gradePortalColor(vec3 color) {
     return clamp(brightness * tint + chroma, 0.0, 1.0);
 }
 
+vec3 gradeDaylightPortalColor(vec3 color) {
+    vec3 source = clamp(color, 0.0, 1.0);
+    float luminance = dot(source, vec3(0.2126, 0.7152, 0.0722));
+    float peak = max(source.r, max(source.g, source.b));
+    // Lift the display-linear midtones and roll off toward white. Include the
+    // brightest channel so strongly colored surfaces retain their hue and detail.
+    const float exposure = 2.45;
+    float shoulder = mix(luminance, peak, 0.55);
+    float gain = exposure / (1.0 + (exposure - 1.0) * shoulder);
+    float exposedLuminance = luminance * gain;
+    vec3 chroma = (source - luminance) * gain;
+
+    float highlightSaturation = mix(1.0, 0.88, smoothstep(0.52, 0.96, exposedLuminance));
+    float gamutSaturation = (1.0 - exposedLuminance) / max((peak - luminance) * gain, 0.0001);
+    return clamp(vec3(exposedLuminance) + chroma * min(highlightSaturation, gamutSaturation), 0.0, 1.0);
+}
+
 #endif

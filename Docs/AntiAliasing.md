@@ -41,6 +41,12 @@ TAA resolves the composite scene before particles, debug overlays, speed/death
 effects and UI. Overlay draws use the unjittered camera. The final output remains
 on the existing display-encoding path.
 
+Deferred uses HDR TAA after opaque SSR/SSAO composition and sorted Forward
+transparency, before Bloom, exposure and ACES. RGB-only writeback preserves
+scene coverage alpha instead of copying history's linear depth into it. Forward
+retains its existing post-composite resolve. See [Deferred rendering](DeferredRendering.md)
+for the complete ordering and memory costs.
+
 A separate motion pass preserves the existing material, shadow and thumbnail
 shader interfaces. It compares raster depth with the resolved scene depth to
 select visible geometry. Current and previous entity transforms reproject rigid
@@ -60,9 +66,15 @@ scene changes, Play/Stop/reload, resolution/aspect changes, abrupt projection ch
 large camera translations and camera cuts. A fresh frame copies current color.
 Smooth gameplay FOV changes use reprojection and retain history.
 
-Portal interiors, crossing clones and dither-fading surfaces are reactive:
-history reuse is disabled where reliable previous surface correspondence is
-unavailable. Portal views still receive MSAA. Particle/debug/UI overlays do not
+Portal interiors, transparent meshes, crossing clones and dither-fading surfaces
+are reactive: history reuse is disabled where reliable previous surface
+correspondence is unavailable. R8 masks explicitly mark Portal/transparent
+coverage and the resolve dilates it by one texel to prevent history bleeding.
+In Deferred, visible final Portal A/B views use independent HDR histories before
+their color is sampled by the main surface. Recursive views stay current-frame;
+their Portal coverage is reactive too. Culled views do not advance history and
+are reset before becoming visible again. Deferred remains 1x; Forward Portal
+opaque geometry uses its selected MSAA. Particle/debug/UI overlays do not
 receive TAA. This implementation adds a motion geometry pass and two full-size
 history images; it does not promise an FPS improvement.
 
@@ -85,7 +97,8 @@ Tests/Rendering/run-anti-aliasing-integration-tests.ps1
 The headless GPU suite executes production AA resources and shaders. It checks
 actual subpixel coverage, all MRT resolves, depth resolve, first-frame behavior,
 history accumulation, reset, rigid/bone motion and disocclusion, with TAA alone
-and combined with MSAA. Validation is enabled when the layer is available;
+and combined with MSAA. It also checks HDR accumulation above display white,
+preserved surface alpha and reactive history rejection. Validation is enabled when the layer is available;
 an unavailable layer is reported explicitly.
 
 The integration suite links the Release engine and creates a hidden editor

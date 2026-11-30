@@ -138,6 +138,19 @@ namespace engine {
             return std::string(_SL(label)) + "###" + id;
         }
 
+        const char* RenderPathLabel(RenderPath path) {
+            return path == RenderPath::Deferred ? _SL("Deferred") : _SL("Forward");
+        }
+
+        bool IsSceneDiagnosticActive(const EditorState& editor) {
+            return editor_viewport::ActiveRenderMode(editor, editor_viewport::RenderGameViewport(editor)) != view_mode::Default;
+        }
+
+        void SelectRenderPath(RenderSettings& render, EditorState& editor, RenderPath path) {
+            render.path = path;
+            if (IsSceneDiagnosticActive(editor)) editor.renderMode = view_mode::Default;
+        }
+
 		glm::vec3 NormalizeOrFallback(const glm::vec3& value, const glm::vec3& fallback) {
 			float length = glm::length(value);
 			if (length <= 0.0001f) {
@@ -1516,20 +1529,29 @@ namespace engine {
 
     void EngineUi::DrawRenderSettings(RenderSettings& render, const RenderOverrides& overrides, EditorState& editor, const RenderCapabilities& capabilities) {
         if (!editor.showRenderSettings) return;
-        const bool diagnosticsActive = editor_viewport::ActiveRenderMode(editor,
-            editor_viewport::RenderGameViewport(editor)) != view_mode::Default;
         if (ImGui::Begin(PanelTitle("Render Settings", "RenderSettings").c_str(), &editor.showRenderSettings)) {
             ImGui::TextDisabled("Changes apply to the current session.");
+            ImGui::SeparatorText(_SL("Rendering path"));
+            if (ImGui::BeginCombo(_SL("Renderer"), RenderPathLabel(render.path))) {
+                for (const auto path : {RenderPath::Forward, RenderPath::Deferred}) {
+                    if (ImGui::Selectable(RenderPathLabel(path), render.path == path)) SelectRenderPath(render, editor, path);
+                }
+                ImGui::EndCombo();
+            }
+            if (render.path == RenderPath::Deferred)
+                ImGui::TextWrapped("Deferred uses 1x sampling. Enable TAA to smooth the main view and visible portal views.");
             ImGui::SeparatorText("Presentation");
             ImGui::Checkbox("VSync", &render.vsyncEnabled);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("On: synchronize with the display. Off: request unlimited presentation.\nThe driver may still limit the frame rate.");
             if (!render.vsyncEnabled)
                 ImGui::TextWrapped("Unlimited requested. Tearing may occur. See Diagnostics for the actual mode.");
+            const bool diagnosticsActive = IsSceneDiagnosticActive(editor);
             if (diagnosticsActive) ImGui::TextWrapped("%s", _SL("Diagnostic views display their rendering data directly. Return to Default to adjust scene effects."));
             ImGui::BeginDisabled(diagnosticsActive);
             ImGui::SeparatorText("Anti-aliasing");
-            const std::string msaaLabel = render.msaaSamples > 1 ? std::to_string(render.msaaSamples) + "x" : "Off";
+            ImGui::BeginDisabled(render.path == RenderPath::Deferred);
+            const std::string msaaLabel = render.path == RenderPath::Deferred ? "Off (Deferred 1x)" : render.msaaSamples > 1 ? std::to_string(render.msaaSamples) + "x" : "Off";
             if (ImGui::BeginCombo("MSAA", msaaLabel.c_str())) {
                 for (uint32_t count : {1u, 2u, 4u, 8u}) {
                     const bool supported = (capabilities.msaaSampleCounts & count) != 0;
@@ -1541,6 +1563,9 @@ namespace engine {
                 ImGui::EndCombo();
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Smooths geometry edges. Higher sample counts use more GPU memory and time. Unsupported levels are disabled.");
+            ImGui::EndDisabled();
+            if (render.path == RenderPath::Deferred)
+                ImGui::TextDisabled("Forward MSAA preference is retained when switching paths.");
             ImGui::Checkbox("Temporal Anti-aliasing (TAA)", &render.taaEnabled);
             ImGui::BeginDisabled(!render.taaEnabled);
             ImGui::SliderFloat("TAA history weight", &render.taaHistoryWeight, 0.05f, 0.98f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
@@ -2093,6 +2118,7 @@ namespace engine {
             using Emitter = PortalShardEmitter;
             changed |= ImGui::DragInt(_SL("Shard Count"), &effect.count, 1.0f, 1, Emitter::kMaxCount,
                 "%d", ImGuiSliderFlags_AlwaysClamp);
+            changed |= drag("World-Locked Fraction", effect.worldLockedFraction, 0.0f, 1.0f, 0.01f);
             changed |= drag("Effect Duration (s)", effect.duration, 0.1f, Emitter::kMaxDuration);
             changed |= drag("Emission Time (s)", effect.emissionDuration, 0, Emitter::kMaxDuration);
             changed |= drag("Fade In (s)", effect.fadeIn, 0, Emitter::kMaxDuration);
@@ -2466,7 +2492,7 @@ namespace engine {
 		ImGui::End();
 	}
 
-    void EngineUi::DrawMainMenuBar(RenderSystem* renderSys, SceneManager* sceneManager, EditorState& editor, const RenderCapabilities& capabilities, bool& appRunning, EditorPlayController* play) {
+    void EngineUi::DrawMainMenuBar(RenderSystem* renderSys, SceneManager* sceneManager, EditorState& editor, RenderSettings& render, const RenderCapabilities& capabilities, bool& appRunning, EditorPlayController* play) {
         if (!editor.showEngineUi) return;
         const auto showPlayTransition = [](const char* message) {
             ShowToast(message);
@@ -2693,6 +2719,15 @@ namespace engine {
                 if (ImGui::MenuItem("Chinese", nullptr, Translator::CurrentLanguage == Language::Chinese)) Translator::SetLanguage(Language::Chinese);
                 ImGui::EndMenu();
             }
+            ImGui::EndMenu();
+        }
+        const std::string rendererMenu = std::string(_SL("Renderer")) + " · " + RenderPathLabel(render.path) + "###RendererMenu";
+        if (ImGui::BeginMenu(rendererMenu.c_str())) {
+            for (const auto path : {RenderPath::Forward, RenderPath::Deferred}) {
+                if (ImGui::MenuItem(RenderPathLabel(path), nullptr, render.path == path)) SelectRenderPath(render, editor, path);
+            }
+            if (IsSceneDiagnosticActive(editor))
+                ImGui::TextDisabled("%s", _SL("Choosing a renderer returns Scene Viewport to Default."));
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu(_SL("Help"))) {

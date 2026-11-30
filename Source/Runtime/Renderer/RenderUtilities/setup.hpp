@@ -49,8 +49,12 @@ namespace glsl {
 		glm::vec4 portalClipPlane;
 		EnvironmentParameters environment;
 		engine::DirectionalShadowGpu directionalShadow;
+		CheckpointWaveParameters checkpointWave;
+		CheckpointDustMotion checkpointDust;
 	};
-    static_assert(offsetof(SceneUniform, environment) == 1568 && offsetof(SceneUniform, directionalShadow) == 1600 && sizeof(SceneUniform) == 1632);
+    static_assert(offsetof(SceneUniform, environment) == 1568 && offsetof(SceneUniform, directionalShadow) == 1600 &&
+        offsetof(SceneUniform, checkpointWave) == 1632 && offsetof(SceneUniform, checkpointDust) == 1664 &&
+        offsetof(CheckpointDustMotion, history) == 16 && sizeof(SceneUniform) == 2192);
 }
 
 namespace cfg
@@ -101,7 +105,7 @@ namespace cfg
 
 
 	constexpr char const* kSpeedPostFragShaderPath = SHADERDIR_"speed_postprocess.frag.spv";
-	constexpr char const* kPortalWaveMaskPath = "Assets/Textures/PortalWaveCells.png";
+	constexpr char const* kPortalWaveMaskPath = "Textures/PortalWaveCells.png";
 	constexpr uint32_t kPortalWaveMaskSize = 128;
 	constexpr char const* kPortalGroundVertShaderPath = SHADERDIR_"portal_ground_wave.vert.spv";
 	constexpr char const* kPortalGroundFragShaderPath = SHADERDIR_"portal_ground_wave.frag.spv";
@@ -185,6 +189,11 @@ lut::DescriptorSetLayout create_composite_descriptor_layout(lut::VulkanWindow co
 lut::DescriptorSetLayout create_blur_descriptor_layout(lut::VulkanContext const& aContext);
 
 lut::Pipeline create_triangle_pipeline( lut::VulkanWindow const&, VkPipelineLayout, VkFormat = VK_FORMAT_B8G8R8A8_SRGB, VkSampleCountFlagBits = VK_SAMPLE_COUNT_1_BIT );
+lut::Pipeline create_gbuffer_pipeline(lut::VulkanWindow const&, VkPipelineLayout);
+lut::Pipeline create_gbuffer_skinned_pipeline(lut::VulkanWindow const&, VkPipelineLayout);
+lut::Pipeline create_gbuffer_checkpoint_pipeline(lut::VulkanWindow const&, VkPipelineLayout);
+lut::Pipeline create_transparent_pipeline(lut::VulkanWindow const&, VkPipelineLayout);
+lut::Pipeline create_transparent_skinned_pipeline(lut::VulkanWindow const&, VkPipelineLayout);
 lut::Pipeline create_portal_surface_pipeline( lut::VulkanWindow const&, VkPipelineLayout, VkFormat = VK_FORMAT_B8G8R8A8_SRGB, VkSampleCountFlagBits = VK_SAMPLE_COUNT_1_BIT );
 bool supports_wireframe(VkPhysicalDevice physicalDevice);
 lut::Pipeline create_debug_pipeline( lut::VulkanWindow const&, VkPipelineLayout, char const* aVertPath, char const* aFragPath, VkFormat = VK_FORMAT_B8G8R8A8_SRGB, bool skinned = false, bool accumulate = false, bool depthTest = true, bool wireframe = false );
@@ -205,6 +214,8 @@ lut::PipelineLayout create_speed_post_pipeline_layout(lut::VulkanContext const& 
 lut::Pipeline create_speed_post_pipeline(lut::VulkanWindow const& aWindow, VkPipelineLayout aPipelineLayout, char const* fragPath = cfg::kSpeedPostFragShaderPath);
 lut::Pipeline create_portal_wave_surface_pipeline(lut::VulkanWindow const& window, VkPipelineLayout layout);
 lut::Pipeline create_portal_shard_pipeline(lut::VulkanWindow const& aWindow, VkPipelineLayout aPipelineLayout);
+lut::Pipeline create_checkpoint_surface_pipeline(lut::VulkanWindow const& window, VkPipelineLayout layout,
+    VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT);
 // p2_1.5 shadow mapping
 lut::Pipeline create_shadow_pipeline( lut::VulkanWindow const&, VkPipelineLayout );
 // Skinned shadow pipeline (uses shadowmap_skinned.vert + shadowmap.frag, 5 vertex bindings)

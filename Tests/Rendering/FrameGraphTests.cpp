@@ -58,5 +58,17 @@ int main() try {
     try { graph.UseTexture(99, missing, Graph::Access::Sample); } catch (const std::out_of_range&) { rejected = true; }
     Require(rejected, "Invalid graph handle was accepted");
     std::cout << "PASS previous-frame input, presentation boundary, unwritten reads and invalid handles\n";
+    graph.Begin("Deferred depth load", 3);
+    const auto sceneDepth = graph.RegisterTexture(6, "Scene depth", desc);
+    p = graph.AddPass("Geometry"); graph.UseTexture(p, sceneDepth, Graph::Access::Depth);
+    p = graph.AddPass("Lighting"); graph.UseTexture(p, sceneDepth, Graph::Access::Sample);
+    p = graph.AddPass("Forward surfaces"); graph.UseTexture(p, sceneDepth, Graph::Access::DepthRead);
+    graph.UseTexture(p, sceneDepth, Graph::Access::Depth);
+    graph.Compile();
+    const auto& loaded = graph.passes[2].uses[0];
+    Require(graph.warnings.empty() && loaded.access == Graph::Access::LoadDepth && loaded.input == 0 && loaded.output == 1,
+        "Deferred depth load lost its previous contents or write version");
+    Require(graph.versions[0].readers == std::vector<uint32_t>({1, 2}), "Lighting and Forward surfaces did not share geometry depth");
+    std::cout << "PASS Deferred depth sampling, attachment load/store and content versions\n";
     return 0;
 } catch (const std::exception& error) { std::cerr << "FAIL: " << error.what() << '\n'; return 1; }

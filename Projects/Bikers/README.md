@@ -36,3 +36,9 @@ not compile C++, load a DLL, or hot-reload changed source files. A new C++ conte
 module must be built and registered in the application's project factory before
 the Editor can open a descriptor naming it. Rebuild the hosts to use changes to
 the packaged Bikers source.
+
+During gameplay, press **Up Arrow** to collect one fuel tank and **Down Arrow**
+to undo the most recent fuel collection. Each press changes the count once,
+between zero and the six tanks in the level. These test controls update mounted
+tanks, collection state and bike mass together; removed tanks return to their
+original pickup locations. Use **W/S** for forward/backward movement.

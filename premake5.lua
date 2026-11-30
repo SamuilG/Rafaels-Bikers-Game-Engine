@@ -333,6 +333,13 @@ workspace "EngineWorkspace"
             buildinputs { "Assets/Shaders/shadow_sampling.glsl" }
         filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/ibl_bake.frag"
             buildinputs { "Assets/Shaders/pbr_common.glsl" }
+        filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/gbuffer.frag or files:Assets/Shaders/transparent.frag or files:Assets/Shaders/deferred_lighting.frag"
+            buildinputs { "Assets/Shaders/pbr_common.glsl", "Assets/Shaders/pbr_scene.glsl",
+                "Assets/Shaders/pbr_fragment.glsl", "Assets/Shaders/pbr_lighting.glsl", "Assets/Shaders/pbr_bloom.glsl",
+                "Assets/Shaders/shadow_sampling.glsl", "Assets/Shaders/environment.glsl",
+                "Assets/Shaders/tonemap.glsl", "Assets/Shaders/checkpoint_wave.glsl" }
+        filter "files:Assets/Shaders/bloom_extract.frag"
+            buildinputs { "Assets/Shaders/pbr_bloom.glsl" }
         filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/composite.frag or files:Assets/Shaders/speed_postprocess.frag or files:Assets/Shaders/portal_ground_wave.frag"
             buildinputs { "Assets/Shaders/tonemap.glsl" }
         filter "files:Assets/Shaders/speed_postprocess.frag or files:Assets/Shaders/portal_ground_wave.frag"
@@ -342,5 +349,7 @@ workspace "EngineWorkspace"
         filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/skybox.frag"
             buildinputs { "Assets/Shaders/environment.glsl" }
         filter "files:Assets/Shaders/taa_motion.vert or files:Assets/Shaders/taa_motion_skinned.vert"
-            buildinputs { "Assets/Shaders/taa_common.glsl" }
+            buildinputs { "Assets/Shaders/taa_common.glsl", "Assets/Shaders/checkpoint_wave.glsl" }
+        filter "files:Assets/Shaders/default.vert or files:Assets/Shaders/skinned.vert or files:Assets/Shaders/default.frag or files:Assets/Shaders/checkpoint_surface.vert"
+            buildinputs { "Assets/Shaders/checkpoint_wave.glsl" }
         filter "*"

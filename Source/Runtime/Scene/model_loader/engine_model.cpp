@@ -157,6 +157,7 @@ static std::vector<EngineMaterial> loadMaterials(
         }
         else if (mat.alphaMode == "BLEND") {
             m.alphaBlend = true;
+            m.alphaCutoff = 0.0f;
         }
 
         printf("[Material] BaseColor: %d, Normal: %d, metalRough: %d, AO: %d, metallicFactor: %.2f, roughnessFactor: %.2f\n",

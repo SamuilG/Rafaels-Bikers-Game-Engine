@@ -1,0 +1,127 @@
+#ifndef STEER_PBR_LIGHTING_GLSL
+#define STEER_PBR_LIGHTING_GLSL
+#include "shadow_sampling.glsl"
+vec3 evaluatePbr(vec3 baseColor, float metalness, float roughness, float ao, vec3 emissive, vec3 N) {
+    vec3 V = normalize(uScene.cameraPos.xyz - v2fPos);
+    float shadow = calculate_shadow();
+
+    // --- 4. 多光源光照累加 ---
+    vec3 totalLo = vec3(0.0);
+    vec3 F0 = mix(vec3(0.04), baseColor, metalness);
+    float NoV = clamp(dot(N, V), 0.0001, 1.0);
+    vec2 dfg = textureLod(uBrdfLut, vec2(NoV, roughness), 0.0).rg;
+    vec3 energyCompensation = pbrEnergyCompensation(F0, dfg);
+
+    for (uint i = 0; i < uScene.lightCount; ++i)
+    {
+        GpuLight light = uScene.lights[i];
+        vec3 L_dir;
+        float attenuation = 1.0;
+
+        if (light.position.w == 0.0)
+        {
+            L_dir = light.position.xyz;
+        }
+        else if (light.position.w == 1.0)
+        {
+            L_dir = light.position.xyz - v2fPos;
+            float dist = length(L_dir);
+            attenuation = clamp(1.0 - dist / light.direction.w, 0.0, 1.0);
+            attenuation *= attenuation;
+        }
+        else
+        {
+            L_dir = light.position.xyz - v2fPos;
+            float dist = length(L_dir);
+            float distAtten = clamp(1.0 - dist / light.direction.w, 0.0, 1.0);
+            distAtten *= distAtten;
+
+            vec3 L_spot = normalize(L_dir);
+            vec3 SpotDir = normalize(light.direction.xyz);
+
+            float theta = dot(L_spot, -SpotDir);
+            float epsilon = light.params.x - light.params.y;
+            float spotAtten = clamp((theta - light.params.y) / max(epsilon, 0.00001), 0.0, 1.0);
+
+            float spotShadow = 1.0;
+            vec4 lightSpacePos = uScene.lightVP[3] * vec4(v2fPos, 1.0);
+            vec3 projCoords = lightSpacePos.xyz / lightSpacePos.w;
+            projCoords.xy = projCoords.xy * 0.5 + 0.5;
+
+            if (light.params.w == 2.0 && lightSpacePos.w > 0.0 &&
+                projCoords.z >= 0.0 && projCoords.z <= 1.0 &&
+                projCoords.x >= 0.0 && projCoords.x <= 1.0 &&
+                projCoords.y >= 0.0 && projCoords.y <= 1.0)
+            {
+                float s_bias = 0.002;
+                spotShadow = texture(uShadowMap, vec4(projCoords.xy, 3.0, projCoords.z - s_bias));
+            }
+
+            attenuation = distAtten * spotAtten * spotShadow;
+        }
+
+        vec3 L = normalize(L_dir);
+        vec3 H = normalize(L + V);
+
+        float NdotL = max(dot(N, L), 0.0);
+        float NdotV = max(dot(N, V), 0.0001);
+        float NdotH = max(dot(N, H), 0.0);
+        float VdotH = max(dot(V, H), 0.0);
+
+        float currentShadow = (light.params.w == 1.0) ? shadow : 1.0;
+        vec3 Li = light.color.rgb * light.color.a * attenuation * currentShadow;
+
+        // --- 物理 BRDF ---
+
+        vec3 F = F0 + (1.0 - F0) * pow(1.0 - VdotH, 5.0);
+        vec3 kS = F;
+
+        vec3 kD = (vec3(1.0) - kS) * (1.0 - metalness);
+
+        float LdotH = max(dot(L, H), 0.0);
+        float fd90 = 0.5 + 2.0 * roughness * LdotH * LdotH;
+        float lightScatter = 1.0 + (fd90 - 1.0) * pow(1.0 - NdotL, 5.0);
+        float viewScatter  = 1.0 + (fd90 - 1.0) * pow(1.0 - NdotV, 5.0);
+        vec3 disneyDiffuse = (baseColor / PI) * lightScatter * viewScatter;
+
+        float alphaBRDF = pbrAlpha(roughness);
+        float D = D_GGX(alphaBRDF, NdotH);
+        float visibility = V_SmithGGXCorrelated(alphaBRDF, NdotV, NdotL);
+        vec3 Lspecular = D * visibility * F * energyCompensation;
+        // =========================================================
+        // 【核心修改】：应用从 C++ 传来的高光系数
+        // =========================================================
+        float specMultiplier = light.params.z;
+        Lspecular *= specMultiplier; // 瞬间抹除或减弱特定光源的高光！
+
+        // =========================================================
+        // 【新增防闪烁 1】：防止微平面高光除以极小值导致数值爆炸
+        // =========================================================
+     //   Lspecular = min(Lspecular, vec3(20.0));
+        totalLo += (kD * disneyDiffuse + Lspecular) * Li * NdotL;
+    }
+// =================================================================
+    // 5. Split-sum environment lighting and final HDR radiance.
+    // =================================================================
+    vec3 Lambient = vec3(0.0);
+    if (uScene.iblEnabled == 1) {
+        // The cosine-convolved cubemap stores irradiance / pi.
+        vec3 ambientIrradiance = textureLod(uDiffuseEnvironment, environmentDirection(N, uScene.iblParams.w), 0.0).rgb;
+        ambientIrradiance = environmentColor(ambientIrradiance, uScene.environmentTint);
+        vec3 kS_env = F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(1.0 - NoV, 5.0);
+        vec3 kD_env = (vec3(1.0) - kS_env) * (1.0 - metalness);
+        vec3 LambientDiffuse = ambientIrradiance * baseColor * kD_env;
+        vec3 R = reflect(-V, N);
+        float lod = roughness * float(textureQueryLevels(uPrefilteredEnvironment) - 1);
+        vec3 prefiltered = textureLod(uPrefilteredEnvironment, environmentDirection(R, uScene.iblParams.w), lod).rgb;
+        prefiltered = environmentColor(prefiltered, uScene.environmentTint);
+        vec3 LambientSpecular = prefiltered * (F0 * dfg.x + vec3(dfg.y)) * energyCompensation;
+        Lambient = (LambientDiffuse * max(uScene.iblParams.y, 0.0) +
+            LambientSpecular * max(uScene.iblParams.z, 0.0)) * ao * max(uScene.iblParams.x, 0.0);
+    }
+    // 最终合并（如果 IBL 关闭，Lambient 就是 vec3(0.0)）
+    // Bound storage to finite RGBA16F radiance before Bloom extraction.
+    return clamp(Lambient + totalLo + emissive, vec3(0.0), vec3(65504.0));
+}
+#include "pbr_bloom.glsl"
+#endif

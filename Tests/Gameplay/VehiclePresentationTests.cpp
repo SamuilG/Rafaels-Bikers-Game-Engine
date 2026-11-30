@@ -1,6 +1,8 @@
 #include "Runtime/Gameplay/VehiclePresentation.hpp"
+#include "Runtime/Renderer/RenderUtilities/CheckpointWave.hpp"
 #include "Runtime/Renderer/RenderUtilities/PortalGroundSlabs.hpp"
 #include "Runtime/Scene/SceneRenderer.hpp"
+#include "Runtime/Scene/CheckpointSurface.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -139,6 +141,103 @@ void TestPortalGeometry() {
     Require(!presentation.State().portalTransition.active, "portal visual clears when crossing ends");
 }
 
+void TestCheckpointWaveLoop() {
+    const glm::vec3 center(12.0f, 4.0f, -7.0f);
+    const auto at = [&](float time) { return SampleCheckpointWave(center, 3.0f, time); };
+    constexpr float firstTime = 0.36f;
+    const auto initial = at(firstTime);
+    Require(glm::vec3(initial.centerAndRadius) == center, "the wave originates in the replica center");
+    Require(at(firstTime + 0.001f).centerAndRadius.w > initial.centerAndRadius.w,
+        "the wave advances within a single millisecond");
+    Require(!at(kCheckpointWaveSweepSeconds + 0.2f).Active(), "the end of the cycle leaves a short rest");
+    Near(at(firstTime + kCheckpointWaveLoopSeconds).centerAndRadius.w, initial.centerAndRadius.w,
+        "the radius repeats after one full loop");
+    Require(at(1.25f).Active() && at(0.58f).centerAndRadius.w < 1.20f,
+        "the strengthened spiral takes longer to reach the outer surface");
+
+    float peak = 0.0f;
+    for (int ms = 1; ms < int(kCheckpointWaveSweepSeconds * 1000.0f) - 1; ++ms) {
+        const auto current = at(float(ms) * 0.001f);
+        const auto previous = at(float(ms - 1) * 0.001f);
+        const float strength = current.shape.y * current.shape.z;
+        peak = std::max(peak, strength);
+        Require(current.Active() && current.centerAndRadius.w >= previous.centerAndRadius.w,
+            "the main sweep advances continuously with no interior dropouts");
+        Require(std::abs(strength - previous.shape.y * previous.shape.z) < 0.002f,
+            "the wave does not change displacement abruptly between adjacent frames");
+    }
+    Require(peak > 0.21f && peak < 0.28f, "the wave reaches the stronger displacement range");
+    Require(at(kCheckpointWaveSweepSeconds - 0.001f).shape.z < 0.0001f,
+        "the envelope eases out before the wave resets");
+    Require(SampleCheckpointWave(center, 3.0f, firstTime, 1).shape != initial.shape,
+        "different checkpoints use different gentle oscillations");
+    Require(!at(-0.1f).Active(), "an invalid checkpoint age has no displacement");
+    const auto still = at(kCheckpointWaveLoopSeconds - 0.08f);
+    Require(!still.Active() && glm::vec3(still.centerAndRadius) == center,
+        "particles keep their world origin between sweeps");
+
+    const auto motion = SampleCheckpointDustMotion(3.0f, 0.379f, 0);
+    const auto laterMotion = SampleCheckpointDustMotion(3.0f, 0.417f, 0);
+    Require(motion.timing.x < laterMotion.timing.x && motion.timing.w == laterMotion.timing.w,
+        "the dust clock advances between history samples");
+    Require(float(motion.history.size() - 1) * motion.timing.z > 2.20f,
+        "the dust keeps every impulse until the oldest grains expire");
+    bool hasRecentImpulse = false;
+    for (int i = 0; i < 3; ++i) {
+        const auto wave = at(0.375f - 0.075f * float(i));
+        Same(motion.history[i], {wave.centerAndRadius.w, wave.shape.x, wave.shape.y * wave.shape.z, wave.shape.w},
+            "dust history uses the same model deformation profile");
+        Same(motion.history[i], laterMotion.history[i], "history tap values stay fixed within the time interval");
+        hasRecentImpulse |= motion.history[i].z > 0.0f;
+    }
+    Require(hasRecentImpulse, "a recent model vibration leaves a trailing dust impulse");
+    const auto nextSample = SampleCheckpointDustMotion(3.0f, 0.452f, 0);
+    Same(nextSample.history[1], motion.history[0], "aging history retains a grain's original impulses");
+}
+
+void TestCheckpointSurfaceProjection() {
+    const glm::vec3 center(13.0f, -2.0f, 4.0f);
+    std::vector<CheckpointSurfaceTriangle> triangles;
+    for (int i = 0; i < 5; ++i) {
+        const auto low = center + glm::vec3(float(i), 0, 0);
+        const auto high = low + glm::vec3(0, 0.06f, 0);
+        for (const auto& origin : {low, high}) {
+            const bool raised = origin == high;
+            const std::uint32_t material = raised ? 3 : 9;
+            const float u = float(i) * 0.2f + (raised ? 1.0f : 0.0f);
+            triangles.push_back({origin, origin + glm::vec3(1, 0, 0), origin + glm::vec3(0, 0, 1),
+                {u, 0.0f}, {u + 0.2f, 0.0f}, {u, 1.0f}, material});
+            triangles.push_back({origin + glm::vec3(1, 0, 1), origin + glm::vec3(0, 0, 1), origin + glm::vec3(1, 0, 0),
+                {u + 0.2f, 1.0f}, {u, 1.0f}, {u + 0.2f, 0.0f}, material});
+        }
+    }
+    triangles.push_back({center, center, center});
+    const auto particles = BuildCheckpointSurfaceParticles(triangles, center, 2.6f);
+    Require(particles.size() == kCheckpointSurfaceParticleCount, "a valid distance field produces the full triangle particle budget");
+    Require(std::ranges::is_sorted(particles, {}, &CheckpointSurfaceParticle::materialIndex),
+        "particles are grouped for drawing with their source material");
+    int upper = 0;
+    for (const auto& particle : particles) {
+        const float b = particle.bAndWeightB.w;
+        const float c = particle.cAndWeightC.w;
+        Require(b >= 0.0f && c >= 0.0f && b + c <= 1.0001f, "a projected anchor lies within its supporting face");
+        const auto anchor = glm::vec3(particle.aAndSize) * (1.0f - b - c) +
+            glm::vec3(particle.bAndWeightB) * b + glm::vec3(particle.cAndWeightC) * c;
+        const bool onUpper = std::abs(anchor.y - 0.06f) < 0.0001f;
+        upper += onUpper;
+        Require(onUpper || std::abs(anchor.y) < 0.0001f, "particles are projected onto one of the posed surfaces");
+        Require(anchor.x >= -0.0001f && anchor.x <= 5.0001f && anchor.z >= -0.0001f && anchor.z <= 1.0001f,
+            "distance-field projection stays within the mesh bounds");
+        Require(particle.materialIndex == (onUpper ? 3u : 9u), "the closest supporting face supplies the material");
+        const auto uv = particle.uvA * (1.0f - b - c) + particle.uvB * b + particle.uvC * c;
+        Near(uv.x, anchor.x * 0.2f + (onUpper ? 1.0f : 0.0f), "U is interpolated from the supporting face");
+        Near(uv.y, anchor.z, "V is interpolated from the supporting face");
+    }
+    Require(upper > 250 && upper < 1030, "particle anchors cover both surfaces");
+    Require(BuildCheckpointSurfaceParticles({{center, center, center}}, center, 2.6f).empty(),
+        "a degenerate surface produces no particles");
+}
+
 void TestPortalOpeningShards() {
     VehiclePresentation presentation;
     PlayerState player;
@@ -158,9 +257,12 @@ void TestPortalOpeningShards() {
     Require(shardsAtPlayer().empty(), "no shards before the portal opens");
 
     presentation.BeginPortalOpening();
-    presentation.Update(0.75f, player, level, frame, 71, 7);
+    const auto firstOpening = presentation.State().portalOpeningSequence;
+    presentation.Update(0.25f, player, level, frame, 71, 7);
+    Require(shardsAtPlayer().size() == 2, "a few shards appear in the first quarter second");
+    presentation.Update(0.5f, player, level, frame, 71, 7);
     const auto initial = shardsAtPlayer();
-    Require(initial.size() == 12 && initial.front().material.opacity > 0.0f, "opening spawns 12 visible shards");
+    Require(initial.size() == 6 && initial.front().material.opacity > 0.0f, "emission is still halfway through at 0.75 seconds");
     Near(glm::length(glm::vec3(initial.front().transform[0])), 3.59f, "the smallest shard uses the new default size");
     const glm::vec3 initialOffset = glm::vec3(initial.front().transform[3]) - origin;
     Require(initialOffset.y > 0.0f && glm::length(initialOffset) < 5.0f,
@@ -170,7 +272,9 @@ void TestPortalOpeningShards() {
     player.position = moved;
     presentation.Update(1.0f, player, level, FrameExecution{}, 71, 7);
     Near(presentation.State().portalOpeningAge, 0.75f, "the portal opening clock freezes while paused");
-    presentation.Update(2.0f, player, level, frame, 71, 7);
+    presentation.Update(0.85f, player, level, frame, 71, 7);
+    Require(shardsAtPlayer().size() == 12, "the full count is emitted just after 1.5 seconds");
+    presentation.Update(1.15f, player, level, frame, 71, 7);
     const auto expanded = shardsAtPlayer();
     Require(expanded.size() == 12, "the full burst remains visible more than two seconds after opening");
     const glm::vec3 expandedOffset = glm::vec3(expanded.front().transform[3]) - moved;
@@ -194,12 +298,15 @@ void TestPortalOpeningShards() {
     Require(shardsAtPlayer().empty(), "shards expire after 8.8 seconds");
 
     presentation.BeginPortalOpening();
+    Require(presentation.State().portalOpeningSequence != firstOpening, "a new deployment identifies a different burst");
     presentation.Update(0.5f, player, level, frame, 71, 7);
     Require(!shardsAtPlayer().empty(), "a new deployment restarts emission");
     presentation.CancelPortalOpening();
     presentation.Update(kDt, player, level, frame, 71, 7);
     Require(shardsAtPlayer().empty(), "closing or canceling a portal clears the burst");
 
+    const auto beforeReset = presentation.State().portalOpeningSequence;
+    presentation.ResetForNewRun();
     effect.count = 1;
     effect.emissionDuration = effect.fadeIn = effect.fadeOut = 0.0f;
     effect.spawnRadius = glm::vec2(4.0f);
@@ -209,6 +316,7 @@ void TestPortalOpeningShards() {
     effect.material.ior = 1.9f;
     effect.duration = 1.25f;
     presentation.BeginPortalOpening();
+    Require(presentation.State().portalOpeningSequence != beforeReset, "the first deployment after reset gets a new burst");
     presentation.Update(0.5f, player, level, frame, 71, 7);
     const auto edited = shardsAtPlayer();
     Require(edited.size() == 1, "the authored count supports a single shard without dividing by zero");
@@ -260,6 +368,71 @@ void TestPortalScreenFilter() {
     player.isAlive = false;
     presentation.Update(kDt, player, level, frame, 71, 7);
     Near(amount(), 0.0f, "death removes the portal filter");
+}
+
+void TestHighSpeedPortalFilter() {
+    VehiclePresentation presentation;
+    PlayerState player;
+    LevelState level;
+    PortalFilterSettings filter;
+    const auto frame = Simulating();
+    const auto timeline = [&]() -> const PortalFilterTimeline& { return presentation.State().portalFilter; };
+    const auto amount = [&] { return filter.Amount(timeline()); };
+    const auto tick = [&](float dt) { presentation.Update(dt, player, level, frame, 71, 7); };
+
+    player.isExtremeSpeed = true;
+    presentation.BeginPortalOpening();
+    presentation.SetPortalOpeningProgress(0.35f);
+    tick(kDt);
+    Require(!timeline().highSpeedCrossing, "high speed while opening keeps the usual portal grade");
+    Near(amount(), filter.strength * 0.35f, "the opening fade still follows its progress");
+    presentation.OnPortalTraversal(glm::vec3(0.0f), true);
+    Require(!timeline().highSpeedCrossing, "crossing before deployment completes does not activate the new grade");
+
+    presentation.BeginPortalOpening();
+    presentation.SetPortalOpeningProgress(1.0f);
+    tick(0.25f);
+
+    presentation.OnPortalTraversal(glm::vec3(0.0f), true);
+    tick(0.12f);
+    Require(timeline().highSpeedCrossing, "a high-speed crossing switches the grade on the first rendered frame");
+    Near(amount(), filter.strength, "the first rendered frame uses full authored strength");
+    filter.enabled = false;
+    Near(amount(), 0.0f, "the emitter switch also disables the high-speed grade");
+    filter.enabled = true;
+
+    player.isExtremeSpeed = false;
+    presentation.Update(0.6f, player, level, FrameExecution{}, 71, 7);
+    Near(amount(), filter.strength, "pausing holds the high-speed filter");
+    tick(0.6f);
+    Require(timeline().highSpeedCrossing, "slowing down leaves the crossing grade active during its fade");
+    Near(amount(), filter.strength * 0.5f, "the grade uses the emitter fade duration");
+    tick(0.6f);
+    Near(amount(), 0.0f, "the fade restores the normal palette");
+
+    presentation.OnPortalTraversal(glm::vec3(0.0f), true);
+    tick(kDt);
+    Near(amount(), 0.0f, "a second traversal through the same opening does not restart the grade");
+
+    presentation.BeginPortalOpening();
+    presentation.SetPortalOpeningProgress(1.0f);
+    tick(kNewlyOpenedPortalDuration + kDt);
+    presentation.SetPortalOpeningProgress(1.0f);
+    presentation.OnPortalTraversal(glm::vec3(0.0f), true);
+    Require(!timeline().highSpeedCrossing, "an older door does not receive a new grade when traversed at speed");
+    Near(amount(), 0.0f, "a fast crossing of an older door clears its opening tint");
+
+    presentation.BeginPortalOpening();
+    presentation.SetPortalOpeningProgress(1.0f);
+    presentation.CancelPortalOpening();
+    presentation.OnPortalTraversal(glm::vec3(0.0f), true);
+    Require(!timeline().highSpeedCrossing, "closing the door clears its fresh opening");
+    presentation.BeginPortalOpening();
+    presentation.SetPortalOpeningProgress(1.0f);
+    presentation.OnPortalTraversal(glm::vec3(0.0f));
+    Require(!timeline().highSpeedCrossing, "a normal crossing keeps the ordinary portal grade");
+    presentation.ResetForNewRun();
+    Near(amount(), 0.0f, "restarting clears the portal grade");
 }
 
 void TestPortalCrossingWave() {
@@ -444,7 +617,7 @@ void TestPortalShardsFollowCameraDistance() {
         "a shard crossing the rider's silhouette survives for per-pixel masking");
 
     std::vector<PortalShardVisual> largeBurst;
-    AppendPortalShardVisuals(PortalShardEmitter{}, 0.75f, origin, largeBurst,
+    AppendPortalShardVisuals(PortalShardEmitter{}, 1.75f, origin, largeBurst,
         riderCenter + glm::vec3(0.0f, 0.0f, 12.0f));
     Require(largeBurst.size() == 12, "large default shards remain drawable when the camera pulls back");
 
@@ -453,6 +626,107 @@ void TestPortalShardsFollowCameraDistance() {
     Require(fixed.size() == 1, "fixed scene emitters keep their placement");
     Near(distanceToRider(fixed.front()), 4.0f, "fixed emitter keeps authored distance at any zoom");
     Near(size(fixed.front()), 0.8f, "fixed emitter keeps authored size at any zoom");
+}
+
+void TestPortalShardsLockInView() {
+    const PortalShardEmitter effect;
+    PortalShardBurst burst{17, {}};
+    VehiclePresentation presentation;
+    PlayerState player;
+    LevelState level;
+    const auto tick = [&](float dt) { presentation.Update(dt, player, level, Simulating(), 71, 7); };
+    const auto makeView = [](const glm::vec3& rider, const glm::vec3& offset, float fov) {
+        const auto target = rider + glm::vec3(0.0f, 1.1f, 0.0f);
+        const auto eye = target + offset;
+        auto projection = glm::perspectiveRH_ZO(glm::radians(fov), 16.0f / 9.0f, 0.1f, 300.0f);
+        projection[1][1] *= -1.0f;
+        const auto clip = projection * glm::lookAt(eye, target, glm::vec3(0.0f, 1.0f, 0.0f));
+        return PortalShardSpawnView{clip, glm::inverse(clip), eye, glm::normalize(-offset), 0.1f, 300.0f};
+    };
+    const auto emit = [&](const glm::vec3& rider, const PortalShardSpawnView& view, PortalShardBurst& current) {
+        const auto& state = presentation.State();
+        std::vector<PortalShardVisual> visuals;
+        AppendPortalShardVisuals(effect, state.portalOpeningAge, glm::translate(glm::mat4(1.0f), rider),
+            visuals, view.position, &current, &view, state.portalCrossingShardAge);
+        return visuals;
+    };
+    const auto inView = [](const PortalShardSpawnView& view, const PortalShardAnchor& anchor) {
+        const glm::vec4 p = view.clipFromWorld * anchor.frame[3];
+        return p.w > 0.0f && std::abs(p.x) < p.w && std::abs(p.y) < p.w && p.z > 0.0f && p.z < p.w;
+    };
+
+    const glm::vec3 rider(12.0f, 4.0f, -7.0f);
+    const auto firstView = makeView(rider, {0.0f, 0.0f, 5.0f}, 62.0f);
+    presentation.BeginPortalOpening();
+    tick(2.0f);
+    Require(emit(rider, firstView, burst).size() == 8 && burst.anchors.empty(),
+        "the four fixed shards are still absent after the opening emission window");
+    tick(PortalShardEmitter::kMaxDuration);
+    Require(emit(rider, firstView, burst).empty(), "waiting outside the door ends the opening burst");
+
+    presentation.OnPortalTraversal(rider);
+    const auto firstCrossing = presentation.State().portalShardCrossingSequence;
+    tick(0.05f);
+    tick(0.80f);
+    emit(rider, firstView, burst);
+    const auto earlyAnchors = burst.anchors;
+    int earlyCount = 0;
+    for (const auto& anchor : earlyAnchors) {
+        if (!anchor) continue;
+        ++earlyCount;
+        Require(inView(firstView, *anchor), "early fixed shards spawn in the first view");
+    }
+    Require(earlyCount == 2, "two fixed shards emit in the first 0.8 seconds after crossing");
+
+    const auto movedRider = rider + glm::vec3(13.0f, 2.0f, -9.0f);
+    const auto secondView = makeView(movedRider, {7.0f, 0.0f, 0.0f}, 42.0f);
+    presentation.CancelPortalOpening();
+    tick(0.95f);
+    const auto settled = emit(movedRider, secondView, burst);
+    int lockedCount = 0;
+    for (std::size_t i = 0; i < burst.anchors.size(); ++i) {
+        const auto& anchor = burst.anchors[i];
+        if (!anchor) continue;
+        ++lockedCount;
+        if (earlyAnchors[i]) {
+            Same(anchor->frame, earlyAnchors[i]->frame, "the first positions survive camera and rider movement during emission");
+            Near(anchor->sizeScale, earlyAnchors[i]->sizeScale, "the camera scale is captured on birth");
+        } else {
+            Require(inView(secondView, *anchor), "later fixed shards spawn in the current view");
+        }
+    }
+    Require(lockedCount == 4, "a default burst locks four of its twelve shards");
+
+    const auto nextRider = rider + glm::vec3(40.0f, 0.0f, -12.0f);
+    const auto nextView = makeView(nextRider, {0.0f, 0.0f, -3.0f}, 74.0f);
+    tick(0.4f);
+    const auto moved = emit(nextRider, nextView, burst);
+    Require(moved.size() == 4, "all four fixed shards appear after crossing a door whose opening burst has expired");
+    const auto findAt = [](const auto& visuals, const glm::vec4& position) {
+        return std::find_if(visuals.begin(), visuals.end(), [&](const auto& visual) {
+            return visual.transform[3] == position;
+        });
+    };
+    int stayed = 0;
+    for (const auto& shard : moved) {
+        const auto previous = findAt(settled, shard.transform[3]);
+        Require(previous != settled.end(), "a fixed shard is rendered at the same location after the rider and camera move");
+        ++stayed;
+        Near(glm::length(glm::vec3(previous->transform[0])), glm::length(glm::vec3(shard.transform[0])),
+            "fixed shards keep their birth size after camera pullback changes");
+        Require(previous->transform != shard.transform, "fixed shards keep spinning in place");
+    }
+    Require(stayed == lockedCount, "only the four fixed shards retain their rendered world position");
+
+    PortalShardBurst reopened{18, {}};
+    presentation.OnPortalTraversal(nextRider);
+    Require(presentation.State().portalShardCrossingSequence != firstCrossing, "each traversal starts a fresh crossing burst");
+    tick(0.05f);
+    tick(1.75f);
+    emit(nextRider, nextView, reopened);
+    Require(!std::equal(burst.anchors.begin(), burst.anchors.end(), reopened.anchors.begin(),
+        [](const auto& a, const auto& b) { return a.has_value() == b.has_value(); }),
+        "a new opening can randomly choose a different set of fixed shards");
 }
 
 void TestInvalidDelta() {
@@ -582,11 +856,15 @@ int main() {
         {"pause reload reset", TestPauseReloadAndReset},
         {"portal geometry and exit correction", TestPortalGeometry},
         {"portal opening shard emission and cleanup", TestPortalOpeningShards},
+        {"checkpoint wave sweeps and eases continuously", TestCheckpointWaveLoop},
+        {"checkpoint triangle particles project onto the posed mesh distance field", TestCheckpointSurfaceProjection},
         {"portal screen filter follows opening and traversal", TestPortalScreenFilter},
+        {"high-speed portal filter cuts in immediately and fades out", TestHighSpeedPortalFilter},
         {"portal crossing wave starts at the exit and stays in world space", TestPortalCrossingWave},
         {"portal ground samples coarse terrain and ignores overhead and rider geometry", TestPortalGroundSurface},
         {"portal fractures partition the ground into irregular slabs", TestPortalGroundSlabs},
         {"portal shards adapt to camera distance and clear the rider", TestPortalShardsFollowCameraDistance},
+        {"a random subset of portal shards spawn in view and keep their world position", TestPortalShardsLockInView},
         {"invalid frame durations", TestInvalidDelta},
         {"opaque clipping far sources and idempotence", TestOpaqueClippingAndClones},
         {"skinned attachments and inactive effects", TestSkinnedClonesAndInactiveEffects},
