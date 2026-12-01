@@ -155,6 +155,7 @@ void PreflightSceneDocumentResources(const Json& document, const fs::path& asset
 
 Json CaptureSceneDocument(SceneManager& scene, RenderSystem& renderer) {
     Json result{{"schemaVersion", 1}, {"models", Json::array()}, {"entities", Json::array()}, {"particles", Json::array()}};
+    result[kSceneRenderSettings] = SerializeRenderSettings(renderer.GetRenderSettings());
     std::vector<flecs::entity> entities;
     scene.get_world().each([&](flecs::entity entity, const LocalTransform&) {
         if (std::string(entity.name().c_str() ? entity.name().c_str() : "") != "Preview_Object") entities.push_back(entity);
@@ -223,8 +224,9 @@ Json CaptureSceneDocument(SceneManager& scene, RenderSystem& renderer) {
     return result;
 }
 
-void InstantiateSceneDocument(const Json& document, SceneManager& scene, RenderSystem& renderer) {
+void InstantiateSceneDocument(const Json& document, SceneManager& scene, RenderSystem& renderer, bool restoreRenderSettings) {
     ValidateSceneDocumentAssets(document, fs::path("Assets"));
+    const auto settings = restoreRenderSettings ? ReadSceneRenderSettings(document) : std::nullopt;
     auto& world = scene.get_world();
     bool occupied = false;
     world.each([&](flecs::entity entity, const LocalTransform&) {
@@ -321,5 +323,6 @@ void InstantiateSceneDocument(const Json& document, SceneManager& scene, RenderS
     }
     for (const auto& value : document["particles"]) RestoreParticle(value, renderer);
     if (physics) physics->optimize_broad_phase();
+    if (settings) renderer.SetRenderSettings(*settings);
 }
 } // namespace engine

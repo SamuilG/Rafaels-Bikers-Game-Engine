@@ -19,8 +19,14 @@ void RunEditorRegression() {
         RenderSystem renderer(running,&scene);
         renderer.SetState(&renderState); renderer.ConfigureHost(true,true,false);
         renderer.Init();
+        const auto startupPresentMode = state.capabilities.activePresentMode;
+        Require(!state.render.vsyncEnabled, "VSync must default to off");
+        Require(state.render.iblEnabled && state.render.environment.intensity == 1.0f &&
+            state.render.environment.diffuseIntensity == 0.42f && state.render.environment.specularIntensity == 0.12f,
+            "Editor startup did not use the default IBL settings");
+        Require(state.render.toneMapping.acesEnabled && state.render.bloomExposure == 4.5f,
+            "Editor startup did not use the default tone mapping settings");
         // This is a real editor frame loop, with a hidden GLFW window.
-        glfwSetWindowSize(renderer.GetGLFWWindow(),640,480); glfwPollEvents();
         ImGui::GetIO().IniFilename="Intermediate/Diagnostics/anti-aliasing/integration-layout.ini";
         state.editor.showRenderSettings=true; state.editor.editorViewportSkybox=true;
         state.editor.showFrameGraph=true;
@@ -53,6 +59,17 @@ void RunEditorRegression() {
             Require(graph.warnings.empty(), "Frame graph found an unwritten render target");
             for (const auto& dep : graph.dependencies) Require(dep.before < dep.after, "Frame graph contains a cycle");
         };
+        auto hasDeferred = [&]() { return std::any_of(renderer.GetFrameGraph().passes.begin(), renderer.GetFrameGraph().passes.end(),
+            [](const auto& pass) { return pass.name == "Deferred lighting (PBR / shadows / IBL)"; }); };
+        frame();
+        Require(hasDeferred(), "The default editor frame did not record Deferred lighting");
+        Require(presented == 1, "The default editor frame did not present");
+        Require(state.capabilities.activePresentMode == startupPresentMode, "The first frame changed the startup presentation mode");
+        std::cout << "PASS editor startup defaults: Deferred, IBL, ACES exposure, VSync off (present mode "
+            << startupPresentMode << ")\n";
+
+        state.render.path = RenderPath::Forward;
+        glfwSetWindowSize(renderer.GetGLFWWindow(),640,480); glfwPollEvents();
         for(uint32_t samples:{1u,2u,4u,8u,1u}) {
             if(!(state.capabilities.msaaSampleCounts&samples)) continue;
             state.render.msaaSamples=samples;
@@ -128,8 +145,6 @@ void RunEditorRegression() {
         const auto forwardPreference = SelectMsaaSamples(4, state.capabilities.msaaSampleCounts);
         state.render.msaaSamples = forwardPreference;
         Require(state.editor.sceneCamera.SetFreeTransform(glm::translate(glm::mat4(1),glm::vec3(0,0,4))), "Cannot restore camera for Deferred");
-        auto hasDeferred = [&]() { return std::any_of(renderer.GetFrameGraph().passes.begin(), renderer.GetFrameGraph().passes.end(),
-            [](const auto& pass) { return pass.name == "Deferred lighting (PBR / shadows / IBL)"; }); };
         for (int iteration = 0; iteration < 3; ++iteration) {
             state.render.path = RenderPath::Deferred; frame(); frame(); frame();
             Require(hasDeferred(), "Deferred path did not record its lighting pass");
@@ -159,12 +174,35 @@ void RunEditorRegression() {
             Require(found != passes.end(), name);
             return size_t(found-passes.begin());
         };
-        auto checkHdr = [&]() {
+        auto checkBloom = [&](bool enabled) {
+            const auto& graph = renderer.GetFrameGraph();
+            if (!enabled) {
+                Require(std::none_of(graph.passes.begin(), graph.passes.end(), [](const auto& pass) {
+                    return pass.name.starts_with("Bloom ");
+                }), "Disabled Bloom recorded filter passes");
+                return;
+            }
+            const auto upsample = passIndex("Bloom upsample 1");
+            const auto composite = passIndex("Composite / tone mapping");
+            Require(passIndex("Bloom prefilter") < passIndex("Bloom downsample 2") &&
+                passIndex("Bloom downsample 2") < upsample && upsample < composite, "Bloom stages ran out of order");
+            const auto& output = graph.passes[upsample].uses.back();
+            const auto& target = graph.textures[output.texture].desc;
+            Require(target.width == (graph.profileContext.width + 1) / 2 && target.height == (graph.profileContext.height + 1) / 2,
+                "Bloom did not allocate a rounded-up half-resolution output");
+            const auto& compositePass = graph.passes[composite];
+            Require(std::any_of(compositePass.uses.begin(), compositePass.uses.end(), [&](const auto& use) {
+                return use.texture == output.texture && use.access == FrameGraph::Access::Sample && use.input == output.output;
+            }), "The composite did not read the reconstructed Bloom image");
+        };
+        auto checkHdr = [&](bool bloom = true) {
             const std::vector<const char*> order{"G-buffer (opaque / skinned)","Deferred lighting (PBR / shadows / IBL)",
                 "Deferred HDR effects (SSR / SSAO)","Forward transparency (HDR)","TAA history resolve","TAA write HDR color",
-                "Bloom extract (resolved HDR)","Bloom horizontal","Composite / tone mapping","Particles / debug overlays","Camera effects / viewport output"};
+                "Composite / tone mapping","Particles / debug overlays","Camera effects / viewport output"};
             size_t previous=0;
             for(size_t i=0;i<order.size();++i){const auto next=passIndex(order[i]);Require(i==0||next>previous,"Deferred HDR composition order is incorrect");previous=next;}
+            checkBloom(bloom);
+            if (bloom) Require(passIndex("TAA write HDR color") < passIndex("Bloom prefilter"), "Bloom did not use resolved HDR");
             const auto& graph=renderer.GetFrameGraph();
             const auto& alpha=graph.passes[passIndex("Forward transparency (HDR)")];
             Require(std::count_if(alpha.uses.begin(),alpha.uses.end(),[](const auto& use){return use.access==FrameGraph::Access::DepthRead;})==1,
@@ -179,7 +217,7 @@ void RunEditorRegression() {
             state.render.ssrEnabled=effects; state.render.ssaoEnabled=effects;
             state.render.bloomEnabled=effects; state.render.toneMapping.acesEnabled=effects;
             transparent.set<LocalTransform>({glm::translate(glm::mat4(1),glm::vec3(effects?.6f:-.6f,0,1))});
-            frame(); frame(); checkHdr();
+            frame(); frame(); checkHdr(effects);
             passIndex(effects?"SSR":"SSR clear (disabled)"); passIndex(effects?"SSAO":"SSAO clear (disabled)");
             if (effects) {
                 const auto& graph = renderer.GetFrameGraph();
@@ -190,6 +228,10 @@ void RunEditorRegression() {
                 Require(materialReads == 3, "Deferred SSR did not read the receiver's material buffers");
             }
         }
+        const float bloomStrength = state.render.bloomStrength;
+        state.render.bloomStrength = 0.0f;
+        frame(); frame(); checkHdr(false);
+        state.render.bloomStrength = bloomStrength;
         glfwSetWindowSize(renderer.GetGLFWWindow(),864,576); glfwPollEvents(); frame(); frame(); frame();
         Require(hasDeferred(), "Resize lost Deferred resources");
         renderer.SetPortalPreviewPair(glm::translate(glm::mat4(1),glm::vec3(-1,0,-1)), {0,0,4}, {0,0,0},
@@ -223,6 +265,7 @@ void RunEditorRegression() {
             return pass.name=="Portal A / TAA history resolve"||pass.name=="Portal B / TAA history resolve";}),"Disabled Portal retained an active history resolve");
         editor_viewport::SelectSceneViewMode(state.editor, view_mode::Normals); frame(); frame();
         Require(!hasDeferred(), "Diagnostic views must retain their existing rendering path");
+        checkBloom(false);
         editor_viewport::SelectSceneViewMode(state.editor, view_mode::Default); frame(); frame();
         Require(hasDeferred(), "Returning from diagnostics lost Deferred path");
         state.render.ssgi.enabled = true;
@@ -247,8 +290,9 @@ void RunEditorRegression() {
             const auto spatial = passIndex("SSGI spatial filter");
             const auto compose = passIndex("SSGI upsample / HDR composition");
             Require(motion < trace && trace < temporal && temporal < spatial && spatial < compose &&
-                compose < passIndex("Forward transparency (HDR)") && compose < passIndex("Bloom extract (resolved HDR)"),
+                compose < passIndex("Forward transparency (HDR)") && compose < passIndex("Bloom prefilter"),
                 "SSGI stages ran out of order");
+            checkBloom(true);
             Require(std::any_of(graph.passes[temporal].uses.begin(), graph.passes[temporal].uses.end(), [&](const auto& use) {
                 return use.access == FrameGraph::Access::Sample && graph.textures[use.texture].name.starts_with("SSGI history guide");
             }), "SSGI failed to sample previous geometry after warm-up");
@@ -265,12 +309,17 @@ void RunEditorRegression() {
         Require(raw != resizedGi.textures.end() && raw->desc.width == (resizedGi.profileContext.width + 1) / 2 &&
             raw->desc.height == (resizedGi.profileContext.height + 1) / 2, "SSGI resize did not round up half-resolution extent");
         Require(!containsPass("Forward transparency (HDR)"), "SSGI debug view rendered main-view transparency");
+        checkBloom(false);
         state.render.ssgi.indirectOnly = false;
+        frame(); frame(); checkBloom(true);
         editor_viewport::SelectSceneViewMode(state.editor, view_mode::Normals); frame(); frame();
         Require(!containsPass("SSGI ray trace"), "Diagnostic view recorded SSGI");
         editor_viewport::SelectSceneViewMode(state.editor, view_mode::Default);
         state.render.path = RenderPath::Forward; frame(); frame();
         Require(!containsPass("SSGI ray trace"), "Forward path recorded SSGI");
+        checkBloom(true);
+        Require(passIndex("SSR") < passIndex("Bloom prefilter") && passIndex("SSAO") < passIndex("Bloom prefilter"),
+            "Forward Bloom ran before screen-space lighting");
         state.render.ssgi = {};
         std::cout << "PASS production SSGI with TAA on/off, shared motion, history, odd resize, debug and path gates\n";
         state.render.path = RenderPath::Forward; state.render.msaaSamples = 1; state.render.taaEnabled = false; frame(); frame();
@@ -351,6 +400,8 @@ void RunEditorRegression() {
                 Require(passIndex("Forward transparency (HDR)") < passIndex("DLSS Super Resolution") &&
                     passIndex("Reconstruct post-process depth") < passIndex("Composite / tone mapping"),
                     "Incorrect HDR upscaling or output depth pass order");
+                checkBloom(true);
+                Require(passIndex("DLSS Super Resolution") < passIndex("Bloom prefilter"), "Bloom ran before DLSS resolved HDR");
                 Require(depth.uses.size() == 2, "Depth reconstruction lost its input or output");
                 const auto input = graph.textures[depth.uses[0].texture].desc;
                 const auto output = graph.textures[depth.uses[1].texture].desc;

@@ -99,37 +99,6 @@ lut::PipelineLayout create_composite_pipeline_layout(lut::VulkanContext const& a
 
 	return lut::PipelineLayout(aContext.device, layout);
 }
-lut::PipelineLayout create_blur_pipeline_layout(lut::VulkanContext const& aContext, VkDescriptorSetLayout aDescriptorLayout)
-{
-	// 定义 Push Constant 范围
-	// 我们只需要一个 int (或者 bool) 来表示 horizontal 状态
-	VkPushConstantRange pushConstant{};
-	pushConstant.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-	pushConstant.offset = 0;
-	pushConstant.size = sizeof(int32_t); // 传递一个 4 字节的整数
-
-	VkDescriptorSetLayout layouts[] = {
-		aDescriptorLayout // set 0: 包含输入的采样器纹理
-	};
-
-	VkPipelineLayoutCreateInfo layoutInfo{};
-	layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-	layoutInfo.setLayoutCount = 1;
-	layoutInfo.pSetLayouts = layouts;
-	layoutInfo.pushConstantRangeCount = 1;
-	layoutInfo.pPushConstantRanges = &pushConstant;
-
-	VkPipelineLayout layout = VK_NULL_HANDLE;
-	if (auto const res = vkCreatePipelineLayout(aContext.device, &layoutInfo, nullptr, &layout); VK_SUCCESS != res)
-	{
-		throw lut::Error("Unable to create blur pipeline layout\n"
-			"vkCreatePipelineLayout() returned {}", lut::to_string(res)
-		);
-	}
-
-	return lut::PipelineLayout(aContext.device, layout);
-}
-
 static lut::Pipeline create_pbr_pipeline(lut::VulkanWindow const& aWindow, VkPipelineLayout aPipelineLayout,
 	VkFormat aColorFormat, VkSampleCountFlagBits samples, const char* vertexPath, bool useMeshBuffers,
 	const char* fragmentPath = cfg::kFragShaderPath, uint32_t attachmentCount = 3, bool transparent = false)
@@ -889,10 +858,9 @@ lut::DescriptorSetLayout create_composite_descriptor_layout(lut::VulkanWindow co
 	return lut::DescriptorSetLayout(aWindow.device, layout);
 }
 
-lut::DescriptorSetLayout create_blur_descriptor_layout(lut::VulkanContext const& aContext)
+lut::DescriptorSetLayout create_post_image_descriptor_layout(lut::VulkanContext const& aContext)
 {
 	VkDescriptorSetLayoutBinding binding{};
-	// Binding 0: 输入纹理（横向模糊时为 Brightness 图，纵向模糊时为 Temp 中间图）
 	binding.binding = 0;
 	binding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 	binding.descriptorCount = 1;
@@ -906,7 +874,7 @@ lut::DescriptorSetLayout create_blur_descriptor_layout(lut::VulkanContext const&
 	VkDescriptorSetLayout layout = VK_NULL_HANDLE;
 	if (auto const res = vkCreateDescriptorSetLayout(aContext.device, &layoutInfo, nullptr, &layout); VK_SUCCESS != res)
 	{
-		throw lut::Error("Unable to create blur descriptor set layout\n"
+		throw lut::Error("Unable to create post-process image descriptor set layout\n"
 			"vkCreateDescriptorSetLayout() returned {}", lut::to_string(res)
 		);
 	}
@@ -1433,136 +1401,6 @@ lut::Pipeline create_post_proc_pipeline(lut::VulkanWindow const& aWindow, VkPipe
 	return lut::Pipeline(aWindow.device, pipe);
 }
 
-
-lut::Pipeline create_blur_pipeline(lut::VulkanWindow const& aWindow, VkPipelineLayout aPipelineLayout) {
-	// load shader code
-	auto const vertSpirV = lut::load_file_u32(cfg::kFullscreenVertShaderPath);
-	auto const fragSpirV = lut::load_file_u32(cfg::kBlurShaderPath);
-
-	VkShaderModuleCreateInfo code[2]{};
-	code[0].sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-	code[0].codeSize = vertSpirV.size() * sizeof(std::uint32_t);
-	code[0].pCode = vertSpirV.data();
-
-	code[1].sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-	code[1].codeSize = fragSpirV.size() * sizeof(std::uint32_t);
-	code[1].pCode = fragSpirV.data();
-
-	// define shader stages in the pipeline
-	VkPipelineShaderStageCreateInfo stages[2]{};
-	stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-	stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-	stages[0].pName = "main";
-	stages[0].pNext = &code[0];
-
-	stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-	stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-	stages[1].pName = "main";
-	stages[1].pNext = &code[1];
-
-	// no vertex input generated in shader
-	VkPipelineVertexInputStateCreateInfo inputInfo{};
-	inputInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-
-	VkPipelineInputAssemblyStateCreateInfo assemblyInfo{};
-	assemblyInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
-	assemblyInfo.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-	assemblyInfo.primitiveRestartEnable = VK_FALSE;
-
-	VkViewport viewport{};
-	viewport.x = 0.f;
-	viewport.y = 0.f;
-	viewport.width = float(aWindow.swapchainExtent.width);
-	viewport.height = float(aWindow.swapchainExtent.height);
-	viewport.minDepth = 0.f;
-	viewport.maxDepth = 1.f;
-
-	VkRect2D scissor{};
-	scissor.offset = VkOffset2D{ 0, 0 };
-	scissor.extent = aWindow.swapchainExtent;
-
-	VkPipelineViewportStateCreateInfo viewportInfo{};
-	viewportInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
-	viewportInfo.viewportCount = 1;
-	viewportInfo.pViewports = &viewport;
-	viewportInfo.scissorCount = 1;
-	viewportInfo.pScissors = &scissor;
-
-	VkPipelineRasterizationStateCreateInfo rasterInfo{};
-	rasterInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
-	rasterInfo.depthClampEnable = VK_FALSE;
-	rasterInfo.rasterizerDiscardEnable = VK_FALSE;
-	rasterInfo.polygonMode = VK_POLYGON_MODE_FILL;
-	rasterInfo.cullMode = VK_CULL_MODE_NONE;
-	rasterInfo.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-	rasterInfo.depthBiasEnable = VK_FALSE;
-	rasterInfo.lineWidth = 1.f;
-
-	VkPipelineMultisampleStateCreateInfo samplingInfo{};
-	samplingInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-	samplingInfo.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-
-	VkPipelineColorBlendAttachmentState blendStates[1]{};
-	blendStates[0].blendEnable = VK_FALSE;
-	blendStates[0].colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-
-	VkPipelineColorBlendStateCreateInfo blendInfo{};
-	blendInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-	blendInfo.logicOpEnable = VK_FALSE;
-	blendInfo.attachmentCount = 1;
-	blendInfo.pAttachments = blendStates;
-
-	// no depth test needed for full screen quad unless writing depth which we arent
-	VkPipelineDepthStencilStateCreateInfo depthInfo{};
-	depthInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
-	depthInfo.depthTestEnable = VK_FALSE;
-	depthInfo.depthWriteEnable = VK_FALSE;
-	depthInfo.depthCompareOp = VK_COMPARE_OP_ALWAYS;
-	depthInfo.minDepthBounds = 0.f;
-	depthInfo.maxDepthBounds = 1.f;
-
-	VkDynamicState dynamicStates[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
-
-	VkPipelineDynamicStateCreateInfo dynamicInfo{};
-	dynamicInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
-	dynamicInfo.dynamicStateCount = 2;
-	dynamicInfo.pDynamicStates = dynamicStates;
-
-
-	VkFormat blurFormats[] = { VK_FORMAT_R16G16B16A16_SFLOAT }; // 显式定义数组
-	VkPipelineRenderingCreateInfo renderingInfo{};
-	renderingInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
-	renderingInfo.colorAttachmentCount = 1;
-	renderingInfo.pColorAttachmentFormats = blurFormats; // 传入数组地址
-
-	VkGraphicsPipelineCreateInfo pipeInfo{};
-	pipeInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-	pipeInfo.pNext = &renderingInfo;
-	pipeInfo.stageCount = 2;
-	pipeInfo.pStages = stages;
-	pipeInfo.pVertexInputState = &inputInfo;
-	pipeInfo.pInputAssemblyState = &assemblyInfo;
-	pipeInfo.pTessellationState = nullptr;
-	pipeInfo.pViewportState = &viewportInfo;
-	pipeInfo.pRasterizationState = &rasterInfo;
-	pipeInfo.pMultisampleState = &samplingInfo;
-	pipeInfo.pDepthStencilState = &depthInfo;
-	pipeInfo.pColorBlendState = &blendInfo;
-	pipeInfo.pDynamicState = &dynamicInfo;
-	pipeInfo.layout = aPipelineLayout;
-	pipeInfo.renderPass = VK_NULL_HANDLE;
-	pipeInfo.subpass = 0;
-
-	VkPipeline pipe = VK_NULL_HANDLE;
-	if (auto const res = vkCreateGraphicsPipelines(aWindow.device, VK_NULL_HANDLE, 1, &pipeInfo, nullptr, &pipe); VK_SUCCESS != res)
-	{
-		throw lut::Error("Unable to create post proc pipeline\n"
-			"vkCreateGraphicsPipelines() returned {}", lut::to_string(res)
-		);
-	}
-
-	return lut::Pipeline(aWindow.device, pipe);
-}
 
 lut::Pipeline create_composite_pipeline(lut::VulkanWindow const& aWindow, VkPipelineLayout aPipelineLayout) {
 	// load shader code

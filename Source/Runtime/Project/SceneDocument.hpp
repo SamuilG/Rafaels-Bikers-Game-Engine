@@ -19,6 +19,7 @@ void PreflightSceneDocumentResources(const nlohmann::json& document,
 // The caller supplies a fresh scene and owns rollback if resource loading fails.
 // A pre-existing default PlayerCamera is reused. All other authored entities
 // must be absent. Validation/resource preflight happens before world mutation.
+// Gameplay restarts can restore the scene while retaining live render settings.
 void InstantiateSceneDocument(const nlohmann::json& document,
-    SceneManager& scene, RenderSystem& renderer);
+    SceneManager& scene, RenderSystem& renderer, bool restoreRenderSettings = true);
 } // namespace engine

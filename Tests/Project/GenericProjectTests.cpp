@@ -78,6 +78,8 @@ static void ValidateDocuments() {
     bad([](Json& j) { j["entities"][0]["camera"]["freeTransform"][0]=2; }, "accepted scaled camera");
     bad([](Json& j) { j["entities"][2]["parent"]=nullptr; j["entities"][2]["name"]="Parent"; }, "accepted duplicate sibling name");
     bad([](Json& j) { j["entities"][2]["model"]={{"instance","missing"},{"part",0}}; }, "accepted missing model import");
+    bad([](Json& j) { j[kSceneRenderSettings]["msaaSamples"] = 3; }, "accepted an invalid MSAA sample count");
+    bad([](Json& j) { j[kSceneRenderSettings]["environment"]["tint"] = {1, 1}; }, "accepted a malformed IBL tint");
     auto imported = valid;
     imported["models"].push_back({{"id","import1"},{"asset","Assets/Models/example.glb"},
         {"physicsType",0},{"mass",0},{"transform",Identity()}});
@@ -101,11 +103,18 @@ static void SaveRoundTrip() {
     const auto requested = fixture.root / fs::u8path("saved/测试工程.steerproj");
     auto scene = Document();
     scene["entities"][2]["parent"]="parent";
+    RenderSettings settings;
+    settings.bloomExposure = 0.8f;
+    settings.environment.tint = {1.125f, 0.6f, 0.8f};
+    settings.ssgi.enabled = true;
+    scene[kSceneRenderSettings] = SerializeRenderSettings(settings);
     const auto originalCwd = fs::current_path();
     const auto saved = project_storage::Save(requested, source, scene);
     Require(fs::current_path()==originalCwd, "save changed process resource root");
     Require(saved.name=="测试工程" && saved.contentModule=="scene", "Unicode project identity lost");
     Require(Json::parse(Read(saved.snapshotPath))==scene, "scene did not round-trip through storage");
+    Require(ReadSceneRenderSettings(Json::parse(Read(saved.snapshotPath))) == settings,
+        "saved rendering values were altered by the project round trip");
     Require(Read(saved.assetRoot/"Models/example.glb")==Read(source/"Models/example.glb"), "resource not packaged");
     Require(fs::is_regular_file(saved.assetRoot/"Shaders/example.spv"), "shader resource not packaged");
     scene["entities"][1]["transform"][12]=42;

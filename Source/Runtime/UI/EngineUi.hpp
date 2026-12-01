@@ -51,11 +51,12 @@ namespace engine {
         static void DrawEditorWorkspace();
         static void ResetForNewProject();
 		
-        // Save named entity transforms and particle settings (not a full project).
+        // Save named entity transforms, particles and rendering settings in a snapshot.
         static bool SaveProject(SceneManager* sceneManager, RenderSystem* renderSys, const std::string& filepath);
 		
         // Restore a scene snapshot onto the currently loaded scene (Ctrl+Shift+O).
-        static bool LoadProject(SceneManager* sceneManager, RenderSystem* renderSys, const std::string& filepath);
+        static bool LoadProject(SceneManager* sceneManager, RenderSystem* renderSys, const std::string& filepath,
+            bool restoreRenderSettings = true);
 
 
         //================Notification System 提示通知=========================

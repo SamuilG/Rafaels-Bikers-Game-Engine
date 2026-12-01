@@ -78,9 +78,9 @@ Pixel TestParity(Gpu& gpu) {
     const auto forwardDepth=image(VK_FORMAT_D32_SFLOAT),deferredDepth=image(VK_FORMAT_D32_SFLOAT);
     for(uint32_t i=0;i<4;++i)bind(gbufferSet,i,gbuffer[i].view,sampler);bind(gbufferSet,4,deferredDepth.view,sampler);
     const VkViewport viewport{0,0,float(size),float(size),0,1};const VkRect2D scissor{{0,0},{size,size}};
-    auto begin=[&](auto& colors,const Image* depth,VkClearColorValue clear){
+    auto begin=[&](auto& colors,const Image* depth,VkClearColorValue clear,VkClearColorValue secondaryClear={}){
         std::vector<VkRenderingAttachmentInfo> attachments;
-        for(size_t i=0;i<colors.size();++i){gpu.Barrier(colors[i].image,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);VkRenderingAttachmentInfo a{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};a.imageView=colors[i].view;a.imageLayout=VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;a.loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;a.storeOp=VK_ATTACHMENT_STORE_OP_STORE;a.clearValue.color=i==0?clear:VkClearColorValue{};attachments.push_back(a);}
+        for(size_t i=0;i<colors.size();++i){gpu.Barrier(colors[i].image,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);VkRenderingAttachmentInfo a{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};a.imageView=colors[i].view;a.imageLayout=VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;a.loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;a.storeOp=VK_ATTACHMENT_STORE_OP_STORE;a.clearValue.color=i==0?clear:i==1?secondaryClear:VkClearColorValue{};attachments.push_back(a);}
         VkRenderingAttachmentInfo d{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
         if(depth){gpu.Barrier(depth->image,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,1,1,VK_IMAGE_ASPECT_DEPTH_BIT);d.imageView=depth->view;d.imageLayout=VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;d.loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;d.storeOp=VK_ATTACHMENT_STORE_OP_STORE;d.clearValue.depthStencil={1,0};}
         VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};info.renderArea.extent={size,size};info.layerCount=1;info.colorAttachmentCount=uint32_t(attachments.size());info.pColorAttachments=attachments.data();info.pDepthAttachment=depth?&d:nullptr;
@@ -132,7 +132,7 @@ Pixel TestParity(Gpu& gpu) {
         bind(materialSet,0,test==8?cutout:base,sampler);bind(materialSet,4,test==5?bumped:normal,sampler);
         auto buffer=std::find_if(gpu.buffers.begin(),gpu.buffers.end(),[&](const auto& value){return value.buffer==ubo;});void* mapped{};VK_CHECK(vmaMapMemory(gpu.allocator.allocator,buffer->allocation,&mapped));std::memcpy(mapped,&scene,sizeof(scene));vmaFlushAllocation(gpu.allocator.allocator,buffer->allocation,0,sizeof(scene));vmaUnmapMemory(gpu.allocator.allocator,buffer->allocation);
         const VkClearColorValue clear=test==13?VkClearColorValue{.12f,.22f,.32f,0}:VkClearColorValue{};
-        gpu.Begin();begin(forward,&forwardDepth,clear);drawGeometry(forwardPipeline.handle,object,test!=13);
+        gpu.Begin();begin(forward,&forwardDepth,clear,{0,0,0,1});drawGeometry(forwardPipeline.handle,object,test!=13);
         begin(gbuffer,&deferredDepth,{});drawGeometry(geometryPipeline.handle,object,test!=13);
         for(const auto& target:gbuffer)gpu.Barrier(target.image,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         gpu.Barrier(deferredDepth.image,VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,1,1,VK_IMAGE_ASPECT_DEPTH_BIT);
@@ -146,7 +146,12 @@ Pixel TestParity(Gpu& gpu) {
         const auto an=gpu.Read(forward[2].image,size,0,1,1,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL),bn=gpu.Read(gbuffer[1].image,size);
         const auto ab=gpu.Read(forward[1].image,size,0,1,1,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL),bb=gpu.Read(lit[1].image,size,0,1,1,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         const auto ad=readDepth(forwardDepth,VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL),bd=readDepth(deferredDepth,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        for(size_t i=0;i<ad.size();++i)Require(std::isfinite(bd[i])&&std::abs(ad[i]-bd[i])<1e-7f,"Forward / G-buffer depth mismatch");
+        for (size_t i = 0; i < ad.size(); ++i) {
+            Require(std::isfinite(bd[i]) && std::abs(ad[i] - bd[i]) < 1e-7f, "Forward / G-buffer depth mismatch");
+            const Pixel expectedMask{ad[i] < 1.0f ? 1.0f : 0.0f, 0.0f, 0.0f, 1.0f};
+            Require(ab[i] == expectedMask && bb[i] == expectedMask,
+                "Forward / Deferred scene masks must classify the same visible geometry and background");
+        }
         for(size_t i=0;i<a.size();++i)for(int c=0;c<4;++c){
             const float error=std::abs(a[i][c]-b[i][c]);maximumError=std::max(maximumError,error);
             if(!std::isfinite(b[i][c])||error>.02f*std::max(1.f,std::abs(a[i][c]))){std::cerr<<"Case "<<test<<", pixel "<<i<<", channel "<<c<<": "<<a[i][c]<<" vs "<<b[i][c]<<'\n';throw std::runtime_error("Forward / Deferred HDR mismatch");}
@@ -154,7 +159,6 @@ Pixel TestParity(Gpu& gpu) {
                 std::cerr<<"Normal case "<<test<<", pixel "<<i<<", channel "<<c<<": "<<an[i][c]<<" vs "<<bn[i][c]<<'\n';
                 throw std::runtime_error("Forward / G-buffer normals or roughness mismatch");
             }
-            if(c<3)Require(std::abs(ab[i][c]-bb[i][c])<.03f,"Forward / Deferred Bloom mismatch");
         }
         if(test==0)Require(std::count_if(b.begin(),b.end(),[](const auto& pixel){return pixel[3]>.5f;})>size,
             "Parity fixture did not render visible geometry");
@@ -176,7 +180,7 @@ Pixel TestParity(Gpu& gpu) {
         }
         std::cout<<"PASS Forward / Deferred pixel parity case "<<test<<'\n';
     }
-    std::cout<<"PASS G-buffer material/normal packing and depth, PBR/IBL/CSM/spot lighting, cutout/dither/clip, HDR/Bloom and background; max absolute HDR error="<<maximumError<<'\n';
+    std::cout<<"PASS G-buffer material/normal packing and depth, PBR/IBL/CSM/spot lighting, cutout/dither/clip, HDR and classification; max absolute HDR error="<<maximumError<<'\n';
     Scene transparentScene;
     auto buffer=std::find_if(gpu.buffers.begin(),gpu.buffers.end(),[&](const auto& value){return value.buffer==ubo;});
     void* mapped{};VK_CHECK(vmaMapMemory(gpu.allocator.allocator,buffer->allocation,&mapped));std::memcpy(mapped,&transparentScene,sizeof(transparentScene));
@@ -195,7 +199,7 @@ Pixel TestParity(Gpu& gpu) {
     };
     const size_t center=8*size+8;
     for(int occlusion=0;occlusion<3;++occlusion){
-        gpu.Begin();begin(targets,&forwardDepth,{1,1,1,1});
+        gpu.Begin();begin(targets,&forwardDepth,{1,1,1,1},{0,0,0,1});
         VkClearAttachment depthClear{};depthClear.aspectMask=VK_IMAGE_ASPECT_DEPTH_BIT;depthClear.clearValue.depthStencil={occlusion==0?.75f:occlusion==1?.55f:.25f,0};
         VkClearRect rect{{{0,0},{size,size}},0,1};vkCmdClearAttachments(gpu.command,1,&depthClear,1,&rect);
         Object far,near;far.cutoff=near.cutoff=0;far.transform[3][2]=.1f;far.base.a=.25f;near.base.a=.5f;
@@ -204,6 +208,9 @@ Pixel TestParity(Gpu& gpu) {
         const auto pixels=gpu.Read(targets[0].image,size,0,1,1,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         const Pixel expected=occlusion==0?Pixel{.625f,.375f,1.375f,1}:occlusion==1?Pixel{.5f,.5f,1.5f,1}:Pixel{1,1,1,1};
         for(int c=0;c<4;++c)Require(std::abs(pixels[center][c]-expected[c])<.004f,"Premultiplied HDR transparency or opaque occlusion is incorrect");
+        const auto sceneMask = gpu.Read(targets[1].image, size, 0, 1, 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        const Pixel expectedMask{occlusion == 0 ? .625f : occlusion == 1 ? .5f : 0.0f, 0.0f, 0.0f, 1.0f};
+        Require(sceneMask[center] == expectedMask, "Transparent geometry did not accumulate Bloom coverage and preserve neutral portal alpha");
         const auto depths=readDepth(forwardDepth,VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
         Require(std::abs(depths[center]-depthClear.clearValue.depthStencil.depth)<1e-7f,"Transparent draws changed opaque depth");
         auto& readback=gpu.Buffer(size*size,VK_BUFFER_USAGE_TRANSFER_DST_BIT);
@@ -221,38 +228,36 @@ Pixel TestParity(Gpu& gpu) {
     const std::vector<RenderBatch> rigid{near,opaque},skinned{far};
     const auto sorted=engine::SortTransparency(rigid,skinned,materials,meshes,glm::mat4(1));
     Require(sorted.size()==2&&sorted[0].skinned&&sorted[0].batch==&skinned[0]&&sorted[1].batch==&rigid[0],"Rigid and skinned transparency were not sorted together");
-    std::cout<<"PASS HDR premultiplied transparency, low alpha, opaque occlusion, unchanged depth, reactive coverage and mixed rigid/skinned sorting\n";
+    std::cout<<"PASS HDR premultiplied transparency, Bloom classification, opaque occlusion, unchanged depth, reactive coverage and mixed rigid/skinned sorting\n";
     return skyLitWall;
 }
 void TestHdrEffects(Gpu& gpu) {
     const auto device=gpu.context.device;
     constexpr uint32_t size=4;
     auto texture=[&](Pixel color){auto& i=gpu.Image(1,VK_FORMAT_R32G32B32A32_SFLOAT);Image image{i.image,i.view};gpu.Upload(i.image,1,1,&color,sizeof(color));return image;};
-    const auto scene=texture({4,2,1,.5f}),reflection=texture({.5f,-.25f,.25f,.9f}),ao=texture({.5f,0,0,0}),bright=texture({0,0,0,1}),reactive=texture({0,0,0,0});
+    const auto scene=texture({4,2,1,.5f}),reflection=texture({.5f,-.25f,.25f,.9f}),ao=texture({.5f,0,0,0}),sceneMask=texture({1,0,0,1});
     auto& target=gpu.Image(size,VK_FORMAT_R16G16B16A16_SFLOAT);const Image output{target.image,target.view};
-    VkDescriptorSetLayoutBinding bindings[6]{};
-    for(uint32_t i=0;i<6;++i)bindings[i]={i,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_FRAGMENT_BIT,nullptr};
-    VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};setInfo.bindingCount=6;setInfo.pBindings=bindings;
+    VkDescriptorSetLayoutBinding bindings[4]{};
+    for(uint32_t i=0;i<4;++i)bindings[i]={i,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_FRAGMENT_BIT,nullptr};
+    VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};setInfo.bindingCount=4;setInfo.pBindings=bindings;
     VkDescriptorSetLayout rawSetLayout{};VK_CHECK(vkCreateDescriptorSetLayout(device,&setInfo,nullptr,&rawSetLayout));labut2::DescriptorSetLayout setLayout(device,rawSetLayout);
     const VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(float)};
     VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};layoutInfo.setLayoutCount=1;layoutInfo.pSetLayouts=&rawSetLayout;layoutInfo.pushConstantRangeCount=1;layoutInfo.pPushConstantRanges=&push;
     VkPipelineLayout rawLayout{};VK_CHECK(vkCreatePipelineLayout(device,&layoutInfo,nullptr,&rawLayout));labut2::PipelineLayout layout(device,rawLayout);
-    VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,6};VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};poolInfo.maxSets=1;poolInfo.poolSizeCount=1;poolInfo.pPoolSizes=&poolSize;
+    VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,4};VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};poolInfo.maxSets=1;poolInfo.poolSizeCount=1;poolInfo.pPoolSizes=&poolSize;
     VkDescriptorPool rawPool{};VK_CHECK(vkCreateDescriptorPool(device,&poolInfo,nullptr,&rawPool));labut2::DescriptorPool pool(device,rawPool);
     VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};allocate.descriptorPool=rawPool;allocate.descriptorSetCount=1;allocate.pSetLayouts=&rawSetLayout;
     VkDescriptorSet set{};VK_CHECK(vkAllocateDescriptorSets(device,&allocate,&set));
     VkSamplerCreateInfo samplerInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};samplerInfo.minFilter=samplerInfo.magFilter=VK_FILTER_NEAREST;
     samplerInfo.addressModeU=samplerInfo.addressModeV=samplerInfo.addressModeW=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     VkSampler rawSampler{};VK_CHECK(vkCreateSampler(device,&samplerInfo,nullptr,&rawSampler));labut2::Sampler sampler(device,rawSampler);
-    const Image images[]{scene,reflection,ao,bright,reactive,scene};
-    for(uint32_t i=0;i<6;++i){VkDescriptorImageInfo image{rawSampler,images[i].view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};write.dstSet=set;write.dstBinding=i;write.descriptorCount=1;write.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;write.pImageInfo=&image;vkUpdateDescriptorSets(device,1,&write,0,nullptr);}
+    const Image images[]{scene,reflection,ao,sceneMask};
+    for(uint32_t i=0;i<4;++i){VkDescriptorImageInfo image{rawSampler,images[i].view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};write.dstSet=set;write.dstBinding=i;write.descriptorCount=1;write.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;write.pImageInfo=&image;vkUpdateDescriptorSets(device,1,&write,0,nullptr);}
     auto effects=gpu.Pipeline(rawLayout,false,false,false,false,false,false,false,"scene_effects.frag.spv");
     auto seed=gpu.Pipeline(rawLayout,false,false,false,false,false,false,false,"temporal_reactive.frag.spv");
-    auto bloom=gpu.Pipeline(rawLayout,false,false,false,false,false,false,false,"bloom_extract.frag.spv",nullptr,VK_FORMAT_UNDEFINED,7);
-    auto draw=[&](VkPipeline pipeline,float parameter,Pixel clear=Pixel{0,0,0,0}){
+    auto draw=[&](VkPipeline pipeline,float parameter){
         gpu.Begin();gpu.Barrier(output.image,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};attachment.imageView=output.view;attachment.imageLayout=VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;attachment.loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;attachment.storeOp=VK_ATTACHMENT_STORE_OP_STORE;
-        std::copy(clear.begin(),clear.end(),attachment.clearValue.color.float32);
         VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};info.renderArea.extent={size,size};info.layerCount=info.colorAttachmentCount=1;info.pColorAttachments=&attachment;
         vkCmdBeginRendering(gpu.command,&info);const VkViewport viewport{0,0,float(size),float(size),0,1};const VkRect2D scissor{{0,0},{size,size}};
         vkCmdSetViewport(gpu.command,0,1,&viewport);vkCmdSetScissor(gpu.command,0,1,&scissor);vkCmdBindPipeline(gpu.command,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline);
@@ -262,16 +267,12 @@ void TestHdrEffects(Gpu& gpu) {
     };
     auto check=[&](Pixel actual,Pixel expected,const char* what){for(int c=0;c<4;++c)Require(std::abs(actual[c]-expected[c])<.004f,what);};
     check(draw(effects.handle,1),{2.25f,.875f,.625f,.5f},"SSR correction changed diffuse coverage or lost the signed specular term");
-    Pixel portalBright{0,0,0,2};gpu.Upload(bright.image,1,1,&portalBright,sizeof(portalBright));
+    const Pixel portalMask{0,0,0,2};gpu.Upload(sceneMask.image,1,1,&portalMask,sizeof(portalMask));
     check(draw(effects.handle,1),{4,2,1,.5f},"Main-camera SSR/SSAO contaminated Portal radiance");
     Require(draw(seed.handle,0)[0]==1,"Portal coverage did not seed the reactive mask");
-    portalBright[3]=1;gpu.Upload(bright.image,1,1,&portalBright,sizeof(portalBright));
+    const Pixel opaqueMask{1,0,0,1};gpu.Upload(sceneMask.image,1,1,&opaqueMask,sizeof(opaqueMask));
     Require(draw(seed.handle,0)[0]==0&&draw(seed.handle,1)[0]==1,"Reactive seed did not distinguish normal coverage and forced invalidation");
-    Pixel hdr{8,4,2,1};gpu.Upload(scene.image,1,1,&hdr,sizeof(hdr));
-    check(draw(bloom.handle,0,{.2f,.4f,.6f,2}),{7,3,1,2},"Bloom extraction lost HDR or overwrote Portal coverage alpha");
-    Pixel mask{1,0,0,0};gpu.Upload(reactive.image,1,1,&mask,sizeof(mask));
-    check(draw(bloom.handle,0,{.2f,.4f,.6f,2}),{.2f,.4f,.6f,2},"Reactive Portal/transparent Bloom was overwritten");
-    std::cout<<"PASS HDR SSR/SSAO composition, Portal exclusion, reactive seed, resolved-HDR Bloom and preserved coverage\n";
+    std::cout<<"PASS HDR SSR/SSAO composition, Portal exclusion and reactive seed from scene-mask alpha\n";
 }
 }
 void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {

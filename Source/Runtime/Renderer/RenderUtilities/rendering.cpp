@@ -1,6 +1,7 @@
 #include "rendering.hpp"
 #include "DeferredRendering.hpp"
 #include "SceneComposition.hpp"
+#include "Bloom.hpp"
 #include "ScreenSpaceGi.hpp"
 #include "DlssPass.hpp"
 #include "Transparency.hpp"
@@ -69,13 +70,9 @@ void record_commands(
 	std::vector<VkDescriptorSet> const& aMaterialDescriptors,
 	std::vector<RenderBatch> const& aBatches,
 	std::vector<RenderBatch> const& aShadowBatches,
-	// --- Bloom / blur / composite ---
-	VkPipeline aBlurPipe,
-	VkPipelineLayout aBlurLayout,
+	engine::Bloom& aBloom,
 	VkPipeline aCompositePipe,
 	VkPipelineLayout aCompositeLayout,
-	VkDescriptorSet aBlurHorizDS,
-	VkDescriptorSet aBlurVertDS,
 	VkDescriptorSet aCompositeDS,
 	ImageAndView const& aOffscreenColor,
 	ImageAndView const& aBrightColor,
@@ -92,11 +89,10 @@ void record_commands(
 	bool aSsaoEnabled,                  // SSAO 寮€鍏?
 	// ==============================================================
 	bool aSsrEnabled,
-	ImageAndView const& aBlurTemp,
-	ImageAndView const& aFinalBloom,
 	ImageAndView const& aCompositeOutput, // modified from aFinalSceneColor; used for bloom transfer
 	VkClearColorValue aClearColor,
 	float aBloomStrength,
+	engine::BloomSettings const& aBloomSettings,
 	float aExposure,
 	engine::ToneMappingSettings const& aToneMapping,
 	bool aEditorBackdrop,
@@ -227,13 +223,11 @@ void record_commands(
 	using GraphAccess = engine::FrameGraph::Access;
 	if (graph) {
 		graph.Image(aOffscreenColor.image, "Scene color", aImageExtent);
-		graph.Image(aBrightColor.image, "Bright color", aImageExtent);
+		graph.Image(aBrightColor.image, "Scene coverage + Portal mask", aImageExtent, VK_FORMAT_R16G16B16A16_SFLOAT);
 		graph.Image(aNormalImage.image, "Normals + roughness", aImageExtent);
 		graph.Image(aDepthAttach.image, "Scene depth", aImageExtent, VK_FORMAT_D32_SFLOAT);
 		graph.Image(aSsrOutput.image, "SSR reflection", aImageExtent);
 		graph.Image(aSsaoRawOutput.image, "SSAO occlusion", aImageExtent, VK_FORMAT_R8_UNORM);
-		graph.Image(aBlurTemp.image, "Bloom horizontal", aImageExtent);
-		graph.Image(aFinalBloom.image, "Bloom vertical", aImageExtent);
 		graph.Image(aCompositeOutput.image, "Composite color", outputExtent);
 		if (aPortalWave.wave.strength > 0.0f)
 			graph.Image(aPortalWave.maskImage, "Portal wave cellular mask", {cfg::kPortalWaveMaskSize, cfg::kPortalWaveMaskSize},
@@ -601,7 +595,7 @@ void record_commands(
         const auto skin = aSkinnedBatches ? std::span<const RenderBatch>(*aSkinnedBatches) : std::span<const RenderBatch>{};
         const auto draws = engine::SortTransparency(rigid, skin, aMaterials, aMeshInfos, camera.camera, view != 0);
         const bool temporal = aAntiAliasing && (view == 0 ? aAntiAliasing->temporal != nullptr : aAntiAliasing->portals[view < 3 ? 0 : 1] != nullptr);
-        if (!draws.empty() || temporal || (view == 0 && aDeferred))
+        if (!draws.empty() || temporal || (view == 0 && aDlss))
             aComposition->SeedReactive(aCmdBuff, view, view != 0 && aPortalWave.wave.strength > 0.f, aFrameGraph);
         if (draws.empty() || (view == 0 && aGi && aGi->settings.indirectOnly)) return;
         aComposition->BeginTransparency(aCmdBuff, view, depth, aFrameGraph);
@@ -1841,11 +1835,8 @@ void record_commands(
         depthRead(aDepthAttach, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         if (aDlss)
             aDlss->Record(aCmdBuff, aOffscreenColor, aDepthAttach, *aDlssTemporal, aFrameGraph);
-        aComposition->ExtractBloom(aCmdBuff, aFrameGraph);
     }
-	// ==========================================================
-	// Blur pass: Horizontal (Bright -> BlurTemp)
-	// ==========================================================
+	// The camera grade also samples the Portal mask when Bloom is disabled.
 	lut::image_barrier(aCmdBuff, aBrightColor.image,
 		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
 		VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
@@ -1855,87 +1846,10 @@ void record_commands(
 		VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 		VkImageSubresourceRange{ VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1 }
 	);
-	lut::image_barrier(aCmdBuff, aBlurTemp.image,
-		VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
-		VK_ACCESS_2_NONE,
-		VK_IMAGE_LAYOUT_UNDEFINED,
-		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-		VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-		VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-		VkImageSubresourceRange{ VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1 }
-	);
+	const bool screenEffectsApplied = deferred && aComposition;
+	if (aBloomStrength > 0.0f)
+		aBloom.Record(aCmdBuff, aBloomSettings, aEditorBackdrop, !screenEffectsApplied, aFrameGraph);
 
-	VkRenderingAttachmentInfo blurAtt{};
-	blurAtt.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-	blurAtt.imageView = aBlurTemp.view;
-	blurAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-	blurAtt.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-	blurAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-
-	VkRenderingInfo blurRenderInfo{};
-	blurRenderInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
-	blurRenderInfo.renderArea.offset = { 0,0 };
-	blurRenderInfo.renderArea.extent = aImageExtent;
-	blurRenderInfo.layerCount = 1;
-	blurRenderInfo.colorAttachmentCount = 1;
-	blurRenderInfo.pColorAttachments = &blurAtt;
-
-	graph.Pass("Bloom horizontal", "Post process");
-	graph.Use(aBrightColor.image, GraphAccess::Sample);
-	graph.Use(aBlurTemp.image, GraphAccess::Color);
-	vkCmdBeginRendering(aCmdBuff, &blurRenderInfo);
-	vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aBlurPipe);
-	vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aBlurLayout, 0, 1, &aBlurHorizDS, 0, nullptr);
-	int horizontal = 1;
-	vkCmdPushConstants(aCmdBuff, aBlurLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(int), &horizontal);
-	vkCmdSetViewport(aCmdBuff, 0, 1, &vp);
-	vkCmdSetScissor(aCmdBuff, 0, 1, &scissor);
-	vkCmdDraw(aCmdBuff, 3, 1, 0, 0);
-	vkCmdEndRendering(aCmdBuff);
-
-	// ==========================================================
-	// Blur pass: Vertical (BlurTemp -> FinalBloom)
-	// ==========================================================
-	lut::image_barrier(aCmdBuff, aBlurTemp.image,
-		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-		VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-		VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-		VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-		VK_ACCESS_2_SHADER_READ_BIT,
-		VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-		VkImageSubresourceRange{ VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1 }
-	);
-	lut::image_barrier(aCmdBuff, aFinalBloom.image,
-		VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
-		VK_ACCESS_2_NONE,
-		VK_IMAGE_LAYOUT_UNDEFINED,
-		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-		VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-		VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-		VkImageSubresourceRange{ VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1 }
-	);
-
-	blurAtt.imageView = aFinalBloom.view;
-	graph.Pass("Bloom vertical", "Post process");
-	graph.Use(aBlurTemp.image, GraphAccess::Sample);
-	graph.Use(aFinalBloom.image, GraphAccess::Color);
-	vkCmdBeginRendering(aCmdBuff, &blurRenderInfo);
-	vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aBlurLayout, 0, 1, &aBlurVertDS, 0, nullptr);
-	horizontal = 0;
-	vkCmdPushConstants(aCmdBuff, aBlurLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(int), &horizontal);
-	vkCmdDraw(aCmdBuff, 3, 1, 0, 0);
-	vkCmdEndRendering(aCmdBuff);
-
-
-
-
-
-
-
-	// ==========================================================
-	// 涓?Composite 鐢绘澘鍑嗗灞忛殰 (鏋佸叾閲嶈锛岄槻 Vulkan 鎶ラ敊)
-	// ==========================================================
-	//VkImageSubresourceRange range{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
 	lut::image_barrier(aCmdBuff, aCompositeOutput.image,
 		VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, VK_ACCESS_2_NONE, VK_IMAGE_LAYOUT_UNDEFINED,
 		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, range);
@@ -1978,16 +1892,17 @@ void record_commands(
     const VkViewport outputViewport{0, 0, float(outputExtent.width), float(outputExtent.height), 0, 1};
     const VkRect2D outputScissor{{}, outputExtent};
 	graph.Pass("Composite / tone mapping", "Post process");
-	for (const auto image : {resolvedScene.image, aFinalBloom.image, aSsrOutput.image, aSsaoRawOutput.image})
+	for (const auto image : {resolvedScene.image, aSsrOutput.image, aSsaoRawOutput.image})
 		graph.Use(image, GraphAccess::Sample);
+	if (aBloomStrength > 0.0f) graph.Use(aBloom.Output().image, GraphAccess::Sample);
 	graph.Use(aCompositeOutput.image, GraphAccess::Color);
 	vkCmdBeginRendering(aCmdBuff, &compInfo);
 
 	// --- 1. 鐢诲叏灞忚儗鏅悎鎴?(SSAO + SSR + 鍦烘櫙搴曡壊) ---
 	vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aCompositePipe);
 	vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aCompositeLayout, 0, 1, &aCompositeDS, 0, nullptr);
-	const auto compositeParams = engine::MakeCompositeParameters(aExposure, aGi && aGi->settings.indirectOnly ? 0.0f : aBloomStrength,
-		aEditorBackdrop, imguiRenderer.UsesSrgbOutput(), aToneMapping, deferred && aComposition);
+	const auto compositeParams = engine::MakeCompositeParameters(aExposure, aBloomStrength,
+		aEditorBackdrop, imguiRenderer.UsesSrgbOutput(), aToneMapping, screenEffectsApplied);
 	vkCmdPushConstants(aCmdBuff, aCompositeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(compositeParams), &compositeParams);
 	vkCmdSetViewport(aCmdBuff, 0, 1, &outputViewport);
 	vkCmdSetScissor(aCmdBuff, 0, 1, &outputScissor);

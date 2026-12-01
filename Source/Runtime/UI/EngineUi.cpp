@@ -653,12 +653,14 @@ namespace engine {
 			}
 		}
 		root["Particles"] = particlesArray;
+        if (renderSys) root[kSceneRenderSettings] = SerializeRenderSettings(renderSys->GetRenderSettings());
 
 
 		// 写入文件// Write to file
-        const fs::path parentDirectory = fs::path(filepath).parent_path();
+        const auto path = fs::u8path(filepath);
+        const auto parentDirectory = path.parent_path();
         if (!parentDirectory.empty()) fs::create_directories(parentDirectory);
-		std::ofstream file(filepath);
+		std::ofstream file(path);
 		if (file.is_open()) {
 			file << root.dump(4);
 			file.close();
@@ -672,17 +674,20 @@ namespace engine {
 		}
 	}
 
-	bool EngineUi::LoadProject(SceneManager* sceneManager, RenderSystem* renderSys, const std::string& filepath) {
-		std::ifstream file(filepath);
+	bool EngineUi::LoadProject(SceneManager* sceneManager, RenderSystem* renderSys, const std::string& filepath,
+        bool restoreRenderSettings) {
+		std::ifstream file(fs::u8path(filepath));
 		if (!file.is_open()) {
 			LogPrintf("[Serialization] No save file found at %s\n", filepath.c_str());
 			return false;
 		}
 
 		json root;
+        std::optional<RenderSettings> settings;
 		try {
 			file >> root;
             ValidateSceneSnapshot(root);
+            if (renderSys && restoreRenderSettings) settings = ReadSceneRenderSettings(root);
 		}
 		catch (const std::exception& e) {
 			LogPrintf("[Error] Invalid scene snapshot %s: %s\n", filepath.c_str(), e.what());
@@ -817,6 +822,7 @@ namespace engine {
 			}
 		}
 
+        if (settings) renderSys->SetRenderSettings(*settings);
 		LogPrintf("Scene snapshot loaded from %s\n", filepath.c_str());
         return true;
 	}
@@ -1530,7 +1536,7 @@ namespace engine {
     void EngineUi::DrawRenderSettings(RenderSettings& render, const RenderOverrides& overrides, EditorState& editor, const RenderCapabilities& capabilities) {
         if (!editor.showRenderSettings) return;
         if (ImGui::Begin(PanelTitle("Render Settings", "RenderSettings").c_str(), &editor.showRenderSettings)) {
-            ImGui::TextDisabled("Changes apply to the current session.");
+            ImGui::TextWrapped("%s", _SL("Render settings are included when saving the scene. Stop Play before saving."));
             ImGui::SeparatorText(_SL("Rendering path"));
             if (ImGui::BeginCombo(_SL("Renderer"), RenderPathLabel(render.path))) {
                 for (const auto path : {RenderPath::Forward, RenderPath::Deferred}) {
@@ -1583,6 +1589,8 @@ namespace engine {
             ImGui::EndDisabled();
             if (render.path == RenderPath::Deferred)
                 ImGui::TextDisabled("Forward MSAA preference is retained when switching paths.");
+            else if ((capabilities.msaaSampleCounts & render.msaaSamples) == 0)
+                ImGui::TextDisabled("Requested MSAA unavailable. Using %ux.", capabilities.activeMsaaSamples);
             ImGui::BeginDisabled(capabilities.dlssActive);
             ImGui::Checkbox("Temporal Anti-aliasing (TAA)", &render.taaEnabled);
             ImGui::BeginDisabled(!render.taaEnabled);
@@ -1645,9 +1653,26 @@ namespace engine {
             }
             ImGui::SeparatorText("Post-processing");
             ImGui::Checkbox(_SL("Enable Bloom"), &render.bloomEnabled);
+            ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
             ImGui::BeginDisabled(!render.bloomEnabled);
-            ImGui::SliderFloat(_SL("Bloom Strength"), &render.bloomStrength, 0.0f, 5.0f, "%.2f");
+            ImGui::SliderFloat(_SL("Bloom Strength"), &render.bloomStrength, 0.0f, 5.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Controls how much of the blurred glow is added to the scene."));
+            ImGui::SliderFloat(_SL("Bloom Threshold"), &render.bloom.threshold, 0.0f, 8.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Raise the scene-linear threshold to reserve glow for brighter highlights."));
+            ImGui::SliderFloat(_SL("Bloom Soft Knee"), &render.bloom.softKnee, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Higher values make the glow fade in more gradually around the threshold."));
+            ImGui::SliderFloat(_SL("Bloom Spread"), &render.bloom.spread, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Higher values give more weight to wider halos."));
+            ImGui::SliderFloat(_SL("Bloom HDR Clamp"), &render.bloom.clamp, 0.1f, 32.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Caps bloom radiance before blur to reduce flashes from tiny highlights."));
             ImGui::EndDisabled();
+            ImGui::PopItemWidth();
+            if (ImGui::Button(_SL("Reset Bloom"))) {
+                const RenderSettings defaults;
+                render.bloom = defaults.bloom;
+                render.bloomEnabled = defaults.bloomEnabled;
+                render.bloomStrength = defaults.bloomStrength;
+            }
             ImGui::SeparatorText(_SL("Tone Mapping / ACES"));
             ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
             ImGui::SliderFloat(_SL("Exposure"), &render.bloomExposure, 0.01f, 8.0f, "%.2f", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
@@ -1668,7 +1693,7 @@ namespace engine {
             ImGui::PopItemWidth();
             if (ImGui::Button(_SL("Reset tone mapping"))) {
                 render.toneMapping = ToneMappingSettings{};
-                render.bloomExposure = 1.0f;
+                render.bloomExposure = RenderSettings{}.bloomExposure;
             }
             ImGui::Checkbox(_SL("Enable Mosaic Post-Process"), &render.mosaicEnabled);
             ImGui::EndDisabled();

@@ -1,9 +1,9 @@
 # Frame timing and presentation
 
 Open **Window > Diagnostics** to inspect timings. **Render Settings > Presentation >
-VSync** requests synchronized presentation (enabled by default). Disable it to
-request an unlimited mode. The actual mode is reported in Diagnostics; the driver,
-desktop compositor, or external limiter can still constrain the observed FPS.
+VSync** requests synchronized presentation. It is off by default, which requests
+an unlimited mode. Diagnostics reports the actual mode. The driver, desktop
+compositor, or an external limiter can still constrain the observed FPS.
 Immediate presentation may tear. If no unlimited mode is supported, the panel
 reports the synchronized fallback instead of claiming that VSync was disabled.
 

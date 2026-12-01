@@ -3,7 +3,7 @@
 Select **Forward** or **Deferred** in the editor's top **Renderer** menu, which
 shows the selected path. The same control is at the top of **Render Settings**.
 Selecting a renderer while the Scene viewport shows a diagnostic returns that
-viewport to Default. Forward is the initial path for the session. Switching
+viewport to Default. Deferred is the initial path for the session. Switching
 paths resets temporal history and frame statistics.
 
 Deferred moves the main viewport's opaque material rendering to a G-buffer,
@@ -37,8 +37,8 @@ TAA adds approximately 47.5 MiB, before allocation overhead. Size changes rebuil
 these resources after outstanding work completes.
 
 The lighting shader shares Forward's direct PBR, directional cascade and spot
-shadow sampling, IBL controls, HDR clamp and Bloom extraction. It writes the same
-HDR scene and bright targets. Tone mapping stays in the existing composite pass.
+shadow sampling, IBL controls and HDR clamp. It writes the same HDR scene and
+coverage targets. Tone mapping stays in the existing composite pass.
 
 Frame Graph displays the HDR sequence and its render target dependencies:
 
@@ -52,7 +52,7 @@ flowchart TD
     E --> H[HDR screen-space composition]
     H --> A[Sorted Forward transparency]
     A --> T[Main HDR TAA]
-    T --> B[Bloom extraction and blur]
+    T --> B[HDR Bloom prefilter and pyramid]
     B --> C[Composite / exposure / ACES]
     C --> O[Refraction, particles and debug overlays]
     O --> F[Camera effects and UI]
@@ -87,8 +87,9 @@ remote world.
 
 Main TAA resolves HDR after transparency and before Bloom/exposure/ACES. RGB-only
 history writeback preserves scene coverage alpha; history alpha remains linear
-depth. Bloom is extracted from resolved HDR while retaining authored
-Portal/transparent Bloom and the Portal coverage marker. Refraction shards,
+depth. Bloom is extracted from resolved HDR using a scene mask that includes
+transparent coverage and excludes the sky and Portal interiors. The mask also
+retains the Portal marker for camera effects. Refraction shards,
 ground waves, particles, debug overlays and camera effects retain their existing
 display-stage ordering; overlays use the unjittered camera. Diagnostic view
 modes keep their existing pipelines.
@@ -191,8 +192,8 @@ with the configured antialiasing settings.
 The SDK chooses the scene resolution from the viewport render target's output
 size. The G-buffer, motion, Portal views and screen-space effects share the
 scene resolution. DLSS reconstructs HDR after Portal composition and transparent
-materials. Bloom runs at the scene resolution using the reconstructed HDR where
-the reactive mask permits. Tone mapping, depth-tested overlays, refraction and
+materials. Bloom reads the reconstructed HDR and starts at half the output
+resolution. Tone mapping, depth-tested overlays, refraction and
 camera effects run at the output resolution. The Frame Graph shows both sizes
 and a separate GPU duration for **DLSS Super Resolution**.
 
@@ -210,12 +211,12 @@ Omit the option to build without the SDK.
 reads back Forward and Deferred outputs for controlled lighting cases. It checks
 material/normal packing, D32 depth, direct lights, metallic and roughness
 extremes, IBL settings, CSM/spot shadows, normal maps, alpha cutoff, partial alpha,
-dither, clipping, HDR emission, Bloom and an empty background. Its standalone
+dither, clipping, HDR emission, the scene mask and an empty background. Its standalone
 pipeline fixture shares Vulkan setup with the PBR regression suite through
 `PbrGpuHarness.hpp`; it does not instantiate the engine's pipeline factories.
 It also checks premultiplied HDR transparency, low alpha, depth occlusion
 without writes, reactive coverage, mixed rigid/skinned sorting, HDR SSR/AO
-composition, Portal exclusion and Bloom coverage preservation. SSGI readback
+composition and Portal exclusion. SSGI readback
 checks color bounce from an emissive surface, valid and rejected history,
 metallic receivers and Portal exclusion. A fixed perspective camera over a
 gray floor checks that the red bounce is stronger near a sky-lit wall and that

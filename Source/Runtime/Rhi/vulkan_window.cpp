@@ -122,9 +122,10 @@ namespace labut2
 	}
 
 	// make_vulkan_window()
-	VulkanWindow make_vulkan_window(bool aVisible, bool aFullscreen)
+	VulkanWindow make_vulkan_window(bool aVisible, bool aFullscreen, bool aVsyncEnabled)
 	{
 		VulkanWindow ret;
+		ret.vsyncEnabled = aVsyncEnabled;
 
 		// Initialize Volk
 		if( auto const res = volkInitialize(); VK_SUCCESS != res )

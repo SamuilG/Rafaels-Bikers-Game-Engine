@@ -22,7 +22,7 @@
 #include "../../Debug/DebugRenderer.hpp"
 
 namespace lut = labut2;
-namespace engine { class FrameGraph; class DeferredRendering; class SceneComposition; struct ScreenSpaceGiFrame; class DlssPass; }
+namespace engine { class FrameGraph; class DeferredRendering; class SceneComposition; class Bloom; struct BloomSettings; struct ScreenSpaceGiFrame; class DlssPass; }
 
 struct PortalShardPass {
 	std::span<const engine::PortalShardVisual> shards;
@@ -84,13 +84,9 @@ void record_commands(
 	std::vector<RenderBatch> const& aBatches,
 	// Independent of main/portal camera visibility; includes offscreen casters.
 	std::vector<RenderBatch> const& aShadowBatches,
-	// --- Bloom / blur / composite ---
-	VkPipeline aBlurPipe,
-	VkPipelineLayout aBlurLayout,
+	engine::Bloom& aBloom,
 	VkPipeline aCompositePipe,
 	VkPipelineLayout aCompositeLayout,
-	VkDescriptorSet aBlurHorizDS,
-	VkDescriptorSet aBlurVertDS,
 	VkDescriptorSet aCompositeDS,
 	ImageAndView const& aOffscreenColor,
 	ImageAndView const& aBrightColor,
@@ -109,11 +105,10 @@ void record_commands(
 	bool aSsaoEnabled,                  // SSAO 开关
 	// ==============================================================
 	bool aSsrEnabled,
-	ImageAndView const& aBlurTemp,
-	ImageAndView const& aFinalBloom,
 	ImageAndView const& aCompositeOutput, // modified from aFinalSceneColor; used for bloom transfer
 	VkClearColorValue aClearColor,
 	float aBloomStrength,
+	engine::BloomSettings const& aBloomSettings,
 	float aExposure,
 	engine::ToneMappingSettings const& aToneMapping,
 	bool aEditorBackdrop,

@@ -47,7 +47,7 @@ namespace labut2
 			VkExtent2D swapchainExtent;
 	};
 
-	VulkanWindow make_vulkan_window(bool aVisible = true, bool aFullscreen = false);
+	VulkanWindow make_vulkan_window(bool aVisible = true, bool aFullscreen = false, bool aVsyncEnabled = true);
 
 	struct SwapChanges
 	{

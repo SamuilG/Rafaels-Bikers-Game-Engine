@@ -38,12 +38,14 @@ bool SceneComposition::NeedsConfigure(VkExtent2D extent, VkImageView mainColor, 
     return !mSets[0] || mExtent.width != extent.width || mExtent.height != extent.height || mColors[0].view != mainColor || (hdr && !mHdrScratch.image);
 }
 void SceneComposition::Configure(const lut::VulkanWindow& window, const lut::Allocator& allocator,
-    VkPipelineLayout rigid, VkPipelineLayout skinned, const Views& colors, const Views& bright,
-    const ImageAndView& ssr, const ImageAndView& ssao, bool hdr, VkExtent2D extent, ImageAndView upscaled) {
+    VkPipelineLayout rigid, VkPipelineLayout skinned, const Views& colors, const Views& sceneMasks,
+    const ImageAndView& ssr, const ImageAndView& ssao, bool hdr, VkExtent2D extent) {
+    constexpr uint32_t textureCount = 4;
+    constexpr uint32_t viewCount = std::tuple_size_v<Views>;
     if (!mLayout.handle) {
-        VkDescriptorSetLayoutBinding bindings[6]{};
-        for (uint32_t i = 0; i < 6; ++i) bindings[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
-        VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO}; setInfo.bindingCount = 6; setInfo.pBindings = bindings;
+        VkDescriptorSetLayoutBinding bindings[textureCount]{};
+        for (uint32_t i = 0; i < textureCount; ++i) bindings[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+        VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO}; setInfo.bindingCount = textureCount; setInfo.pBindings = bindings;
         VkDescriptorSetLayout set{}; Check(vkCreateDescriptorSetLayout(window.device, &setInfo, nullptr, &set), "Composition descriptors"); mSetLayout = lut::DescriptorSetLayout(window.device, set);
         VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float)};
         VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO}; layoutInfo.setLayoutCount = 1; layoutInfo.pSetLayouts = &set;
@@ -51,37 +53,35 @@ void SceneComposition::Configure(const lut::VulkanWindow& window, const lut::All
         VkPipelineLayout layout{}; Check(vkCreatePipelineLayout(window.device, &layoutInfo, nullptr, &layout), "Composition layout"); mLayout = lut::PipelineLayout(window.device, layout);
         mHdrEffects = CreateFullscreenEffectPipeline(window, layout, "Assets/Shaders/spirv/scene_effects.frag.spv", VK_FORMAT_R16G16B16A16_SFLOAT);
         mSeed = CreateFullscreenEffectPipeline(window, layout, "Assets/Shaders/spirv/temporal_reactive.frag.spv", VK_FORMAT_R8_UNORM, VK_COLOR_COMPONENT_R_BIT);
-        mBloom = CreateFullscreenEffectPipeline(window, layout, "Assets/Shaders/spirv/bloom_extract.frag.spv", VK_FORMAT_R16G16B16A16_SFLOAT, 7);
         mRigid = create_transparent_pipeline(window, rigid); mSkinned = create_transparent_skinned_pipeline(window, skinned);
         VkSamplerCreateInfo samplerInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO}; samplerInfo.minFilter = samplerInfo.magFilter = VK_FILTER_NEAREST;
         samplerInfo.addressModeU = samplerInfo.addressModeV = samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         VkSampler sampler{}; Check(vkCreateSampler(window.device, &samplerInfo, nullptr, &sampler), "Composition sampler"); mSampler = lut::Sampler(window.device, sampler);
     }
-    mPool = {}; mSets = {}; mExtent = extent.width && extent.height ? extent : window.swapchainExtent; mColors = colors; mBright = bright; mSsr = ssr; mSsao = ssao; mUpscaled = upscaled;
+    mPool = {}; mSets = {}; mExtent = extent.width && extent.height ? extent : window.swapchainExtent; mColors = colors; mSceneMasks = sceneMasks; mSsr = ssr; mSsao = ssao;
     if (hdr || mHdrScratch.image) mHdrScratch = create_offscreen_buffer(window, allocator, mExtent, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     for (auto& mask : mReactive) mask = Mask(window, allocator, mExtent);
-    VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 30};
-    VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO}; poolInfo.maxSets = 5; poolInfo.poolSizeCount = 1; poolInfo.pPoolSizes = &size;
+    VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, viewCount * textureCount};
+    VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO}; poolInfo.maxSets = viewCount; poolInfo.poolSizeCount = 1; poolInfo.pPoolSizes = &size;
     VkDescriptorPool pool{}; Check(vkCreateDescriptorPool(window.device, &poolInfo, nullptr, &pool), "Composition pool"); mPool = lut::DescriptorPool(window.device, pool);
-    std::array<VkDescriptorSetLayout, 5> layouts; layouts.fill(mSetLayout.handle);
-    VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO}; allocation.descriptorPool = pool; allocation.descriptorSetCount = 5; allocation.pSetLayouts = layouts.data();
+    std::array<VkDescriptorSetLayout, viewCount> layouts; layouts.fill(mSetLayout.handle);
+    VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO}; allocation.descriptorPool = pool; allocation.descriptorSetCount = viewCount; allocation.pSetLayouts = layouts.data();
     Check(vkAllocateDescriptorSets(window.device, &allocation, mSets.data()), "Composition sets");
-    for (uint32_t view = 0; view < 5; ++view) {
-        const VkImageView views[]{colors[view].view, ssr.view, ssao.view, bright[view].view, Reactive(view).view,
-            view == 0 && mUpscaled.view ? mUpscaled.view : colors[view].view};
-        VkDescriptorImageInfo images[6]{}; VkWriteDescriptorSet writes[6]{};
-        for (uint32_t i = 0; i < 6; ++i) {
+    for (uint32_t view = 0; view < viewCount; ++view) {
+        const VkImageView views[]{colors[view].view, ssr.view, ssao.view, sceneMasks[view].view};
+        VkDescriptorImageInfo images[textureCount]{}; VkWriteDescriptorSet writes[textureCount]{};
+        for (uint32_t i = 0; i < textureCount; ++i) {
             images[i] = {mSampler.handle, views[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
             writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; writes[i].dstSet = mSets[view]; writes[i].dstBinding = i;
             writes[i].descriptorCount = 1; writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; writes[i].pImageInfo = &images[i];
         }
-        vkUpdateDescriptorSets(window.device, 6, writes, 0, nullptr);
+        vkUpdateDescriptorSets(window.device, textureCount, writes, 0, nullptr);
     }
 }
 void SceneComposition::Shutdown() {
     mPool = {}; mSets = {}; mHdrScratch = {}; for (auto& mask : mReactive) mask = {};
-    mHdrEffects = {}; mSeed = {}; mBloom = {}; mRigid = {}; mSkinned = {}; mLayout = {}; mSetLayout = {}; mSampler = {};
-    mExtent = {}; mColors = {}; mBright = {};
+    mHdrEffects = {}; mSeed = {}; mRigid = {}; mSkinned = {}; mLayout = {}; mSetLayout = {}; mSampler = {};
+    mExtent = {}; mColors = {}; mSceneMasks = {};
 }
 void SceneComposition::Fullscreen(VkCommandBuffer cmd, uint32_t view, VkPipeline pipeline,
     const ImageAndView& output, VkAttachmentLoadOp load, float parameter) {
@@ -101,10 +101,10 @@ void SceneComposition::ApplyHdrEffects(VkCommandBuffer cmd, bool backdrop, Frame
     graph.Image(mHdrScratch.image, "HDR screen-space composition", mExtent);
     if (!gi) {
         graph.Pass("Deferred HDR effects (SSR / SSAO)", "HDR composition");
-        for (const auto image : {mColors[0].image, mBright[0].image, mSsr.image, mSsao.image}) graph.Use(image, Access::Sample);
+        for (const auto image : {mColors[0].image, mSceneMasks[0].image, mSsr.image, mSsao.image}) graph.Use(image, Access::Sample);
         graph.Use(mHdrScratch.image, Access::Color);
     }
-    Barrier(cmd, mBright[0].image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    Barrier(cmd, mSceneMasks[0].image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     Barrier(cmd, mHdrScratch.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     const ImageAndView output{mHdrScratch.image, mHdrScratch.view};
     if (gi) {
@@ -118,24 +118,24 @@ void SceneComposition::ApplyHdrEffects(VkCommandBuffer cmd, bool backdrop, Frame
     VkImageCopy copy{}; copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}; copy.extent = {mExtent.width, mExtent.height, 1};
     vkCmdCopyImage(cmd, mHdrScratch.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, mColors[0].image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
     Barrier(cmd, mColors[0].image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    Barrier(cmd, mBright[0].image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    Barrier(cmd, mSceneMasks[0].image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
 }
 void SceneComposition::SeedReactive(VkCommandBuffer cmd, uint32_t view, bool force, FrameGraph* frameGraph) {
     FrameGraphCapture graph(frameGraph); using Access = FrameGraph::Access;
     const auto& mask = Reactive(view);
     const std::string prefix = view == 0 ? "" : view < 3 ? "Portal A / " : "Portal B / ";
     graph.Image(mask.image, view == 0 ? "Temporal reactive mask" : view < 3 ? "Portal A reactive mask" : "Portal B reactive mask", mExtent, VK_FORMAT_R8_UNORM);
-    graph.Pass(prefix + "Portal reactive mask", "Temporal AA"); graph.Use(mBright[view].image, Access::Sample); graph.Use(mask.image, Access::Color);
-    Barrier(cmd, mBright[view].image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    graph.Pass(prefix + "Portal reactive mask", "Temporal AA"); graph.Use(mSceneMasks[view].image, Access::Sample); graph.Use(mask.image, Access::Color);
+    Barrier(cmd, mSceneMasks[view].image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     Barrier(cmd, mask.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     Fullscreen(cmd, view, mSeed.handle, {mask.image, mask.view}, VK_ATTACHMENT_LOAD_OP_DONT_CARE, force ? 1.f : 0.f);
-    Barrier(cmd, mBright[view].image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    Barrier(cmd, mSceneMasks[view].image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
 }
 void SceneComposition::BeginTransparency(VkCommandBuffer cmd, uint32_t view, const ImageAndView& depth, FrameGraph* frameGraph) {
     FrameGraphCapture graph(frameGraph); using Access = FrameGraph::Access;
     const auto& mask = Reactive(view);
     graph.Pass(view == 0 ? "Forward transparency (HDR)" : view < 3 ? "Portal A / Forward transparency (HDR)" : "Portal B / Forward transparency (HDR)", "Transparency");
-    const ImageAndView targets[]{mColors[view], mBright[view], {mask.image, mask.view}};
+    const ImageAndView targets[]{mColors[view], mSceneMasks[view], {mask.image, mask.view}};
     VkRenderingAttachmentInfo colors[3]{};
     for (uint32_t i = 0; i < 3; ++i) {
         Barrier(cmd, targets[i].image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
@@ -150,15 +150,5 @@ void SceneComposition::BeginTransparency(VkCommandBuffer cmd, uint32_t view, con
     vkCmdBeginRendering(cmd, &info);
     const VkViewport viewport{0, 0, float(mExtent.width), float(mExtent.height), 0, 1}; const VkRect2D scissor{{0, 0}, mExtent};
     vkCmdSetViewport(cmd, 0, 1, &viewport); vkCmdSetScissor(cmd, 0, 1, &scissor);
-}
-void SceneComposition::ExtractBloom(VkCommandBuffer cmd, FrameGraph* frameGraph) {
-    FrameGraphCapture graph(frameGraph); using Access = FrameGraph::Access;
-    graph.Pass("Bloom extract (resolved HDR)", "Post process");
-    graph.Use(mUpscaled.image ? mUpscaled.image : mColors[0].image, Access::Sample);
-    graph.Use(Reactive(0).image, Access::Sample); graph.Use(mBright[0].image, Access::LoadColor);
-    Barrier(cmd, Reactive(0).image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    Barrier(cmd, mBright[0].image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    Fullscreen(cmd, 0, mBloom.handle, mBright[0], VK_ATTACHMENT_LOAD_OP_LOAD, 0.f);
-    Barrier(cmd, Reactive(0).image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
 }
 }

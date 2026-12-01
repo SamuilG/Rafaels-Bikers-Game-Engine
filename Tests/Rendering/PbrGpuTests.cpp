@@ -1,4 +1,5 @@
 #include "PbrGpuHarness.hpp"
+#include <utility>
 namespace {
 void Near(float value, float expected, float tolerance, const char* message) {
     if (!std::isfinite(value) || std::abs(value - expected) > tolerance) {
@@ -77,8 +78,10 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
     struct Vertex { float x,y,z,u,v,nx,ny,nz; } vertices[] = {{-1,-1,.5f,0,0,0,0,1},{-1,3,.5f,0,2,0,0,1},{3,-1,.5f,2,0,0,0,1}};
     const VkBuffer vertexBuffer = gpu.Buffer(sizeof(vertices),VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,vertices).buffer;
     auto hdrPipeline = gpu.Pipeline(pbrLayout.handle,true), ldrPipeline = gpu.Pipeline(pbrLayout.handle,true,true), compositePipeline = gpu.Pipeline(compLayout.handle,false);
-    auto draw = [&](VkPipeline pipeline, VkPipelineLayout layout, const void* push, uint32_t pushBytes, bool pbr, bool ldr = false, bool skybox = false, float depthClear = 1.f) {
+    auto draw = [&](VkPipeline pipeline, VkPipelineLayout layout, const void* push, uint32_t pushBytes,
+        bool pbr, bool ldr = false, bool skybox = false, float depthClear = 1.f, Pixel* sceneMask = nullptr) {
         constexpr uint32_t extent = 8; const uint32_t count = pbr && !ldr ? 3 : 1;
+        constexpr uint32_t center = extent / 2 * extent + extent / 2;
         std::array<VkImage,3> targets{}; std::array<VkRenderingAttachmentInfo,3> attachments{};
         for (uint32_t i = 0; i < count; ++i) {
             auto& image = gpu.Image(extent, ldr ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_R16G16B16A16_SFLOAT); targets[i] = image.image;
@@ -107,13 +110,16 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
         vkCmdDraw(gpu.command,3,1,0,0); vkCmdEndRendering(gpu.command); gpu.Submit();
         auto frame = gpu.Read(targets[0],extent,0,1,1,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,ldr);
         for (auto& pixel : frame) for (float c : pixel) Require(std::isfinite(c),"Every production shader output pixel remains finite");
-        if (count == 3) for (uint32_t i = 1; i < count; ++i)
-            for (auto& pixel : gpu.Read(targets[i],extent,0,1,1,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL))
+        for (uint32_t i = 1; i < count; ++i) {
+            const auto pixels = gpu.Read(targets[i],extent,0,1,1,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            for (const auto& pixel : pixels)
                 for (uint32_t c = 0; c < 4; ++c) {
-                    Require(std::isfinite(pixel[c]),"Bloom/normal attachments remain finite including sharp GGX peaks");
-                    if (skybox) Near(pixel[c],attachments[i].clearValue.color.float32[c],.0001f,"Skybox preserves Bloom and normal buffers");
+                    Require(std::isfinite(pixel[c]),"Scene mask and normal attachments remain finite including sharp GGX peaks");
+                    if (skybox) Near(pixel[c],attachments[i].clearValue.color.float32[c],.0001f,"Skybox preserves scene mask and normal buffers");
                 }
-        return frame[extent / 2 * extent + extent / 2];
+            if (i == 1 && sceneMask) *sceneMask = pixels[center];
+        }
+        return frame[center];
     };
     if (whiteEnvironment) {
         const Pixel cubePixels[6] = {{4,2,.5f,1},{.25f,3,1,1},{4,2,.5f,1},{4,2,.5f,1},{4,2,.5f,1},{4,2,.5f,1}};
@@ -146,7 +152,9 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
         object.metallic = 1; object.roughness = .02f; scene.iblEnabled = 1; updateScene();
         const auto initial = draw(hdrPipeline.handle,pbrLayout.handle,&object,sizeof(object),true);
         Require(initial[0] > .9f && initial[1] < .05f && initial[2] > .9f,"IBL initially reflects the +Z magenta face");
-        engine::EnvironmentLightingSettings settings; settings.rotationDegrees = 90;
+        engine::EnvironmentLightingSettings settings;
+        settings.rotationDegrees = 90;
+        settings.specularIntensity = 1.0f;
         scene.environment = engine::MakeEnvironmentParameters(settings); updateScene();
         const auto rotated = draw(hdrPipeline.handle,pbrLayout.handle,&object,sizeof(object),true);
         Require(rotated[0] < .05f && rotated[1] > .9f && rotated[2] < .05f,"IBL rotation selects the same -X green face as the skybox");
@@ -172,7 +180,9 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
                 << enabled[0] << ", " << enabled[1] << ", " << enabled[2] << " -> 0.\n";
         }
         object.metallic = 1; scene.iblEnabled = 1;
-        engine::EnvironmentLightingSettings settings; settings.saturation = 0;
+        engine::EnvironmentLightingSettings settings;
+        settings.saturation = 0;
+        settings.specularIntensity = 1.0f;
         scene.environment = engine::MakeEnvironmentParameters(settings); updateScene();
         const auto grayscale = draw(hdrPipeline.handle,pbrLayout.handle,&object,sizeof(object),true);
         Require(grayscale[0] > .01f,"Desaturated project IBL retains illumination");
@@ -194,7 +204,10 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
     object.metallic = 0; environment.diffuseIntensity = .5f;
     scene.environment = engine::MakeEnvironmentParameters(environment); updateScene();
     Near(draw(hdrPipeline.handle,pbrLayout.handle,&object,sizeof(object),true)[0],.96f,.015f,"Diffuse IBL has an independent strength control");
-    environment = {}; environment.tint = {.5f,1,.25f}; object.metallic = 1;
+    environment = {};
+    environment.tint = {.5f,1,.25f};
+    environment.specularIntensity = 1.0f;
+    object.metallic = 1;
     scene.environment = engine::MakeEnvironmentParameters(environment); updateScene();
     const auto tint = draw(hdrPipeline.handle,pbrLayout.handle,&object,sizeof(object),true);
     Near(tint[0],.5f,.015f,"IBL applies the environment red multiplier");
@@ -252,13 +265,16 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
     auto portalPipeline = gpu.Pipeline(pbrLayout.handle,true,false,true);
     bindImage(materialSet,0,hdr,rawSampler);
     object = {}; object.base = glm::vec4(0);
-    auto portal = draw(portalPipeline.handle,pbrLayout.handle,&object,80,true);
+    Pixel portalMask{};
+    auto portal = draw(portalPipeline.handle,pbrLayout.handle,&object,80,true,false,false,1.0f,&portalMask);
     Near(portal[0],4.12f,.015f,"Portal surface copies HDR radiance without display conversion");
     Near(portal[3],1,.001f,"Portal surface remains opaque inside the mask");
+    Require(portalMask == Pixel{0.0f, 0.0f, 0.0f, 2.0f}, "Portal coverage remains available for grading without admitting the remote view to Bloom");
     object.transform[3].z = -.51f;
-    portal = draw(portalPipeline.handle,pbrLayout.handle,&object,80,true);
+    portal = draw(portalPipeline.handle,pbrLayout.handle,&object,80,true,false,false,1.0f,&portalMask);
     Near(portal[0],4.12f,.015f,"Portal surface survives crossing the camera near plane");
     Near(portal[3],1,.001f,"Near-plane portal keeps its surface coverage");
+    Require(portalMask[0] == 0.0f && portalMask[3] == 2.0f, "Near-plane portal retains the same scene mask");
     std::cout << "[PASS] Production portal shaders: HDR copy, opaque mask and near-plane coverage.\n";
     struct Mosaic { int enabled = 0; float size = 1; } mosaic;
     bindBuffer(compositeSet,2,gpu.Buffer(sizeof(mosaic),VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,&mosaic).buffer,sizeof(mosaic));
@@ -331,6 +347,154 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
     std::cout << "[PASS] MSAA editor edge coverage and paper compositing in both display paths.\n";
     std::cout << "[PASS] Production composite: HDR exposure, single tone map, display encoding and editor backdrop.\n";
 }
+void TestBloom(Gpu& gpu) {
+    const VkDevice device = gpu.context.device;
+    std::array<VkDescriptorSetLayoutBinding, 4> bindings{};
+    for (uint32_t i = 0; i < bindings.size(); ++i)
+        bindings[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    setInfo.bindingCount = uint32_t(bindings.size()); setInfo.pBindings = bindings.data();
+    VkDescriptorSetLayout rawSetLayout{};
+    VK_CHECK(vkCreateDescriptorSetLayout(device, &setInfo, nullptr, &rawSetLayout));
+    labut2::DescriptorSetLayout setLayout(device, rawSetLayout);
+    struct Prefilter {
+        float threshold = 1.0f, softKnee = 0.5f, peakLimit = 5.0f;
+        uint32_t flags{};
+    } parameters;
+    static_assert(sizeof(Prefilter) == 16);
+    const VkPushConstantRange range{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Prefilter)};
+    VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    layoutInfo.setLayoutCount = layoutInfo.pushConstantRangeCount = 1;
+    layoutInfo.pSetLayouts = &rawSetLayout; layoutInfo.pPushConstantRanges = &range;
+    VkPipelineLayout rawLayout{};
+    VK_CHECK(vkCreatePipelineLayout(device, &layoutInfo, nullptr, &rawLayout));
+    labut2::PipelineLayout layout(device, rawLayout);
+    auto prefilter = gpu.Pipeline(rawLayout, false, false, false, false, false, false, false, "bloom_prefilter.frag.spv");
+    auto downsample = gpu.Pipeline(rawLayout, false, false, false, false, false, false, false, "bloom_downsample.frag.spv");
+    auto upsample = gpu.Pipeline(rawLayout, false, false, false, false, false, false, false, "bloom_upsample.frag.spv");
+
+    const VkDescriptorPoolSize density{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, uint32_t(bindings.size())};
+    VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    poolInfo.maxSets = poolInfo.poolSizeCount = 1; poolInfo.pPoolSizes = &density;
+    VkDescriptorPool rawPool{};
+    VK_CHECK(vkCreateDescriptorPool(device, &poolInfo, nullptr, &rawPool));
+    labut2::DescriptorPool pool(device, rawPool);
+    VkDescriptorSetAllocateInfo allocateInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    allocateInfo.descriptorPool = rawPool; allocateInfo.descriptorSetCount = 1; allocateInfo.pSetLayouts = &rawSetLayout;
+    VkDescriptorSet set{};
+    VK_CHECK(vkAllocateDescriptorSets(device, &allocateInfo, &set));
+    VkSamplerCreateInfo samplerInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    samplerInfo.minFilter = samplerInfo.magFilter = VK_FILTER_LINEAR;
+    samplerInfo.addressModeU = samplerInfo.addressModeV = samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    VkSampler rawSampler{};
+    VK_CHECK(vkCreateSampler(device, &samplerInfo, nullptr, &rawSampler));
+    labut2::Sampler sampler(device, rawSampler);
+
+    auto texture = [&](uint32_t size, const std::vector<Pixel>& pixels) {
+        const auto& image = gpu.Image(size, VK_FORMAT_R32G32B32A32_SFLOAT);
+        gpu.Upload(image.image, size, 1, pixels.data(), pixels.size() * sizeof(Pixel));
+        return image.view;
+    };
+    const auto black = texture(1, {{0, 0, 0, 0}}), white = texture(1, {{1, 1, 1, 1}});
+    auto draw = [&](VkPipeline pipeline, uint32_t size, std::array<VkImageView, 4> sources,
+                    const void* push = nullptr, uint32_t bytes = 0) {
+        std::array<VkDescriptorImageInfo, 4> images{};
+        std::array<VkWriteDescriptorSet, 4> writes{};
+        for (uint32_t i = 0; i < images.size(); ++i) {
+            images[i] = {rawSampler, sources[i] ? sources[i] : black, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            writes[i].dstSet = set; writes[i].dstBinding = i; writes[i].descriptorCount = 1;
+            writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; writes[i].pImageInfo = &images[i];
+        }
+        vkUpdateDescriptorSets(device, uint32_t(writes.size()), writes.data(), 0, nullptr);
+        const auto& target = gpu.Image(size, VK_FORMAT_R16G16B16A16_SFLOAT);
+        gpu.Begin();
+        gpu.Barrier(target.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        color.imageView = target.view; color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        color.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        const VkRect2D scissor{{}, {size, size}};
+        const VkViewport viewport{0, 0, float(size), float(size), 0, 1};
+        VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        rendering.renderArea = scissor; rendering.layerCount = rendering.colorAttachmentCount = 1;
+        rendering.pColorAttachments = &color;
+        vkCmdBeginRendering(gpu.command, &rendering);
+        vkCmdSetViewport(gpu.command, 0, 1, &viewport);
+        vkCmdSetScissor(gpu.command, 0, 1, &scissor);
+        vkCmdBindPipeline(gpu.command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        vkCmdBindDescriptorSets(gpu.command, VK_PIPELINE_BIND_POINT_GRAPHICS, rawLayout, 0, 1, &set, 0, nullptr);
+        if (bytes) vkCmdPushConstants(gpu.command, rawLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, bytes, push);
+        vkCmdDraw(gpu.command, 3, 1, 0, 0);
+        vkCmdEndRendering(gpu.command);
+        gpu.Barrier(target.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        gpu.Submit();
+        return std::pair{target.image, target.view};
+    };
+    auto checkRgb = [](const Pixel& actual, const Pixel& expected, const char* message) {
+        for (uint32_t c = 0; c < 3; ++c) Near(actual[c], expected[c], .004f, message);
+    };
+    auto extract = [&](Pixel pixel, VkImageView mask, VkImageView ssr = {}, VkImageView ao = {}) {
+        const auto source = texture(1, {pixel});
+        const auto result = draw(prefilter.handle, 1, {source, mask, ssr, ao}, &parameters, sizeof(parameters));
+        return gpu.Read(result.first, 1)[0];
+    };
+    checkRgb(extract({4, 1, .25f, 1}, white), {3, .75f, .1875f}, "Bloom preserves linear HDR channel ratios");
+    parameters.threshold = 2;
+    checkRgb(extract({4, 1, .25f, 1}, white), {2, .5f, .125f}, "Bloom responds to the live HDR threshold");
+    parameters.threshold = 1;
+    checkRgb(extract({.25f, .25f, .25f, 1}, white), {}, "Bloom rejects values below the soft knee");
+    checkRgb(extract({1, .5f, .25f, 1}, white), {.125f, .0625f, .03125f}, "Bloom fades in around the threshold");
+    parameters.softKnee = 0;
+    checkRgb(extract({1, .5f, .25f, 1}, white), {}, "A zero knee uses a hard threshold");
+    parameters.softKnee = .5f;
+    parameters.peakLimit = 2.5f;
+    checkRgb(extract({10000, 5000, 2500, 1}, white), {2.5f, 1.25f, .625f}, "Bloom peak clamp stays finite and preserves hue");
+    parameters.peakLimit = 5;
+    checkRgb(extract({4, 1, .25f, 1}, texture(1, {{0, 0, 0, 2}})), {}, "Ineligible sky and Portal surfaces do not seed bloom");
+    parameters.flags = 1;
+    checkRgb(extract({2, 1, .5f, .5f}, texture(1, {{.5f, 0, 0, 1}})), {1.5f, .75f, .375f},
+        "The editor thresholds covered radiance before applying edge eligibility");
+    checkRgb(extract({4, 2, 1, 0}, white), {}, "Uncovered editor background does not seed bloom");
+    const auto reflection = texture(1, {{7, 3, 1, .5f}}), occlusion = texture(1, {{.25f, 0, 0, 1}});
+    parameters.flags = 2;
+    checkRgb(extract({4, 2, 1, 1}, white, reflection, occlusion), {3, 1.3125f, .46875f},
+        "Forward bloom uses the composed SSAO and SSR color");
+    parameters.flags = 0;
+    checkRgb(extract({4, 2, 1, 1}, white, reflection, occlusion), {3, 1.5f, .75f},
+        "Deferred bloom does not reapply SSAO and SSR");
+
+    std::vector<Pixel> sparse(25, {0, 0, 0, 1});
+    sparse.front() = {10000, 5000, 2500, 1};
+    sparse.back() = {4, 1, .25f, 1};
+    const auto input = texture(5, sparse);
+    const auto filtered = draw(prefilter.handle, 3, {input, white}, &parameters, sizeof(parameters));
+    const auto taps = gpu.Read(filtered.first, 3);
+    Require(taps.front()[0] > 0 && taps.front()[0] < 1, "Sparse highlights are damped before entering the pyramid");
+    checkRgb(taps.back(), {3, .75f, .1875f}, "Odd source extents retain the last row and column");
+    std::cout << "[PASS] Bloom soft threshold, hue and peak, coverage, screen effects and sparse highlights.\n";
+
+    const Pixel field{4, 1, .25f, 1};
+    const auto constant = texture(5, std::vector<Pixel>(25, field));
+    const auto fine = draw(prefilter.handle, 3, {constant, white}, &parameters, sizeof(parameters));
+    const auto [coarseImage, coarseView] = draw(downsample.handle, 2, {fine.second});
+    for (const auto& pixel : gpu.Read(coarseImage, 2))
+        checkRgb(pixel, {3, .75f, .1875f}, "Downsampling retains flat-field energy");
+    float spread = .6f;
+    const auto combined = draw(upsample.handle, 3, {fine.second, coarseView}, &spread, sizeof(spread));
+    for (const auto& pixel : gpu.Read(combined.first, 3))
+        checkRgb(pixel, {3, .75f, .1875f}, "Upsampling retains flat-field energy");
+
+    const auto coarseSparse = draw(downsample.handle, 2, {filtered.second});
+    spread = 0;
+    const auto narrow = draw(upsample.handle, 3, {filtered.second, coarseSparse.second}, &spread, sizeof(spread));
+    spread = 1;
+    const auto wide = draw(upsample.handle, 3, {filtered.second, coarseSparse.second}, &spread, sizeof(spread));
+    const auto narrowPixels = gpu.Read(narrow.first, 3), widePixels = gpu.Read(wide.first, 3);
+    checkRgb(narrowPixels.back(), taps.back(), "Zero spread retains the detail level");
+    Require(widePixels.back()[0] < narrowPixels.back()[0] && widePixels[4][0] > narrowPixels[4][0],
+        "Higher spread moves energy from a narrow highlight into a wider halo");
+    std::cout << "[PASS] Bloom pyramid flat-field gain and adjustable halo spread.\n";
+}
 void TestBake(Gpu& gpu) {
     constexpr uint32_t size = 32;
     std::vector<Pixel> pixels(size * size * 6, {1, 1, 1, 1});
@@ -402,7 +566,7 @@ void TestProjectSkybox(Gpu& gpu, const char* path) {
 int main(int argc, char** argv) try {
     Require(argc == 3, "Usage: PbrGpuTests shader-directory project-skybox");
     {
-        Gpu gpu(argv[1]); TestBake(gpu); TestProjectSkybox(gpu,argv[2]);
+        Gpu gpu(argv[1]); TestBloom(gpu); TestBake(gpu); TestProjectSkybox(gpu,argv[2]);
     }
     Require(Gpu::validationErrors == 0, "No Vulkan validation errors");
     std::cout << "PBR GPU regression passed.\n"; return 0;

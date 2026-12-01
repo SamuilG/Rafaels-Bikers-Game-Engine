@@ -370,7 +370,7 @@ workspace "EngineWorkspace"
             buildinputs { "Assets/Shaders/pbr_common.glsl" }
         filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/gbuffer.frag or files:Assets/Shaders/transparent.frag or files:Assets/Shaders/deferred_lighting.frag or files:Assets/Shaders/deferred_gi_lighting.frag"
             buildinputs { "Assets/Shaders/pbr_common.glsl", "Assets/Shaders/pbr_scene.glsl",
-                "Assets/Shaders/pbr_fragment.glsl", "Assets/Shaders/pbr_lighting.glsl", "Assets/Shaders/pbr_bloom.glsl", "Assets/Shaders/pbr_specular_ibl.glsl",
+                "Assets/Shaders/pbr_fragment.glsl", "Assets/Shaders/pbr_lighting.glsl", "Assets/Shaders/pbr_specular_ibl.glsl",
                 "Assets/Shaders/shadow_sampling.glsl", "Assets/Shaders/environment.glsl",
                 "Assets/Shaders/tonemap.glsl", "Assets/Shaders/checkpoint_wave.glsl" }
         filter "files:Assets/Shaders/deferred_lighting.frag or files:Assets/Shaders/deferred_gi_lighting.frag"
@@ -384,8 +384,6 @@ workspace "EngineWorkspace"
         filter "files:Assets/Shaders/ssr_deferred.frag"
             buildinputs { "Assets/Shaders/pbr_specular_ibl.glsl", "Assets/Shaders/pbr_scene.glsl",
                 "Assets/Shaders/pbr_common.glsl", "Assets/Shaders/environment.glsl" }
-        filter "files:Assets/Shaders/bloom_extract.frag"
-            buildinputs { "Assets/Shaders/pbr_bloom.glsl" }
         filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/composite.frag or files:Assets/Shaders/speed_postprocess.frag or files:Assets/Shaders/portal_ground_wave.frag"
             buildinputs { "Assets/Shaders/tonemap.glsl" }
         filter "files:Assets/Shaders/speed_postprocess.frag or files:Assets/Shaders/portal_ground_wave.frag"

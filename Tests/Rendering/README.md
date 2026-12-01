@@ -28,8 +28,8 @@ Run it without other GPU work. CSV and analysis output stay under
 for measurement scope and limitations.
 
 `run-deferred-gpu-tests.ps1` compares production Forward and Deferred shader
-outputs in fourteen controlled GPU cases, including material and normal packing,
-depth, PBR/IBL/shadows, alpha/dither/clip coverage, HDR and Bloom. It shares Vulkan
+outputs in controlled GPU cases, including material and normal packing,
+depth, PBR/IBL/shadows, alpha/dither/clip coverage, HDR and the scene mask. It shares Vulkan
 fixture setup with the existing PBR suite in `PbrGpuHarness.hpp`. The AA integration
 suite additionally exercises the production renderer's Forward/Deferred hot
 switch, retained MSAA, G-buffer resources, resize, TAA, portals and diagnostics.
@@ -37,9 +37,9 @@ See [Deferred rendering](../../Docs/DeferredRendering.md) for controls and scope
 
 The shader suite also verifies premultiplied HDR transparency, low-alpha
 materials, opaque occlusion without depth writes, mixed rigid/skinned sorting,
-Portal exclusion from SSR/SSAO, reactive-mask seeding and post-TAA Bloom with
-preserved coverage. The integration suite checks HDR/TAA/Bloom/tone-map order,
-effect toggles, transparent depth/normal preservation and two independent Portal
+Portal exclusion from SSR/SSAO and reactive-mask seeding. The integration suite
+checks Forward/Deferred Bloom order, half-resolution extents, disabled-pass
+skipping, transparent depth/normal preservation and two independent Portal
 histories across resize. The AA GPU suite checks HDR history and reactive rejection.
 
 `run-frame-graph-tests.ps1` checks the CPU runtime graph model: content versions,
@@ -77,11 +77,14 @@ skybox and composite shaders. Skybox checks use the shared production attachment
 configuration with three HDR targets and D32 depth: source radiance remains HDR,
 and a dedicated two-binding skybox descriptor layout exposes the scene UBO to
 both vertex and fragment stages. Tests share that production binding definition.
-Bloom/normals retain their contents, and foreground depth blocks skybox drawing.
+The scene mask and normals retain their contents, and foreground depth blocks skybox drawing.
 Live controls are tested with global/diffuse/specular IBL gains, tint, saturation
 on the actual skybox, coordinated IBL/sky rotation, ACES bypass and all five curve
 coefficients. Tests use the production CPU parameter packing helpers; the PBR
 scene UBO is 1664 bytes and the composite push constants are 48 bytes.
+Bloom readbacks verify color preservation, the threshold and soft knee, the HDR
+clamp, coverage, Forward screen effects, extreme highlights, odd extents, and
+normalized filtering for both uniform and localized inputs.
 The harness builds its own pipeline and does not instantiate `RenderSystem`.
 See [PBR documentation](../../Docs/PBR.md) for the full suite and limitations.
 

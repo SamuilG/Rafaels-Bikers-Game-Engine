@@ -5,7 +5,7 @@ const float PI = 3.14159265359;
 vec3 v2fPos;
 #include "pbr_lighting.glsl"
 layout(location = 0) out vec4 oColor;
-layout(location = 1) out vec4 oBrightColor;
+layout(location = 1) out vec4 oSceneMask;
 #ifdef PBR_GI_SOURCE
 layout(location = 2) out vec4 oGiSource;
 #endif
@@ -23,7 +23,7 @@ void main() {
     vec4 normal = texelFetch(gNormal, pixel, 0);
     if (dot(normal.xyz, normal.xyz) < 0.25) {
         oColor = pc.clearColor;
-        oBrightColor = vec4(0.0, 0.0, 0.0, 1.0);
+        oSceneMask = vec4(0.0, 0.0, 0.0, 1.0);
 #ifdef PBR_GI_SOURCE
         oGiSource = vec4(0.0);
 #endif
@@ -38,7 +38,7 @@ void main() {
     v2fPos = world.xyz / world.w;
     vec3 color = evaluatePbr(albedo.rgb, emission.a, normal.a, ao, emission.rgb, normalize(normal.xyz));
     oColor = vec4(color * albedo.a, albedo.a);
-    oBrightColor = vec4(pbrBloom(color), 1.0);
+    oSceneMask = vec4(1.0, 0.0, 0.0, 1.0);
 #ifdef PBR_GI_SOURCE
     oGiSource = vec4(clamp(giSource + emission.rgb, vec3(0.0), vec3(65504.0)), 1.0);
 #endif

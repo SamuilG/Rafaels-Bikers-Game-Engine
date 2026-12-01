@@ -39,7 +39,7 @@ ApplicationOptions CreateOptions(const ProjectDescriptor& project, bool editor) 
     options.startPlaying = false;
     options.editingProject = editor;
     options.playInEditorAvailable = editor;
-    options.sceneSnapshotPath = project.snapshotPath.string();
+    options.sceneSnapshotPath = ProjectPathText(project.snapshotPath);
     options.editorCameraPosition = glm::vec3(-145.0f, 10.0f, -72.0f);
     options.editorCameraTarget = glm::vec3(-152.0f, 3.0f, -84.0f);
     options.configureRenderer = [](RenderSystem& renderer) {

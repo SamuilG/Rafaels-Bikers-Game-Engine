@@ -6,7 +6,7 @@ layout(location = 2) in float vSurfaceAspect;
 layout(location = 3) in float vLocalNormalZ;
 
 layout(location = 0) out vec4 oColor;
-layout(location = 1) out vec4 oBrightColor;
+layout(location = 1) out vec4 oSceneMask;
 layout(location = 2) out vec4 oNormal;
 
 layout(set = 1, binding = 0) uniform sampler2D uPortalViewTexture;
@@ -84,7 +84,7 @@ void main() {
     color = mix(color, color * vec3(0.82, 0.96, 1.08), edgeTint * 0.18);
 
     oColor = vec4(color, 1.0);
-    // Bloom uses RGB. Alpha 2 marks portal coverage for the camera grade after MSAA resolve.
-    oBrightColor = vec4(0.0, 0.0, 0.0, 2.0);
+    // Exclude the remote view from Bloom extraction and preserve portal grading coverage.
+    oSceneMask = vec4(0.0, 0.0, 0.0, 2.0);
     oNormal = vec4(normalize(vWorldNormal), 1.0);
 }

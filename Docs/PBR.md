@@ -98,8 +98,7 @@ offscreen render attachments, independently of the swapchain's color format.
 Existing SSAO multiplication and SSR mixing are retained; this change does not
 make SSR a full BRDF-weighted reflection solution.
 
-Default exposure is 1.0, and Bloom strength is 1.2.
-The editor Exposure and Bloom Strength controls still adjust these values.
+Default exposure is 4.5. Render Settings exposes exposure under Tone Mapping / ACES.
 Render Settings also exposes an Environment / IBL section with overall intensity
 (0–4), separate diffuse/specular IBL strengths (0–4), RGB tint, saturation (0–2)
 and rotation around world up (−180° to 180°). Overall intensity, tint, saturation
@@ -107,14 +106,16 @@ and rotation affect both the visible sky and material environment lighting;
 diffuse/specular strengths affect surfaces only. These are runtime parameters:
 editing them updates the next frame without rebaking the environment maps.
 A scene IBL override is shown explicitly, with an opt-in debugging checkbox to
-use the user's IBL switch instead. Reset environment restores the original defaults.
+use the user's IBL switch instead. Reset environment enables IBL and restores the
+default total, diffuse and specular strengths of 1.0, 0.42 and 0.12, respectively,
+with neutral tint, saturation of 1.0 and zero rotation.
 
 The Tone Mapping / ACES section provides an ACES switch, exposure (0.01–8), and
 an expandable five-coefficient curve editor. Its curve is
 `x*(A*x+B)/(x*(C*x+D)+E)` with defaults `(2.51, 0.03, 2.43, 0.59, 0.14)`.
 Disabling ACES preserves exposure and display encoding, with HDR values clipped
 to the SDR display range. A denominator guard keeps extreme edits finite.
-Reset tone mapping restores the default curve, enables ACES and sets exposure to 1.
+Reset tone mapping restores the default curve, enables ACES and sets exposure to 4.5.
 Diagnostic view modes bypass these effects and disable their controls. The neutral
 Scene backdrop retains its authored color; the Game sky receives the environment
 controls. Portal and recursive views inherit the main scene's environment settings
@@ -128,7 +129,7 @@ directional shadow parameters after the unchanged 1568-byte camera/light/clip
 prefix (1632 bytes total); composite push constants are
 48 bytes. Both application configurations must match these shader interfaces.
 The skybox pipeline matches the scene's three RGBA16F color attachments and D32
-depth attachment. Only scene color is writable; Bloom and normal buffers retain
+depth attachment. Only scene color is writable; the scene mask and normals retain
 their contents when the skybox fills background pixels.
 The skybox's dedicated descriptor layout exposes scene UBO binding 0 to both
 vertex and fragment stages: camera matrices and environment parameters share
@@ -143,6 +144,36 @@ the Game viewport when the Scene viewport uses a diagnostic mode.
 Punctual GGX peaks at very low roughness can exceed the finite range of RGBA16F.
 The scene shader bounds stored radiance to 65504 before Bloom extraction, avoiding
 infinities while retaining the attachment's usable HDR range.
+
+### Bloom
+
+Render Settings → Post-processing applies these controls in the next frame.
+
+| Control | Default | Effect |
+| --- | --- | --- |
+| Enable Bloom | On | Schedules the filter chain when Strength is positive |
+| Bloom Strength | 3.63 | Scales the filtered halo added to the scene |
+| Bloom Threshold | 0.37 | Sets the scene-linear highlight threshold using the brightest RGB channel |
+| Bloom Soft Knee | 0.84 | Sets the width of the transition as a fraction of the threshold |
+| Bloom Spread | 0.87 | Gives progressively coarser levels more weight as it increases |
+| Bloom HDR Clamp | 5.0 | Limits the peak channel of each extracted sample before filtering |
+
+Reset Bloom restores these controls together. Exposure is applied after Bloom
+is added, so changing it keeps the selection of Bloom sources stable. Source
+RGB channels receive the same scale to preserve highlight color. The initial
+half-resolution prefilter reduces the weight of isolated bright samples, and
+normalized downsampling and reconstruction blend up to five levels. The
+normalization keeps the gain of a flat highlight consistent as Spread or the
+number of levels changes. The filter hierarchy follows the approach described
+in [Next Generation Post Processing](https://www.iryoku.com/next-generation-post-processing-in-call-of-duty-advanced-warfare/).
+
+Forward uses the SSAO and SSR inputs that reach its composite. Deferred uses the
+HDR result after screen-space lighting, transparency and TAA or DLSS. A scene
+mask lets foreground materials seed Bloom while excluding the sky and Portal
+interiors. The resulting halo can extend past a foreground silhouette. Its
+source and filter passes are visible in Frame Graph. Turning off Bloom or
+setting its strength to zero skips the chain, as do buffer diagnostics and
+SSGI's **Show SSGI only** view.
 
 Model thumbnails bypass the composite pass. Fragment specialization constant 0
 enables tone mapping and sRGB encoding for their RGBA8 UNORM output. Their cache
@@ -169,7 +200,7 @@ The PBR suite calls the production baker and runs the production PBR vertex /
 fragment and composite shaders on a headless Vulkan graphics queue. It checks
 constant-radiance preservation at every mip/face, diffuse normalization, bounded
 DFG values, face identity, rough reflection broadening, the white-furnace test,
-direct GGX tails, finite sharp highlights and Bloom output, per-light specular
+direct GGX tails, finite sharp highlights and Bloom filtering, per-light specular
 controls, HDR output, thumbnail display conversion, portal HDR copying and
 near-plane coverage, skybox HDR output / auxiliary-buffer preservation / depth
 occlusion with the production attachment configuration, neutral midtone brightness in both presentation paths,

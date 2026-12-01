@@ -96,7 +96,6 @@ namespace cfg
 
 	//
 
-	constexpr char const* kBlurShaderPath = SHADERDIR_ "blur.frag.spv";
 	constexpr char const* kComShaderPath = SHADERDIR_ "composite.frag.spv";
 
 	//Debug Line
@@ -186,10 +185,9 @@ lut::Sampler create_shadow_sampler( lut::VulkanWindow const& );
 
 lut::PipelineLayout create_triangle_pipeline_layout( lut::VulkanContext const&, VkDescriptorSetLayout, VkDescriptorSetLayout );
 lut::PipelineLayout create_post_proc_pipeline_layout( lut::VulkanContext const&, VkDescriptorSetLayout );
-lut::PipelineLayout create_blur_pipeline_layout(lut::VulkanContext const& aContext, VkDescriptorSetLayout aDescriptorLayout);
 lut::PipelineLayout create_composite_pipeline_layout(lut::VulkanContext const& aContext, VkDescriptorSetLayout aDescriptorLayout);
 lut::DescriptorSetLayout create_composite_descriptor_layout(lut::VulkanWindow const& aWindow);
-lut::DescriptorSetLayout create_blur_descriptor_layout(lut::VulkanContext const& aContext);
+lut::DescriptorSetLayout create_post_image_descriptor_layout(lut::VulkanContext const& aContext);
 
 lut::Pipeline create_triangle_pipeline( lut::VulkanWindow const&, VkPipelineLayout, VkFormat = VK_FORMAT_B8G8R8A8_SRGB, VkSampleCountFlagBits = VK_SAMPLE_COUNT_1_BIT );
 lut::Pipeline create_gbuffer_pipeline(lut::VulkanWindow const&, VkPipelineLayout);
@@ -203,7 +201,6 @@ lut::Pipeline create_debug_pipeline( lut::VulkanWindow const&, VkPipelineLayout,
 lut::Pipeline create_alpha_pipeline( lut::VulkanWindow const&, VkPipelineLayout, VkFormat = VK_FORMAT_B8G8R8A8_SRGB );
 lut::Pipeline create_alpha_pipeline_1_attachment( lut::VulkanWindow const&, VkPipelineLayout, VkFormat = VK_FORMAT_B8G8R8A8_SRGB );
 lut::Pipeline create_post_proc_pipeline( lut::VulkanWindow const&, VkPipelineLayout, VkDescriptorSetLayout );
-lut::Pipeline create_blur_pipeline(lut::VulkanWindow const& aWindow, VkPipelineLayout aPipelineLayout);
 lut::Pipeline create_composite_pipeline(lut::VulkanWindow const& aWindow, VkPipelineLayout aPipelineLayout);
 lut::Pipeline create_overdraw_pipeline( lut::VulkanWindow const&, VkPipelineLayout, VkFormat = VK_FORMAT_R8G8B8A8_UNORM, bool skinned = false );
 lut::Pipeline create_overshading_pipeline( lut::VulkanWindow const&, VkPipelineLayout, VkFormat = VK_FORMAT_R8G8B8A8_UNORM, bool skinned = false );

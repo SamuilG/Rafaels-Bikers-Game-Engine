@@ -292,6 +292,11 @@ void SeedAuthoring(Context& context) {
     particles.config.startColor = {0.2f, 0.4f, 1.0f, 0.8f};
     particles.config.endColor = {0.8f, 0.4f, 0.2f, 0.0f};
     particles.setEmitterShape(EmitterShape::Box);
+    auto settings = renderer.GetRenderSettings();
+    settings.bloomExposure = 1.35f;
+    settings.bloom.threshold = 0.72f;
+    settings.environment.tint = {0.7f, 0.8f, 0.9f};
+    renderer.SetRenderSettings(settings);
     context.authored = CaptureSceneDocument(scene, renderer);
     ValidateSceneDocument(context.authored);
     context.assetUploads = renderer.GetModelResourceStatistics().uploads;
@@ -389,6 +394,11 @@ void DriveTransport(Context& context) {
         camera.get_mut<GameCameraComponent>().settingsDirty = true;
         camera.modified<GameCameraComponent>();
         context.renderer->GetParticles().front()->config.emitterPos = {100.0f, 200.0f, 300.0f};
+        // Restart restores authored entities while keeping live render adjustments.
+        auto settings = context.renderer->GetRenderSettings();
+        settings.bloomExposure = 1.75f;
+        context.renderer->SetRenderSettings(settings);
+        context.authored[kSceneRenderSettings]["bloomExposure"] = 1.75f;
         context.countBeforeRestart = context.sceneInitializations;
         Require(context.gameplay->gameFlow.Request(GameFlowCommand::Restart), "Restart request rejected");
         context.phase = Phase::AwaitRestart;
@@ -455,6 +465,7 @@ ApplicationOptions Options(Context& context, const fs::path& outputDirectory) {
 void TestPlayAndDocumentReopen(const fs::path& outputDirectory) {
     Context context;
     Json authored;
+    RenderSettings savedSettings;
     const auto savedFile = outputDirectory / fs::u8path("通用场景回归.scene.json");
     {
         auto options = Options(context, outputDirectory);
@@ -466,13 +477,15 @@ void TestPlayAndDocumentReopen(const fs::path& outputDirectory) {
         TestModelResourceOwnership(context);
         SeedAuthoring(context);
         context.started = std::chrono::steady_clock::now();
-        authored = context.authored;
+        application.Run();
+        Require(context.phase == Phase::Done, "The integration app exited before completing transport checks");
+        savedSettings = context.renderer->GetRenderSettings();
+        Require(savedSettings.bloomExposure == 1.75f, "Stop lost the render settings edited in Play");
+        authored = CaptureSceneDocument(*context.authoring, *context.renderer);
         std::ofstream saved(savedFile);
         saved << authored.dump(2);
         saved.close();
         Require(!saved.fail(), "Cannot write the integration scene document");
-        application.Run();
-        Require(context.phase == Phase::Done, "The integration app exited before completing transport checks");
     }
     std::cout << "[PASS] imported meshes, deletion, hierarchy, camera, lights and particles survive Play\n"
         << "[PASS] physics advances, Pause freezes, Restart restores the Play document\n"
@@ -499,8 +512,11 @@ void TestPlayAndDocumentReopen(const fs::path& outputDirectory) {
         EqualDocument(authored, CaptureSceneDocument(*reopened.authoring, *reopened.renderer));
         Require(reopened.renderer->GetGameCameraState().cameraFov == 63.0f,
             "Reopening did not restore authored camera settings");
+        Require(reopened.renderer->GetRenderSettings() == savedSettings,
+            "Reopening did not restore saved Render Settings from the generic scene document");
     }
     std::cout << "[PASS] malformed document construction cleans up; a fresh Application reloads a Unicode scene path\n";
+    std::cout << "[PASS] generic scene Render Settings survive Play edits, Restart, Stop, save and reopen\n";
 }
 
 struct NativeContext {
@@ -544,6 +560,29 @@ private:
 
 void TestNativeBikersCompatibility(const fs::path& outputDirectory) {
     NativeContext context;
+    RenderSettings savedSettings;
+    savedSettings.path = RenderPath::Forward;
+    savedSettings.vsyncEnabled = true;
+    savedSettings.msaaSamples = 8;
+    savedSettings.superResolution = SuperResolution::DlssQuality;
+    savedSettings.taaEnabled = true;
+    savedSettings.taaHistoryWeight = 0.72f;
+    savedSettings.ssrEnabled = false;
+    savedSettings.ssaoEnabled = false;
+    savedSettings.ssgi = {true, true, 2.5f, 7.0f, 8, ScreenSpaceGiMethod::RayMarch, 3, 14, 2.0f};
+    savedSettings.iblEnabled = false;
+    savedSettings.environment = {2.0f, 0.6f, 0.3f, {0.5f, 0.6f, 0.7f}, 0.75f, -25.0f, true};
+    savedSettings.bloomEnabled = false;
+    savedSettings.bloom = {1.1f, 0.6f, 0.4f, 6.0f};
+    savedSettings.bloomStrength = 0.8f;
+    savedSettings.bloomExposure = 0.6f;
+    savedSettings.toneMapping = {false, {2.0f, 0.2f, 2.5f, 0.5f, 0.1f}};
+    savedSettings.particlesEnabled = false;
+    savedSettings.frustumCullingEnabled = true;
+    savedSettings.frustumCullingPadding = 2.0f;
+    savedSettings.lodEnabled = false;
+    savedSettings.mosaicEnabled = true;
+    const auto snapshot = outputDirectory / fs::u8path("渲染设置.snapshot.json");
     const auto descriptor = ProjectDescriptor::Load("Projects/Bikers/Bikers.steerproj");
     auto options = bikers::CreateOptions(descriptor, true);
     Require(!options.genericScene, "Native Bikers was routed through generic scene reconstruction");
@@ -564,7 +603,7 @@ void TestNativeBikersCompatibility(const fs::path& outputDirectory) {
     options.sceneSnapshotPath.clear();
     options.imguiIniPath = Utf8(outputDirectory / "native-layout.ini");
     const auto updateAudio = options.updateAudio;
-    options.updateAudio = [&context, updateAudio](AudioSystem& audio, const PlayerState& player, const FrameExecution& frame) {
+    options.updateAudio = [&context, &savedSettings, updateAudio](AudioSystem& audio, const PlayerState& player, const FrameExecution& frame) {
         updateAudio(audio, player, frame);
         Require(std::chrono::steady_clock::now() - context.started < std::chrono::seconds(90),
             "Native Bikers smoke test timed out");
@@ -592,6 +631,7 @@ void TestNativeBikersCompatibility(const fs::path& outputDirectory) {
             Require(play.IsPaused() && context.updates == context.updatesAtPause,
                 "Native scene continued updating while editor transport was paused");
             if (++context.pausedFrames < 2) return;
+            context.renderer->SetRenderSettings(savedSettings);
             Require(play.RequestStop(), "Native Stop request rejected");
             context.phase = 3;
         } else if (context.phase == 3) {
@@ -604,14 +644,33 @@ void TestNativeBikersCompatibility(const fs::path& outputDirectory) {
             glfwSetWindowShouldClose(context.renderer->GetGLFWWindow(), GLFW_TRUE);
         }
     };
-    Application application(std::move(options));
-    context.originalEntities = context.authoring->get_entity_count();
-    context.authoring->get_world().each([&](flecs::entity entity, const CompoundParent& compound) {
-        if (!context.originalCompound) { context.originalCompound = entity.id(); context.originalBody = compound.bodyID; }
-    });
-    Require(context.originalCompound != 0, "Native Bikers factory has no compound vehicle body");
-    application.Run();
-    Require(context.phase == 4, "Native Bikers smoke test exited before Stop");
+    {
+        Application application(std::move(options));
+        context.originalEntities = context.authoring->get_entity_count();
+        context.authoring->get_world().each([&](flecs::entity entity, const CompoundParent& compound) {
+            if (!context.originalCompound) { context.originalCompound = entity.id(); context.originalBody = compound.bodyID; }
+        });
+        Require(context.originalCompound != 0, "Native Bikers factory has no compound vehicle body");
+        application.Run();
+        Require(context.phase == 4, "Native Bikers smoke test exited before Stop");
+        Require(context.renderer->GetRenderSettings() == savedSettings, "Native Stop lost the render settings edited in Play");
+        Require(EngineUi::SaveProject(context.authoring, context.renderer, Utf8(snapshot)), "Native Render Settings snapshot save failed");
+    }
+    {
+        auto reopened = bikers::CreateOptions(descriptor, true);
+        reopened.sceneSnapshotPath = Utf8(snapshot);
+        reopened.imguiIniPath = Utf8(outputDirectory / "native-layout.ini");
+        RenderSystem* renderer = nullptr;
+        const auto configureReopened = reopened.configureRenderer;
+        reopened.configureRenderer = [&renderer, configureReopened](RenderSystem& r) {
+            configureReopened(r);
+            renderer = &r;
+        };
+        Application application(std::move(reopened));
+        Require(renderer->GetRenderSettings() == savedSettings,
+            "Reopening Bikers did not restore all saved Render Settings from the native snapshot");
+    }
+    std::cout << "[PASS] Bikers Render Settings survive Play edits, Stop, snapshot save and reopen\n";
     std::cout << "[PASS] native Bikers factory, compound vehicle, simulation, Restart, Pause and original-world Stop remain compatible\n";
 }
 } // namespace

@@ -16,6 +16,7 @@
 #include "RenderUtilities/ScreenSpaceGi.hpp"
 #include "RenderUtilities/DlssPass.hpp"
 #include "RenderUtilities/SceneComposition.hpp"
+#include "RenderUtilities/Bloom.hpp"
 #include "RenderUtilities/Transparency.hpp"
 #include "FrameGraphProfiling.hpp"
 #include <utility>
@@ -335,8 +336,7 @@ namespace engine {
             for (auto& temporal : mPortalTemporal) temporal.ResetHistory();
         }
         void ConfigureAntiAliasing() {
-            mState->render.msaaSamples = SelectMsaaSamples(mState->render.msaaSamples, mMsaaSupport.sampleCounts);
-            const uint32_t count = RequestedSceneSamples(mState->render);
+            const uint32_t count = SelectMsaaSamples(RequestedSceneSamples(mState->render), mMsaaSupport.sampleCounts);
             mState->capabilities.activeMsaaSamples = count;
             const bool resized = mAaExtent.width != mSceneExtent.width || mAaExtent.height != mSceneExtent.height;
             const bool samplesChanged = uint32_t(mMsaa.samples) != count;
@@ -727,7 +727,9 @@ namespace engine {
             // ==========================================
             // 1. 核心设备与内存池初始化
             // ==========================================
-			mWindow = lut::make_vulkan_window(false,false);//不立即显示窗口，等加载完毕再显示// Create a Vulkan window when  it  loading is complete
+			// Keep the window hidden until loading completes.
+			mWindow = lut::make_vulkan_window(false, false, mState->render.vsyncEnabled);
+            mLastRenderPath = mState->render.path;
             glfwSetWindowUserPointer(mWindow.window, mState);
             mState->camera.ResetForNewRun();
 
@@ -901,9 +903,8 @@ namespace engine {
             // ==========================================
             // 后处理管线初始化
             // ==========================================
-            mBlurDescLayout = create_blur_descriptor_layout(mWindow);
+            mPostImageLayout = create_post_image_descriptor_layout(mWindow);
             mCompDescLayout = create_composite_descriptor_layout(mWindow);
-            mBlurPipeLayout = create_blur_pipeline_layout(mWindow, mBlurDescLayout.handle);
             mCompPipeLayout = create_composite_pipeline_layout(mWindow, mCompDescLayout.handle);
             mPortalWaveDescLayout = create_portal_wave_descriptor_layout(mWindow);
             mPortalWaveMask = lut::load_image_texture2d(lut::engine_asset_path(cfg::kPortalWaveMaskPath), mWindow, mCmdPool.handle,
@@ -932,9 +933,8 @@ namespace engine {
                 mObjectLayout.handle, mSceneLayout.handle);
             mPortalGroundPipe = create_portal_ground_pipeline(mWindow, mPortalGroundLayout.handle);
             mPortalWaveSurfacePipe = create_portal_wave_surface_pipeline(mWindow, mPortalGroundLayout.handle);
-            mSpeedPostPipeLayout = create_speed_post_pipeline_layout(mWindow, mBlurDescLayout.handle, mPortalWaveDescLayout.handle);
+            mSpeedPostPipeLayout = create_speed_post_pipeline_layout(mWindow, mPostImageLayout.handle, mPortalWaveDescLayout.handle);
 
-            mBlurPipe = create_blur_pipeline(mWindow, mBlurPipeLayout.handle);
             mCompositePipe = create_composite_pipeline(mWindow, mCompPipeLayout.handle);
             mSpeedPostPipe = create_speed_post_pipeline(mWindow, mSpeedPostPipeLayout.handle);
             mBufferViewPipe = create_speed_post_pipeline(mWindow, mSpeedPostPipeLayout.handle, cfg::kDebugBufferFragShaderPath);
@@ -947,17 +947,9 @@ namespace engine {
 
                 mPostDescriptors.push_back(BuildPostDesc(mOffscreenImage.view, mMosaicUBOs.back().buffer));
                 mVisDescriptors.push_back(BuildPostDesc(mVisImage.view, mMosaicUBOs[i].buffer));
-                mBlurHorizDescriptors.push_back(BuildBlurDesc(mBlurDescLayout.handle, mBrightImage.view));
-                mBlurVertDescriptors.push_back(BuildBlurDesc(mBlurDescLayout.handle, mBlurTempImage.view));
-
-                mCompositeDescriptors.push_back(BuildCompositeDesc(
-                    mCompDescLayout.handle,
-                    mOffscreenImage.view,
-                    mFinalBloomImage.view,
-                    mSsrOutputImage.view,
-                    mMosaicUBOs[i].buffer,
-                    mSsaoRawImage.view
-                ));
+                for (auto& descriptors : mCompositeDescriptors)
+                    descriptors.push_back(lut::alloc_desc_set(mWindow, mDescPool.handle, mCompDescLayout.handle));
+                UpdateCompositeDescriptors(i, mOffscreenImage.view);
 
                 mSpeedPostDescriptors.push_back(BuildSpeedDesc(mCompositeOutputImage.view));
                 mBufferViewDescriptors[0].push_back(BuildSpeedDesc(mSsaoRawImage.view));
@@ -1086,61 +1078,13 @@ namespace engine {
             ReportInitProgress(1.0f, "Renderer ready");
         }
         // 辅助函数：构建模糊阶段的描述符集
-        VkDescriptorSet BuildBlurDesc(VkDescriptorSetLayout layout, VkImageView inputView) {
-            VkDescriptorSet ds = lut::alloc_desc_set(mWindow, mDescPool.handle, layout);
-            VkDescriptorImageInfo ii{ mPostSampler.handle, inputView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-
-            VkWriteDescriptorSet w{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
-            w.dstSet = ds; w.dstBinding = 0;
-            w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            w.descriptorCount = 1; w.pImageInfo = &ii;
-
-            vkUpdateDescriptorSets(mWindow.device, 1, &w, 0, nullptr);
-            return ds;
+        void UpdateCompositeDescriptors(size_t frame, VkImageView sceneView) {
+            // Binding 1 remains valid when the composite skips Bloom sampling.
+            UpdateCompositeDesc(mCompositeDescriptors[false][frame], sceneView, sceneView,
+                mSsrOutputImage.view, mMosaicUBOs[frame].buffer, mSsaoRawImage.view);
+            UpdateCompositeDesc(mCompositeDescriptors[true][frame], sceneView, mBloom.Output().view,
+                mSsrOutputImage.view, mMosaicUBOs[frame].buffer, mSsaoRawImage.view);
         }
-
-        // 在 RenderSystem.hpp 中更新该函数：
-
-        // 在 RenderSystem.hpp 中更新该函数：
-        // 在 RenderSystem.hpp 中彻底替换该函数：
-        VkDescriptorSet BuildCompositeDesc(VkDescriptorSetLayout layout, VkImageView sceneView, VkImageView bloomView, VkImageView ssrView, VkBuffer mosaicUbo, VkImageView ssaoView) {
-
-            VkDescriptorSet ds = lut::alloc_desc_set(mWindow, mDescPool.handle, layout);
-
-            // 4 张贴图 (0:Scene, 1:Bloom, 2:SSR, 3:SSAO)
-            VkDescriptorImageInfo imgs[4]{};
-            imgs[0] = { mPostSampler.handle, sceneView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-            imgs[1] = { mPostSampler.handle, bloomView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-            imgs[2] = { mPostSampler.handle, ssrView,   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-            imgs[3] = { mPostSampler.handle, ssaoView,  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-
-            // 1 个 UBO (Binding 2)
-            VkDescriptorBufferInfo bi{ mosaicUbo, 0, VK_WHOLE_SIZE };
-
-
-            VkWriteDescriptorSet w[5]{};
-
-            // Binding 0: Scene Color
-            w[0] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgs[0], nullptr, nullptr };
-
-            // Binding 1: Bloom Color
-            w[1] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgs[1], nullptr, nullptr };
-
-            // Binding 2: Mosaic UBO
-            w[2] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 2, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &bi, nullptr };
-
-            // Binding 3: SSR Color
-            w[3] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 3, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgs[2], nullptr, nullptr };
-
-            // Binding 4: SSAO Color
-            w[4] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 4, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgs[3], nullptr, nullptr };
-
-     
-            vkUpdateDescriptorSets(mWindow.device, 5, w, 0, nullptr);
-
-            return ds;
-        }
-        // 【新增】：只更新，不分配！解决缩放崩溃
 
         void UpdateCompositeDesc(VkDescriptorSet ds, VkImageView sceneView, VkImageView bloomView, VkImageView ssrView, VkBuffer mosaicUbo, VkImageView ssaoView) {
             VkDescriptorImageInfo imgs[4]{};
@@ -1630,7 +1574,7 @@ namespace engine {
                     {mPortal2RecursiveBrightImage.image, mPortal2RecursiveBrightImage.view}}};
                 mComposition.Configure(mWindow, mAllocator, mPipeLayout.handle, mSkinnedPipeLayout.handle, colors, bright,
                     {mSsrOutputImage.image, mSsrOutputImage.view}, {mSsaoRawImage.image, mSsaoRawImage.view}, mState->render.path == RenderPath::Deferred,
-                    mSceneExtent, mState->capabilities.dlssActive ? mDlss.Color() : ImageAndView{});
+                    mSceneExtent);
             }
             if (UsesScreenSpaceGi(mState->render)) {
                 const auto& motion = mTemporalAa.Motion();
@@ -1968,8 +1912,6 @@ namespace engine {
             // 1. 在提交命令前，把这一帧收集的线上传到 GPU
             mDebugRenderer.Upload(mAllocator);
 
-            float currentBloomStrength = mState->render.bloomEnabled ? mState->render.bloomStrength : 0.0f;
-
             std::vector<RenderBatch> skinnedBatches;
             std::vector<glm::mat4> temporalBones;
             if (mSceneManager && mBoneSSBO.buffer != VK_NULL_HANDLE) {
@@ -2189,6 +2131,8 @@ namespace engine {
             }
             const bool temporalEnabled = mState->render.taaEnabled && defaultMode && !dlssActive;
             const bool giEnabled = UsesScreenSpaceGi(mState->render) && defaultMode;
+            const bool bloomActive = defaultMode && mState->render.bloomEnabled && mState->render.bloomStrength > 0.0f &&
+                !(giEnabled && mState->render.ssgi.indirectOnly);
             const bool motionEnabled = mTemporalAa.BeginFrame(mState->render, sceneUniforms.camera,
                 sceneUniforms.projection, glm::vec2(finalWidth, finalHeight), mSceneRenderer.Source(),
                 temporalEnabled || giEnabled || dlssActive, temporalEnabled || dlssActive, dlssActive ? mDlss.JitterPhases() : 16);
@@ -2300,6 +2244,8 @@ namespace engine {
                 configuration.Add(settings.iblEnabled); configuration.Add(settings.particlesEnabled); configuration.Add(settings.frustumCullingEnabled);
                 configuration.Add(settings.lodEnabled); configuration.Add(settings.mosaicEnabled); configuration.Add(settings.taaHistoryWeight);
                 configuration.Add(settings.bloomExposure); configuration.Add(settings.bloomStrength);
+                configuration.Add(settings.bloom.threshold); configuration.Add(settings.bloom.softKnee);
+                configuration.Add(settings.bloom.spread); configuration.Add(settings.bloom.clamp);
                 configuration.Add(settings.environment.intensity); configuration.Add(settings.environment.diffuseIntensity);
                 configuration.Add(settings.environment.specularIntensity); configuration.Add(settings.environment.tint);
                 configuration.Add(settings.environment.saturation); configuration.Add(settings.environment.rotationDegrees);
@@ -2381,14 +2327,10 @@ namespace engine {
                 *currentDescs,
                 finalBatches,
                 shadowBatches,
-                // --- 新增 Bloom 参数 (必须与 rendering.cpp 顺序一致) ---
-                mBlurPipe.handle,              // VkPipeline aBlurPipe
-                mBlurPipeLayout.handle,        // VkPipelineLayout aBlurLayout
-                mCompositePipe.handle,         // VkPipeline aCompositePipe
+                mBloom,
+                mCompositePipe.handle,
                 mCompPipeLayout.handle,
-                mBlurHorizDescriptors[mFrameIndex], // VkDescriptorSet aBlurHorizDS
-                mBlurVertDescriptors[mFrameIndex],  // VkDescriptorSet aBlurVertDS
-                mCompositeDescriptors[mFrameIndex], // VkDescriptorSet aCompositeDS
+                mCompositeDescriptors[bloomActive][mFrameIndex],
                 ImageAndView{ mOffscreenImage.image, mOffscreenImage.view },
                 ImageAndView{ mBrightImage.image, mBrightImage.view },
 
@@ -2411,14 +2353,13 @@ namespace engine {
                 mState->render.ssaoEnabled,                                     // aSsaoEnabled (记得在状态机或UI里加上这个布尔值)
                 // ==========================================================
                 mState->render.ssrEnabled,
-                ImageAndView{ mBlurTempImage.image, mBlurTempImage.view },
-                ImageAndView{ mFinalBloomImage.image, mFinalBloomImage.view },
                 // 【注意这里的变化】：
                 // 原本这里传的是 finalSceneTarget，现在 Composite 必须输出到 mCompositeOutputImage
                 ImageAndView{ mCompositeOutputImage.image, mCompositeOutputImage.view },
 
                 clearColor,                    // VkClearColorValue aClearColor
-                currentBloomStrength,
+                bloomActive ? mState->render.bloomStrength : 0.0f,
+                mState->render.bloom,
                 mState->render.bloomExposure,
                 mState->render.toneMapping,
                 editorBackdrop,
@@ -2551,6 +2492,7 @@ namespace engine {
             for (auto& temporal : mPortalTemporal) temporal.Shutdown();
             mPortalTemporalAllocated = {};
             mComposition.Shutdown();
+            mBloom.Shutdown();
             mDlss.Shutdown();
             mDeferred.Shutdown();
 
@@ -2690,6 +2632,8 @@ namespace engine {
         }
 
         void SetState(RendererStateView* state) { this->mState = state; }
+        const RenderSettings& GetRenderSettings() const { return mState->render; }
+        void SetRenderSettings(const RenderSettings& settings) { mState->render = settings; }
         void SetAudioSystem(AudioSystem* audioSystem) {
             this->mAudioSystem = audioSystem;
             if (mRuntimeUiController) {
@@ -2741,9 +2685,10 @@ namespace engine {
             mNormalImage = create_normal_buffer(mWindow, mAllocator, mSceneExtent);
             mSsrOutputImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent);
             mBrightImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent);
-            mBlurTempImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent);
-            mFinalBloomImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent);
             mSsaoRawImage = create_ssao_raw_buffer(mWindow, mAllocator, mSceneExtent);
+            const auto hdr = mState->capabilities.dlssActive ? mDlss.Color() : ImageAndView{mOffscreenImage.image, mOffscreenImage.view};
+            mBloom.Configure(mWindow, mAllocator, mWindow.swapchainExtent, hdr, {mBrightImage.image, mBrightImage.view},
+                {mSsrOutputImage.image, mSsrOutputImage.view}, {mSsaoRawImage.image, mSsaoRawImage.view});
             if (mState->capabilities.dlssActive)
                 mPortalViewSceneCopy = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent);
             else mPortalViewSceneCopy = {};
@@ -2776,21 +2721,12 @@ namespace engine {
             WritePortalSurfaceDesc(mPortal2RecursiveSurfaceDesc, mPortal2RecursiveColorImage.view);
             WritePortalWaveDescriptors();
             UpdatePostDescImage(mPostDescriptors, mOffscreenImage.view);
-            UpdatePostDescImage(mBlurHorizDescriptors, mBrightImage.view);
-            UpdatePostDescImage(mBlurVertDescriptors, mBlurTempImage.view);
             UpdatePostDescImage(mBufferViewDescriptors[0], mSsaoRawImage.view);
             UpdatePostDescImage(mBufferViewDescriptors[1], mSsrOutputImage.view);
             UpdatePostDescImage(mBufferViewDescriptors[2], mNormalImage.view);
 
             for (size_t i = 0; i < mCmdBuffers.size(); ++i) {
-                UpdateCompositeDesc(
-                    mCompositeDescriptors[i],
-                    mState->capabilities.dlssActive ? mDlss.Color().view : mOffscreenImage.view,
-                    mFinalBloomImage.view,
-                    mSsrOutputImage.view,
-                    mMosaicUBOs[i].buffer,
-                    mSsaoRawImage.view
-                );
+                UpdateCompositeDescriptors(i, mState->capabilities.dlssActive ? mDlss.Color().view : mOffscreenImage.view);
 
                 UpdateSsrDesc(
                     mSsrDescriptors[i],
@@ -3342,28 +3278,6 @@ namespace engine {
 
         // (Bloom/Composite members moved below mAllocator for correct RAII destruction order)
         
-        VkDescriptorSet BuildBlurDesc(VkImageView inputView) {
-            // 模糊阶段只需要 1 个输入纹理 (binding 0)
-            // 我们可以复用 mPostLayout，但如果报错，建议创建一个专用的单纹理 Layout
-            VkDescriptorSet ds = lut::alloc_desc_set(mWindow, mDescPool.handle, mPostLayout.handle);
-
-            VkDescriptorImageInfo ii{};
-            ii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            ii.imageView = inputView;
-            ii.sampler = mPostSampler.handle;
-
-            VkWriteDescriptorSet w{};
-            w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            w.dstSet = ds;
-            w.dstBinding = 0;
-            w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            w.descriptorCount = 1;
-            w.pImageInfo = &ii;
-
-            vkUpdateDescriptorSets(mWindow.device, 1, &w, 0, nullptr);
-            return ds;
-        }
-
         void AddOneMaterialDescriptor(VkSampler sampler, std::vector<VkDescriptorSet>& out, const EngineMaterial& mat,
             VkDescriptorPool pool = VK_NULL_HANDLE, uint32_t slot = UINT32_MAX)
         {
@@ -4056,20 +3970,15 @@ void InitSkybox()
         //
         // inserted here (bottom of class) so they correctly destruct BEFORE mAllocator
         lut::ImageWithView mBrightImage;
-        lut::ImageWithView mBlurTempImage;
-        lut::ImageWithView mFinalBloomImage;
+        Bloom mBloom;
 
-        lut::Pipeline mBlurPipe;
         lut::Pipeline mCompositePipe;
-        lut::PipelineLayout mBlurPipeLayout;
         lut::PipelineLayout mCompPipeLayout;
 
-        lut::DescriptorSetLayout mBlurDescLayout;
+        lut::DescriptorSetLayout mPostImageLayout;
         lut::DescriptorSetLayout mCompDescLayout;
 
-        std::vector<VkDescriptorSet> mBlurHorizDescriptors;
-        std::vector<VkDescriptorSet> mBlurVertDescriptors;
-        std::vector<VkDescriptorSet> mCompositeDescriptors;
+        std::array<std::vector<VkDescriptorSet>, 2> mCompositeDescriptors;
         // =========================================================
         // (Speed Post-Process) 的句柄和资源
         // =========================================================
@@ -4222,8 +4131,7 @@ void InitSkybox()
 
             // 【新增】：为极速特效构建 Descriptor Set
             VkDescriptorSet BuildSpeedDesc(VkImageView inputView) {
-                // 复用 mBlurDescLayout，因为它也是一个 Binding 0 的 Sampler
-                VkDescriptorSet ds = lut::alloc_desc_set(mWindow, mDescPool.handle, mBlurDescLayout.handle);
+                VkDescriptorSet ds = lut::alloc_desc_set(mWindow, mDescPool.handle, mPostImageLayout.handle);
 
                 VkDescriptorImageInfo ii{};
                 ii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;

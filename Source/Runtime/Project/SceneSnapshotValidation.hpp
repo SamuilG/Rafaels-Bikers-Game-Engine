@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <string>
 #include "ThirdParty/json/json.hpp"
+#include "RenderSettingsSerialization.hpp"
 #include "Runtime/Scene/CameraSerialization.hpp"
 #include "Runtime/Scene/LightSerialization.hpp"
 #include "Runtime/Scene/PortalShardSerialization.hpp"
@@ -42,6 +43,7 @@ inline void ValidateSceneSnapshot(const nlohmann::json& document) {
         if (number < minimum || number > maximum) fail(path, "an integer within the destination type's range");
     };
     if (!document.is_object()) fail("root", "an object");
+    (void)ReadSceneRenderSettings(document);
     if (document.contains("PortalShardEffectsAuthored") && !document["PortalShardEffectsAuthored"].is_boolean())
         fail("PortalShardEffectsAuthored", "a boolean");
     if (document.contains("Entities")) {

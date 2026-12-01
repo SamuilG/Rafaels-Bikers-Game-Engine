@@ -10,8 +10,8 @@ enum class RenderPath : uint32_t { Forward, Deferred };
 enum class SuperResolution : uint32_t { Off, DlssQuality };
 struct EnvironmentLightingSettings {
     float intensity = 1.0f;
-    float diffuseIntensity = 1.0f;
-    float specularIntensity = 1.0f;
+    float diffuseIntensity = 0.42f;
+    float specularIntensity = 0.12f;
     std::array<float, 3> tint{1.0f, 1.0f, 1.0f};
     float saturation = 1.0f;
     float rotationDegrees = 0.0f;
@@ -22,6 +22,13 @@ struct ToneMappingSettings {
     bool acesEnabled = true;
     std::array<float, 5> acesCurve{2.51f, 0.03f, 2.43f, 0.59f, 0.14f};
     bool operator==(const ToneMappingSettings&) const = default;
+};
+struct BloomSettings {
+    float threshold = 0.37f; // Scene-linear HDR peak.
+    float softKnee = 0.84f; // Fraction of the threshold.
+    float spread = 0.87f;
+    float clamp = 5.0f; // Maximum HDR peak entering the blur.
+    bool operator==(const BloomSettings&) const = default;
 };
 enum class ScreenSpaceGiMethod : uint32_t { VisibilitySlices, RayMarch };
 
@@ -49,8 +56,8 @@ struct ScreenSpaceGiSettings {
     bool operator==(const ScreenSpaceGiSettings&) const = default;
 };
 struct RenderSettings {
-    RenderPath path = RenderPath::Forward;
-    bool vsyncEnabled = true; // Requests display synchronization; actual mode is a capability.
+    RenderPath path = RenderPath::Deferred;
+    bool vsyncEnabled = false; // Requests display synchronization; actual mode is a capability.
     uint32_t msaaSamples = 1; // 1 disables MSAA; supported choices are published by the renderer.
     bool taaEnabled = false;
     SuperResolution superResolution = SuperResolution::Off;
@@ -60,6 +67,7 @@ struct RenderSettings {
     ToneMappingSettings toneMapping;
     ScreenSpaceGiSettings ssgi;
     bool bloomEnabled = true;
+    BloomSettings bloom;
     bool ssrEnabled = true;
     bool ssaoEnabled = true;
     bool particlesEnabled = true; // Shared simulation/rendering switch.
@@ -67,8 +75,8 @@ struct RenderSettings {
     float frustumCullingPadding = 0.5f; // new frustum culling
     bool  lodEnabled = true;    // distance-based LOD selection
     bool mosaicEnabled = false; // key 5 toggle
-    float bloomExposure = 1.0f;      // 合成阶段曝光（传给 composite shader）。
-    float bloomStrength = 1.2f;      // Keep GGX highlights from washing out nearby detail.
+    float bloomExposure = 4.5f;      // 合成阶段曝光（传给 composite shader）。
+    float bloomStrength = 3.63f;
     bool operator==(const RenderSettings&) const = default;
 };
 inline bool UsesScreenSpaceGi(const RenderSettings& settings) {

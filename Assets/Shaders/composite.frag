@@ -46,7 +46,7 @@ void main() {
     }
     
     vec4 sceneSample = texture(uSceneTexture, uv);
-    vec3 bloomColor = texture(uBloomBlur, uv).rgb;
+    vec3 bloom = params.bloomStrength > 0.0 ? texture(uBloomBlur, uv).rgb * params.bloomStrength : vec3(0.0);
     float coverage = params.editorBackdrop > 0.5 ? clamp(sceneSample.a, 0.0, 1.0) : 1.0;
     vec3 backdrop = vec3(0.0);
     // The editor clears only empty background pixels to zero alpha, and omits
@@ -56,7 +56,7 @@ void main() {
         vec3 viewport = vec3(229.0, 227.0, 216.0) / 255.0;
         vec3 paper = vec3(240.0, 238.0, 225.0) / 255.0;
         backdrop = srgbToLinear(mix(viewport, paper, (1.0 - v2fTexCoord.y) * 0.25));
-        vec3 glow = max(bloomColor * params.bloomStrength * params.exposure, vec3(0.0));
+        vec3 glow = max(bloom * params.exposure, vec3(0.0));
         // Retain bloom spilling past object silhouettes without exposing the backdrop.
         vec3 mappedGlow = displayToneMap(glow);
         backdrop += (vec3(1.0) - backdrop) * mappedGlow;
@@ -88,7 +88,7 @@ void main() {
     // ==========================================
     // 3. 叠加 Bloom 并进行色调映射
     // ==========================================
-    vec3 hdrColor = (sceneColor + bloomColor * params.bloomStrength) * params.exposure;
+    vec3 hdrColor = (sceneColor + bloom) * params.exposure;
 
     vec3 mapped = displayToneMap(hdrColor);
     if (params.editorBackdrop > 0.5) mapped = mix(backdrop, mapped, coverage);

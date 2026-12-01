@@ -23,7 +23,7 @@ layout(location = 2) out vec4 oGEmissive;
 layout(location = 3) out vec4 oGMaterial;
 #else
 layout( location = 0 ) out vec4 oColor;       // 正常场景颜色
-layout( location = 1 ) out vec4 oBrightColor; // 提取的亮度颜
+layout(location = 1) out vec4 oSceneMask; // R: Bloom coverage, A: portal grade marker.
 #ifdef PBR_TRANSPARENT
 layout(location = 2) out float oReactive;
 #else
@@ -189,10 +189,10 @@ void main()
     vec3 finalColor = evaluatePbr(baseColor, metalness, roughness, ao, emissive, N);
 #ifdef PBR_TRANSPARENT
     oColor = vec4(finalColor * finalAlpha, finalAlpha);
-    oBrightColor = vec4(pbrBloom(finalColor) * finalAlpha, finalAlpha);
+    oSceneMask = vec4(finalAlpha, 0.0, 0.0, finalAlpha);
     oReactive = 1.0;
 #else
-    oBrightColor = vec4(pbrBloom(finalColor), 1.0);
+    oSceneMask = vec4(1.0, 0.0, 0.0, 1.0);
     vec3 outputColor = kLdrOutput ? linearToSrgb(toneMapAces(finalColor)) : finalColor;
     oColor = vec4(outputColor * finalAlpha, finalAlpha);
     oNormal = vec4(normalize(N), roughness);

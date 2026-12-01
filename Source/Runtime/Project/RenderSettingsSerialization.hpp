@@ -1,0 +1,183 @@
+#pragma once
+
+#include <cmath>
+#include <limits>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include "Runtime/UserState/RenderSettings.hpp"
+#include "ThirdParty/json/json.hpp"
+
+namespace engine {
+
+inline constexpr char kSceneRenderSettings[] = "renderSettings";
+
+namespace render_settings_detail {
+class Reader {
+public:
+    Reader(const nlohmann::json& object, std::string path) : mObject(object), mPath(std::move(path)) {
+        if (!mObject.is_object()) Invalid(mPath, "expected an object");
+    }
+
+    void Boolean(const char* key, bool& target) const {
+        if (const auto it = mObject.find(key); it != mObject.end()) {
+            if (!it->is_boolean()) Invalid(Field(key), "expected a boolean");
+            target = it->get<bool>();
+        }
+    }
+
+    template<class T>
+    void Number(const char* key, T& target, T min = std::numeric_limits<T>::lowest(),
+        T max = std::numeric_limits<T>::max()) const {
+        if (const auto it = mObject.find(key); it != mObject.end())
+            target = ReadNumber(*it, Field(key), min, max);
+    }
+
+    template<class Enum>
+    void Choice(const char* key, Enum& target, Enum last) const {
+        auto number = static_cast<std::uint32_t>(target);
+        Number(key, number, 0u, static_cast<std::uint32_t>(last));
+        target = static_cast<Enum>(number);
+    }
+
+    template<std::size_t N>
+    void Array(const char* key, std::array<float, N>& target,
+        const std::array<float, N>& mins, const std::array<float, N>& maxs) const {
+        const auto it = mObject.find(key);
+        if (it == mObject.end()) return;
+        const auto path = Field(key);
+        if (!it->is_array() || it->size() != N) Invalid(path, "incorrect array length");
+        for (std::size_t i = 0; i < N; ++i)
+            target[i] = ReadNumber((*it)[i], path + "[" + std::to_string(i) + "]", mins[i], maxs[i]);
+    }
+
+    std::optional<Reader> Object(const char* key) const {
+        const auto it = mObject.find(key);
+        if (it == mObject.end()) return std::nullopt;
+        return Reader(*it, Field(key));
+    }
+
+    std::string Field(const char* key) const { return mPath + "." + key; }
+
+    [[noreturn]] static void Invalid(const std::string& path, const char* reason) {
+        throw std::runtime_error(path + ": " + reason);
+    }
+
+private:
+    template<class T>
+    static T ReadNumber(const nlohmann::json& value, const std::string& path, T min, T max) {
+        if (std::is_integral_v<T> ? !value.is_number_integer() : !value.is_number())
+            Invalid(path, std::is_integral_v<T> ? "expected an integer" : "expected a number");
+        const double source = value.get<double>();
+        // Round JSON decimals to the precision of authored floats before comparing bounds.
+        double number = source;
+        if constexpr (std::is_same_v<T, float>) {
+            if (std::abs(source) > std::numeric_limits<float>::max()) Invalid(path, "number is out of range");
+            number = static_cast<float>(source);
+        }
+        if (!std::isfinite(number) || number < min || number > max) Invalid(path, "number is out of range");
+        return static_cast<T>(number);
+    }
+
+    const nlohmann::json& mObject;
+    std::string mPath;
+};
+} // namespace render_settings_detail
+
+inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
+    using render_settings_detail::Reader;
+    const Reader root(value, kSceneRenderSettings);
+    RenderSettings settings;
+    root.Choice("path", settings.path, RenderPath::Deferred);
+    root.Boolean("vsyncEnabled", settings.vsyncEnabled);
+    root.Number("msaaSamples", settings.msaaSamples, 1u, 8u);
+    if ((settings.msaaSamples & (settings.msaaSamples - 1)) != 0)
+        Reader::Invalid(root.Field("msaaSamples"), "expected 1, 2, 4 or 8 samples");
+    root.Boolean("taaEnabled", settings.taaEnabled);
+    root.Choice("superResolution", settings.superResolution, SuperResolution::DlssQuality);
+    root.Number("taaHistoryWeight", settings.taaHistoryWeight, 0.0f, 0.98f);
+    root.Boolean("iblEnabled", settings.iblEnabled);
+    root.Boolean("bloomEnabled", settings.bloomEnabled);
+    root.Boolean("ssrEnabled", settings.ssrEnabled);
+    root.Boolean("ssaoEnabled", settings.ssaoEnabled);
+    root.Boolean("particlesEnabled", settings.particlesEnabled);
+    root.Boolean("frustumCullingEnabled", settings.frustumCullingEnabled);
+    root.Number("frustumCullingPadding", settings.frustumCullingPadding);
+    root.Boolean("lodEnabled", settings.lodEnabled);
+    root.Boolean("mosaicEnabled", settings.mosaicEnabled);
+    root.Number("bloomExposure", settings.bloomExposure, 0.01f, 8.0f);
+    root.Number("bloomStrength", settings.bloomStrength, 0.0f, 5.0f);
+
+    if (const auto environment = root.Object("environment")) {
+        auto& env = settings.environment;
+        environment->Number("intensity", env.intensity, 0.0f, 4.0f);
+        environment->Number("diffuseIntensity", env.diffuseIntensity, 0.0f, 4.0f);
+        environment->Number("specularIntensity", env.specularIntensity, 0.0f, 4.0f);
+        // The color editor also accepts directly entered values outside its drag range.
+        constexpr float limit = std::numeric_limits<float>::max();
+        environment->Array("tint", env.tint, {-limit, -limit, -limit}, {limit, limit, limit});
+        environment->Number("saturation", env.saturation, 0.0f, 2.0f);
+        environment->Number("rotationDegrees", env.rotationDegrees, -180.0f, 180.0f);
+        environment->Boolean("ignoreSceneOverride", env.ignoreSceneOverride);
+    }
+    if (const auto toneMapping = root.Object("toneMapping")) {
+        toneMapping->Boolean("acesEnabled", settings.toneMapping.acesEnabled);
+        toneMapping->Array("acesCurve", settings.toneMapping.acesCurve, {0.0f, 0.0f, 0.0f, 0.0f, 0.001f},
+            {5.0f, 1.0f, 5.0f, 2.0f, 1.0f});
+    }
+    if (const auto ssgi = root.Object("ssgi")) {
+        auto& gi = settings.ssgi;
+        ssgi->Boolean("enabled", gi.enabled);
+        ssgi->Boolean("indirectOnly", gi.indirectOnly);
+        ssgi->Number("intensity", gi.intensity, 0.0f, ScreenSpaceGiSettings::kMaxIntensity);
+        ssgi->Number("radius", gi.radius, 0.5f, ScreenSpaceGiSettings::kMaxRadius);
+        ssgi->Number("rayCount", gi.rayCount, ScreenSpaceGiSettings::kMinRayCount, ScreenSpaceGiSettings::kMaxRayCount);
+        ssgi->Choice("method", gi.method, ScreenSpaceGiMethod::RayMarch);
+        ssgi->Number("sliceCount", gi.sliceCount, ScreenSpaceGiSettings::kMinSliceCount, ScreenSpaceGiSettings::kMaxSliceCount);
+        ssgi->Number("sliceSteps", gi.sliceSteps, ScreenSpaceGiSettings::kMinSliceSteps, ScreenSpaceGiSettings::kMaxSliceSteps);
+        ssgi->Number("thickness", gi.thickness, ScreenSpaceGiSettings::kMinThickness, ScreenSpaceGiSettings::kMaxThickness);
+    }
+    if (const auto bloom = root.Object("bloom")) {
+        bloom->Number("threshold", settings.bloom.threshold, 0.0f, 8.0f);
+        bloom->Number("softKnee", settings.bloom.softKnee, 0.0f, 1.0f);
+        bloom->Number("spread", settings.bloom.spread, 0.0f, 1.0f);
+        bloom->Number("clamp", settings.bloom.clamp, 0.1f, 32.0f);
+    }
+    return settings;
+}
+
+inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
+    const auto& env = settings.environment;
+    const auto& gi = settings.ssgi;
+    const auto& bloom = settings.bloom;
+    const nlohmann::json value = {
+        {"path", static_cast<std::uint32_t>(settings.path)}, {"vsyncEnabled", settings.vsyncEnabled},
+        {"msaaSamples", settings.msaaSamples}, {"taaEnabled", settings.taaEnabled},
+        {"superResolution", static_cast<std::uint32_t>(settings.superResolution)}, {"taaHistoryWeight", settings.taaHistoryWeight},
+        {"iblEnabled", settings.iblEnabled}, {"bloomEnabled", settings.bloomEnabled},
+        {"ssrEnabled", settings.ssrEnabled}, {"ssaoEnabled", settings.ssaoEnabled}, {"particlesEnabled", settings.particlesEnabled},
+        {"frustumCullingEnabled", settings.frustumCullingEnabled}, {"frustumCullingPadding", settings.frustumCullingPadding},
+        {"lodEnabled", settings.lodEnabled}, {"mosaicEnabled", settings.mosaicEnabled},
+        {"bloomExposure", settings.bloomExposure}, {"bloomStrength", settings.bloomStrength},
+        {"environment", {{"intensity", env.intensity}, {"diffuseIntensity", env.diffuseIntensity},
+            {"specularIntensity", env.specularIntensity}, {"tint", env.tint}, {"saturation", env.saturation},
+            {"rotationDegrees", env.rotationDegrees}, {"ignoreSceneOverride", env.ignoreSceneOverride}}},
+        {"toneMapping", {{"acesEnabled", settings.toneMapping.acesEnabled}, {"acesCurve", settings.toneMapping.acesCurve}}},
+        {"ssgi", {{"enabled", gi.enabled}, {"indirectOnly", gi.indirectOnly}, {"intensity", gi.intensity}, {"radius", gi.radius},
+            {"rayCount", gi.rayCount}, {"method", static_cast<std::uint32_t>(gi.method)}, {"sliceCount", gi.sliceCount},
+            {"sliceSteps", gi.sliceSteps}, {"thickness", gi.thickness}}},
+        {"bloom", {{"threshold", bloom.threshold}, {"softKnee", bloom.softKnee}, {"spread", bloom.spread}, {"clamp", bloom.clamp}}}
+    };
+    (void)DeserializeRenderSettings(value);
+    return value;
+}
+
+inline std::optional<RenderSettings> ReadSceneRenderSettings(const nlohmann::json& document) {
+    const auto it = document.find(kSceneRenderSettings);
+    if (it == document.end()) return std::nullopt;
+    return DeserializeRenderSettings(*it);
+}
+
+} // namespace engine

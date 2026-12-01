@@ -132,8 +132,7 @@ vec3 evaluatePbr(vec3 baseColor, float metalness, float roughness, float ao, vec
             LambientSpecular * max(uScene.iblParams.z, 0.0)) * ao * max(uScene.iblParams.x, 0.0);
     }
     // 最终合并（如果 IBL 关闭，Lambient 就是 vec3(0.0)）
-    // Bound storage to finite RGBA16F radiance before Bloom extraction.
+    // Bound stored HDR radiance to the finite RGBA16F range.
     return clamp(Lambient + totalLo + emissive, vec3(0.0), vec3(65504.0));
 }
-#include "pbr_bloom.glsl"
 #endif

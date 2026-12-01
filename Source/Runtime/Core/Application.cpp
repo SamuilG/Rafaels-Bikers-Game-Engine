@@ -125,7 +125,7 @@ namespace engine {
         // ==============================================================
         InitializeCameraDefaults();
         m_currentScene->Init(renderSystem, sceneManager, physicsSystem, inputSystem, eventSystem, &mGameplayState, animationSystem, audioSystem);
-        ApplySceneWorkspace();
+        ApplySceneWorkspace(true);
         sceneManager->Update(0.0f);
         if (mOptions.editingProject) m_currentScene->RefreshEditorCameraPreview();
         RefreshGameCameraEntity();
@@ -256,7 +256,7 @@ namespace engine {
         return scene;
     }
 
-    void Application::ApplySceneWorkspace() {
+    void Application::ApplySceneWorkspace(bool restoreRenderSettings) {
         EnsureGameCameraEntity(sceneManager->get_world(), mState.camera);
         if (mEditorPlaySession) {
             ApplyEditorSceneToPlay();
@@ -273,9 +273,9 @@ namespace engine {
             nlohmann::json document;
             input >> document;
             ValidateSceneDocument(document);
-            InstantiateSceneDocument(document, *sceneManager, *renderSystem);
+            InstantiateSceneDocument(document, *sceneManager, *renderSystem, restoreRenderSettings);
         } else if (!documentPath.empty() && std::filesystem::exists(std::filesystem::u8path(documentPath))) {
-            if (!EngineUi::LoadProject(sceneManager, renderSystem, documentPath))
+            if (!EngineUi::LoadProject(sceneManager, renderSystem, documentPath, restoreRenderSettings))
                 throw std::runtime_error("Cannot load project scene snapshot: " + documentPath);
         }
         if (mOptions.editingProject) {
@@ -389,7 +389,7 @@ namespace engine {
             // Instantiate all authored entities and their asset dependencies;
             // the native-scene name matching path below is only for compiled
             // game content whose factory already constructs its entities.
-            InstantiateSceneDocument(saved.authoringDocument, *sceneManager, *renderSystem);
+            InstantiateSceneDocument(saved.authoringDocument, *sceneManager, *renderSystem, false);
             return;
         }
         EditorSceneAdapter runtimeScene(sceneManager);
@@ -602,7 +602,7 @@ namespace engine {
             m_currentScene = CreateScene();
             InitializeCameraDefaults();
             m_currentScene->Init(renderSystem, sceneManager, physicsSystem, inputSystem, eventSystem, &mGameplayState, animationSystem, audioSystem);
-            ApplySceneWorkspace();
+            ApplySceneWorkspace(false);
             sceneManager->Update(0.0f);
             if (mOptions.editingProject) m_currentScene->RefreshEditorCameraPreview();
             RefreshGameCameraEntity();

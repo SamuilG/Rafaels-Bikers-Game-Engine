@@ -16,6 +16,7 @@
 #include <unordered_set>
 #include <glm/glm.hpp>
 #include "ThirdParty/json/json.hpp"
+#include "RenderSettingsSerialization.hpp"
 #include "Runtime/Scene/CameraSerialization.hpp"
 #include "Runtime/Scene/LightSerialization.hpp"
 #include "Runtime/Scene/PortalShardSerialization.hpp"
@@ -219,6 +220,7 @@ inline void ValidateSceneDocument(const nlohmann::json& document) {
     using namespace scene_document_detail;
     Object(document, "root", {"schemaVersion", "models", "entities", "particles"});
     Integer(document["schemaVersion"], "schemaVersion", 1, 1);
+    (void)ReadSceneRenderSettings(document);
     for (const auto* key : {"models", "entities", "particles"})
         if (!document[key].is_array() || document[key].size() > 100000) Invalid(key, "expected a bounded array");
     if (document["particles"].size() > 256) Invalid("particles", "at most 256 emitters are supported");
