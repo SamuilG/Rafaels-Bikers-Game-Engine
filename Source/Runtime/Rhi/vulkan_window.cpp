@@ -1,6 +1,7 @@
 #include "vulkan_window.hpp"
 #include "SwapchainExtent.hpp"
 #include "PresentMode.hpp"
+#include "DlssNgx.hpp"
 
 // SOLUTION_TAGS: vulkan-(ex-[^12]|cw-.)
 
@@ -33,7 +34,7 @@ namespace
 	VkDevice create_device( 
 		VkPhysicalDevice,
 		std::vector<std::uint32_t> const& aQueueFamilies,
-		std::vector<char const*> const& aEnabledDeviceExtensions = {}
+		std::vector<char const*> const& aEnabledDeviceExtensions, bool dlss
 	);
 
 	std::vector<VkSurfaceFormatKHR> get_surface_formats( VkPhysicalDevice, VkSurfaceKHR );
@@ -93,6 +94,7 @@ namespace labut2
 		, presentFamilyIndex( aOther.presentFamilyIndex )
 		, presentQueue( std::exchange( aOther.presentQueue, VK_NULL_HANDLE ) )
 		, vsyncEnabled( aOther.vsyncEnabled )
+		, dlssExtensionsEnabled( aOther.dlssExtensionsEnabled )
 		, presentMode( aOther.presentMode )
 		, swapchain( std::exchange( aOther.swapchain, VK_NULL_HANDLE ) )
 		, swapImages( std::move( aOther.swapImages ) )
@@ -109,6 +111,7 @@ namespace labut2
 		std::swap( presentFamilyIndex, aOther.presentFamilyIndex );
 		std::swap( presentQueue, aOther.presentQueue );
 		std::swap( vsyncEnabled, aOther.vsyncEnabled );
+		std::swap( dlssExtensionsEnabled, aOther.dlssExtensionsEnabled );
 		std::swap( presentMode, aOther.presentMode );
 		std::swap( swapchain, aOther.swapchain );
 		std::swap( swapImages, aOther.swapImages );
@@ -186,6 +189,7 @@ namespace labut2
 		}
 #		endif // ~ debug builds
 
+		const bool dlssInstanceExtensions = EnableDlssInstanceExtensions(enabledExensions);
 		for( auto const& layer : enabledLayers )
 			std::print( stderr, "Enabling layer: {}\n", layer );
 
@@ -279,6 +283,8 @@ namespace labut2
 
 		//done TODO: list necessary extensions here
 		enabledDevExensions.emplace_back( VK_KHR_SWAPCHAIN_EXTENSION_NAME );
+		ret.dlssExtensionsEnabled = dlssInstanceExtensions &&
+			EnableDlssDeviceExtensions(ret.instance, ret.physicalDevice, enabledDevExensions);
 
 		for( auto const& ext : enabledDevExensions )
 			std::print( stderr, "Enabling device extension: {}\n", ext );
@@ -314,7 +320,7 @@ namespace labut2
         }
 
 
-		ret.device = create_device( ret.physicalDevice, queueFamilyIndices, enabledDevExensions );
+		ret.device = create_device( ret.physicalDevice, queueFamilyIndices, enabledDevExensions, ret.dlssExtensionsEnabled );
 
 		// Retrieve VkQueues
 		vkGetDeviceQueue( ret.device, ret.graphicsFamilyIndex, 0, &ret.graphicsQueue );
@@ -647,7 +653,7 @@ namespace
 		return {};
 	}
 
-	VkDevice create_device( VkPhysicalDevice aPhysicalDev, std::vector<std::uint32_t> const& aQueues, std::vector<char const*> const& aEnabledExtensions )
+	VkDevice create_device( VkPhysicalDevice aPhysicalDev, std::vector<std::uint32_t> const& aQueues, std::vector<char const*> const& aEnabledExtensions, bool dlss )
 	{
 		if( aQueues.empty() )
 			throw lut::Error( "create_device(): no queues requested" );
@@ -672,10 +678,20 @@ namespace
 		deviceFeatures.independentBlend = VK_TRUE; // 开启独立混合特性
 		// No extra Vulkan 1.0 features for now.
 
+		VkPhysicalDeviceVulkan12Features vk12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+		if (dlss) {
+			VkPhysicalDeviceFeatures2 supported{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+			supported.pNext = &vk12;
+			vkGetPhysicalDeviceFeatures2(aPhysicalDev, &supported);
+			const bool bufferDeviceAddress = vk12.bufferDeviceAddress;
+			vk12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+			vk12.bufferDeviceAddress = bufferDeviceAddress;
+		}
 		VkPhysicalDeviceVulkan13Features vk13{};
 		vk13.sType  = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
 		vk13.synchronization2  = VK_TRUE;
 		vk13.dynamicRendering  = VK_TRUE;
+		vk13.pNext = dlss ? &vk12 : nullptr;
 
 		VkPhysicalDeviceVulkan14Features vk14{};
 		vk14.sType  = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES;

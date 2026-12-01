@@ -22,7 +22,7 @@
 #include "../../Debug/DebugRenderer.hpp"
 
 namespace lut = labut2;
-namespace engine { class FrameGraph; class DeferredRendering; class SceneComposition; }
+namespace engine { class FrameGraph; class DeferredRendering; class SceneComposition; struct ScreenSpaceGiFrame; class DlssPass; }
 
 struct PortalShardPass {
 	std::span<const engine::PortalShardVisual> shards;
@@ -61,6 +61,7 @@ struct PortalWavePass {
 	std::span<const float> groundUpload;
 	std::span<const glsl::PortalGroundMaterialMapping> groundMaterialUpload;
 	std::span<const PortalGroundDraw> groundDraws;
+	VkImage portalSceneCopy = VK_NULL_HANDLE;
 };
 
 void record_commands(
@@ -208,7 +209,10 @@ void record_commands(
 	const CheckpointSurfacePass* aCheckpointSurface = nullptr,
 	engine::DeferredRendering* aDeferred = nullptr,
 	engine::SceneComposition* aComposition = nullptr,
-	lut::GpuPassTimer* aPassTimer = nullptr
+	lut::GpuPassTimer* aPassTimer = nullptr,
+	const engine::ScreenSpaceGiFrame* aGi = nullptr,
+	engine::DlssPass* aDlss = nullptr,
+	engine::TemporalAntiAliasing* aDlssTemporal = nullptr
 );
 
 

@@ -169,7 +169,8 @@ public:
         vmaUnmapMemory(allocator.allocator, b.allocation); return pixels;
     }
     labut2::Pipeline Pipeline(VkPipelineLayout layout, bool pbr, bool ldr = false, bool portal = false, bool skybox = false, bool gbuffer = false, bool lighting = false, bool geometryDepth = false,
-        const char* fragment = nullptr, const TransparencyAttachments* transparency = nullptr, VkFormat outputFormat = VK_FORMAT_UNDEFINED, VkColorComponentFlags writeMask = 15) {
+        const char* fragment = nullptr, const TransparencyAttachments* transparency = nullptr, VkFormat outputFormat = VK_FORMAT_UNDEFINED,
+        VkColorComponentFlags writeMask = 15, uint32_t colorCount = 0) {
         using Shader = labut2::UniqueHandle<VkShaderModule, VkDevice, vkDestroyShaderModule>;
         std::array<Shader, 2> modules;
         VkPipelineShaderStageCreateInfo stages[2]{};
@@ -200,6 +201,7 @@ public:
         attachments[0].colorWriteMask = writeMask;
         if (transparency) std::copy(transparency->blends.begin(),transparency->blends.end(),attachments);
         VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO}; blend.attachmentCount = lighting ? 2 : gbuffer ? 4 : pbr && !ldr ? 3 : 1; blend.pAttachments = attachments;
+        if (colorCount) blend.attachmentCount = colorCount;
         VkDynamicState states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
         VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO}; dynamic.dynamicStateCount = 2; dynamic.pDynamicStates = states;
         VkFormat formats[4] = {ldr ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT};

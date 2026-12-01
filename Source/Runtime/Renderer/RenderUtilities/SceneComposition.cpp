@@ -1,4 +1,6 @@
 #include "SceneComposition.hpp"
+#include "FullscreenEffectPipeline.hpp"
+#include "ScreenSpaceGi.hpp"
 #include "../FrameGraphCapture.hpp"
 #include "../../Rhi/load.hpp"
 #include "../../Rhi/error.hpp"
@@ -16,38 +18,6 @@ void Barrier(VkCommandBuffer cmd, VkImage image, VkImageLayout before, VkImageLa
     info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
         0, 0, nullptr, 0, nullptr, 1, &info);
-}
-lut::Pipeline Pipeline(const lut::VulkanContext& context, VkPipelineLayout layout,
-    const char* fragment, VkFormat format, VkColorComponentFlags writeMask = 15) {
-    using Shader = lut::UniqueHandle<VkShaderModule, VkDevice, vkDestroyShaderModule>;
-    std::array<Shader, 2> modules;
-    VkPipelineShaderStageCreateInfo stages[2]{};
-    const char* paths[]{"Assets/Shaders/spirv/fullscreen.vert.spv", fragment};
-    for (int i = 0; i < 2; ++i) {
-        const auto code = lut::load_file_u32(paths[i]);
-        VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO}; info.codeSize = code.size() * 4; info.pCode = code.data();
-        VkShaderModule module{}; Check(vkCreateShaderModule(context.device, &info, nullptr, &module), "Composition shader");
-        modules[i] = Shader(context.device, module);
-        stages[i] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-        stages[i].stage = i ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT;
-        stages[i].module = module; stages[i].pName = "main";
-    }
-    VkPipelineVertexInputStateCreateInfo vertex{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-    VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO}; assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-    VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO}; viewport.viewportCount = viewport.scissorCount = 1;
-    VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO}; raster.polygonMode = VK_POLYGON_MODE_FILL; raster.lineWidth = 1;
-    VkPipelineMultisampleStateCreateInfo samples{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO}; samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-    VkPipelineColorBlendAttachmentState attachment{}; attachment.colorWriteMask = writeMask;
-    VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO}; blend.attachmentCount = 1; blend.pAttachments = &attachment;
-    const VkDynamicState states[]{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-    VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO}; dynamic.dynamicStateCount = 2; dynamic.pDynamicStates = states;
-    VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO}; rendering.colorAttachmentCount = 1; rendering.pColorAttachmentFormats = &format;
-    VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO}; info.pNext = &rendering; info.layout = layout;
-    info.stageCount = 2; info.pStages = stages; info.pVertexInputState = &vertex; info.pInputAssemblyState = &assembly;
-    info.pViewportState = &viewport; info.pRasterizationState = &raster; info.pMultisampleState = &samples;
-    info.pColorBlendState = &blend; info.pDynamicState = &dynamic;
-    VkPipeline pipeline{}; Check(vkCreateGraphicsPipelines(context.device, {}, 1, &info, nullptr, &pipeline), "Composition pipeline");
-    return lut::Pipeline(context.device, pipeline);
 }
 lut::ImageWithView Mask(const lut::VulkanContext& context, const lut::Allocator& allocator, VkExtent2D extent) {
     VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO}; info.imageType = VK_IMAGE_TYPE_2D;
@@ -69,42 +39,43 @@ bool SceneComposition::NeedsConfigure(VkExtent2D extent, VkImageView mainColor, 
 }
 void SceneComposition::Configure(const lut::VulkanWindow& window, const lut::Allocator& allocator,
     VkPipelineLayout rigid, VkPipelineLayout skinned, const Views& colors, const Views& bright,
-    const ImageAndView& ssr, const ImageAndView& ssao, bool hdr) {
+    const ImageAndView& ssr, const ImageAndView& ssao, bool hdr, VkExtent2D extent, ImageAndView upscaled) {
     if (!mLayout.handle) {
-        VkDescriptorSetLayoutBinding bindings[5]{};
-        for (uint32_t i = 0; i < 5; ++i) bindings[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
-        VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO}; setInfo.bindingCount = 5; setInfo.pBindings = bindings;
+        VkDescriptorSetLayoutBinding bindings[6]{};
+        for (uint32_t i = 0; i < 6; ++i) bindings[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+        VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO}; setInfo.bindingCount = 6; setInfo.pBindings = bindings;
         VkDescriptorSetLayout set{}; Check(vkCreateDescriptorSetLayout(window.device, &setInfo, nullptr, &set), "Composition descriptors"); mSetLayout = lut::DescriptorSetLayout(window.device, set);
         VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float)};
         VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO}; layoutInfo.setLayoutCount = 1; layoutInfo.pSetLayouts = &set;
         layoutInfo.pushConstantRangeCount = 1; layoutInfo.pPushConstantRanges = &push;
         VkPipelineLayout layout{}; Check(vkCreatePipelineLayout(window.device, &layoutInfo, nullptr, &layout), "Composition layout"); mLayout = lut::PipelineLayout(window.device, layout);
-        mHdrEffects = Pipeline(window, layout, "Assets/Shaders/spirv/scene_effects.frag.spv", VK_FORMAT_R16G16B16A16_SFLOAT);
-        mSeed = Pipeline(window, layout, "Assets/Shaders/spirv/temporal_reactive.frag.spv", VK_FORMAT_R8_UNORM, VK_COLOR_COMPONENT_R_BIT);
-        mBloom = Pipeline(window, layout, "Assets/Shaders/spirv/bloom_extract.frag.spv", VK_FORMAT_R16G16B16A16_SFLOAT, 7);
+        mHdrEffects = CreateFullscreenEffectPipeline(window, layout, "Assets/Shaders/spirv/scene_effects.frag.spv", VK_FORMAT_R16G16B16A16_SFLOAT);
+        mSeed = CreateFullscreenEffectPipeline(window, layout, "Assets/Shaders/spirv/temporal_reactive.frag.spv", VK_FORMAT_R8_UNORM, VK_COLOR_COMPONENT_R_BIT);
+        mBloom = CreateFullscreenEffectPipeline(window, layout, "Assets/Shaders/spirv/bloom_extract.frag.spv", VK_FORMAT_R16G16B16A16_SFLOAT, 7);
         mRigid = create_transparent_pipeline(window, rigid); mSkinned = create_transparent_skinned_pipeline(window, skinned);
         VkSamplerCreateInfo samplerInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO}; samplerInfo.minFilter = samplerInfo.magFilter = VK_FILTER_NEAREST;
         samplerInfo.addressModeU = samplerInfo.addressModeV = samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         VkSampler sampler{}; Check(vkCreateSampler(window.device, &samplerInfo, nullptr, &sampler), "Composition sampler"); mSampler = lut::Sampler(window.device, sampler);
     }
-    mPool = {}; mSets = {}; mExtent = window.swapchainExtent; mColors = colors; mBright = bright; mSsr = ssr; mSsao = ssao;
-    if (hdr || mHdrScratch.image) mHdrScratch = create_offscreen_buffer(window, allocator, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    mPool = {}; mSets = {}; mExtent = extent.width && extent.height ? extent : window.swapchainExtent; mColors = colors; mBright = bright; mSsr = ssr; mSsao = ssao; mUpscaled = upscaled;
+    if (hdr || mHdrScratch.image) mHdrScratch = create_offscreen_buffer(window, allocator, mExtent, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     for (auto& mask : mReactive) mask = Mask(window, allocator, mExtent);
-    VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 25};
+    VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 30};
     VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO}; poolInfo.maxSets = 5; poolInfo.poolSizeCount = 1; poolInfo.pPoolSizes = &size;
     VkDescriptorPool pool{}; Check(vkCreateDescriptorPool(window.device, &poolInfo, nullptr, &pool), "Composition pool"); mPool = lut::DescriptorPool(window.device, pool);
     std::array<VkDescriptorSetLayout, 5> layouts; layouts.fill(mSetLayout.handle);
     VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO}; allocation.descriptorPool = pool; allocation.descriptorSetCount = 5; allocation.pSetLayouts = layouts.data();
     Check(vkAllocateDescriptorSets(window.device, &allocation, mSets.data()), "Composition sets");
     for (uint32_t view = 0; view < 5; ++view) {
-        const VkImageView views[]{colors[view].view, ssr.view, ssao.view, bright[view].view, Reactive(view).view};
-        VkDescriptorImageInfo images[5]{}; VkWriteDescriptorSet writes[5]{};
-        for (uint32_t i = 0; i < 5; ++i) {
+        const VkImageView views[]{colors[view].view, ssr.view, ssao.view, bright[view].view, Reactive(view).view,
+            view == 0 && mUpscaled.view ? mUpscaled.view : colors[view].view};
+        VkDescriptorImageInfo images[6]{}; VkWriteDescriptorSet writes[6]{};
+        for (uint32_t i = 0; i < 6; ++i) {
             images[i] = {mSampler.handle, views[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
             writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; writes[i].dstSet = mSets[view]; writes[i].dstBinding = i;
             writes[i].descriptorCount = 1; writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; writes[i].pImageInfo = &images[i];
         }
-        vkUpdateDescriptorSets(window.device, 5, writes, 0, nullptr);
+        vkUpdateDescriptorSets(window.device, 6, writes, 0, nullptr);
     }
 }
 void SceneComposition::Shutdown() {
@@ -125,15 +96,22 @@ void SceneComposition::Fullscreen(VkCommandBuffer cmd, uint32_t view, VkPipeline
     vkCmdPushConstants(cmd, mLayout.handle, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float), &parameter);
     vkCmdDraw(cmd, 3, 1, 0, 0); vkCmdEndRendering(cmd);
 }
-void SceneComposition::ApplyHdrEffects(VkCommandBuffer cmd, bool backdrop, FrameGraph* frameGraph) {
+void SceneComposition::ApplyHdrEffects(VkCommandBuffer cmd, bool backdrop, FrameGraph* frameGraph, const ScreenSpaceGiFrame* gi) {
     FrameGraphCapture graph(frameGraph); using Access = FrameGraph::Access;
     graph.Image(mHdrScratch.image, "HDR screen-space composition", mExtent);
-    graph.Pass("Deferred HDR effects (SSR / SSAO)", "HDR composition");
-    for (const auto image : {mColors[0].image, mBright[0].image, mSsr.image, mSsao.image}) graph.Use(image, Access::Sample);
-    graph.Use(mHdrScratch.image, Access::Color);
+    if (!gi) {
+        graph.Pass("Deferred HDR effects (SSR / SSAO)", "HDR composition");
+        for (const auto image : {mColors[0].image, mBright[0].image, mSsr.image, mSsao.image}) graph.Use(image, Access::Sample);
+        graph.Use(mHdrScratch.image, Access::Color);
+    }
     Barrier(cmd, mBright[0].image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     Barrier(cmd, mHdrScratch.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    Fullscreen(cmd, 0, mHdrEffects.handle, {mHdrScratch.image, mHdrScratch.view}, VK_ATTACHMENT_LOAD_OP_DONT_CARE, backdrop ? 1.f : 0.f);
+    const ImageAndView output{mHdrScratch.image, mHdrScratch.view};
+    if (gi) {
+        gi->renderer.Record(cmd, output, gi->scene, gi->settings, gi->frame, gi->historyValid, backdrop, frameGraph);
+    } else {
+        Fullscreen(cmd, 0, mHdrEffects.handle, output, VK_ATTACHMENT_LOAD_OP_DONT_CARE, backdrop ? 1.f : 0.f);
+    }
     Barrier(cmd, mHdrScratch.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     Barrier(cmd, mColors[0].image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     graph.Pass("Copy HDR effects to scene", "Transfer"); graph.Use(mHdrScratch.image, Access::CopySource); graph.Use(mColors[0].image, Access::CopyDestination);
@@ -175,7 +153,8 @@ void SceneComposition::BeginTransparency(VkCommandBuffer cmd, uint32_t view, con
 }
 void SceneComposition::ExtractBloom(VkCommandBuffer cmd, FrameGraph* frameGraph) {
     FrameGraphCapture graph(frameGraph); using Access = FrameGraph::Access;
-    graph.Pass("Bloom extract (resolved HDR)", "Post process"); graph.Use(mColors[0].image, Access::Sample);
+    graph.Pass("Bloom extract (resolved HDR)", "Post process");
+    graph.Use(mUpscaled.image ? mUpscaled.image : mColors[0].image, Access::Sample);
     graph.Use(Reactive(0).image, Access::Sample); graph.Use(mBright[0].image, Access::LoadColor);
     Barrier(cmd, Reactive(0).image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     Barrier(cmd, mBright[0].image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);

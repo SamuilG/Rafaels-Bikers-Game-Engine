@@ -28,6 +28,10 @@ foreach ($include in $definitions.ClCompile.AdditionalIncludeDirectories.Split('
 $arguments += '"' + (Join-Path $repoRoot 'Tests/Rendering/AntiAliasingIntegrationTests.cpp') + '"'
 $arguments += '/Fo"' + (Join-Path $outputDirectory 'AntiAliasingIntegrationTests.obj') + '"'
 $executable = Join-Path $outputDirectory 'AntiAliasingIntegrationTests.exe'
+$dlssRuntime = Join-Path $repoRoot 'Bin/Release-x64/nvngx_dlss.dll'
+if (Test-Path -LiteralPath $dlssRuntime) {
+    Copy-Item -LiteralPath $dlssRuntime -Destination $outputDirectory -Force
+}
 $arguments += '/Fe"' + $executable + '"'
 foreach ($library in @('BikersProject', 'Engine', 'GLFW', 'JoltPhysics', 'ImGui')) {
     $path = Join-Path $repoRoot "Intermediate/Bin/Release-x64/$library/$library.lib"

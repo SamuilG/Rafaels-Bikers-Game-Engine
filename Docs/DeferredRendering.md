@@ -62,6 +62,11 @@ flowchart TD
 transparency. Portal pixels keep their remote-camera radiance instead of
 receiving main-camera SSR/AO. The final composite bypasses these effects once
 they have been applied in HDR, so neither effect nor tone mapping runs twice.
+Deferred SSR applies the receiver's GGX split-sum specular response and replaces
+only the environment specular term in proportion to hit confidence. A miss
+retains the environment term. Both paths of the Deferred HDR composition use
+the same signed specular correction, then the SSGI path adds the diffuse bounce.
+The Forward renderer and the SSR buffer view use the existing trace output.
 
 glTF **BLEND** materials use **Forward transparency (HDR)** with the same PBR,
 shadow and IBL code. Rigid and skeletal draws are sorted together by view-space
@@ -102,10 +107,107 @@ Frame Graph now includes per-Pass GPU timing and guarded Forward/Deferred
 comparisons. See [the measured performance assessment](RenderingPerformance.md)
 for the current workload results and Tile/Cluster/MSAA priorities.
 
+## Screen-space global illumination
+
+Select **Deferred**, then enable **Screen Space Global Illumination (SSGI)**
+under **Render Settings > Rendering** in a Default viewport. It is off by
+default. **SSGI strength** (0–8, default 1) multiplies indirect diffuse
+radiance in HDR before tone mapping. **SSGI radius** (0.5–32, default 4) limits
+the source distance in scene units.
+
+**Visibility slices** is the default method. It samples both sides of each
+screen-space slice in order of increasing screen distance, then projects each
+depth sample and its estimated thickness to angular sectors. Only newly covered
+sectors contribute. Receiving cosine, emitter facing and the solid angle of a
+sector weight the radiance. **SSGI slices** controls angular coverage (1–4,
+default 2). **SSGI steps per side** controls samples along each direction (4–16,
+default 12). **SSGI thickness** controls the estimated surface depth (0.1–5 scene
+units, default 1). Increasing it can help more distant surfaces contribute and
+can hide fine occlusion details. See the [three.js SSGI example](https://threejs.org/examples/webgpu_postprocessing_ssgi.html)
+and [Screen Space Indirect Lighting with Visibility Bitmask](https://cdrinmatane.github.io/cgspotlight-slides/ssilvb_slides.pdf).
+
+**Ray march** uses cosine-weighted rays with 12 near depth steps and
+intersection refinement. Radii above 12 scene units add up to 12 farther steps.
+**SSGI rays** sets the number of rays per half-resolution pixel (4–16, default 4).
+
+**Show SSGI only** displays the traced diffuse contribution before the usual
+exposure and tone mapping, with main-view transparency and Bloom excluded from
+that inspection. SSGI has its own temporal accumulation and works with TAA off.
+
+When enabled, Deferred Lighting writes a separate HDR radiance source. It contains
+shadowed direct diffuse, diffuse IBL reflected by the surface, and emission.
+This lets a red wall lit by the sky transfer color onto the floor even outside
+a spotlight's beam. Specular highlights and previously accumulated GI are
+excluded from the source. The final HDR pass uses the same SSR and SSAO base
+with the effect on or off, then adds the local diffuse bounce with the receiver's
+material response. Samples with no visible source contribute zero.
+
+Rigid and skinned motion vectors are shared with TAA. Changing the SSGI sampling
+method or its settings invalidates the GI history. The history uses previous
+depth, normals and local radiance bounds to reject or constrain history. The spatial filter and
+final upsampling compare depth and normals. Portal surfaces reject both the
+emitter and receiver roles. Transparent surfaces and remote Portal views keep
+their existing shading. Areas outside the view or behind visible surfaces
+depend on the environment fallback.
+
+A fixed 720 x 500 view of the repository's Sponza asset on an RTX 2060 SUPER
+measured 22,630 upward-facing pixels in the center floor band. At strength 1,
+the mean linear GI luminance rose from 0.000343 at radius 12 and four rays to
+0.001139 at radius 32 and four rays, 0.001174 at eight rays, and 0.001187 at
+sixteen rays. The corresponding trace-only GPU intervals were 0.26, 0.43,
+0.82 and 1.60 ms over 80 completed frames per setting. This measurement uses
+a fixed view and an isolated linear lighting readback.
+
+With the same camera, radius 32 and strength 1, an A/B run measured a mean
+linear GI luminance of 0.001172 for eight rays and 0.001732 for two slices with
+twelve steps per side and thickness 3.0. The trace intervals were 1.00 ms and
+0.58 ms. The fraction of the floor band above 0.001 rose from 79.8% to 99.0%.
+Using thickness 1.0 with those slice settings measured 0.000922. For a visible
+comparison in Sponza, use radius 32, thickness 3.0 and strength 6 with the
+same camera and switch between the two methods.
+
+The four SSGI passes appear in Frame Graph. One full-resolution and six
+half-resolution RGBA16F targets add about 39.6 MiB at 1920 x 1080 before allocator
+overhead. The motion system also allocates its existing TAA targets if neither
+effect has used them yet. Run the Bikers Level on/off benchmark with
+`Tests/Rendering/run-rendering-performance-benchmark.ps1 -Ssgi`.
+
+Before the Deferred specular SSR and long-radius changes, the frozen two-light Level workload on
+an RTX 2060 SUPER measured 10.60 ms off
+and 12.46 ms on at 1080p with TAA. The four SSGI pass intervals averaged 0.87 ms
+for tracing, 0.50 ms for temporal resolve, 0.08 ms for spatial filtering and
+0.33 ms for upsampling and composition. At 720p, the off/on means were
+6.23/6.79 ms. These are GPU intervals for a fixed view, with 120 measured frames
+per block in off/on/on/off order. The trace stays under 1 ms in this run, so
+this implementation keeps single-level depth stepping.
+
+## DLSS Super Resolution
+
+In the editor, use **Render Settings → Renderer → Deferred**, select the
+**Game Viewport**, and set **Super Resolution** to **DLSS Quality**. It defaults
+to **Off**. If NGX cannot start, the renderer uses the native output resolution
+with the configured antialiasing settings.
+
+The SDK chooses the scene resolution from the viewport render target's output
+size. The G-buffer, motion, Portal views and screen-space effects share the
+scene resolution. DLSS reconstructs HDR after Portal composition and transparent
+materials. Bloom runs at the scene resolution using the reconstructed HDR where
+the reactive mask permits. Tone mapping, depth-tested overlays, refraction and
+camera effects run at the output resolution. The Frame Graph shows both sizes
+and a separate GPU duration for **DLSS Super Resolution**.
+
+On Windows x64, extract the NVIDIA DLSS SDK and pass its root to Premake. The
+build links the NGX loader and copies the release runtime beside the executable.
+Omit the option to build without the SDK.
+
+```powershell
+.\premake5.exe --dlss-sdk="Intermediate/ThirdParty/DLSS-310.9.16" vs2026
+```
+
 ## Verification
 
 `Tests/Rendering/run-deferred-gpu-tests.ps1` compiles the production shaders and
-reads back Forward and Deferred outputs for fourteen controlled cases. It checks
+reads back Forward and Deferred outputs for controlled lighting cases. It checks
 material/normal packing, D32 depth, direct lights, metallic and roughness
 extremes, IBL settings, CSM/spot shadows, normal maps, alpha cutoff, partial alpha,
 dither, clipping, HDR emission, Bloom and an empty background. Its standalone
@@ -113,7 +215,14 @@ pipeline fixture shares Vulkan setup with the PBR regression suite through
 `PbrGpuHarness.hpp`; it does not instantiate the engine's pipeline factories.
 It also checks premultiplied HDR transparency, low alpha, depth occlusion
 without writes, reactive coverage, mixed rigid/skinned sorting, HDR SSR/AO
-composition, Portal exclusion and Bloom coverage preservation.
+composition, Portal exclusion and Bloom coverage preservation. SSGI readback
+checks color bounce from an emissive surface, valid and rejected history,
+metallic receivers and Portal exclusion. A fixed perspective camera over a
+gray floor checks that the red bounce is stronger near a sky-lit wall and that
+the HDR difference matches the isolated GI, with SSAO and SSR held fixed.
+The Deferred SSR shader is also traced against that geometry. Its GPU pixels
+check the receiver's specular response, the IBL subtraction, the stronger
+reflection on metal, and zero correction when a ray misses.
 
 `Tests/Rendering/run-pbr-gpu-tests.ps1` checks the existing Forward regression
 suite. `Tests/Rendering/run-anti-aliasing-integration-tests.ps1` instantiates the
@@ -123,5 +232,7 @@ reinitialization with an older project's asset root. These tests verify behavior
 and rendering parity; they do not establish a performance advantage.
 The integration suite also checks HDR/TAA/Bloom/tone-map order, reactive inputs,
 effect toggles, transparent depth/normal preservation and separate Portal
-histories across a resize. The AA GPU suite checks HDR accumulation, reactive
+histories across a resize. It checks that SSGI shares one motion pass with TAA,
+accumulates with TAA disabled, and handles an odd render extent and diagnostic
+transitions. The AA GPU suite checks HDR accumulation, reactive
 rejection and coverage-preserving writeback.

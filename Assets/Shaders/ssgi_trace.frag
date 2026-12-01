@@ -1,0 +1,211 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "ssgi_common.glsl"
+
+layout(set = 0, binding = 3) uniform sampler2D radianceSource;
+layout(location = 0) out vec4 indirect;
+
+const int nearSteps = 12;
+const float nearRange = 12.0;
+const float pi = 3.14159265359;
+const float tau = 2.0 * pi;
+
+float noise(uvec3 v) {
+    uint x = v.x * 73856093u ^ v.y * 19349663u ^ v.z * 83492791u;
+    x ^= x >> 16;
+    x *= 0x7feb352du;
+    x ^= x >> 15;
+    x *= 0x846ca68bu;
+    return float((x ^ (x >> 16)) >> 8) / 16777216.0;
+}
+
+bool projectRay(vec3 point, out vec2 uv, out ivec2 pixel, out float delta) {
+    vec4 clip = ssgi.projection * vec4(point, 1.0);
+    if (clip.w <= 0.0 || clip.z < 0.0 || clip.z > clip.w) return false;
+    uv = clip.xy / clip.w * 0.5 + 0.5;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))) return false;
+    pixel = ivec2(uv * vec2(ssgiSize()));
+    float depth = texelFetch(ssgiDepth, pixel, 0).r;
+    delta = depth < 1.0 ? -point.z - linearDepth(depth) : -1.0;
+    return true;
+}
+
+vec4 traceRay(vec3 origin, vec3 direction, mat3 viewRotation, ivec2 receiver,
+    float jitter, float nearRadius, int farSteps) {
+    float previousDistance = 0.0;
+    float previousDelta = 0.0;
+    float thickness = clamp(ssgi.radius * 0.035, 0.025, 0.18);
+    for (int stepIndex = 0; stepIndex < nearSteps + farSteps; ++stepIndex) {
+        float offset = 0.5 + 0.5 * jitter;
+        float distance;
+        if (stepIndex < nearSteps) {
+            float fraction = (float(stepIndex) + offset) / float(nearSteps);
+            distance = max(0.015, nearRadius * fraction * fraction);
+        } else {
+            float fraction = (float(stepIndex - nearSteps) + offset) / float(farSteps);
+            distance = mix(nearRadius, ssgi.radius, fraction);
+        }
+        vec2 uv;
+        ivec2 pixel;
+        float delta;
+        if (!projectRay(origin + direction * distance, uv, pixel, delta)) break;
+        if (delta > 0.0 && previousDelta <= 0.0 && any(notEqual(pixel, receiver))) {
+            float nearHit = previousDistance;
+            float farHit = distance;
+            for (int iteration = 0; iteration < 4; ++iteration) {
+                float middle = (nearHit + farHit) * 0.5;
+                vec2 testUv;
+                ivec2 testPixel;
+                float testDelta;
+                if (!projectRay(origin + direction * middle, testUv, testPixel, testDelta))
+                    return vec4(0.0);
+                if (testDelta > 0.0) farHit = middle;
+                else nearHit = middle;
+            }
+            if (!projectRay(origin + direction * farHit, uv, pixel, delta) ||
+                delta > thickness || all(equal(pixel, receiver)))
+                return vec4(0.0);
+            vec4 guide = surfaceGuide(pixel);
+            if (guide.w <= 0.0) return vec4(0.0);
+            float facing = dot(viewRotation * guide.xyz, -direction);
+            float edge = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
+            float confidence = smoothstep(0.03, 0.2, facing) * smoothstep(0.0, 0.075, edge) *
+                (1.0 - smoothstep(ssgi.radius * 0.65, ssgi.radius, farHit));
+            vec3 source = texelFetch(radianceSource, pixel, 0).rgb;
+            return vec4(source * confidence, confidence);
+        }
+        previousDistance = distance;
+        previousDelta = delta;
+    }
+    return vec4(0.0);
+}
+
+// Estimate the angular coverage of visible depth samples in screen-space slices.
+// A finite depth slab occupies sectors so farther samples cannot light them twice.
+uint sliceCoverage(float front, float back) {
+    int first = clamp(int(front * (32.0 / pi)), 0, 31);
+    // Round up thin spans, so a visible surface can claim at least one sector.
+    int end = min(32, first + int(ceil((back - front) * (32.0 / pi))));
+    uint belowFirst = (1u << first) - 1u;
+    uint belowEnd = end == 32 ? 0xffffffffu : (1u << end) - 1u;
+    return belowEnd & ~belowFirst;
+}
+
+vec4 gatherSliceSide(vec3 position, vec3 normal, vec3 toEye, vec3 tangent,
+    vec2 centerUv, vec2 stepUv, float maxPixels, mat4 inverseProjection, mat3 viewRotation,
+    float stepJitter, int steps, float thickness) {
+    // Keep the sample budget inside the visible depth buffer.
+    vec2 edgeDistance = mix(centerUv, 1.0 - centerUv, greaterThan(stepUv, vec2(0.0)));
+    vec2 edgePixels = edgeDistance / max(abs(stepUv), vec2(1e-7));
+    float extent = min(maxPixels, min(edgePixels.x, edgePixels.y));
+    if (extent <= 1.5) return vec4(0.0);
+
+    uint occupied = 0u;
+    vec4 incident = vec4(0.0);
+    ivec2 previousPixel = ivec2(centerUv * vec2(ssgiSize()));
+    for (int i = 0; i < steps; ++i) {
+        float fraction = (float(i) + stepJitter) / float(steps);
+        vec2 sampleUv = centerUv + stepUv * mix(1.5, extent, fraction * fraction);
+        ivec2 pixel = clamp(ivec2(sampleUv * vec2(ssgiSize())), ivec2(0), ssgiSize() - 1);
+        if (all(equal(pixel, previousPixel))) continue;
+        previousPixel = pixel;
+
+        float depth = texelFetch(ssgiDepth, pixel, 0).r;
+        if (depth >= 1.0 || texelFetch(ssgiBright, pixel, 0).a > 1.5) continue;
+        sampleUv = ssgiUv(pixel);
+        vec4 samplePosition = inverseProjection * vec4(sampleUv * 2.0 - 1.0, depth, 1.0);
+        vec3 delta = samplePosition.xyz / samplePosition.w - position;
+        float distance = length(delta);
+        if (distance < 0.025 || distance >= ssgi.radius) continue;
+
+        float across = dot(delta, tangent);
+        if (across <= 1e-5) continue;
+        float frontDepth = dot(delta, toEye);
+        uint sampleSectors = sliceCoverage(atan(across, frontDepth),
+            atan(across, frontDepth - thickness));
+        uint visible = sampleSectors & ~occupied;
+        occupied |= sampleSectors;
+        if (visible == 0u) continue;
+
+        vec3 direction = delta / distance;
+        float receiving = dot(normal, direction);
+        if (receiving <= 0.0) continue;
+        vec3 sourceNormal = texelFetch(ssgiNormal, pixel, 0).xyz;
+        if (dot(sourceNormal, sourceNormal) < 0.25) continue;
+        float emitting = max(0.0, dot(normalize(viewRotation * sourceNormal), -direction));
+        if (emitting <= 0.0) continue;
+
+        float edge = min(min(sampleUv.x, sampleUv.y), min(1.0 - sampleUv.x, 1.0 - sampleUv.y));
+        // The slice azimuth integral divided by pi leaves a polar bin width of
+        // pi/32. across/distance is sin(theta), the solid angle Jacobian.
+        float weight = float(bitCount(visible)) * (pi / 32.0) * (across / distance) * receiving *
+            smoothstep(0.03, 0.2, emitting) *
+            smoothstep(0.0, 0.05, edge) * (1.0 - smoothstep(ssgi.radius * 0.75, ssgi.radius, distance));
+        incident += vec4(texelFetch(radianceSource, pixel, 0).rgb * weight, weight);
+    }
+    return incident;
+}
+
+vec4 gatherSlices(vec3 position, vec3 normal, vec2 centerUv, mat4 inverseProjection,
+    mat3 viewRotation, float rotationAngle, float stepJitter, int slices,
+    int steps, float thickness) {
+    bool perspective = ssgi.projection[2][3] != 0.0;
+    vec3 toEye = perspective ? normalize(-position) : vec3(0.0, 0.0, 1.0);
+    vec2 texelSize = 1.0 / vec2(ssgiSize());
+    float maxPixels = ssgi.radius * abs(ssgi.projection[1][1]) /
+        (texelSize.y * 2.0 * (perspective ? max(-position.z, 0.001) : 1.0));
+    vec4 incident = vec4(0.0);
+    for (int i = 0; i < slices; ++i) {
+        float angle = rotationAngle + pi * float(i) / float(slices);
+        vec2 stepUv = vec2(cos(angle), sin(angle)) * texelSize;
+        vec3 axis = (inverseProjection * vec4(2.0 * stepUv, 0.0, 0.0)).xyz;
+        vec3 tangent = normalize(axis - toEye * dot(axis, toEye));
+        incident += gatherSliceSide(position, normal, toEye, tangent, centerUv, stepUv,
+            maxPixels, inverseProjection, viewRotation, stepJitter, steps, thickness);
+        incident += gatherSliceSide(position, normal, toEye, -tangent, centerUv, -stepUv,
+            maxPixels, inverseProjection, viewRotation, stepJitter, steps, thickness);
+    }
+    incident /= float(slices);
+    return vec4(incident.rgb, clamp(incident.a, 0.0, 1.0));
+}
+
+void main() {
+    indirect = vec4(0.0);
+    ivec2 halfPixel = ivec2(gl_FragCoord.xy);
+    ivec2 pixel = ssgiFullPixel(halfPixel);
+    vec4 guide = surfaceGuide(pixel);
+    if (guide.w <= 0.0) return;
+
+    mat4 inverseProjection = inverse(ssgi.projection);
+    vec2 uv = ssgiUv(pixel);
+    vec4 position = inverseProjection *
+        vec4(uv * 2.0 - 1.0, texelFetch(ssgiDepth, pixel, 0).r, 1.0);
+    mat3 rotation = mat3(ssgi.viewAxes[0].xyz, ssgi.viewAxes[1].xyz, ssgi.viewAxes[2].xyz);
+    vec3 normal = normalize(rotation * guide.xyz);
+    float xi = noise(uvec3(halfPixel, ssgi.frame));
+    float rotationNoise = noise(uvec3(halfPixel.yx, ssgi.frame ^ 0x409u));
+    int directions = int((ssgi.flags >> 8u) & 0xffu);
+    if ((ssgi.flags & 8u) != 0u) {
+        int steps = int((ssgi.flags >> 16u) & 0xffu);
+        float thickness = float(ssgi.flags >> 24u) * 0.1;
+        indirect = gatherSlices(position.xyz / position.w, normal, uv, inverseProjection,
+            rotation, pi * rotationNoise, xi, directions, steps, thickness);
+        return;
+    }
+
+    vec3 origin = position.xyz / position.w + normal * clamp(guide.w * 0.001, 0.015, 0.08);
+    vec3 tangent = normalize(cross(abs(normal.z) < 0.99 ? vec3(0, 0, 1) : vec3(0, 1, 0), normal));
+    mat3 basis = mat3(tangent, cross(normal, tangent), normal);
+    float rotationAngle = tau * rotationNoise;
+    int rayCount = max(4, directions);
+    // Keep near-surface depth sampling dense even at the largest radius.
+    float nearRadius = min(ssgi.radius, nearRange);
+    int farSteps = min(nearSteps, int(ceil((ssgi.radius - nearRadius) * 0.6)));
+    for (int ray = 0; ray < rayCount; ++ray) {
+        // Cosine-weighted hemisphere: averaging Li estimates irradiance / pi.
+        float r2 = (float(ray) + xi) / float(rayCount);
+        float angle = rotationAngle + float(ray) * 2.39996323;
+        vec3 direction = basis * vec3(sqrt(r2) * vec2(cos(angle), sin(angle)), sqrt(1.0 - r2));
+        indirect += traceRay(origin, direction, rotation, pixel, xi, nearRadius, farSteps) / float(rayCount);
+    }
+}

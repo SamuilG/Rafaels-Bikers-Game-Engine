@@ -1,4 +1,4 @@
-﻿#pragma execution_character_set("utf-8")
+#pragma execution_character_set("utf-8")
 #include "SwitchLanguage.hpp"
 
 namespace engine {
@@ -68,6 +68,18 @@ namespace engine {
         {"One primary directional light owns the cascade shadows. Other directional lights add illumination.", "主方向光生成级联阴影；其他方向光提供额外照明。"},
         {"Select this light in Scene Hierarchy to edit its transform.", "在场景层级中选中该光源即可编辑变换。"},
         {"Environment / IBL", "环境光 / IBL"},
+        {"Screen Space Global Illumination (SSGI)", "屏幕空间全局光照 (SSGI)"},
+        {"Show SSGI only", "仅显示 SSGI"},
+        {"SSGI strength", "SSGI 强度"},
+        {"SSGI radius", "SSGI 半径"},
+        {"SSGI rays", "SSGI 射线数"},
+        {"SSGI method", "SSGI 采样方式"},
+        {"Visibility slices", "可见性切片"},
+        {"Ray march", "射线步进"},
+        {"SSGI slices", "SSGI 切片数"},
+        {"SSGI steps per side", "SSGI 每侧步数"},
+        {"SSGI thickness", "SSGI 深度厚度"},
+        {"Estimated surface depth in scene units. Thicker samples cover wider angles but can soften occlusion details.", "以场景单位估算物体厚度。厚度越大覆盖的角度越广，也可能让遮挡细节变弱。" },
         {"Image-based Lighting (IBL)", "基于图像的照明（IBL）"},
         {"Scene IBL override: %s", "关卡 IBL 覆盖：%s"},
         {"IBL On", "开启"},

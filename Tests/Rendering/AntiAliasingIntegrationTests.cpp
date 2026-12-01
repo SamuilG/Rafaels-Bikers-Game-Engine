@@ -181,6 +181,14 @@ void RunEditorRegression() {
             transparent.set<LocalTransform>({glm::translate(glm::mat4(1),glm::vec3(effects?.6f:-.6f,0,1))});
             frame(); frame(); checkHdr();
             passIndex(effects?"SSR":"SSR clear (disabled)"); passIndex(effects?"SSAO":"SSAO clear (disabled)");
+            if (effects) {
+                const auto& graph = renderer.GetFrameGraph();
+                const auto& pass = graph.passes[passIndex("SSR")];
+                const auto materialReads = std::count_if(pass.uses.begin(), pass.uses.end(), [&](const auto& use) {
+                    return use.access == FrameGraph::Access::Sample && graph.textures[use.texture].name.starts_with("G-buffer");
+                });
+                Require(materialReads == 3, "Deferred SSR did not read the receiver's material buffers");
+            }
         }
         glfwSetWindowSize(renderer.GetGLFWWindow(),864,576); glfwPollEvents(); frame(); frame(); frame();
         Require(hasDeferred(), "Resize lost Deferred resources");
@@ -217,6 +225,54 @@ void RunEditorRegression() {
         Require(!hasDeferred(), "Diagnostic views must retain their existing rendering path");
         editor_viewport::SelectSceneViewMode(state.editor, view_mode::Default); frame(); frame();
         Require(hasDeferred(), "Returning from diagnostics lost Deferred path");
+        state.render.ssgi.enabled = true;
+        const auto containsPass = [&](const char* name) {
+            const auto& passes = renderer.GetFrameGraph().passes;
+            return std::any_of(passes.begin(), passes.end(), [&](const auto& pass) { return pass.name == name; });
+        };
+        for (bool taa : {false, true}) {
+            state.render.taaEnabled = taa;
+            for (int i = 0; i < 8; ++i) {
+                object.set<LocalTransform>({glm::translate(glm::mat4(1), glm::vec3(i * .02f, 0, 0))});
+                frame();
+            }
+            const auto& graph = renderer.GetFrameGraph();
+            Require(std::count_if(graph.passes.begin(), graph.passes.end(), [](const auto& pass) {
+                return pass.name == "TAA motion vectors";
+            }) == 1, "SSGI and TAA did not share one main motion pass");
+            Require(containsPass("TAA history resolve") == taa, "SSGI forced TAA when disabled");
+            const auto motion = passIndex("TAA motion vectors");
+            const auto trace = passIndex("SSGI ray trace");
+            const auto temporal = passIndex("SSGI temporal resolve");
+            const auto spatial = passIndex("SSGI spatial filter");
+            const auto compose = passIndex("SSGI upsample / HDR composition");
+            Require(motion < trace && trace < temporal && temporal < spatial && spatial < compose &&
+                compose < passIndex("Forward transparency (HDR)") && compose < passIndex("Bloom extract (resolved HDR)"),
+                "SSGI stages ran out of order");
+            Require(std::any_of(graph.passes[temporal].uses.begin(), graph.passes[temporal].uses.end(), [&](const auto& use) {
+                return use.access == FrameGraph::Access::Sample && graph.textures[use.texture].name.starts_with("SSGI history guide");
+            }), "SSGI failed to sample previous geometry after warm-up");
+            Require(std::isfinite(graph.passes[trace].gpu.milliseconds.value_or(-1.0)) &&
+                graph.passes[trace].gpu.milliseconds.value_or(-1.0) >= 0.0, "Missing SSGI GPU timestamp");
+        }
+        state.render.ssgi.indirectOnly = true;
+        glfwSetWindowSize(renderer.GetGLFWWindow(), 913, 627);
+        for (int i = 0; i < 8; ++i) frame();
+        const auto& resizedGi = renderer.GetFrameGraph();
+        const auto raw = std::find_if(resizedGi.textures.begin(), resizedGi.textures.end(), [](const auto& tex) {
+            return tex.name == "SSGI radiance / confidence";
+        });
+        Require(raw != resizedGi.textures.end() && raw->desc.width == (resizedGi.profileContext.width + 1) / 2 &&
+            raw->desc.height == (resizedGi.profileContext.height + 1) / 2, "SSGI resize did not round up half-resolution extent");
+        Require(!containsPass("Forward transparency (HDR)"), "SSGI debug view rendered main-view transparency");
+        state.render.ssgi.indirectOnly = false;
+        editor_viewport::SelectSceneViewMode(state.editor, view_mode::Normals); frame(); frame();
+        Require(!containsPass("SSGI ray trace"), "Diagnostic view recorded SSGI");
+        editor_viewport::SelectSceneViewMode(state.editor, view_mode::Default);
+        state.render.path = RenderPath::Forward; frame(); frame();
+        Require(!containsPass("SSGI ray trace"), "Forward path recorded SSGI");
+        state.render.ssgi = {};
+        std::cout << "PASS production SSGI with TAA on/off, shared motion, history, odd resize, debug and path gates\n";
         state.render.path = RenderPath::Forward; state.render.msaaSamples = 1; state.render.taaEnabled = false; frame(); frame();
         // Flush both rolling windows after previous camera/effect changes, then
         // prove that the actual renderer's context fingerprints allow a match.
@@ -251,6 +307,87 @@ void RunEditorRegression() {
         Require(renderer.GetFrameGraph().gpu.milliseconds==frozenGpu,"Freeze changed the captured GPU timings");
         state.editor.freezeFrameGraph=false; frame(); frame();
         Require(renderer.GetFrameGraph().frame > frozenFrame, "Frame graph did not resume capture");
+        Require(state.render.superResolution == SuperResolution::Off, "Super resolution must default to Off");
+        state.render.superResolution = SuperResolution::DlssQuality;
+        state.render.path = RenderPath::Deferred;
+        state.render.taaEnabled = true;
+        for (int i = 0; i < 4; ++i) frame();
+        Require(!state.capabilities.dlssActive && containsPass("TAA history resolve"),
+            "DLSS must leave Scene Viewport on its native path");
+        if (state.capabilities.dlssAvailable) {
+            state.camera.RequestFree();
+            Require(state.camera.SetFreeTransform(glm::translate(glm::mat4(1), glm::vec3(0, 0, 4))), "Cannot position Game camera");
+            state.editor.focusGameViewport = true;
+            state.editor.focusSceneViewport = false;
+            renderer.SetPortalPreviewPair(glm::translate(glm::mat4(1), glm::vec3(-1, 0, -1)), {0,0,4}, {0,0,0},
+                glm::translate(glm::mat4(1), glm::vec3(1, 0, -1)), {0,0,-4}, {0,0,0});
+            PortalShardEmitter emitter;
+            emitter.followRider = false;
+            emitter.worldLockedFraction = 0.0f;
+            scene.get_world().entity("DLSS Portal refraction and wave")
+                .set<LocalTransform>({glm::mat4(1)})
+                .set<WorldTransform>({glm::mat4(1)})
+                .set<EntityStatus>({true, false})
+                .set<PortalShardEmitter>(emitter);
+            state.vehiclePresentation.BeginPortalOpening();
+            state.vehiclePresentation.SetPortalOpeningProgress(1.0f);
+            state.vehiclePresentation.OnPortalTraversal(glm::vec3(0));
+            FrameExecution effectsFrame;
+            effectsFrame.runSimulationSystems = true;
+            auto player = state.player.State();
+            player.isAlive = true;
+            state.vehiclePresentation.Update(0.9f, player, state.level, effectsFrame, 0, 0);
+            state.vehiclePresentation.Update(0.25f, player, state.level, effectsFrame, 0, 0);
+            renderer.AddParticleGroup(32);
+            for (int i = 0; i < 8; ++i) frame();
+            Require(state.capabilities.dlssActive, state.capabilities.dlssStatus);
+            Require(!containsPass("TAA history resolve") && containsPass("Portal A forward MRT"),
+                "DLSS did not replace main TAA or lost the Portal subview");
+            const auto checkDlss = [&]() {
+                const auto& graph = renderer.GetFrameGraph();
+                const auto& pass = graph.passes[passIndex("DLSS Super Resolution")];
+                Require(pass.gpu.milliseconds.has_value(), "Missing DLSS GPU timing");
+                const auto& depth = graph.passes[passIndex("Reconstruct post-process depth")];
+                Require(passIndex("Forward transparency (HDR)") < passIndex("DLSS Super Resolution") &&
+                    passIndex("Reconstruct post-process depth") < passIndex("Composite / tone mapping"),
+                    "Incorrect HDR upscaling or output depth pass order");
+                Require(depth.uses.size() == 2, "Depth reconstruction lost its input or output");
+                const auto input = graph.textures[depth.uses[0].texture].desc;
+                const auto output = graph.textures[depth.uses[1].texture].desc;
+                Require(input.width < output.width && input.height < output.height &&
+                    output.width == graph.profileContext.width && output.height == graph.profileContext.height,
+                    "DLSS render / output extents are incorrect");
+                const auto motion = std::find_if(pass.uses.begin(), pass.uses.end(), [&](const auto& use) {
+                    const auto& texture = graph.textures[use.texture];
+                    return texture.name == "DLSS motion vectors (pixels)" && texture.desc.format == "RG16F" &&
+                        texture.desc.width == input.width && texture.desc.height == input.height;
+                });
+                Require(motion != pass.uses.end() && passIndex("Prepare DLSS motion vectors") < passIndex("DLSS Super Resolution"),
+                    "DLSS did not read dense, input-resolution motion");
+                for (const char* name : {"Portal shard refraction", "Particles / debug overlays", "Camera effects / viewport output"}) {
+                    const auto& overlay = graph.passes[passIndex(name)];
+                    Require(std::any_of(overlay.uses.begin(), overlay.uses.end(), [&](const auto& use) {
+                        return use.texture == depth.uses[1].texture;
+                    }), "An output-resolution effect did not use reconstructed depth");
+                }
+                std::cout << "PASS DLSS " << input.width << 'x' << input.height << " to " << output.width << 'x'
+                    << output.height << ", GPU " << *pass.gpu.milliseconds << " ms\n";
+            };
+            checkDlss();
+            glfwSetWindowSize(renderer.GetGLFWWindow(), 1024, 680);
+            for (int i = 0; i < 8; ++i) frame();
+            Require(state.capabilities.dlssActive, state.capabilities.dlssStatus);
+            checkDlss();
+            state.render.path = RenderPath::Forward;
+            for (int i = 0; i < 4; ++i) frame();
+            Require(!state.capabilities.dlssActive && !containsPass("DLSS Super Resolution"), "Forward path recorded DLSS");
+            state.render.path = RenderPath::Deferred;
+            state.render.superResolution = SuperResolution::Off;
+            for (int i = 0; i < 4; ++i) frame();
+            Require(!state.capabilities.dlssActive && containsPass("TAA history resolve"), "Turning DLSS off did not restore TAA");
+        } else {
+            std::cout << "PASS native path with DLSS unavailable (" << state.capabilities.dlssStatus << ")\n";
+        }
         Require(presented>=30,"Too few frames reached actual Vulkan presentation");
         renderer.Shutdown(); scene.Shutdown();
         std::cout<<"PASS diagnostics, portal, resize, camera cut and AA disable; presented="<<presented<<'\n';

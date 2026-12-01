@@ -1550,6 +1550,23 @@ namespace engine {
             if (diagnosticsActive) ImGui::TextWrapped("%s", _SL("Diagnostic views display their rendering data directly. Return to Default to adjust scene effects."));
             ImGui::BeginDisabled(diagnosticsActive);
             ImGui::SeparatorText("Anti-aliasing");
+            const bool dlssRequested = render.superResolution == SuperResolution::DlssQuality;
+            ImGui::TextUnformatted("Super Resolution");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(-1.0f);
+            if (ImGui::BeginCombo("##SuperResolution", dlssRequested ? "DLSS Quality" : "Off")) {
+                if (ImGui::Selectable("Off", !dlssRequested)) render.superResolution = SuperResolution::Off;
+                ImGui::BeginDisabled(!capabilities.dlssAvailable);
+                if (ImGui::Selectable("DLSS Quality", dlssRequested)) render.superResolution = SuperResolution::DlssQuality;
+                ImGui::EndDisabled();
+                ImGui::EndCombo();
+            }
+            if (!capabilities.dlssAvailable) ImGui::TextDisabled("%s", capabilities.dlssStatus);
+            else if (dlssRequested) {
+                if (render.path != RenderPath::Deferred || !editor.lastRenderedGameViewport)
+                    ImGui::TextDisabled("DLSS Quality applies to the Deferred Game Viewport.");
+                else ImGui::TextDisabled("%s", capabilities.dlssStatus);
+            }
             ImGui::BeginDisabled(render.path == RenderPath::Deferred);
             const std::string msaaLabel = render.path == RenderPath::Deferred ? "Off (Deferred 1x)" : render.msaaSamples > 1 ? std::to_string(render.msaaSamples) + "x" : "Off";
             if (ImGui::BeginCombo("MSAA", msaaLabel.c_str())) {
@@ -1566,14 +1583,43 @@ namespace engine {
             ImGui::EndDisabled();
             if (render.path == RenderPath::Deferred)
                 ImGui::TextDisabled("Forward MSAA preference is retained when switching paths.");
+            ImGui::BeginDisabled(capabilities.dlssActive);
             ImGui::Checkbox("Temporal Anti-aliasing (TAA)", &render.taaEnabled);
             ImGui::BeginDisabled(!render.taaEnabled);
             ImGui::SliderFloat("TAA history weight", &render.taaHistoryWeight, 0.05f, 0.98f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Higher values smooth more but respond more slowly to changes. MSAA and TAA can be combined.");
             ImGui::EndDisabled();
+            ImGui::EndDisabled();
             ImGui::SeparatorText("Rendering");
             ImGui::Checkbox("Screen-space Reflections (SSR)", &render.ssrEnabled);
             ImGui::Checkbox("Ambient Occlusion (SSAO)", &render.ssaoEnabled);
+            ImGui::BeginDisabled(render.path != RenderPath::Deferred);
+            ImGui::Checkbox(_SL("Screen Space Global Illumination (SSGI)"), &render.ssgi.enabled);
+            ImGui::BeginDisabled(!render.ssgi.enabled);
+            ImGui::Checkbox(_SL("Show SSGI only"), &render.ssgi.indirectOnly);
+            ImGui::SliderFloat(_SL("SSGI strength"), &render.ssgi.intensity, 0.0f,
+                ScreenSpaceGiSettings::kMaxIntensity, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SliderFloat(_SL("SSGI radius"), &render.ssgi.radius, 0.5f,
+                ScreenSpaceGiSettings::kMaxRadius, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+            int giMethod = static_cast<int>(render.ssgi.method);
+            const char* giMethods[] = {_SL("Visibility slices"), _SL("Ray march")};
+            if (ImGui::Combo(_SL("SSGI method"), &giMethod, giMethods, IM_ARRAYSIZE(giMethods)))
+                render.ssgi.method = static_cast<ScreenSpaceGiMethod>(giMethod);
+            if (render.ssgi.method == ScreenSpaceGiMethod::VisibilitySlices) {
+                ImGui::SliderInt(_SL("SSGI slices"), &render.ssgi.sliceCount, ScreenSpaceGiSettings::kMinSliceCount,
+                    ScreenSpaceGiSettings::kMaxSliceCount, "%d", ImGuiSliderFlags_AlwaysClamp);
+                ImGui::SliderInt(_SL("SSGI steps per side"), &render.ssgi.sliceSteps, ScreenSpaceGiSettings::kMinSliceSteps,
+                    ScreenSpaceGiSettings::kMaxSliceSteps, "%d", ImGuiSliderFlags_AlwaysClamp);
+                ImGui::SliderFloat(_SL("SSGI thickness"), &render.ssgi.thickness, ScreenSpaceGiSettings::kMinThickness,
+                    ScreenSpaceGiSettings::kMaxThickness, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", _SL("Estimated surface depth in scene units. Thicker samples cover wider angles but can soften occlusion details."));
+            } else {
+                ImGui::SliderInt(_SL("SSGI rays"), &render.ssgi.rayCount, ScreenSpaceGiSettings::kMinRayCount,
+                    ScreenSpaceGiSettings::kMaxRayCount, "%d", ImGuiSliderFlags_AlwaysClamp);
+            }
+            ImGui::EndDisabled();
+            ImGui::EndDisabled();
             ImGui::Checkbox(_SL("Particle System"), &render.particlesEnabled);
             ImGui::SeparatorText(_SL("Environment / IBL"));
             ImGui::Checkbox(_SL("Image-based Lighting (IBL)"), &render.iblEnabled);

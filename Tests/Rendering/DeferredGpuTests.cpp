@@ -2,6 +2,7 @@
 #include "PbrGpuHarness.hpp"
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/ext/matrix_clip_space.hpp>
+#include <span>
 #include "Runtime/Renderer/RenderUtilities/Transparency.hpp"
 
 namespace {
@@ -20,7 +21,7 @@ struct Object {
     float metallic=.5f, roughness=.8f, cutoff=.5f; uint32_t flags=0; glm::vec4 clip{};
 };
 static_assert(sizeof(Scene) == 1664 && sizeof(Object) == 128);
-void TestParity(Gpu& gpu) {
+Pixel TestParity(Gpu& gpu) {
     constexpr uint32_t size=16;
     const auto device = gpu.context.device;
     auto image = [&](VkFormat format) { auto& i=gpu.Image(size,format); return Image{i.image,i.view}; };
@@ -67,10 +68,13 @@ void TestParity(Gpu& gpu) {
     auto forwardPipeline=gpu.Pipeline(geometryLayout.handle,true,false,false,false,false,false,true);
     auto geometryPipeline=gpu.Pipeline(geometryLayout.handle,true,false,false,false,true);
     auto lightingPipeline=gpu.Pipeline(lightingLayout.handle,false,false,false,false,false,true);
+    auto giPipeline = gpu.Pipeline(lightingLayout.handle, false, false, false, false, false, true, false,
+        "deferred_gi_lighting.frag.spv", nullptr, VK_FORMAT_UNDEFINED, 15, 3);
     std::array<Image,3> forward;std::array<Image,4> gbuffer;std::array<Image,2> lit;
     for(auto& target:forward)target=image(VK_FORMAT_R16G16B16A16_SFLOAT);
     for(auto& target:gbuffer)target=image(VK_FORMAT_R16G16B16A16_SFLOAT);
     for(auto& target:lit)target=image(VK_FORMAT_R16G16B16A16_SFLOAT);
+    const std::array<Image, 3> giLit{lit[0], lit[1], image(VK_FORMAT_R16G16B16A16_SFLOAT)};
     const auto forwardDepth=image(VK_FORMAT_D32_SFLOAT),deferredDepth=image(VK_FORMAT_D32_SFLOAT);
     for(uint32_t i=0;i<4;++i)bind(gbufferSet,i,gbuffer[i].view,sampler);bind(gbufferSet,4,deferredDepth.view,sampler);
     const VkViewport viewport{0,0,float(size),float(size),0,1};const VkRect2D scissor{{0,0},{size,size}};
@@ -99,7 +103,8 @@ void TestParity(Gpu& gpu) {
         vmaUnmapMemory(gpu.allocator.allocator,staging.allocation);return result;
     };
     float maximumError=0;
-    for(int test=0;test<14;++test){
+    Pixel skyLitWall{};
+    for(int test=0;test<16;++test){
         Scene scene;Object object;scene.cameraPos={.1f,-.15f,3,1};scene.camera=glm::lookAt(glm::vec3(scene.cameraPos),glm::vec3(.2f,.1f,0),glm::vec3(0,1,0));
         scene.projection=glm::perspectiveRH_ZO(glm::radians(60.f),1.f,.1f,50.f);scene.projection[1][1]*=-1;scene.projCam=scene.projection*scene.camera;
         scene.iblEnabled=test==1?0:1;scene.lightCount=3;
@@ -116,6 +121,14 @@ void TestParity(Gpu& gpu) {
         if(test==10)object.clip={-1,0,0,0};
         if(test==11){scene.environment.scalesRotation={.4f,.2f,.7f,1.1f};scene.environment.tintSaturation={.7f,1,.6f,.3f};}
         if(test==12){const float dark[]{0,0,0,0};gpu.Upload(shadow.image,1,4,dark,sizeof(dark),VK_IMAGE_ASPECT_DEPTH_BIT);}
+        const bool wallTest = test >= 14;
+        if (wallTest) {
+            scene.lightCount = 0;
+            scene.iblEnabled = test == 14;
+            object.base = {1, .12f, .1f, 1};
+            object.emissive = glm::vec4(0.f, 0.f, 0.f, 1.f);
+            object.metallic = 0;
+        }
         bind(materialSet,0,test==8?cutout:base,sampler);bind(materialSet,4,test==5?bumped:normal,sampler);
         auto buffer=std::find_if(gpu.buffers.begin(),gpu.buffers.end(),[&](const auto& value){return value.buffer==ubo;});void* mapped{};VK_CHECK(vmaMapMemory(gpu.allocator.allocator,buffer->allocation,&mapped));std::memcpy(mapped,&scene,sizeof(scene));vmaFlushAllocation(gpu.allocator.allocator,buffer->allocation,0,sizeof(scene));vmaUnmapMemory(gpu.allocator.allocator,buffer->allocation);
         const VkClearColorValue clear=test==13?VkClearColorValue{.12f,.22f,.32f,0}:VkClearColorValue{};
@@ -123,7 +136,11 @@ void TestParity(Gpu& gpu) {
         begin(gbuffer,&deferredDepth,{});drawGeometry(geometryPipeline.handle,object,test!=13);
         for(const auto& target:gbuffer)gpu.Barrier(target.image,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         gpu.Barrier(deferredDepth.image,VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,1,1,VK_IMAGE_ASPECT_DEPTH_BIT);
-        begin(lit,nullptr,{});vkCmdBindPipeline(gpu.command,VK_PIPELINE_BIND_POINT_GRAPHICS,lightingPipeline.handle);const VkDescriptorSet sets[]{sceneSet,gbufferSet};vkCmdBindDescriptorSets(gpu.command,VK_PIPELINE_BIND_POINT_GRAPHICS,lightingLayout.handle,0,2,sets,0,nullptr);
+        if (wallTest) begin(giLit, nullptr, {});
+        else begin(lit, nullptr, {});
+        vkCmdBindPipeline(gpu.command, VK_PIPELINE_BIND_POINT_GRAPHICS, wallTest ? giPipeline.handle : lightingPipeline.handle);
+        const VkDescriptorSet sets[]{sceneSet,gbufferSet};
+        vkCmdBindDescriptorSets(gpu.command,VK_PIPELINE_BIND_POINT_GRAPHICS,lightingLayout.handle,0,2,sets,0,nullptr);
         struct Parameters{glm::mat4 inverse;VkClearColorValue clear;};const Parameters parameters{glm::inverse(scene.projCam),clear};vkCmdPushConstants(gpu.command,lightingLayout.handle,VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(parameters),&parameters);vkCmdDraw(gpu.command,3,1,0,0);vkCmdEndRendering(gpu.command);gpu.Submit();
         const auto a=gpu.Read(forward[0].image,size,0,1,1,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL),b=gpu.Read(lit[0].image,size,0,1,1,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         const auto an=gpu.Read(forward[2].image,size,0,1,1,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL),bn=gpu.Read(gbuffer[1].image,size);
@@ -144,6 +161,19 @@ void TestParity(Gpu& gpu) {
         if(test==6)Require(std::any_of(b.begin(),b.end(),[](const auto& pixel){return pixel[0]>1 && pixel[3]>.5f;}),
             "Deferred lighting lost HDR emission");
         if(test==8)for(const auto& pixel:b)Require(pixel[3]==0,"G-buffer alpha cutout did not discard");
+        if (wallTest) {
+            const auto source = gpu.Read(giLit[2].image, size, 0, 1, 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            const auto wall = std::find_if(source.begin(), source.end(), [](const auto& pixel) { return pixel[3] > .5f; });
+            Require(wall != source.end(), "Sky-lit wall fixture did not rasterize");
+            const auto sample = *wall;
+            if (scene.iblEnabled) {
+                Require(sample[0] > .10f && sample[0] > 4.f * sample[1], "Sky-lit red wall lost its diffuse bounce radiance");
+                skyLitWall = sample;
+                std::cout << "PASS sky-only red wall supplies SSGI radiance " << sample[0] << ", " << sample[1] << ", " << sample[2] << '\n';
+            } else {
+                Require(sample[0] == 0.f && sample[1] == 0.f && sample[2] == 0.f, "Unlit wall supplied false bounce radiance");
+            }
+        }
         std::cout<<"PASS Forward / Deferred pixel parity case "<<test<<'\n';
     }
     std::cout<<"PASS G-buffer material/normal packing and depth, PBR/IBL/CSM/spot lighting, cutout/dither/clip, HDR/Bloom and background; max absolute HDR error="<<maximumError<<'\n';
@@ -192,29 +222,30 @@ void TestParity(Gpu& gpu) {
     const auto sorted=engine::SortTransparency(rigid,skinned,materials,meshes,glm::mat4(1));
     Require(sorted.size()==2&&sorted[0].skinned&&sorted[0].batch==&skinned[0]&&sorted[1].batch==&rigid[0],"Rigid and skinned transparency were not sorted together");
     std::cout<<"PASS HDR premultiplied transparency, low alpha, opaque occlusion, unchanged depth, reactive coverage and mixed rigid/skinned sorting\n";
+    return skyLitWall;
 }
 void TestHdrEffects(Gpu& gpu) {
     const auto device=gpu.context.device;
     constexpr uint32_t size=4;
     auto texture=[&](Pixel color){auto& i=gpu.Image(1,VK_FORMAT_R32G32B32A32_SFLOAT);Image image{i.image,i.view};gpu.Upload(i.image,1,1,&color,sizeof(color));return image;};
-    const auto scene=texture({4,2,1,.5f}),reflection=texture({10,6,2,.25f}),ao=texture({.5f,0,0,0}),bright=texture({0,0,0,1}),reactive=texture({0,0,0,0});
+    const auto scene=texture({4,2,1,.5f}),reflection=texture({.5f,-.25f,.25f,.9f}),ao=texture({.5f,0,0,0}),bright=texture({0,0,0,1}),reactive=texture({0,0,0,0});
     auto& target=gpu.Image(size,VK_FORMAT_R16G16B16A16_SFLOAT);const Image output{target.image,target.view};
-    VkDescriptorSetLayoutBinding bindings[5]{};
-    for(uint32_t i=0;i<5;++i)bindings[i]={i,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_FRAGMENT_BIT,nullptr};
-    VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};setInfo.bindingCount=5;setInfo.pBindings=bindings;
+    VkDescriptorSetLayoutBinding bindings[6]{};
+    for(uint32_t i=0;i<6;++i)bindings[i]={i,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_FRAGMENT_BIT,nullptr};
+    VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};setInfo.bindingCount=6;setInfo.pBindings=bindings;
     VkDescriptorSetLayout rawSetLayout{};VK_CHECK(vkCreateDescriptorSetLayout(device,&setInfo,nullptr,&rawSetLayout));labut2::DescriptorSetLayout setLayout(device,rawSetLayout);
     const VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(float)};
     VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};layoutInfo.setLayoutCount=1;layoutInfo.pSetLayouts=&rawSetLayout;layoutInfo.pushConstantRangeCount=1;layoutInfo.pPushConstantRanges=&push;
     VkPipelineLayout rawLayout{};VK_CHECK(vkCreatePipelineLayout(device,&layoutInfo,nullptr,&rawLayout));labut2::PipelineLayout layout(device,rawLayout);
-    VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,5};VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};poolInfo.maxSets=1;poolInfo.poolSizeCount=1;poolInfo.pPoolSizes=&poolSize;
+    VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,6};VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};poolInfo.maxSets=1;poolInfo.poolSizeCount=1;poolInfo.pPoolSizes=&poolSize;
     VkDescriptorPool rawPool{};VK_CHECK(vkCreateDescriptorPool(device,&poolInfo,nullptr,&rawPool));labut2::DescriptorPool pool(device,rawPool);
     VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};allocate.descriptorPool=rawPool;allocate.descriptorSetCount=1;allocate.pSetLayouts=&rawSetLayout;
     VkDescriptorSet set{};VK_CHECK(vkAllocateDescriptorSets(device,&allocate,&set));
     VkSamplerCreateInfo samplerInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};samplerInfo.minFilter=samplerInfo.magFilter=VK_FILTER_NEAREST;
     samplerInfo.addressModeU=samplerInfo.addressModeV=samplerInfo.addressModeW=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     VkSampler rawSampler{};VK_CHECK(vkCreateSampler(device,&samplerInfo,nullptr,&rawSampler));labut2::Sampler sampler(device,rawSampler);
-    const Image images[]{scene,reflection,ao,bright,reactive};
-    for(uint32_t i=0;i<5;++i){VkDescriptorImageInfo image{rawSampler,images[i].view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};write.dstSet=set;write.dstBinding=i;write.descriptorCount=1;write.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;write.pImageInfo=&image;vkUpdateDescriptorSets(device,1,&write,0,nullptr);}
+    const Image images[]{scene,reflection,ao,bright,reactive,scene};
+    for(uint32_t i=0;i<6;++i){VkDescriptorImageInfo image{rawSampler,images[i].view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};write.dstSet=set;write.dstBinding=i;write.descriptorCount=1;write.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;write.pImageInfo=&image;vkUpdateDescriptorSets(device,1,&write,0,nullptr);}
     auto effects=gpu.Pipeline(rawLayout,false,false,false,false,false,false,false,"scene_effects.frag.spv");
     auto seed=gpu.Pipeline(rawLayout,false,false,false,false,false,false,false,"temporal_reactive.frag.spv");
     auto bloom=gpu.Pipeline(rawLayout,false,false,false,false,false,false,false,"bloom_extract.frag.spv",nullptr,VK_FORMAT_UNDEFINED,7);
@@ -230,7 +261,7 @@ void TestHdrEffects(Gpu& gpu) {
         return gpu.Read(output.image,size,0,1,1,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)[0];
     };
     auto check=[&](Pixel actual,Pixel expected,const char* what){for(int c=0;c<4;++c)Require(std::abs(actual[c]-expected[c])<.004f,what);};
-    check(draw(effects.handle,1),{2.75f,1.5f,.625f,.5f},"HDR SSAO/SSR composition lost coverage or tone-mapped radiance");
+    check(draw(effects.handle,1),{2.25f,.875f,.625f,.5f},"SSR correction changed diffuse coverage or lost the signed specular term");
     Pixel portalBright{0,0,0,2};gpu.Upload(bright.image,1,1,&portalBright,sizeof(portalBright));
     check(draw(effects.handle,1),{4,2,1,.5f},"Main-camera SSR/SSAO contaminated Portal radiance");
     Require(draw(seed.handle,0)[0]==1,"Portal coverage did not seed the reactive mask");
@@ -243,9 +274,465 @@ void TestHdrEffects(Gpu& gpu) {
     std::cout<<"PASS HDR SSR/SSAO composition, Portal exclusion, reactive seed, resolved-HDR Bloom and preserved coverage\n";
 }
 }
+void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
+    constexpr uint32_t size = 64, half = size / 2;
+    const auto device = gpu.context.device;
+    const auto projection = glm::orthoRH_ZO(-2.f, 2.f, -2.f, 2.f, .1f, 15.f);
+    struct alignas(16) Parameters {
+        glm::mat4 projection;
+        glm::vec4 axes[3];
+        float radius, strength;
+        uint32_t frame, flags;
+    } parameters{projection, {{1,0,0,0}, {0,1,0,0}, {0,0,1,0}}, 3.f, 1.f, 7, 4};
+    static_assert(sizeof(Parameters) == 128);
+
+    auto image = [&](uint32_t extent, VkFormat format) {
+        auto& value = gpu.Image(extent, format);
+        return Image{value.image, value.view};
+    };
+    const auto format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    const auto depth = image(size, VK_FORMAT_D32_SFLOAT);
+    auto texture = [&](Pixel clear) {
+        const auto target = image(size, VK_FORMAT_R32G32B32A32_SFLOAT);
+        const std::vector<Pixel> pixels(size * size, clear);
+        gpu.Upload(target.image, size, 1, pixels.data(), pixels.size() * sizeof(Pixel));
+        return target;
+    };
+    const auto normal = texture({0,0,1,1});
+    const auto bright = texture({0,0,0,1});
+    const auto source = texture({0,0,0,1});
+    const auto motion = texture({0,0,4,1});
+    const auto albedo = texture({.8f,.8f,.8f,1});
+    const auto metal = texture({0,0,0,0});
+    const auto scene = texture({1.5f,1.5f,1.5f,1});
+    const auto ssr = texture({0,0,0,0});
+    const auto ao = texture({.5f,0,0,0});
+    const auto raw = image(half, format);
+    const auto history = image(half, format);
+    const auto guide = image(half, format);
+    const auto filtered = image(half, format);
+    const auto output = image(size, format);
+
+    std::vector<float> depths(size * size);
+    std::vector<Pixel> normals(size * size), emission(size * size), portal(size * size, Pixel{0,0,0,1});
+    for (uint32_t y = 0; y < size; ++y) for (uint32_t x = 0; x < size; ++x) {
+        const bool emitter = x >= half;
+        const float positionX = (float(x) + .5f) * 4.f / size - 2.f;
+        const float z = emitter ? 4.f - 1.5f * positionX : 4.f;
+        const auto clip = projection * glm::vec4(0,0,-z,1);
+        const uint32_t pixel = y * size + x;
+        depths[pixel] = clip.z / clip.w;
+        normals[pixel] = emitter ? Pixel{-.83205f,0,.55470f,1} : Pixel{0,0,1,1};
+        emission[pixel] = emitter ? Pixel{6,.2f,0,1} : Pixel{0,0,0,1};
+        if (emitter) portal[pixel][3] = 2.f;
+    }
+    gpu.Upload(depth.image, size, 1, depths.data(), depths.size() * sizeof(float), VK_IMAGE_ASPECT_DEPTH_BIT);
+    gpu.Upload(normal.image, size, 1, normals.data(), normals.size() * sizeof(Pixel));
+    gpu.Upload(source.image, size, 1, emission.data(), emission.size() * sizeof(Pixel));
+
+    std::array<VkDescriptorSetLayoutBinding, 14> bindings{};
+    for (uint32_t i = 0; i < bindings.size(); ++i)
+        bindings[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    setInfo.bindingCount = uint32_t(bindings.size());
+    setInfo.pBindings = bindings.data();
+    VkDescriptorSetLayout rawSetLayout{};
+    VK_CHECK(vkCreateDescriptorSetLayout(device, &setInfo, nullptr, &rawSetLayout));
+    labut2::DescriptorSetLayout setLayout(device, rawSetLayout);
+
+    VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(parameters)};
+    VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    layoutInfo.setLayoutCount = 1;
+    layoutInfo.pSetLayouts = &rawSetLayout;
+    layoutInfo.pushConstantRangeCount = 1;
+    layoutInfo.pPushConstantRanges = &push;
+    VkPipelineLayout rawLayout{};
+    VK_CHECK(vkCreatePipelineLayout(device, &layoutInfo, nullptr, &rawLayout));
+    labut2::PipelineLayout layout(device, rawLayout);
+
+    VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, uint32_t(bindings.size())};
+    VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    poolInfo.maxSets = 1;
+    poolInfo.poolSizeCount = 1;
+    poolInfo.pPoolSizes = &poolSize;
+    VkDescriptorPool rawPool{};
+    VK_CHECK(vkCreateDescriptorPool(device, &poolInfo, nullptr, &rawPool));
+    labut2::DescriptorPool pool(device, rawPool);
+    VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    allocate.descriptorPool = rawPool;
+    allocate.descriptorSetCount = 1;
+    allocate.pSetLayouts = &rawSetLayout;
+    VkDescriptorSet set{};
+    VK_CHECK(vkAllocateDescriptorSets(device, &allocate, &set));
+    VkSamplerCreateInfo samplerInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    samplerInfo.magFilter = samplerInfo.minFilter = VK_FILTER_NEAREST;
+    samplerInfo.addressModeU = samplerInfo.addressModeV = samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    VkSampler rawSampler{};
+    VK_CHECK(vkCreateSampler(device, &samplerInfo, nullptr, &rawSampler));
+    labut2::Sampler sampler(device, rawSampler);
+
+    auto bindImage = [&](VkDescriptorSet descriptor, uint32_t binding, const Image& input) {
+        const VkDescriptorImageInfo info{rawSampler, input.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        write.dstSet = descriptor;
+        write.dstBinding = binding;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        write.descriptorCount = 1;
+        write.pImageInfo = &info;
+        vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+    };
+    auto bind = [&](uint32_t binding, const Image& input) { bindImage(set, binding, input); };
+    const auto previousSignal = image(half, VK_FORMAT_R32G32B32A32_SFLOAT);
+    const auto previousGuide = image(half, VK_FORMAT_R32G32B32A32_SFLOAT);
+    const std::vector<Pixel> prior(half * half, Pixel{1,.05f,0,.6f});
+    std::vector<Pixel> priorGeometry(half * half, Pixel{0,0,1,8});
+    gpu.Upload(previousSignal.image, half, 1, prior.data(), prior.size() * sizeof(Pixel));
+    gpu.Upload(previousGuide.image, half, 1, priorGeometry.data(), priorGeometry.size() * sizeof(Pixel));
+
+    const std::array images{depth, normal, bright, source, raw, motion, previousSignal, previousGuide,
+        filtered, albedo, metal, scene, ssr, ao};
+    for (uint32_t i = 0; i < images.size(); ++i) bind(i, images[i]);
+    auto pipeline = [&](const char* shader, uint32_t outputs = 1) {
+        return gpu.Pipeline(rawLayout, false, false, false, false, false, false, false,
+            shader, nullptr, VK_FORMAT_UNDEFINED, 15, outputs);
+    };
+    auto trace = pipeline("ssgi_trace.frag.spv");
+    auto temporal = pipeline("ssgi_temporal.frag.spv", 2);
+    auto spatial = pipeline("ssgi_spatial.frag.spv");
+    auto compose = pipeline("ssgi_composite.frag.spv");
+
+    auto draw = [&](VkPipeline pipe, uint32_t extent, std::initializer_list<Image> targets,
+        VkPipelineLayout layout = VK_NULL_HANDLE, std::span<const VkDescriptorSet> sets = {},
+        const void* pushData = nullptr, uint32_t pushBytes = 0) {
+        if (!layout) {
+            layout = rawLayout;
+            sets = {&set, 1};
+            pushData = &parameters;
+            pushBytes = sizeof(parameters);
+        }
+        gpu.Begin();
+        std::array<VkRenderingAttachmentInfo, 2> attachments{};
+        size_t i = 0;
+        for (const auto& target : targets) {
+            gpu.Barrier(target.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            attachments[i] = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+            attachments[i].imageView = target.view;
+            attachments[i].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            attachments[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            attachments[i++].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        }
+        VkRenderingInfo pass{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        pass.renderArea.extent = {extent, extent};
+        pass.layerCount = 1;
+        pass.colorAttachmentCount = uint32_t(targets.size());
+        pass.pColorAttachments = attachments.data();
+        const VkViewport viewport{0,0,float(extent),float(extent),0,1};
+        const VkRect2D scissor{{0,0},{extent,extent}};
+        vkCmdBeginRendering(gpu.command, &pass);
+        vkCmdSetViewport(gpu.command, 0, 1, &viewport);
+        vkCmdSetScissor(gpu.command, 0, 1, &scissor);
+        vkCmdBindPipeline(gpu.command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        vkCmdBindDescriptorSets(gpu.command, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, uint32_t(sets.size()), sets.data(), 0, nullptr);
+        vkCmdPushConstants(gpu.command, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, pushBytes, pushData);
+        vkCmdDraw(gpu.command, 3, 1, 0, 0);
+        vkCmdEndRendering(gpu.command);
+        for (const auto& target : targets)
+            gpu.Barrier(target.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        gpu.Submit();
+    };
+    draw(trace.handle, half, {raw});
+    const auto hits = gpu.Read(raw.image, half);
+    Require(std::any_of(hits.begin(), hits.end(), [](const auto& pixel) { return pixel[0] > .5f && pixel[3] > .05f; }),
+        "SSGI rays did not see the emissive surface");
+
+    parameters.flags = 5;
+    draw(temporal.handle, half, {history, guide});
+    const auto rejected = gpu.Read(history.image, half);
+    Require(hits == rejected, "SSGI accepted a mismatching previous depth");
+    std::fill(priorGeometry.begin(), priorGeometry.end(), Pixel{0,0,1,4});
+    gpu.Upload(previousGuide.image, half, 1, priorGeometry.data(), priorGeometry.size() * sizeof(Pixel));
+    draw(temporal.handle, half, {history, guide});
+    const auto accumulated = gpu.Read(history.image, half);
+    Require(accumulated != hits, "SSGI did not accumulate valid history");
+
+    auto finish = [&]() {
+        bind(6, history);
+        bind(7, guide);
+        draw(spatial.handle, half, {filtered});
+        draw(compose.handle, size, {output});
+        return gpu.Read(output.image, size);
+    };
+    auto result = finish();
+    float peak = 0.f;
+    for (uint32_t y = 0; y < size; ++y) for (uint32_t x = 0; x < half; ++x) {
+        const auto& pixel = result[y * size + x];
+        Require(std::isfinite(pixel[0]) && pixel[3] == 1.f && pixel[2] == 0.f,
+            "SSGI lost HDR signal, source chroma or surface alpha");
+        peak = std::max(peak, pixel[0]);
+    }
+    Require(peak > .5f, "SSGI did not transfer emissive light to the receiver");
+    const std::vector<Pixel> metalPixels(size * size, Pixel{0,0,0,1});
+    gpu.Upload(metal.image, size, 1, metalPixels.data(), metalPixels.size() * sizeof(Pixel));
+    draw(compose.handle, size, {output});
+    const auto metalResult = gpu.Read(output.image, size);
+    Require(std::all_of(metalResult.begin(), metalResult.end(), [](const auto& pixel) { return pixel[0] == 0.f; }),
+        "SSGI added a diffuse bounce to a fully metallic receiver");
+
+    gpu.Upload(bright.image, size, 1, portal.data(), portal.size() * sizeof(Pixel));
+    parameters.flags = 0;
+    draw(trace.handle, half, {raw});
+    const auto portalHits = gpu.Read(raw.image, half);
+    Require(std::all_of(portalHits.begin(), portalHits.end(), [](const auto& pixel) { return pixel[0] == 0.f; }),
+        "SSGI used Portal radiance as an emitter");
+    bind(6, previousSignal);
+    bind(7, previousGuide);
+    draw(temporal.handle, half, {history, guide});
+    result = finish();
+    Require(result[0][0] == .75f && result[half][0] == 1.5f,
+        "SSGI miss changed legacy SSAO or Portal color");
+    std::cout << "PASS SSGI emissive bounce, chroma, temporal depth rejection, accumulation, metal, Portal isolation and SSAO on a miss; peak red="
+              << peak << '\n';
+
+    // Camera looking along a wall from slightly above the floor, as in the
+    // Game viewport. Keep the SSR/AO base fixed and measure the actual delta.
+    parameters.projection = glm::perspectiveRH_ZO(glm::radians(65.f), 1.f, .1f, 50.f);
+    parameters.projection[1][1] *= -1;
+    parameters.radius = 4.7f;
+    const glm::vec3 eye(-2.2f, 1.4f, 4.5f);
+    const auto view = glm::lookAt(eye, glm::vec3(-.7f, .45f, 0), glm::vec3(0,1,0));
+    const auto viewProjection = parameters.projection * view;
+    const auto inverse = glm::inverse(viewProjection);
+    for (int i = 0; i < 3; ++i) parameters.axes[i] = view[i];
+    std::vector<Pixel> clearMask(size * size, Pixel{0,0,0,1});
+    std::vector<Pixel> surfaceMetal(size * size, Pixel{0,0,0,0});
+    std::vector<Pixel> reflectance(size * size, Pixel{.125f,.0625f,.03125f,.25f});
+    std::vector<float> wallDistance(size * size, -1.f);
+    for (uint32_t y = 0; y < size; ++y) for (uint32_t x = 0; x < size; ++x) {
+        const uint32_t pixel = y * size + x;
+        const glm::vec2 uv = (glm::vec2(x, y) + .5f) / float(size);
+        const glm::vec4 far = inverse * glm::vec4(uv * 2.f - 1.f, 1, 1);
+        const glm::vec3 direction = glm::vec3(far) / far.w - eye;
+        const float toFloor = direction.y < 0 ? -eye.y / direction.y : 100.f;
+        const float toWall = direction.x > 0 ? -eye.x / direction.x : 100.f;
+        const bool wall = toWall < toFloor;
+        const float hit = std::min(toWall, toFloor);
+        const glm::vec3 world = eye + hit * direction;
+        const auto clip = viewProjection * glm::vec4(world, 1);
+        depths[pixel] = hit < 1.f ? clip.z / clip.w : 1.f;
+        normals[pixel] = wall ? Pixel{-1,0,0,1} : Pixel{0,1,0,1};
+        emission[pixel] = wall ? skyLitWall : Pixel{0,0,0,1};
+        if (!wall && hit < 1.f) wallDistance[pixel] = -world.x;
+    }
+    gpu.Upload(depth.image, size, 1, depths.data(), depths.size() * sizeof(float), VK_IMAGE_ASPECT_DEPTH_BIT);
+    gpu.Upload(normal.image, size, 1, normals.data(), normals.size() * sizeof(Pixel));
+    gpu.Upload(bright.image, size, 1, clearMask.data(), clearMask.size() * sizeof(Pixel));
+    gpu.Upload(metal.image, size, 1, surfaceMetal.data(), surfaceMetal.size() * sizeof(Pixel));
+    gpu.Upload(ssr.image, size, 1, reflectance.data(), reflectance.size() * sizeof(Pixel));
+    gpu.Upload(source.image, size, 1, emission.data(), emission.size() * sizeof(Pixel));
+    bind(6, previousSignal);
+    bind(7, previousGuide);
+    draw(trace.handle, half, {raw});
+    draw(temporal.handle, half, {history, guide});
+    const auto active = finish();
+    parameters.strength = 0;
+    draw(compose.handle, size, {output});
+    const auto baseline = gpu.Read(output.image, size);
+    parameters.strength = 1;
+    parameters.flags = 4;
+    draw(compose.handle, size, {output});
+    const auto bounce = gpu.Read(output.image, size);
+    double near = 0, far = 0;
+    size_t nearCount = 0, farCount = 0;
+    for (size_t i = 0; i < active.size(); ++i) {
+        Require(baseline[i][0] == .8125f, "Zero SSGI strength changed the fixed SSR/SSAO base");
+        for (int c = 0; c < 3; ++c)
+            Require(std::abs(active[i][c] - baseline[i][c] - bounce[i][c]) < .0015f,
+                "The SSGI-only view differs from the contribution added to HDR");
+        const float chroma = bounce[i][0] - bounce[i][1];
+        if (wallDistance[i] > .15f && wallDistance[i] < .85f) { near += chroma; ++nearCount; }
+        if (wallDistance[i] > 2.0f) { far += chroma; ++farCount; }
+    }
+    Require(nearCount > 20 && farCount > 20, "Perspective fixture needs visible near and far floor bands");
+    near /= nearCount;
+    far /= farCount;
+    std::cout << "Perspective floor chroma, near " << near << ", far " << far << '\n';
+    Require(near > .012 && near > far * 2.5, "Sky-lit red wall did not produce a local diffuse color gradient");
+
+    // Preserve the projected geometry while widening the room by scaling its
+    // view-space positions. The measured floor band is beyond the old radius.
+    constexpr float roomScale = 6.f;
+    const auto inverseProjection = glm::inverse(parameters.projection);
+    std::vector<float> widerDepths(depths.size(), 1.f);
+    for (uint32_t y = 0; y < size; ++y) for (uint32_t x = 0; x < size; ++x) {
+        const auto i = y * size + x;
+        if (depths[i] >= 1.f) continue;
+        const glm::vec2 ndc = (glm::vec2(x, y) + .5f) / float(size) * 2.f - 1.f;
+        const glm::vec4 viewPosition = inverseProjection * glm::vec4(ndc, depths[i], 1.f);
+        const glm::vec4 projected = parameters.projection *
+            glm::vec4(glm::vec3(viewPosition) * (roomScale / viewPosition.w), 1.f);
+        widerDepths[i] = std::min(projected.z / projected.w, 1.f);
+    }
+    gpu.Upload(depth.image, size, 1, widerDepths.data(), widerDepths.size() * sizeof(float), VK_IMAGE_ASPECT_DEPTH_BIT);
+    parameters.flags = 16u << 8;
+    auto meanAcrossFloor = [&](float radius) {
+        parameters.radius = radius;
+        draw(trace.handle, half, {raw});
+        const auto signal = gpu.Read(raw.image, half);
+        double red = 0.0;
+        size_t count = 0;
+        for (uint32_t y = 0; y < half; ++y) for (uint32_t x = 0; x < half; ++x) {
+            const auto fullPixel = (y * 2 + 1) * size + x * 2 + 1;
+            const float distance = roomScale * wallDistance[fullPixel];
+            if (distance < 12.5f || distance > 20.f || widerDepths[fullPixel] >= 1.f) continue;
+            red += signal[y * half + x][0];
+            ++count;
+        }
+        Require(count > 20, "Wide SSGI fixture lost its measured floor band");
+        return red / count;
+    };
+    const auto oldRadius = meanAcrossFloor(12.f);
+    const auto extendedRadius = meanAcrossFloor(32.f);
+    Require(oldRadius < .0001f && extendedRadius > .001f,
+        "SSGI failed to reach a visible wall beyond the old radius");
+    std::cout << "PASS SSGI long-radius floor coverage, radius 12 red=" << oldRadius
+              << ", radius 32 red=" << extendedRadius << '\n';
+    // Visibility slices should reach the same lit wall in the widened fixture.
+    const uint32_t sliceFlags = 8u | (2u << 8u) | (12u << 16u) | (30u << 24u);
+    parameters.flags = sliceFlags;
+    const double shortSliceRadius = meanAcrossFloor(12.f);
+    const double longSliceRadius = meanAcrossFloor(32.f);
+    Require(shortSliceRadius < .0001 && longSliceRadius > .001,
+        "SSGI visibility slices failed to reach the lit wall within range");
+
+    auto backFacing = normals;
+    for (size_t i = 0; i < normals.size(); ++i) {
+        if (wallDistance[i] >= 0.f || widerDepths[i] >= 1.f) continue;
+        backFacing[i] = {1,0,0,1};
+        clearMask[i][3] = 2.f;
+    }
+    gpu.Upload(normal.image, size, 1, backFacing.data(), backFacing.size() * sizeof(Pixel));
+    Require(meanAcrossFloor(32.f) < .0001, "SSGI visibility slices bounced from a backface");
+    gpu.Upload(normal.image, size, 1, normals.data(), normals.size() * sizeof(Pixel));
+    gpu.Upload(bright.image, size, 1, clearMask.data(), clearMask.size() * sizeof(Pixel));
+    Require(meanAcrossFloor(32.f) < .0001, "SSGI visibility slices bounced from a portal");
+    std::fill(clearMask.begin(), clearMask.end(), Pixel{0,0,0,1});
+    gpu.Upload(bright.image, size, 1, clearMask.data(), clearMask.size() * sizeof(Pixel));
+    gpu.Upload(depth.image, size, 1, depths.data(), depths.size() * sizeof(float), VK_IMAGE_ASPECT_DEPTH_BIT);
+    std::cout << "PASS SSGI visibility slices, long-range red=" << longSliceRadius
+              << ", backfaces and portals rejected" << '\n';
+
+    // Trace the same floor/wall geometry with the production Deferred SSR
+    // shader. A bright, constant hit and a known environment make the specular
+    // correction predictable independently of which wall pixel is hit.
+    for (auto& normal : normals) normal[3] = .10f;
+    gpu.Upload(normal.image, size, 1, normals.data(), normals.size() * sizeof(Pixel));
+    const auto hitScene = texture({6,4,2,1});
+    const auto materialAo = texture({.75f,0,0,0});
+    const auto brdf = texture({.92f,.02f,0,1});
+    const auto reflectionTarget = image(size, format);
+    auto& cube = gpu.Image(1, VK_FORMAT_R32G32B32A32_SFLOAT, 6, true);
+    const Image environment{cube.image, cube.view};
+    std::array<Pixel, 6> environmentPixels;
+    environmentPixels.fill(Pixel{.5f,.5f,.5f,1});
+    gpu.Upload(environment.image, 1, 6, environmentPixels.data(), sizeof(environmentPixels));
+
+    auto setLayoutFor = [&](std::initializer_list<uint32_t> images, bool uniform = false) {
+        std::vector<VkDescriptorSetLayoutBinding> bindings;
+        if (uniform) bindings.push_back({0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr});
+        for (auto binding : images)
+            bindings.push_back({binding, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr});
+        VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        info.bindingCount = uint32_t(bindings.size());
+        info.pBindings = bindings.data();
+        VkDescriptorSetLayout handle{};
+        VK_CHECK(vkCreateDescriptorSetLayout(device, &info, nullptr, &handle));
+        return labut2::DescriptorSetLayout(device, handle);
+    };
+    auto sceneLayout = setLayoutFor({2, 4}, true);
+    auto materialLayout = setLayoutFor({0, 2, 3});
+    auto traceLayout = setLayoutFor({0, 1, 2});
+    const VkDescriptorSetLayout traceLayouts[]{sceneLayout.handle, materialLayout.handle, traceLayout.handle};
+    const VkPushConstantRange reflectionPush{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4 * sizeof(float)};
+    VkPipelineLayoutCreateInfo reflectionLayoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    reflectionLayoutInfo.setLayoutCount = 3;
+    reflectionLayoutInfo.pSetLayouts = traceLayouts;
+    reflectionLayoutInfo.pushConstantRangeCount = 1;
+    reflectionLayoutInfo.pPushConstantRanges = &reflectionPush;
+    VkPipelineLayout reflectionLayout{};
+    VK_CHECK(vkCreatePipelineLayout(device, &reflectionLayoutInfo, nullptr, &reflectionLayout));
+    labut2::PipelineLayout reflectionLayoutOwner(device, reflectionLayout);
+    const VkDescriptorPoolSize reflectionPoolSizes[]{{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,1},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,8}};
+    VkDescriptorPoolCreateInfo reflectionPoolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    reflectionPoolInfo.maxSets = 3;
+    reflectionPoolInfo.poolSizeCount = 2;
+    reflectionPoolInfo.pPoolSizes = reflectionPoolSizes;
+    VkDescriptorPool reflectionPool{};
+    VK_CHECK(vkCreateDescriptorPool(device, &reflectionPoolInfo, nullptr, &reflectionPool));
+    labut2::DescriptorPool reflectionPoolOwner(device, reflectionPool);
+    std::array<VkDescriptorSet, 3> reflectionSets{};
+    VkDescriptorSetAllocateInfo reflectionAllocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    reflectionAllocation.descriptorPool = reflectionPool;
+    reflectionAllocation.descriptorSetCount = uint32_t(reflectionSets.size());
+    reflectionAllocation.pSetLayouts = traceLayouts;
+    VK_CHECK(vkAllocateDescriptorSets(device, &reflectionAllocation, reflectionSets.data()));
+    bindImage(reflectionSets[0], 2, environment);
+    bindImage(reflectionSets[0], 4, brdf);
+    bindImage(reflectionSets[1], 0, albedo);
+    bindImage(reflectionSets[1], 2, metal);
+    bindImage(reflectionSets[1], 3, materialAo);
+    bindImage(reflectionSets[2], 0, hitScene);
+    bindImage(reflectionSets[2], 1, depth);
+    bindImage(reflectionSets[2], 2, normal);
+    auto reflections = gpu.Pipeline(reflectionLayout, false, false, false, false, false, false, false,
+        "ssr_deferred.frag.spv");
+    const std::array<float, 4> traceParameters{.05f, 128.f, .3f, 100.f};
+    auto renderReflections = [&](bool useIbl) {
+        Scene uniform;
+        uniform.camera = view;
+        uniform.projection = parameters.projection;
+        uniform.projCam = viewProjection;
+        uniform.cameraPos = glm::vec4(eye, 1);
+        uniform.iblEnabled = useIbl;
+        uniform.environment.scalesRotation = {1, 1, 1, 0};
+        uniform.environment.tintSaturation = {1, 1, 1, 1};
+        const auto& buffer = gpu.Buffer(sizeof(uniform), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &uniform);
+        const VkDescriptorBufferInfo info{buffer.buffer, 0, sizeof(uniform)};
+        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        write.dstSet = reflectionSets[0];
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        write.pBufferInfo = &info;
+        vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+        draw(reflections.handle, size, {reflectionTarget}, reflectionLayout, reflectionSets,
+            traceParameters.data(), sizeof(traceParameters));
+        return gpu.Read(reflectionTarget.image, size);
+    };
+    const auto dielectric = renderReflections(false);
+    const auto withEnvironment = renderReflections(true);
+    size_t hitPixel = 0;
+    for (size_t i = 0; i < dielectric.size(); ++i)
+        if (wallDistance[i] > 0.0f && dielectric[i][3] > dielectric[hitPixel][3]) hitPixel = i;
+    const float confidence = dielectric[hitPixel][3];
+    Require(confidence > .25f && wallDistance[hitPixel] > 0.0f, "Deferred SSR fixture needs a visible reflection hit on the floor");
+    const float response = (.04f * .92f + .02f) * (1.f + .04f * (1.f / .94f - 1.f));
+    Require(std::abs(dielectric[hitPixel][0] - confidence * .75f * response * 6.f) < .001f,
+        "Deferred SSR did not apply the receiver specular response");
+    Require(std::abs(dielectric[hitPixel][0] - withEnvironment[hitPixel][0] - confidence * .75f * response * .5f) < .001f,
+        "Deferred SSR applied a second specular environment instead of replacing the existing one");
+    Require(std::any_of(withEnvironment.begin(), withEnvironment.end(), [](const auto& pixel) {
+        return pixel == Pixel{0,0,0,0};
+    }), "No-hit pixels did not retain the environment");
+    gpu.Upload(metal.image, size, 1, metalPixels.data(), metalPixels.size() * sizeof(Pixel));
+    const auto metallic = renderReflections(true);
+    Require(metallic[hitPixel][0] > dielectric[hitPixel][0] * 6.f, "SSR lost the stronger reflection of a metallic receiver");
+
+    std::cout << "PASS actual Deferred SSR hit, Fresnel/DFG response, IBL replacement, no-hit fallback and metallic reflection; dielectric red correction="
+              << withEnvironment[hitPixel][0] << ", metal=" << metallic[hitPixel][0] << '\n';
+}
 int main(int argc,char** argv)try{
     Require(argc==3,"Usage: DeferredGpuTests shaders project-skybox");
-    {Gpu gpu(argv[1]);TestParity(gpu);TestHdrEffects(gpu);}
+    {Gpu gpu(argv[1]);const auto skyLitWall=TestParity(gpu);TestHdrEffects(gpu);TestSsgi(gpu,skyLitWall);}
     Require(Gpu::validationErrors==0,"Deferred rendering has Vulkan validation errors");
     return 0;
 }catch(const std::exception& error){std::cerr<<"FAIL: "<<error.what()<<'\n';return 1;}

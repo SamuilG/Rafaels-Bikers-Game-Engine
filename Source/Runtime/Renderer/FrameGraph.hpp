@@ -17,7 +17,7 @@ class FrameGraph {
 public:
     using Id = uint32_t;
     static constexpr Id Invalid = std::numeric_limits<Id>::max();
-    enum class Access { Sample, Color, Depth, DepthRead, Resolve, LoadColor, CopySource, CopyDestination, Present, LoadDepth };
+    enum class Access { Sample, Color, Depth, DepthRead, Resolve, LoadColor, CopySource, CopyDestination, Present, LoadDepth, StorageWrite };
     enum class Hazard { ReadAfterWrite, WriteAfterRead, WriteAfterWrite };
     enum class BranchState { Active, NotConfigured, DiagnosticView, Culled, ResourcesUnavailable };
     struct Branch { std::string name; BranchState state; };
@@ -116,6 +116,7 @@ public:
         case Access::CopySource: return "Copy source";
         case Access::CopyDestination: return "Copy destination";
         case Access::Present: return "Present";
+        case Access::StorageWrite: return "Storage write";
         }
         return "Unknown";
     }

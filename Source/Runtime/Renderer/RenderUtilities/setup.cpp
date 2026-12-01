@@ -913,14 +913,15 @@ lut::DescriptorSetLayout create_blur_descriptor_layout(lut::VulkanContext const&
 
 	return lut::DescriptorSetLayout(aContext.device, layout);
 }
-lut::ImageWithView create_depth_buffer(lut::VulkanWindow const& aWindow, lut::Allocator const& aAllocator)
+lut::ImageWithView create_depth_buffer(lut::VulkanWindow const& aWindow, lut::Allocator const& aAllocator, VkExtent2D extent)
 {
+	if (!extent.width || !extent.height) extent = aWindow.swapchainExtent;
 	VkImageCreateInfo imageInfo{};
 	imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
 	imageInfo.imageType = VK_IMAGE_TYPE_2D;
 	imageInfo.format = cfg::kDepthFormat;
-	imageInfo.extent.width = aWindow.swapchainExtent.width;
-	imageInfo.extent.height = aWindow.swapchainExtent.height;
+	imageInfo.extent.width = extent.width;
+	imageInfo.extent.height = extent.height;
 	imageInfo.extent.depth = 1;
 	imageInfo.mipLevels = 1;
 	imageInfo.arrayLayers = 1;
@@ -971,12 +972,18 @@ lut::ImageWithView create_depth_buffer(lut::VulkanWindow const& aWindow, lut::Al
 lut::ImageWithView create_offscreen_buffer(lut::VulkanWindow const& aWindow, lut::Allocator const& aAllocator,
 	VkImageUsageFlags extraUsage)
 {
+	return create_offscreen_buffer(aWindow, aAllocator, aWindow.swapchainExtent, extraUsage);
+}
+
+lut::ImageWithView create_offscreen_buffer(lut::VulkanContext const& aWindow, lut::Allocator const& aAllocator,
+	VkExtent2D extent, VkImageUsageFlags extraUsage, VkFormat format)
+{
 	VkImageCreateInfo imageInfo{};
 	imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
 	imageInfo.imageType = VK_IMAGE_TYPE_2D;
-	imageInfo.format = VK_FORMAT_R16G16B16A16_SFLOAT;
-	imageInfo.extent.width = aWindow.swapchainExtent.width;
-	imageInfo.extent.height = aWindow.swapchainExtent.height;
+	imageInfo.format = format;
+	imageInfo.extent.width = extent.width;
+	imageInfo.extent.height = extent.height;
 	imageInfo.extent.depth = 1;
 	imageInfo.mipLevels = 1;
 	imageInfo.arrayLayers = 1;
@@ -1003,7 +1010,7 @@ lut::ImageWithView create_offscreen_buffer(lut::VulkanWindow const& aWindow, lut
 	viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
 	viewInfo.image = image;
 	viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-	viewInfo.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+	viewInfo.format = format;
 	viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 	viewInfo.subresourceRange.baseMipLevel = 0;
 	viewInfo.subresourceRange.levelCount = 1;
@@ -1022,15 +1029,16 @@ lut::ImageWithView create_offscreen_buffer(lut::VulkanWindow const& aWindow, lut
 	return lut::ImageWithView(aAllocator.allocator, image, allocation, view);
 }
 
-lut::ImageWithView create_normal_buffer(lut::VulkanWindow const& aWindow, lut::Allocator const& aAllocator)
+lut::ImageWithView create_normal_buffer(lut::VulkanWindow const& aWindow, lut::Allocator const& aAllocator, VkExtent2D extent)
 {
+	if (!extent.width || !extent.height) extent = aWindow.swapchainExtent;
 	// 创建图像
 	VkImageCreateInfo imageInfo{};
 	imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
 	imageInfo.imageType = VK_IMAGE_TYPE_2D;
 	// 使用 16 位浮点数：XYZ 存法线，A 存粗糙度
 	imageInfo.format = VK_FORMAT_R16G16B16A16_SFLOAT;
-	imageInfo.extent = { aWindow.swapchainExtent.width, aWindow.swapchainExtent.height, 1 };
+	imageInfo.extent = { extent.width, extent.height, 1 };
 	imageInfo.mipLevels = 1;
 	imageInfo.arrayLayers = 1;
 	imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -1071,14 +1079,15 @@ lut::ImageWithView create_normal_buffer(lut::VulkanWindow const& aWindow, lut::A
 
 }
 
-lut::ImageWithView create_ssao_raw_buffer(lut::VulkanWindow const& aWindow, lut::Allocator const& aAllocator)
+lut::ImageWithView create_ssao_raw_buffer(lut::VulkanWindow const& aWindow, lut::Allocator const& aAllocator, VkExtent2D extent)
 {
+	if (!extent.width || !extent.height) extent = aWindow.swapchainExtent;
 	// 创建图像 (R8_UNORM，单通道，极其省显存)
 	VkImageCreateInfo imageInfo{};
 	imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
 	imageInfo.imageType = VK_IMAGE_TYPE_2D;
 	imageInfo.format = VK_FORMAT_R8_UNORM; // <--- 关键！
-	imageInfo.extent = { aWindow.swapchainExtent.width, aWindow.swapchainExtent.height, 1 };
+	imageInfo.extent = { extent.width, extent.height, 1 };
 	imageInfo.mipLevels = 1;
 	imageInfo.arrayLayers = 1;
 	imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;

@@ -1,4 +1,5 @@
 #include "DeferredRendering.hpp"
+#include "FullscreenEffectPipeline.hpp"
 #include "../FrameGraphCapture.hpp"
 #include "../../Rhi/load.hpp"
 #include "../../Rhi/error.hpp"
@@ -20,11 +21,12 @@ void Barrier(VkCommandBuffer cmd, VkImage image, VkImageLayout before, VkImageLa
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
         0, 0, nullptr, 0, nullptr, 1, &barrier);
 }
-lut::Pipeline LightingPipeline(const lut::VulkanContext& context, VkPipelineLayout layout) {
+lut::Pipeline LightingPipeline(const lut::VulkanContext& context, VkPipelineLayout layout, bool gi = false) {
     using Shader = lut::UniqueHandle<VkShaderModule, VkDevice, vkDestroyShaderModule>;
     std::array<Shader, 2> modules;
     VkPipelineShaderStageCreateInfo stages[2]{};
-    const char* paths[]{"Assets/Shaders/spirv/fullscreen.vert.spv", "Assets/Shaders/spirv/deferred_lighting.frag.spv"};
+    const char* paths[]{"Assets/Shaders/spirv/fullscreen.vert.spv", gi ?
+        "Assets/Shaders/spirv/deferred_gi_lighting.frag.spv" : "Assets/Shaders/spirv/deferred_lighting.frag.spv"};
     for (int i = 0; i < 2; ++i) {
         const auto code = lut::load_file_u32(paths[i]);
         VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO}; info.codeSize = code.size() * 4; info.pCode = code.data();
@@ -39,12 +41,13 @@ lut::Pipeline LightingPipeline(const lut::VulkanContext& context, VkPipelineLayo
     VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO}; viewport.viewportCount = viewport.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO}; raster.polygonMode = VK_POLYGON_MODE_FILL; raster.lineWidth = 1;
     VkPipelineMultisampleStateCreateInfo samples{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO}; samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-    VkPipelineColorBlendAttachmentState attachments[2]{}; for (auto& attachment : attachments) attachment.colorWriteMask = 15;
-    VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO}; blend.attachmentCount = 2; blend.pAttachments = attachments;
+    const uint32_t colorCount = gi ? 3 : 2;
+    VkPipelineColorBlendAttachmentState attachments[3]{}; for (auto& attachment : attachments) attachment.colorWriteMask = 15;
+    VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO}; blend.attachmentCount = colorCount; blend.pAttachments = attachments;
     const VkDynamicState states[]{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
     VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO}; dynamic.dynamicStateCount = 2; dynamic.pDynamicStates = states;
-    const VkFormat formats[]{VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT};
-    VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO}; rendering.colorAttachmentCount = 2; rendering.pColorAttachmentFormats = formats;
+    std::array<VkFormat, 3> formats; formats.fill(VK_FORMAT_R16G16B16A16_SFLOAT);
+    VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO}; rendering.colorAttachmentCount = colorCount; rendering.pColorAttachmentFormats = formats.data();
     VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO}; info.pNext = &rendering; info.layout = layout;
     info.stageCount = 2; info.pStages = stages; info.pVertexInputState = &vertex; info.pInputAssemblyState = &assembly;
     info.pViewportState = &viewport; info.pRasterizationState = &raster; info.pMultisampleState = &samples;
@@ -59,13 +62,14 @@ bool DeferredRendering::NeedsConfigure(VkExtent2D extent, VkImageView normal, Vk
 }
 void DeferredRendering::Configure(const lut::VulkanWindow& window, const lut::Allocator& allocator,
     VkPipelineLayout geometryLayout, VkPipelineLayout skinnedLayout, VkDescriptorSetLayout sceneLayout,
-    VkImageView normal, VkImageView depth) {
+    VkDescriptorSetLayout ssrLayout, VkImageView normal, VkImageView depth, VkExtent2D extent) {
+    if (!extent.width || !extent.height) extent = window.swapchainExtent;
     if (!mLighting.handle) {
         std::array<VkDescriptorSetLayoutBinding, 5> bindings{};
         for (uint32_t i = 0; i < bindings.size(); ++i) bindings[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
         VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO}; setInfo.bindingCount = uint32_t(bindings.size()); setInfo.pBindings = bindings.data();
         VkDescriptorSetLayout set{}; Check(vkCreateDescriptorSetLayout(window.device, &setInfo, nullptr, &set), "G-buffer descriptor layout"); mSetLayout = lut::DescriptorSetLayout(window.device, set);
-        const VkDescriptorSetLayout layouts[]{sceneLayout, set};
+        const VkDescriptorSetLayout layouts[]{sceneLayout, set, ssrLayout};
         const VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 80};
         VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO}; layoutInfo.setLayoutCount = 2; layoutInfo.pSetLayouts = layouts;
         layoutInfo.pushConstantRangeCount = 1; layoutInfo.pPushConstantRanges = &push;
@@ -74,12 +78,20 @@ void DeferredRendering::Configure(const lut::VulkanWindow& window, const lut::Al
         mSkinned = create_gbuffer_skinned_pipeline(window, skinnedLayout);
         mCheckpoint = create_gbuffer_checkpoint_pipeline(window, skinnedLayout);
         mLighting = LightingPipeline(window, layout);
+        const VkPushConstantRange reflectionPush{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4 * sizeof(float)};
+        layoutInfo.setLayoutCount = 3;
+        layoutInfo.pPushConstantRanges = &reflectionPush;
+        VkPipelineLayout reflectionLayout{};
+        Check(vkCreatePipelineLayout(window.device, &layoutInfo, nullptr, &reflectionLayout), "Deferred SSR layout");
+        mReflectionLayout = lut::PipelineLayout(window.device, reflectionLayout);
+        mReflections = CreateFullscreenEffectPipeline(window, reflectionLayout,
+            "Assets/Shaders/spirv/ssr_deferred.frag.spv", VK_FORMAT_R16G16B16A16_SFLOAT);
         VkSamplerCreateInfo samplerInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO}; samplerInfo.magFilter = samplerInfo.minFilter = VK_FILTER_NEAREST;
         samplerInfo.addressModeU = samplerInfo.addressModeV = samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         VkSampler sampler{}; Check(vkCreateSampler(window.device, &samplerInfo, nullptr, &sampler), "G-buffer sampler"); mSampler = lut::Sampler(window.device, sampler);
     }
     mPool = {}; mSet = VK_NULL_HANDLE;
-    for (auto& image : mImages) image = create_offscreen_buffer(window, allocator);
+    for (auto& image : mImages) image = create_offscreen_buffer(window, allocator, extent);
     const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 5};
     VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO}; poolInfo.maxSets = 1; poolInfo.poolSizeCount = 1; poolInfo.pPoolSizes = &size;
     VkDescriptorPool pool{}; Check(vkCreateDescriptorPool(window.device, &poolInfo, nullptr, &pool), "G-buffer descriptors"); mPool = lut::DescriptorPool(window.device, pool);
@@ -93,12 +105,24 @@ void DeferredRendering::Configure(const lut::VulkanWindow& window, const lut::Al
         writes[i].descriptorCount = 1; writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; writes[i].pImageInfo = &images[i];
     }
     vkUpdateDescriptorSets(window.device, 5, writes, 0, nullptr);
-    mExtent = window.swapchainExtent; mNormal = normal; mDepth = depth;
+    mExtent = extent; mNormal = normal; mDepth = depth;
 }
 void DeferredRendering::Shutdown() {
     mPool = {}; mSet = VK_NULL_HANDLE; for (auto& image : mImages) image = {};
-    mGeometry = {}; mSkinned = {}; mCheckpoint = {}; mLighting = {}; mLightLayout = {}; mSetLayout = {}; mSampler = {};
+    mGeometry = {}; mSkinned = {}; mCheckpoint = {}; mLighting = {}; mGiLighting = {}; mLightLayout = {}; mSetLayout = {}; mSampler = {};
+    mReflections = {}; mReflectionLayout = {};
     mExtent = {}; mNormal = mDepth = VK_NULL_HANDLE;
+}
+VkPipelineLayout DeferredRendering::BindReflections(VkCommandBuffer cmd, VkDescriptorSet scene,
+    VkDescriptorSet trace, FrameGraphCapture& graph) const {
+    for (const auto& image : mImages) graph.Use(image.image, FrameGraph::Access::Sample);
+    const VkDescriptorSet sets[]{scene, mSet, trace};
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mReflections.handle);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mReflectionLayout.handle, 0, 3, sets, 0, nullptr);
+    return mReflectionLayout.handle;
+}
+void DeferredRendering::EnableGi(const lut::VulkanWindow& window) {
+    if (!mGiLighting.handle) mGiLighting = LightingPipeline(window, mLightLayout.handle, true);
 }
 void DeferredRendering::BeginGeometry(VkCommandBuffer cmd, const ImageAndView& normal, const ImageAndView& depth, FrameGraph* frameGraph) {
     FrameGraphCapture graph(frameGraph); using Access = FrameGraph::Access;
@@ -125,7 +149,7 @@ void DeferredRendering::BeginGeometry(VkCommandBuffer cmd, const ImageAndView& n
 }
 void DeferredRendering::Light(VkCommandBuffer cmd, const glsl::SceneUniform& uniform, VkDescriptorSet scene,
     const ImageAndView& color, const ImageAndView& bright, const ImageAndView& normal, const ImageAndView& depth,
-    VkImage shadow, VkClearColorValue clearColor, FrameGraph* frameGraph) {
+    VkImage shadow, VkClearColorValue clearColor, FrameGraph* frameGraph, ImageAndView giSource) {
     FrameGraphCapture graph(frameGraph); using Access = FrameGraph::Access;
     graph.Pass("Deferred lighting (PBR / shadows / IBL)", "Deferred lighting");
     for (const auto& image : mImages) {
@@ -137,22 +161,31 @@ void DeferredRendering::Light(VkCommandBuffer cmd, const glsl::SceneUniform& uni
     graph.Use(normal.image, Access::Sample); graph.Use(depth.image, Access::Sample);
     for (uint32_t i = 0; i < kCascadeCount; ++i) if (i == 3 || uniform.directionalShadow.raster.z >= 0.5f) graph.Use(shadow, Access::Sample, i);
     graph.Use(color.image, Access::Color); graph.Use(bright.image, Access::Color);
-    VkRenderingAttachmentInfo colors[2]{}; const VkImageView views[]{color.view, bright.view};
-    for (uint32_t i = 0; i < 2; ++i) {
+    const uint32_t colorCount = giSource.image ? 3 : 2;
+    VkRenderingAttachmentInfo colors[3]{};
+    const VkImageView views[]{color.view, bright.view, giSource.view};
+    if (giSource.image) {
+        graph.Image(giSource.image, "SSGI diffuse and emissive source", mExtent);
+        Barrier(cmd, giSource.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        graph.Use(giSource.image, Access::Color);
+    }
+    for (uint32_t i = 0; i < colorCount; ++i) {
         colors[i] = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO}; colors[i].imageView = views[i]; colors[i].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         colors[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; colors[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     }
-    VkRenderingInfo pass{VK_STRUCTURE_TYPE_RENDERING_INFO}; pass.renderArea.extent = mExtent; pass.layerCount = 1; pass.colorAttachmentCount = 2; pass.pColorAttachments = colors;
+    VkRenderingInfo pass{VK_STRUCTURE_TYPE_RENDERING_INFO}; pass.renderArea.extent = mExtent; pass.layerCount = 1; pass.colorAttachmentCount = colorCount; pass.pColorAttachments = colors;
     vkCmdBeginRendering(cmd, &pass);
     const VkViewport viewport{0, 0, float(mExtent.width), float(mExtent.height), 0, 1}; const VkRect2D scissor{{0, 0}, mExtent};
     vkCmdSetViewport(cmd, 0, 1, &viewport); vkCmdSetScissor(cmd, 0, 1, &scissor);
     const VkDescriptorSet sets[]{scene, mSet};
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mLighting.handle);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, giSource.image ? mGiLighting.handle : mLighting.handle);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mLightLayout.handle, 0, 2, sets, 0, nullptr);
     struct alignas(16) Parameters { glm::mat4 inverseViewProjection; VkClearColorValue clearColor; };
     const Parameters parameters{glm::inverse(uniform.projCam), clearColor}; static_assert(sizeof(Parameters) == 80);
     vkCmdPushConstants(cmd, mLightLayout.handle, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(parameters), &parameters);
     vkCmdDraw(cmd, 3, 1, 0, 0); vkCmdEndRendering(cmd);
+    if (giSource.image)
+        Barrier(cmd, giSource.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     Barrier(cmd, normal.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     Barrier(cmd, depth.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_ASPECT_DEPTH_BIT);
     for (const auto image : {color.image, bright.image}) Barrier(cmd, image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);

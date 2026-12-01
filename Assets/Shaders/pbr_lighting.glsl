@@ -1,6 +1,10 @@
 #ifndef STEER_PBR_LIGHTING_GLSL
 #define STEER_PBR_LIGHTING_GLSL
 #include "shadow_sampling.glsl"
+#include "pbr_specular_ibl.glsl"
+#ifdef PBR_GI_SOURCE
+vec3 giSource = vec3(0.0);
+#endif
 vec3 evaluatePbr(vec3 baseColor, float metalness, float roughness, float ao, vec3 emissive, vec3 N) {
     vec3 V = normalize(uScene.cameraPos.xyz - v2fPos);
     float shadow = calculate_shadow();
@@ -99,6 +103,10 @@ vec3 evaluatePbr(vec3 baseColor, float metalness, float roughness, float ao, vec
         // =========================================================
      //   Lspecular = min(Lspecular, vec3(20.0));
         totalLo += (kD * disneyDiffuse + Lspecular) * Li * NdotL;
+#ifdef PBR_GI_SOURCE
+        // A Lambertian source is independent of the main camera's view direction.
+        giSource += (1.0 - F0) * (1.0 - metalness) * (baseColor / PI) * Li * NdotL;
+#endif
     }
 // =================================================================
     // 5. Split-sum environment lighting and final HDR radiance.
@@ -111,11 +119,15 @@ vec3 evaluatePbr(vec3 baseColor, float metalness, float roughness, float ao, vec
         vec3 kS_env = F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(1.0 - NoV, 5.0);
         vec3 kD_env = (vec3(1.0) - kS_env) * (1.0 - metalness);
         vec3 LambientDiffuse = ambientIrradiance * baseColor * kD_env;
+#ifdef PBR_GI_SOURCE
+        // Sky-lit surfaces can bounce light even in direct shadow. Use the
+        // diffuse response without the viewing-angle term or IBL reflections.
+        giSource += ambientIrradiance * baseColor * (1.0 - F0) * (1.0 - metalness) *
+            max(uScene.iblParams.y, 0.0) * ao * max(uScene.iblParams.x, 0.0);
+#endif
         vec3 R = reflect(-V, N);
-        float lod = roughness * float(textureQueryLevels(uPrefilteredEnvironment) - 1);
-        vec3 prefiltered = textureLod(uPrefilteredEnvironment, environmentDirection(R, uScene.iblParams.w), lod).rgb;
-        prefiltered = environmentColor(prefiltered, uScene.environmentTint);
-        vec3 LambientSpecular = prefiltered * (F0 * dfg.x + vec3(dfg.y)) * energyCompensation;
+        vec3 prefiltered = pbrSampleSpecularEnvironment(R, roughness);
+        vec3 LambientSpecular = prefiltered * pbrSpecularIblResponse(F0, dfg, energyCompensation);
         Lambient = (LambientDiffuse * max(uScene.iblParams.y, 0.0) +
             LambientSpecular * max(uScene.iblParams.z, 0.0)) * ao * max(uScene.iblParams.x, 0.0);
     }

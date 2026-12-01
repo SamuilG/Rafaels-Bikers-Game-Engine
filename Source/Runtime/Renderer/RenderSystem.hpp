@@ -13,6 +13,8 @@
 #include "../Core/EditorPlayController.hpp"
 #include "RenderUtilities/CheckpointWave.hpp"
 #include "RenderUtilities/DeferredRendering.hpp"
+#include "RenderUtilities/ScreenSpaceGi.hpp"
+#include "RenderUtilities/DlssPass.hpp"
 #include "RenderUtilities/SceneComposition.hpp"
 #include "RenderUtilities/Transparency.hpp"
 #include "FrameGraphProfiling.hpp"
@@ -336,16 +338,15 @@ namespace engine {
             mState->render.msaaSamples = SelectMsaaSamples(mState->render.msaaSamples, mMsaaSupport.sampleCounts);
             const uint32_t count = RequestedSceneSamples(mState->render);
             mState->capabilities.activeMsaaSamples = count;
-            const bool resized = mAaExtent.width != mWindow.swapchainExtent.width ||
-                mAaExtent.height != mWindow.swapchainExtent.height;
+            const bool resized = mAaExtent.width != mSceneExtent.width || mAaExtent.height != mSceneExtent.height;
             const bool samplesChanged = uint32_t(mMsaa.samples) != count;
-            const bool allocateTemporal = mState->render.taaEnabled && !mTemporalAllocated;
+            const bool allocateTemporal = (mState->render.taaEnabled || UsesScreenSpaceGi(mState->render) || mState->capabilities.dlssActive) && !mTemporalAllocated;
             if (!resized && !samplesChanged && !allocateTemporal) return;
             // Only settings/size changes wait; normal frames retain the existing
             // fence schedule and never wait for a temporal history readback.
             vkDeviceWaitIdle(mWindow.device);
             if (resized || samplesChanged)
-                mMsaa.Configure(mWindow, mAllocator, mWindow.swapchainExtent, count, mMsaaSupport.depthResolve);
+                mMsaa.Configure(mWindow, mAllocator, mSceneExtent, count, mMsaaSupport.depthResolve);
             if (samplesChanged) {
                 mPipe = create_triangle_pipeline(mWindow, mPipeLayout.handle, VK_FORMAT_R16G16B16A16_SFLOAT, mMsaa.samples);
                 mPortalSurfacePipe = create_portal_surface_pipeline(mWindow, mPipeLayout.handle, VK_FORMAT_R16G16B16A16_SFLOAT, mMsaa.samples);
@@ -354,12 +355,12 @@ namespace engine {
                 mSkyboxPipe = create_skybox_pipeline(mWindow, mSkyboxPipeLayout.handle, VK_FORMAT_R16G16B16A16_SFLOAT, mMsaa.samples);
             }
             if ((mTemporalAllocated && resized) || allocateTemporal) {
-                mTemporalAa.Resize(mWindow, mAllocator, mWindow.swapchainExtent, mCmdBuffers.size());
+                mTemporalAa.Resize(mWindow, mAllocator, mSceneExtent, mCmdBuffers.size());
                 mTemporalAllocated = true;
             }
             if (resized) for (size_t i = 0; i < mPortalTemporal.size(); ++i)
-                if (mPortalTemporalAllocated[i]) mPortalTemporal[i].Resize(mWindow, mAllocator, mWindow.swapchainExtent, mCmdBuffers.size());
-            mAaExtent = mWindow.swapchainExtent;
+                if (mPortalTemporalAllocated[i]) mPortalTemporal[i].Resize(mWindow, mAllocator, mSceneExtent, mCmdBuffers.size());
+            mAaExtent = mSceneExtent;
             ResetPerformanceHistory();
         }
         void PublishPresentationMode() {
@@ -731,6 +732,10 @@ namespace engine {
             mState->camera.ResetForNewRun();
 
             mAllocator = lut::create_allocator(mWindow);
+            mDlss.Initialize(mWindow);
+            mState->capabilities.dlssAvailable = mDlss.Available();
+            mState->capabilities.dlssStatus = mDlss.Status();
+            mSceneExtent = mDlssConfiguredOutput = mWindow.swapchainExtent;
             mMsaaSupport = QueryMsaaSupport(mWindow.physicalDevice);
             mState->capabilities.msaaSampleCounts = mMsaaSupport.sampleCounts;
             mTemporalAa.Initialize(mWindow);
@@ -859,41 +864,19 @@ namespace engine {
                 vkUpdateDescriptorSets(mWindow.device, 1, &w, 0, nullptr);
             }
 
-            mDepthBuffer = create_depth_buffer(mWindow, mAllocator);
-            mOffscreenImage = create_offscreen_buffer(mWindow, mAllocator);
-            mPortalColorImage = create_offscreen_buffer(mWindow, mAllocator, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-            mPortalBrightImage = create_offscreen_buffer(mWindow, mAllocator);
-            mPortalNormalImage = create_normal_buffer(mWindow, mAllocator);
-            mPortalDepthImage = create_depth_buffer(mWindow, mAllocator);
+            AllocateSceneTargets();
             mPortalSurfaceDesc = BuildPortalSurfaceDesc(mPortalColorImage.view);
-            mPortalRecursiveColorImage = create_offscreen_buffer(mWindow, mAllocator, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-            mPortalRecursiveBrightImage = create_offscreen_buffer(mWindow, mAllocator);
-            mPortalRecursiveNormalImage = create_normal_buffer(mWindow, mAllocator);
-            mPortalRecursiveDepthImage = create_depth_buffer(mWindow, mAllocator);
             mPortalRecursiveSurfaceDesc = BuildPortalSurfaceDesc(mPortalRecursiveColorImage.view);
-            mPortal2ColorImage = create_offscreen_buffer(mWindow, mAllocator, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-            mPortal2BrightImage = create_offscreen_buffer(mWindow, mAllocator);
-            mPortal2NormalImage = create_normal_buffer(mWindow, mAllocator);
-            mPortal2DepthImage = create_depth_buffer(mWindow, mAllocator);
             mPortal2SurfaceDesc = BuildPortalSurfaceDesc(mPortal2ColorImage.view);
-            mPortal2RecursiveColorImage = create_offscreen_buffer(mWindow, mAllocator, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-            mPortal2RecursiveBrightImage = create_offscreen_buffer(mWindow, mAllocator);
-            mPortal2RecursiveNormalImage = create_normal_buffer(mWindow, mAllocator);
-            mPortal2RecursiveDepthImage = create_depth_buffer(mWindow, mAllocator);
             mPortal2RecursiveSurfaceDesc = BuildPortalSurfaceDesc(mPortal2RecursiveColorImage.view);
             CreatePortalSurfaceMesh();
 
             // 【清理修复】：SSR 只初始化这一次！
-            mNormalImage = create_normal_buffer(mWindow, mAllocator);
-            mSsrOutputImage = create_offscreen_buffer(mWindow, mAllocator);
             mSsrDescLayout = create_ssr_descriptor_layout(mWindow);
             mSsrPipeLayout = create_ssr_pipeline_layout(mWindow, mSsrDescLayout.handle);
             mSsrPipe = create_ssr_pipeline(mWindow, mSsrPipeLayout.handle);
 
             mVisImage = create_vis_image(mWindow, mAllocator);
-            mBrightImage = create_offscreen_buffer(mWindow, mAllocator);
-            mBlurTempImage = create_offscreen_buffer(mWindow, mAllocator);
-            mFinalBloomImage = create_offscreen_buffer(mWindow, mAllocator);
             mCompositeOutputImage = create_offscreen_buffer(mWindow, mAllocator, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
             mPortalShardSceneCopy = create_offscreen_buffer(mWindow, mAllocator);
             mPortalShardSceneCopyDesc = BuildPortalSurfaceDesc(mPortalShardSceneCopy.view);
@@ -910,7 +893,6 @@ namespace engine {
             // ==========================================
             // 【清理修复】：SSAO 资源与管线初始化
             // ==========================================
-            mSsaoRawImage = create_ssao_raw_buffer(mWindow, mAllocator);
             mSsaoResources = engine::create_ssao_resources(mWindow, mCmdPool.handle);
             mSsaoDescLayout = create_ssao_descriptor_layout(mWindow);
             mSsaoPipeLayout = create_ssao_pipeline_layout(mWindow, mSsaoDescLayout.handle);
@@ -1557,39 +1539,10 @@ namespace engine {
 
                 if (changes.changedSize || changes.changedFormat) {
                     // 1. 重建所有与屏幕尺寸绑定的画板 (Image)
-                    mDepthBuffer = create_depth_buffer(mWindow, mAllocator);
-                    mOffscreenImage = create_offscreen_buffer(mWindow, mAllocator);
-                    mPortalColorImage = create_offscreen_buffer(mWindow, mAllocator, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-                    mPortalBrightImage = create_offscreen_buffer(mWindow, mAllocator);
-                    mPortalNormalImage = create_normal_buffer(mWindow, mAllocator);
-                    mPortalDepthImage = create_depth_buffer(mWindow, mAllocator);
-                    WritePortalSurfaceDesc(mPortalSurfaceDesc, mPortalColorImage.view);
-                    mPortalRecursiveColorImage = create_offscreen_buffer(mWindow, mAllocator, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-                    mPortalRecursiveBrightImage = create_offscreen_buffer(mWindow, mAllocator);
-                    mPortalRecursiveNormalImage = create_normal_buffer(mWindow, mAllocator);
-                    mPortalRecursiveDepthImage = create_depth_buffer(mWindow, mAllocator);
-                    WritePortalSurfaceDesc(mPortalRecursiveSurfaceDesc, mPortalRecursiveColorImage.view);
-                    mPortal2ColorImage = create_offscreen_buffer(mWindow, mAllocator, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-                    mPortal2BrightImage = create_offscreen_buffer(mWindow, mAllocator);
-                    mPortal2NormalImage = create_normal_buffer(mWindow, mAllocator);
-                    mPortal2DepthImage = create_depth_buffer(mWindow, mAllocator);
-                    WritePortalSurfaceDesc(mPortal2SurfaceDesc, mPortal2ColorImage.view);
-                    mPortal2RecursiveColorImage = create_offscreen_buffer(mWindow, mAllocator, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-                    mPortal2RecursiveBrightImage = create_offscreen_buffer(mWindow, mAllocator);
-                    mPortal2RecursiveNormalImage = create_normal_buffer(mWindow, mAllocator);
-                    mPortal2RecursiveDepthImage = create_depth_buffer(mWindow, mAllocator);
-                    WritePortalSurfaceDesc(mPortal2RecursiveSurfaceDesc, mPortal2RecursiveColorImage.view);
                     mVisImage = create_vis_image(mWindow, mAllocator);
-                    mNormalImage = create_normal_buffer(mWindow, mAllocator);
-                    mSsrOutputImage = create_offscreen_buffer(mWindow, mAllocator);
                     mCompositeOutputImage = create_offscreen_buffer(mWindow, mAllocator, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
                     mPortalShardSceneCopy = create_offscreen_buffer(mWindow, mAllocator);
                     WritePortalSurfaceDesc(mPortalShardSceneCopyDesc, mPortalShardSceneCopy.view);
-                    mBrightImage = create_offscreen_buffer(mWindow, mAllocator);
-                    WritePortalWaveDescriptors();
-                    mBlurTempImage = create_offscreen_buffer(mWindow, mAllocator);
-                    mFinalBloomImage = create_offscreen_buffer(mWindow, mAllocator);
-                    mSsaoRawImage = create_ssao_raw_buffer(mWindow, mAllocator);
 
                     // 2. 重建相纸 (最终 UI 贴图)
                     VkImageCreateInfo imageInfo{};
@@ -1636,42 +1589,9 @@ namespace engine {
                     // =====================================================================
 
                     // 更新所有简单的单图后处理描述符
-                    UpdatePostDescImage(mPostDescriptors, mOffscreenImage.view);
                     UpdatePostDescImage(mVisDescriptors, mVisImage.view);
-                    UpdatePostDescImage(mBlurHorizDescriptors, mBrightImage.view);
-                    UpdatePostDescImage(mBlurVertDescriptors, mBlurTempImage.view);
                     UpdatePostDescImage(mSpeedPostDescriptors, mCompositeOutputImage.view);
-                    UpdatePostDescImage(mBufferViewDescriptors[0], mSsaoRawImage.view);
-                    UpdatePostDescImage(mBufferViewDescriptors[1], mSsrOutputImage.view);
-                    UpdatePostDescImage(mBufferViewDescriptors[2], mNormalImage.view);
-
-                    // 只有这一个循环！更新我们写的复合描述符
-                    for (size_t i = 0; i < mCmdBuffers.size(); ++i) {
-                        UpdateCompositeDesc(
-                            mCompositeDescriptors[i],
-                            mOffscreenImage.view,
-                            mFinalBloomImage.view,
-                            mSsrOutputImage.view,
-                            mMosaicUBOs[i].buffer,
-                            mSsaoRawImage.view
-                        );
-
-                        UpdateSsrDesc(
-                            mSsrDescriptors[i],
-                            mOffscreenImage.view,
-                            mDepthBuffer.view,
-                            mNormalImage.view,
-                            mSceneUBO.buffer
-                        );
-
-                        UpdateSsaoDesc(
-                            mSsaoDescriptors[i],
-                            mDepthBuffer.view,
-                            mNormalImage.view,
-                            mSceneUBO.buffer
-                        );
-                    }
-
+                    ConfigureSceneResolution(true);
                     UpdateSceneDescriptorSkybox();
                 }
 
@@ -1685,17 +1605,20 @@ namespace engine {
             }
 
             // Advance to next frame
+            ConfigureSceneResolution();
             ConfigureAntiAliasing();
+            if (mSceneTargetsDirty && mState->capabilities.dlssActive)
+                mDlss.BindInputs(mWindow, mDepthBuffer.view, mTemporalAa.Motion().view);
             if (mLastRenderPath != mState->render.path) {
                 ResetPerformanceHistory(); ResetTemporalHistory(); mLastRenderPath = mState->render.path;
             }
             if (mState->render.path == RenderPath::Deferred &&
-                mDeferred.NeedsConfigure(mWindow.swapchainExtent, mNormalImage.view, mDepthBuffer.view)) {
+                (mSceneTargetsDirty || mDeferred.NeedsConfigure(mSceneExtent, mNormalImage.view, mDepthBuffer.view))) {
                 vkDeviceWaitIdle(mWindow.device);
                 mDeferred.Configure(mWindow, mAllocator, mPipeLayout.handle, mSkinnedPipeLayout.handle,
-                    mSceneLayout.handle, mNormalImage.view, mDepthBuffer.view);
+                    mSceneLayout.handle, mSsrDescLayout.handle, mNormalImage.view, mDepthBuffer.view, mSceneExtent);
             }
-            if (mComposition.NeedsConfigure(mWindow.swapchainExtent, mOffscreenImage.view, mState->render.path == RenderPath::Deferred)) {
+            if (mSceneTargetsDirty || mComposition.NeedsConfigure(mSceneExtent, mOffscreenImage.view, mState->render.path == RenderPath::Deferred)) {
                 vkDeviceWaitIdle(mWindow.device);
                 const SceneComposition::Views colors{{
                     {mOffscreenImage.image, mOffscreenImage.view}, {mPortalColorImage.image, mPortalColorImage.view},
@@ -1706,8 +1629,24 @@ namespace engine {
                     {mPortalRecursiveBrightImage.image, mPortalRecursiveBrightImage.view}, {mPortal2BrightImage.image, mPortal2BrightImage.view},
                     {mPortal2RecursiveBrightImage.image, mPortal2RecursiveBrightImage.view}}};
                 mComposition.Configure(mWindow, mAllocator, mPipeLayout.handle, mSkinnedPipeLayout.handle, colors, bright,
-                    {mSsrOutputImage.image, mSsrOutputImage.view}, {mSsaoRawImage.image, mSsaoRawImage.view}, mState->render.path == RenderPath::Deferred);
+                    {mSsrOutputImage.image, mSsrOutputImage.view}, {mSsaoRawImage.image, mSsaoRawImage.view}, mState->render.path == RenderPath::Deferred,
+                    mSceneExtent, mState->capabilities.dlssActive ? mDlss.Color() : ImageAndView{});
             }
+            if (UsesScreenSpaceGi(mState->render)) {
+                const auto& motion = mTemporalAa.Motion();
+                const ScreenSpaceGi::Inputs inputs{
+                    {mDepthBuffer.image, mDepthBuffer.view}, {mNormalImage.image, mNormalImage.view},
+                    {mBrightImage.image, mBrightImage.view}, mDeferred.Albedo(), mDeferred.EmissiveMetallic(),
+                    {motion.image, motion.view}, {mOffscreenImage.image, mOffscreenImage.view},
+                    {mSsrOutputImage.image, mSsrOutputImage.view}, {mSsaoRawImage.image, mSsaoRawImage.view}};
+                if (mSceneTargetsDirty || mScreenSpaceGi.NeedsConfigure(mSceneExtent, inputs)) {
+                    vkDeviceWaitIdle(mWindow.device);
+                    mDeferred.EnableGi(mWindow);
+                    mScreenSpaceGi.Configure(mWindow, mAllocator, inputs, mSceneExtent);
+                    mTemporalAa.ResetHistory();
+                }
+            }
+            mSceneTargetsDirty = false;
             mFrameIndex = (mFrameIndex + 1) % mCmdBuffers.size();
 
             const auto fenceStart = std::chrono::steady_clock::now();
@@ -2049,7 +1988,8 @@ namespace engine {
                     }
                     boneCount += mCheckpointReplica.bones.size();
                 }
-                if ((mState->render.taaEnabled || mForceFrameGraphCapture || mState->editor.showFrameGraph) && ActiveRenderMode() == view_mode::Default) {
+                if ((mState->render.taaEnabled || UsesScreenSpaceGi(mState->render) ||
+                    mForceFrameGraphCapture || mState->editor.showFrameGraph) && ActiveRenderMode() == view_mode::Default) {
                     const auto* matrices = static_cast<const glm::mat4*>(ptr);
                     temporalBones.assign(matrices, matrices + std::min(boneCount, kMaxBoneMatrices));
                 }
@@ -2238,9 +2178,20 @@ namespace engine {
                         mCheckpointReplica.waveSeed);
             }
             const glm::mat4 profileProjection = sceneUniforms.projection;
-            const bool temporalEnabled = mTemporalAa.BeginFrame(mState->render, sceneUniforms.camera,
+            const bool defaultMode = ActiveRenderMode() == view_mode::Default;
+            const bool dlssActive = mState->capabilities.dlssActive;
+            if (dlssActive) {
+                const auto mode = mState->camera.State().mode;
+                const auto crossing = mState->effects.portalShardCrossingSequence;
+                if (mode != mDlssCameraMode || crossing != mDlssCrossingSequence) mTemporalAa.ResetHistory();
+                mDlssCameraMode = mode;
+                mDlssCrossingSequence = crossing;
+            }
+            const bool temporalEnabled = mState->render.taaEnabled && defaultMode && !dlssActive;
+            const bool giEnabled = UsesScreenSpaceGi(mState->render) && defaultMode;
+            const bool motionEnabled = mTemporalAa.BeginFrame(mState->render, sceneUniforms.camera,
                 sceneUniforms.projection, glm::vec2(finalWidth, finalHeight), mSceneRenderer.Source(),
-                mState->render.taaEnabled && ActiveRenderMode() == view_mode::Default);
+                temporalEnabled || giEnabled || dlssActive, temporalEnabled || dlssActive, dlssActive ? mDlss.JitterPhases() : 16);
             std::array<bool, 2> portalTemporalEnabled{};
             const glsl::SceneUniform* portalCameras[]{&portalSceneUniform, &portal2SceneUniform};
             const bool portalEnabled[]{portalVisibleForFrame, portal2VisibleForFrame};
@@ -2251,15 +2202,15 @@ namespace engine {
                     mState->render.path == RenderPath::Deferred && portalEnabled[i] && anyPortalMainVisibleForFrame);
                 if (portalTemporalEnabled[i] && !mPortalTemporalAllocated[i]) {
                     vkDeviceWaitIdle(mWindow.device);
-                    mPortalTemporal[i].Resize(mWindow, mAllocator, mWindow.swapchainExtent, mCmdBuffers.size());
+                    mPortalTemporal[i].Resize(mWindow, mAllocator, mSceneExtent, mCmdBuffers.size());
                     mPortalTemporalAllocated[i] = true;
                 }
             }
             std::vector<uint32_t> temporalIndexCounts;
-            if (temporalEnabled) {
+            if (motionEnabled) {
                 glm::mat4 jitter(1.0f);
-                jitter[3][0] = 2.0f * mTemporalAa.Jitter().x / float(mWindow.swapchainExtent.width);
-                jitter[3][1] = 2.0f * mTemporalAa.Jitter().y / float(mWindow.swapchainExtent.height);
+                jitter[3][0] = 2.0f * mTemporalAa.Jitter().x / float(mSceneExtent.width);
+                jitter[3][1] = 2.0f * mTemporalAa.Jitter().y / float(mSceneExtent.height);
                 auto applyJitter = [&](glsl::SceneUniform& uniform) {
                     uniform.projection = jitter * uniform.projection;
                     uniform.projCam = uniform.projection * uniform.camera;
@@ -2295,6 +2246,8 @@ namespace engine {
             const TemporalGeometry temporalGeometry{mMeshPositions, mMeshIndices, temporalIndexCounts, mMeshJointIndices, mMeshJointWeights};
             const AntiAliasingFrame antiAliasing{&mMsaa, temporalEnabled ? &mTemporalAa : nullptr, mFrameIndex, &temporalGeometry,
                 {portalTemporalEnabled[0] ? &mPortalTemporal[0] : nullptr, portalTemporalEnabled[1] ? &mPortalTemporal[1] : nullptr}};
+            const ScreenSpaceGiFrame giFrame{mScreenSpaceGi, mTemporalAa, sceneUniforms, mState->render.ssgi,
+                mTemporalAa.FrameNumber(), mTemporalAa.HistoryValid()};
             ImageAndView portalColorTarget{ mPortalColorImage.image, mPortalColorImage.view };
             ImageAndView portalBrightTarget{ mPortalBrightImage.image, mPortalBrightImage.view };
             ImageAndView portalNormalTarget{ mPortalNormalImage.image, mPortalNormalImage.view };
@@ -2325,14 +2278,25 @@ namespace engine {
                 context.renderer = mState->render.path == RenderPath::Deferred ? "Deferred" : "Forward";
                 context.device = mProfileDeviceName;
                 context.width = mWindow.swapchainExtent.width; context.height = mWindow.swapchainExtent.height;
-                context.samples = mState->capabilities.activeMsaaSamples; context.taa = mState->render.taaEnabled;
+                context.samples = mState->capabilities.activeMsaaSamples; context.taa = temporalEnabled;
+                if (dlssActive)
+                    frameGraph->view += std::format(" | DLSS Quality {}x{} to {}x{}", mSceneExtent.width,
+                        mSceneExtent.height, context.width, context.height);
                 context.lights = sceneUniforms.lightCount;
                 const auto& settings = mState->render;
                 ProfileHash configuration;
                 configuration.Add(context.width); configuration.Add(context.height); configuration.Add(context.samples);
                 configuration.Add(context.taa); configuration.Add(context.lights); configuration.Add(frameRenderMode);
+                configuration.Add(dlssActive); configuration.Add(mSceneExtent.width); configuration.Add(mSceneExtent.height);
                 configuration.Add(mRenderingGameViewport); configuration.Add(editorBackdrop);
                 configuration.Add(settings.ssrEnabled); configuration.Add(settings.ssaoEnabled); configuration.Add(settings.bloomEnabled);
+                configuration.Add(giEnabled); configuration.Add(settings.ssgi.indirectOnly);
+                configuration.Add(settings.ssgi.intensity); configuration.Add(settings.ssgi.radius);
+                configuration.Add(settings.ssgi.method);
+                configuration.Add(settings.ssgi.rayCount);
+                configuration.Add(settings.ssgi.sliceCount);
+                configuration.Add(settings.ssgi.sliceSteps);
+                configuration.Add(settings.ssgi.thickness);
                 configuration.Add(settings.iblEnabled); configuration.Add(settings.particlesEnabled); configuration.Add(settings.frustumCullingEnabled);
                 configuration.Add(settings.lodEnabled); configuration.Add(settings.mosaicEnabled); configuration.Add(settings.taaHistoryWeight);
                 configuration.Add(settings.bloomExposure); configuration.Add(settings.bloomStrength);
@@ -2403,7 +2367,7 @@ namespace engine {
                 currentOpaque,
                 colorTarget,           // 现在的 Swapchain 目标
                 depthTarget,
-                mWindow.swapchainExtent,
+                mSceneExtent,
                 mSceneUBO.buffer,
                 sceneUniforms,
                 mPipeLayout.handle,
@@ -2543,7 +2507,8 @@ namespace engine {
                 &mGpuTimer, static_cast<uint32_t>(mFrameIndex), &antiAliasing, frameGraph,
                 portalShardPass.shards.empty() ? nullptr : &portalShardPass,
                 drawCheckpointSurface ? &checkpointSurface : nullptr,
-                mState->render.path == RenderPath::Deferred ? &mDeferred : nullptr, &mComposition, frameGraph ? &mPassTimer : nullptr
+                mState->render.path == RenderPath::Deferred ? &mDeferred : nullptr, &mComposition, frameGraph ? &mPassTimer : nullptr,
+                giEnabled ? &giFrame : nullptr, dlssActive ? &mDlss : nullptr, dlssActive ? &mTemporalAa : nullptr
             );
             if (frameGraph) {
                 frameGraph->comparison = mProfileHistory.Summaries();
@@ -2561,7 +2526,7 @@ namespace engine {
                 mRenderFinished[imageIndex].handle);
 
             mModelFrameSubmissions[mFrameIndex] = ++mLastModelSubmission;
-            if (temporalEnabled) mTemporalAa.Submitted();
+            if (motionEnabled) mTemporalAa.Submitted();
             for (size_t i = 0; i < mPortalTemporal.size(); ++i) if (portalTemporalEnabled[i]) mPortalTemporal[i].Submitted();
             mGpuTimer.Submitted(static_cast<uint32_t>(mFrameIndex));
             if (frameGraph) mPassTimer.Submitted(static_cast<uint32_t>(mFrameIndex));
@@ -2581,10 +2546,12 @@ namespace engine {
             vkDeviceWaitIdle(mWindow.device);
             mGpuTimer.Shutdown();
             mPassTimer.Shutdown(); mPassGraphs.clear();
+            mScreenSpaceGi = {};
             mTemporalAa.Shutdown();
             for (auto& temporal : mPortalTemporal) temporal.Shutdown();
             mPortalTemporalAllocated = {};
             mComposition.Shutdown();
+            mDlss.Shutdown();
             mDeferred.Shutdown();
 
             // (Removed redundant RAII wrapper destructions)
@@ -2751,19 +2718,115 @@ namespace engine {
             vkUpdateDescriptorSets(mWindow.device, 3, writes, 0, nullptr);
         }
     private:
+        void AllocateSceneTargets() {
+            mDepthBuffer = create_depth_buffer(mWindow, mAllocator, mSceneExtent);
+            mOffscreenImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent,
+                mState->capabilities.dlssActive ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0);
+            mPortalColorImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+            mPortalBrightImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent);
+            mPortalNormalImage = create_normal_buffer(mWindow, mAllocator, mSceneExtent);
+            mPortalDepthImage = create_depth_buffer(mWindow, mAllocator, mSceneExtent);
+            mPortalRecursiveColorImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+            mPortalRecursiveBrightImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent);
+            mPortalRecursiveNormalImage = create_normal_buffer(mWindow, mAllocator, mSceneExtent);
+            mPortalRecursiveDepthImage = create_depth_buffer(mWindow, mAllocator, mSceneExtent);
+            mPortal2ColorImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+            mPortal2BrightImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent);
+            mPortal2NormalImage = create_normal_buffer(mWindow, mAllocator, mSceneExtent);
+            mPortal2DepthImage = create_depth_buffer(mWindow, mAllocator, mSceneExtent);
+            mPortal2RecursiveColorImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+            mPortal2RecursiveBrightImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent);
+            mPortal2RecursiveNormalImage = create_normal_buffer(mWindow, mAllocator, mSceneExtent);
+            mPortal2RecursiveDepthImage = create_depth_buffer(mWindow, mAllocator, mSceneExtent);
+            mNormalImage = create_normal_buffer(mWindow, mAllocator, mSceneExtent);
+            mSsrOutputImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent);
+            mBrightImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent);
+            mBlurTempImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent);
+            mFinalBloomImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent);
+            mSsaoRawImage = create_ssao_raw_buffer(mWindow, mAllocator, mSceneExtent);
+            if (mState->capabilities.dlssActive)
+                mPortalViewSceneCopy = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent);
+            else mPortalViewSceneCopy = {};
+        }
+
+        void ConfigureSceneResolution(bool outputChanged = false) {
+            auto& capabilities = mState->capabilities;
+            const auto output = mWindow.swapchainExtent;
+            const bool requested = capabilities.dlssAvailable && mState->render.superResolution == SuperResolution::DlssQuality &&
+                mState->render.path == RenderPath::Deferred && (mRenderingGameViewport || !mState->editor.showEngineUi);
+            const bool reconfigure = requested != mDlssRequested || outputChanged ||
+                output.width != mDlssConfiguredOutput.width || output.height != mDlssConfiguredOutput.height;
+            if (!reconfigure && !(capabilities.dlssActive && mDlss.Failed())) return;
+
+            vkDeviceWaitIdle(mWindow.device);
+            const bool wasActive = capabilities.dlssActive;
+            mDlss.Reset();
+            mDlssRequested = requested;
+            mDlssConfiguredOutput = output;
+            capabilities.dlssActive = reconfigure && requested && mDlss.Configure(mWindow, mAllocator, output);
+            capabilities.dlssStatus = mDlss.Status();
+            if (!outputChanged && !wasActive && !capabilities.dlssActive) return;
+
+            mSceneExtent = capabilities.dlssActive ? mDlss.InputExtent() : output;
+            mSceneTargetsDirty = true;
+            AllocateSceneTargets();
+            WritePortalSurfaceDesc(mPortalSurfaceDesc, mPortalColorImage.view);
+            WritePortalSurfaceDesc(mPortalRecursiveSurfaceDesc, mPortalRecursiveColorImage.view);
+            WritePortalSurfaceDesc(mPortal2SurfaceDesc, mPortal2ColorImage.view);
+            WritePortalSurfaceDesc(mPortal2RecursiveSurfaceDesc, mPortal2RecursiveColorImage.view);
+            WritePortalWaveDescriptors();
+            UpdatePostDescImage(mPostDescriptors, mOffscreenImage.view);
+            UpdatePostDescImage(mBlurHorizDescriptors, mBrightImage.view);
+            UpdatePostDescImage(mBlurVertDescriptors, mBlurTempImage.view);
+            UpdatePostDescImage(mBufferViewDescriptors[0], mSsaoRawImage.view);
+            UpdatePostDescImage(mBufferViewDescriptors[1], mSsrOutputImage.view);
+            UpdatePostDescImage(mBufferViewDescriptors[2], mNormalImage.view);
+
+            for (size_t i = 0; i < mCmdBuffers.size(); ++i) {
+                UpdateCompositeDesc(
+                    mCompositeDescriptors[i],
+                    mState->capabilities.dlssActive ? mDlss.Color().view : mOffscreenImage.view,
+                    mFinalBloomImage.view,
+                    mSsrOutputImage.view,
+                    mMosaicUBOs[i].buffer,
+                    mSsaoRawImage.view
+                );
+
+                UpdateSsrDesc(
+                    mSsrDescriptors[i],
+                    mOffscreenImage.view,
+                    mDepthBuffer.view,
+                    mNormalImage.view,
+                    mSceneUBO.buffer
+                );
+
+                UpdateSsaoDesc(
+                    mSsaoDescriptors[i],
+                    mDepthBuffer.view,
+                    mNormalImage.view,
+                    mSceneUBO.buffer
+                );
+            }
+
+            ResetTemporalHistory();
+            ResetPerformanceHistory();
+        }
+
         void WritePortalWaveDescriptors() {
-            WritePortalWaveDescriptor(mPortalWaveDesc, mDepthBuffer.view);
+            WritePortalWaveDescriptor(mPortalWaveDesc,
+                mState->capabilities.dlssActive ? mDlss.Depth().view : mDepthBuffer.view, mPortalShardSceneCopy.view);
             const VkImageView depths[] = {mPortalDepthImage.view, mPortalRecursiveDepthImage.view,
                 mPortal2DepthImage.view, mPortal2RecursiveDepthImage.view};
             for (size_t i = 0; i < mPortalViewWaveDescs.size(); ++i)
-                WritePortalWaveDescriptor(mPortalViewWaveDescs[i], depths[i]);
+                WritePortalWaveDescriptor(mPortalViewWaveDescs[i], depths[i],
+                    mPortalViewSceneCopy.view ? mPortalViewSceneCopy.view : mPortalShardSceneCopy.view);
         }
 
-        void WritePortalWaveDescriptor(VkDescriptorSet descriptor, VkImageView depth) {
+        void WritePortalWaveDescriptor(VkDescriptorSet descriptor, VkImageView depth, VkImageView sceneCopy) {
             const VkDescriptorImageInfo images[] = {
                 {mPostSampler.handle, depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
                 {mDefaultSampler.handle, mPortalWaveMaskView.handle, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-                {mPostSampler.handle, mPortalShardSceneCopy.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {mPostSampler.handle, sceneCopy, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
                 {mPostSampler.handle, mBrightImage.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             };
             const VkDescriptorBufferInfo heights{mPortalGroundBuffer.buffer, 0, VK_WHOLE_SIZE};
@@ -2792,6 +2855,7 @@ namespace engine {
             PortalWavePass pass{wave, mPortalWaveDesc, mPortalWaveMask.image, mPortalShardSceneCopy.image,
                 mPortalGroundPipe.handle, mPortalGroundLayout.handle, mPortalGroundBuffer.buffer,
                 mPortalGroundMaterialBuffer.buffer, mPortalViewWaveDescs, mPortalWaveSurfacePipe.handle};
+            pass.portalSceneCopy = mPortalViewSceneCopy.image ? mPortalViewSceneCopy.image : pass.sceneCopy;
             if (wave.strength <= 0.0f || wave.groundLift <= 0.0f) {
                 mPortalGroundScene = nullptr;
                 return pass;
@@ -3790,7 +3854,13 @@ void InitSkybox()
         MsaaTargets mMsaa;
         TemporalAntiAliasing mTemporalAa;
         DeferredRendering mDeferred;
+        ScreenSpaceGi mScreenSpaceGi;
         SceneComposition mComposition;
+        DlssPass mDlss;
+        VkExtent2D mSceneExtent{}, mDlssConfiguredOutput{};
+        bool mDlssRequested = false, mSceneTargetsDirty = false;
+        CameraMode mDlssCameraMode{};
+        uint32_t mDlssCrossingSequence = 0;
         std::array<TemporalAntiAliasing, 2> mPortalTemporal;
         std::array<bool, 2> mPortalTemporalAllocated{};
         RenderPath mLastRenderPath = RenderPath::Forward;
@@ -4023,7 +4093,7 @@ void InitSkybox()
         uint32_t mPortalShardCrossingSequence = 0;
         std::unordered_map<flecs::entity_t, PortalShardBurst> mPortalShardBursts;
         std::vector<PortalShardVisual> mPortalShardVisuals;
-        lut::ImageWithView mPortalShardSceneCopy;
+        lut::ImageWithView mPortalShardSceneCopy, mPortalViewSceneCopy;
         lut::Pipeline mPortalShardPipe;
         VkDescriptorSet mPortalShardSceneCopyDesc = VK_NULL_HANDLE;
         lut::Image mPortalWaveMask;

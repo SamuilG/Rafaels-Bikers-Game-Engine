@@ -36,6 +36,7 @@ namespace labut2
 			VkQueue presentQueue = VK_NULL_HANDLE;
 
 			bool vsyncEnabled = true; // Requested presentation policy.
+			bool dlssExtensionsEnabled = false;
 			VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR; // Active swapchain mode.
 
 			VkSwapchainKHR swapchain = VK_NULL_HANDLE;

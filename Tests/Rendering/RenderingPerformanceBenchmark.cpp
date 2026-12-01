@@ -25,7 +25,10 @@ struct Distribution {
 int main(int argc,char** argv) try {
     const auto paths=engine::apps::CommandLinePaths(argc,argv);
     engine::apps::UseRepositoryAssets(paths.front());
-    Require(argc==2||argc==3,"Specify benchmark output directory and optional --probe-size");
+    Require(argc==2||argc==3,"Specify benchmark output directory and optional --probe-size or --ssgi");
+    const std::string_view mode = argc == 3 ? argv[2] : "";
+    Require(mode.empty() || mode == "--probe-size" || mode == "--ssgi", "Unknown benchmark mode");
+    const bool compareSsgi = mode == "--ssgi";
     const std::filesystem::path output=argv[1];std::filesystem::create_directories(output);
     std::ofstream frames(output/"frames.csv"),passes(output/"passes.csv"),summary(output/"summary.csv");
     frames<<"scenario,width,height,lights,path,msaa,block,frame,gpu_ms,active_rt_mib,passes\n";
@@ -42,7 +45,7 @@ int main(int argc,char** argv) try {
     state.editor.showFrameGraph=false;state.editor.showRenderSettings=false;
     state.editor.editorViewportGrid=false;state.editor.editorViewportSkybox=true;state.editor.editorViewportBackdrop=false;
     state.editor.sceneCamera.RequestFree();
-    if(argc==3) {
+    if(mode == "--probe-size") {
         renderer.SetFrameGraphProfiling(true);
         for(auto extent:{VkExtent2D{1280,720},VkExtent2D{1920,1080}}) {
             glfwSetWindowSize(renderer.GetGLFWWindow(),int(extent.width),int(extent.height));
@@ -76,7 +79,7 @@ int main(int argc,char** argv) try {
     auto tick=[&](){glfwPollEvents();scene.Update(0);renderer.Update(0);Require(running,"Benchmark renderer stopped");};
     for(const auto extent: {VkExtent2D{1280,720},VkExtent2D{1920,1080}}) {
         glfwSetWindowSize(renderer.GetGLFWWindow(),int(extent.width),int(extent.height));glfwPollEvents();
-        for(int scenario=0;scenario<3;++scenario) {
+        for(int scenario=0;scenario<(compareSsgi ? 1 : 3);++scenario) {
             const int lightCount=scenario==1?16:2;
             for(int i=0;i<16;++i)lights[i].set<EntityStatus>({i<lightCount,false});
             renderer.DisablePortalPreview();
@@ -89,12 +92,19 @@ int main(int argc,char** argv) try {
             // ABBA order reduces first-path/cache/clock bias. Both paths use
             // 1x+TAA; an extra Forward 4x+TAA block is a quality/cost reference.
             const std::array<RenderPath,5> paths{RenderPath::Forward,RenderPath::Deferred,RenderPath::Deferred,RenderPath::Forward,RenderPath::Forward};
-            for(size_t block=0;block<paths.size();++block) {
-                state.render.path=paths[block];state.render.msaaSamples=block==4?4:1;
+            for(size_t block=0;block<(compareSsgi ? 4 : paths.size());++block) {
+                state.render.path = compareSsgi ? RenderPath::Deferred : paths[block];
+                state.render.ssgi.enabled = compareSsgi && (block == 1 || block == 2);
+                state.render.msaaSamples = block == 4 ? 4 : 1;
+                const std::string path = compareSsgi ? (state.render.ssgi.enabled ? "SSGI on" : "SSGI off") :
+                    paths[block] == RenderPath::Deferred ? "Deferred" : "Forward";
                 for(int i=0;i<60;++i)tick();
                 const auto& warm=renderer.GetFrameGraph();
                 Require(warm.profileContext.width==extent.width&&warm.profileContext.height==extent.height,"Benchmark target extent changed");
                 Require(warm.profileContext.lights==uint32_t(lightCount),"Unexpected benchmark light count");
+                if (compareSsgi) Require(std::any_of(warm.passes.begin(), warm.passes.end(), [](const auto& pass) {
+                    return pass.name == "SSGI ray trace";
+                }) == state.render.ssgi.enabled, "SSGI timing path did not match the requested setting");
                 if(scenario==2)Require(std::count_if(warm.passes.begin(),warm.passes.end(),[](const auto& pass){return pass.name=="Portal A forward MRT"||pass.name=="Portal B forward MRT";})>1,"Benchmark Portal views were not scheduled");
                 Distribution total;std::vector<Distribution> timings;std::vector<std::string> names,categories;
                 uint64_t last=warm.frame;double bytes=0;std::string device;
@@ -107,10 +117,10 @@ int main(int argc,char** argv) try {
                     double sum=0;for(size_t p=0;p<timings.size();++p)if(graph.passes[p].gpu.milliseconds){const double value=*graph.passes[p].gpu.milliseconds;Require(std::isfinite(value)&&value>=0,"Invalid Pass GPU duration");timings[p].values.push_back(value);sum+=value;}
                     Require(sum<=*graph.gpu.milliseconds+.001,"Pass intervals overlap or belong to different frames");
                     total.values.push_back(*graph.gpu.milliseconds);bytes=double(graph.EstimatedBytes())/1048576.;device=graph.profileContext.device;
-                    frames<<Csv(name)<<','<<extent.width<<','<<extent.height<<','<<lightCount<<','<<graph.profileContext.renderer<<','<<graph.profileContext.samples<<','<<block<<','<<graph.frame<<','<<*graph.gpu.milliseconds<<','<<bytes<<','<<graph.passes.size()<<'\n';
+                    frames<<Csv(name)<<','<<extent.width<<','<<extent.height<<','<<lightCount<<','<<path<<','<<graph.profileContext.samples<<','<<block<<','<<graph.frame<<','<<*graph.gpu.milliseconds<<','<<bytes<<','<<graph.passes.size()<<'\n';
                 }
                 Require(total.values.size()==120,"Too few completed benchmark GPU samples");
-                const std::string path=paths[block]==RenderPath::Deferred?"Deferred":"Forward";const uint32_t samples=renderer.GetFrameGraph().profileContext.samples;
+                const uint32_t samples=renderer.GetFrameGraph().profileContext.samples;
                 summary<<Csv(name)<<','<<extent.width<<','<<extent.height<<','<<lightCount<<','<<path<<','<<samples<<','<<block<<','<<total.Mean()<<','<<total.P95()<<','<<total.values.size()<<','<<bytes<<','<<Csv(device)<<'\n';
                 for(size_t p=0;p<timings.size();++p)if(!timings[p].values.empty())
                     passes<<Csv(name)<<','<<extent.width<<','<<extent.height<<','<<lightCount<<','<<path<<','<<samples<<','<<block<<','<<p<<','<<Csv(names[p])<<','<<Csv(categories[p])<<','<<timings[p].Mean()<<','<<timings[p].P95()<<','<<timings[p].values.size()<<'\n';
@@ -120,6 +130,7 @@ int main(int argc,char** argv) try {
         }
     }
     renderer.Shutdown();scene.Shutdown();
-    std::cout<<"PASS frozen Bikers Level GPU benchmark; 3600 measured frames, ABBA path order, 60-frame warmups; no gameplay FPS claim\n";
+    std::cout << (compareSsgi ? "PASS SSGI GPU benchmark, 960 measured frames" : "PASS Forward / Deferred GPU benchmark, 3600 measured frames")
+              << ", ABBA order and 60-frame warmups\n";
     return 0;
 } catch(const std::exception& error){std::cerr<<"FAIL: "<<error.what()<<'\n';return 1;}

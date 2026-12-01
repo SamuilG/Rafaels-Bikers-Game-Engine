@@ -1,3 +1,22 @@
+newoption {
+    trigger = "dlss-sdk",
+    value = "PATH",
+    description = "Enable Windows Vulkan DLSS Super Resolution using an extracted NVIDIA DLSS SDK."
+}
+
+local dlssSdk = _OPTIONS["dlss-sdk"]
+local dlssLibrary, dlssRuntime
+if dlssSdk then
+    dlssSdk = path.getabsolute(dlssSdk)
+    dlssLibrary = path.join(dlssSdk, "lib/Windows_x86_64/x64")
+    dlssRuntime = path.join(dlssSdk, "lib/Windows_x86_64/rel/nvngx_dlss.dll")
+    if not os.isfile(path.join(dlssSdk, "include/nvsdk_ngx_helpers_vk.h")) or
+       not os.isfile(path.join(dlssLibrary, "nvsdk_ngx_d.lib")) or
+       not os.isfile(path.join(dlssLibrary, "nvsdk_ngx_d_dbg.lib")) or not os.isfile(dlssRuntime) then
+        error("Invalid --dlss-sdk directory: " .. dlssSdk)
+    end
+end
+
 workspace "EngineWorkspace"
     -- Keep the solution file (.sln / Makefile) in the root directory
     location "." 
@@ -227,6 +246,17 @@ workspace "EngineWorkspace"
         kind "StaticLib"
         targetdir "Intermediate/Bin/%{cfg.buildcfg}-%{cfg.platform}/%{prj.name}"
         engineCompileSettings()
+        if dlssSdk then
+            filter "system:windows"
+                includedirs { path.join(dlssSdk, "include") }
+                defines { "STEER_ENABLE_DLSS" }
+                libdirs { dlssLibrary }
+            filter { "system:windows", "configurations:Release" }
+                links { "nvsdk_ngx_d" }
+            filter { "system:windows", "configurations:Debug" }
+                links { "nvsdk_ngx_d_dbg" }
+            filter "*"
+        end
 
         files {
             "Source/Runtime/**.hpp", "Source/Runtime/**.cpp",
@@ -272,6 +302,11 @@ workspace "EngineWorkspace"
 
         filter "system:windows"
             links { "opengl32", "comdlg32", "shell32" }
+            if dlssSdk then
+                postbuildcommands {
+                    '{COPYFILE} "' .. dlssRuntime .. '" "%{cfg.targetdir}/nvngx_dlss.dll"'
+                }
+            end
 
         filter "system:linux"
             links { "vulkan", "X11", "Xrandr", "Xi", "Xcursor", "Xinerama", "pthread", "GL" }
@@ -333,11 +368,22 @@ workspace "EngineWorkspace"
             buildinputs { "Assets/Shaders/shadow_sampling.glsl" }
         filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/ibl_bake.frag"
             buildinputs { "Assets/Shaders/pbr_common.glsl" }
-        filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/gbuffer.frag or files:Assets/Shaders/transparent.frag or files:Assets/Shaders/deferred_lighting.frag"
+        filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/gbuffer.frag or files:Assets/Shaders/transparent.frag or files:Assets/Shaders/deferred_lighting.frag or files:Assets/Shaders/deferred_gi_lighting.frag"
             buildinputs { "Assets/Shaders/pbr_common.glsl", "Assets/Shaders/pbr_scene.glsl",
-                "Assets/Shaders/pbr_fragment.glsl", "Assets/Shaders/pbr_lighting.glsl", "Assets/Shaders/pbr_bloom.glsl",
+                "Assets/Shaders/pbr_fragment.glsl", "Assets/Shaders/pbr_lighting.glsl", "Assets/Shaders/pbr_bloom.glsl", "Assets/Shaders/pbr_specular_ibl.glsl",
                 "Assets/Shaders/shadow_sampling.glsl", "Assets/Shaders/environment.glsl",
                 "Assets/Shaders/tonemap.glsl", "Assets/Shaders/checkpoint_wave.glsl" }
+        filter "files:Assets/Shaders/deferred_lighting.frag or files:Assets/Shaders/deferred_gi_lighting.frag"
+            buildinputs { "Assets/Shaders/deferred_lighting.glsl" }
+        filter "files:Assets/Shaders/ssgi_trace.frag or files:Assets/Shaders/ssgi_temporal.frag or files:Assets/Shaders/ssgi_spatial.frag or files:Assets/Shaders/ssgi_composite.frag"
+            buildinputs { "Assets/Shaders/ssgi_common.glsl" }
+        filter "files:Assets/Shaders/scene_effects.frag or files:Assets/Shaders/ssgi_composite.frag"
+            buildinputs { "Assets/Shaders/deferred_screen_effects.glsl" }
+        filter "files:Assets/Shaders/ssr.frag or files:Assets/Shaders/ssr_deferred.frag"
+            buildinputs { "Assets/Shaders/ssr_trace.glsl" }
+        filter "files:Assets/Shaders/ssr_deferred.frag"
+            buildinputs { "Assets/Shaders/pbr_specular_ibl.glsl", "Assets/Shaders/pbr_scene.glsl",
+                "Assets/Shaders/pbr_common.glsl", "Assets/Shaders/environment.glsl" }
         filter "files:Assets/Shaders/bloom_extract.frag"
             buildinputs { "Assets/Shaders/pbr_bloom.glsl" }
         filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/composite.frag or files:Assets/Shaders/speed_postprocess.frag or files:Assets/Shaders/portal_ground_wave.frag"

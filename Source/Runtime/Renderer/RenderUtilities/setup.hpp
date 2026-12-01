@@ -164,14 +164,17 @@ lut::ImageWithView create_skybox_cubemap(lut::VulkanWindow const& aWindow, lut::
 lut::DescriptorSetLayout create_object_descriptor_layout( lut::VulkanWindow const& );
 lut::DescriptorSetLayout create_post_proc_descriptor_layout( lut::VulkanWindow const& );
 
-lut::ImageWithView create_depth_buffer( lut::VulkanWindow const&, lut::Allocator const& );
+lut::ImageWithView create_depth_buffer( lut::VulkanWindow const&, lut::Allocator const&, VkExtent2D extent = {});
 lut::ImageWithView create_offscreen_buffer(lut::VulkanWindow const&, lut::Allocator const&,
 	VkImageUsageFlags extraUsage = 0);
+lut::ImageWithView create_offscreen_buffer(lut::VulkanContext const&, lut::Allocator const&,
+	VkExtent2D extent, VkImageUsageFlags extraUsage = 0,
+    VkFormat format = VK_FORMAT_R16G16B16A16_SFLOAT);
 
 // 【新增】：创建用于存储世界空间/观察空间法线的 G-Buffer
-lut::ImageWithView create_normal_buffer(lut::VulkanWindow const&, lut::Allocator const&);
+lut::ImageWithView create_normal_buffer(lut::VulkanWindow const&, lut::Allocator const&, VkExtent2D extent = {});
 
-lut::ImageWithView create_ssao_raw_buffer(lut::VulkanWindow const& aWindow, lut::Allocator const& aAllocator);
+lut::ImageWithView create_ssao_raw_buffer(lut::VulkanWindow const& aWindow, lut::Allocator const& aAllocator, VkExtent2D extent = {});
 
 lut::ImageWithView create_vis_image(lut::VulkanWindow const&, lut::Allocator const&);
 

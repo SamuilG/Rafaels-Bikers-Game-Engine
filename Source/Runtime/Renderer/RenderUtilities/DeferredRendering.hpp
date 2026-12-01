@@ -4,26 +4,32 @@
 #include <array>
 
 namespace engine {
+class FrameGraphCapture;
 // Only main-view opaque shading is deferred. Normal/depth and the two HDR
 // outputs keep the existing contracts with forward surfaces and post effects.
 class DeferredRendering {
 public:
     bool NeedsConfigure(VkExtent2D extent, VkImageView normal, VkImageView depth) const;
     void Configure(const labut2::VulkanWindow&, const labut2::Allocator&, VkPipelineLayout geometryLayout,
-        VkPipelineLayout skinnedLayout, VkDescriptorSetLayout sceneLayout, VkImageView normal, VkImageView depth);
+        VkPipelineLayout skinnedLayout, VkDescriptorSetLayout sceneLayout, VkDescriptorSetLayout ssrLayout,
+        VkImageView normal, VkImageView depth, VkExtent2D extent = {});
     void Shutdown(); // Device work has completed.
     void BeginGeometry(VkCommandBuffer, const ImageAndView& normal, const ImageAndView& depth, FrameGraph*);
+    void EnableGi(const labut2::VulkanWindow&);
     void Light(VkCommandBuffer, const glsl::SceneUniform&, VkDescriptorSet scene, const ImageAndView& color,
         const ImageAndView& bright, const ImageAndView& normal, const ImageAndView& depth,
-        VkImage shadow, VkClearColorValue clearColor, FrameGraph*);
+        VkImage shadow, VkClearColorValue clearColor, FrameGraph*, ImageAndView giSource = {});
+    VkPipelineLayout BindReflections(VkCommandBuffer, VkDescriptorSet scene, VkDescriptorSet trace, FrameGraphCapture&) const;
+    ImageAndView Albedo() const { return {mImages[0].image, mImages[0].view}; }
+    ImageAndView EmissiveMetallic() const { return {mImages[1].image, mImages[1].view}; }
     VkPipeline GeometryPipeline() const { return mGeometry.handle; }
     VkPipeline SkinnedPipeline() const { return mSkinned.handle; }
     VkPipeline CheckpointPipeline() const { return mCheckpoint.handle; }
 private:
     std::array<labut2::ImageWithView, 3> mImages; // Albedo/alpha, emissive/metallic, material AO.
     labut2::DescriptorSetLayout mSetLayout;
-    labut2::PipelineLayout mLightLayout;
-    labut2::Pipeline mGeometry, mSkinned, mCheckpoint, mLighting;
+    labut2::PipelineLayout mLightLayout, mReflectionLayout;
+    labut2::Pipeline mGeometry, mSkinned, mCheckpoint, mLighting, mGiLighting, mReflections;
     labut2::DescriptorPool mPool;
     labut2::Sampler mSampler;
     VkDescriptorSet mSet = VK_NULL_HANDLE;

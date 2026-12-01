@@ -1,6 +1,8 @@
 #include "rendering.hpp"
 #include "DeferredRendering.hpp"
 #include "SceneComposition.hpp"
+#include "ScreenSpaceGi.hpp"
+#include "DlssPass.hpp"
 #include "Transparency.hpp"
 
 #include "../../Rhi/commands.hpp"
@@ -187,7 +189,10 @@ void record_commands(
 	const CheckpointSurfacePass* aCheckpointSurface,
 	engine::DeferredRendering* aDeferred,
 	engine::SceneComposition* aComposition,
-	lut::GpuPassTimer* aPassTimer
+	lut::GpuPassTimer* aPassTimer,
+	const engine::ScreenSpaceGiFrame* aGi,
+    engine::DlssPass* aDlss,
+    engine::TemporalAntiAliasing* aDlssTemporal
 )
 {
 	// Begin command buffer
@@ -213,6 +218,10 @@ void record_commands(
 		} else aFrameGraph->timingState = engine::FrameGraph::TimingState::Unsupported;
 	}
 
+    const VkExtent2D outputExtent = aDlss ? aDlss->OutputExtent() : aImageExtent;
+    const auto overlayDepth = aDlss ? aDlss->Depth() : aDepthAttach;
+    const auto resolvedScene = aDlss ? aDlss->Color() : aOffscreenColor;
+    const auto portalSceneCopy = aPortalWave.portalSceneCopy ? aPortalWave.portalSceneCopy : aPortalWave.sceneCopy;
 	engine::FrameGraphCapture graph(aFrameGraph);
 	graph.Pass("Frame setup / uploads", "Setup");
 	using GraphAccess = engine::FrameGraph::Access;
@@ -225,7 +234,7 @@ void record_commands(
 		graph.Image(aSsaoRawOutput.image, "SSAO occlusion", aImageExtent, VK_FORMAT_R8_UNORM);
 		graph.Image(aBlurTemp.image, "Bloom horizontal", aImageExtent);
 		graph.Image(aFinalBloom.image, "Bloom vertical", aImageExtent);
-		graph.Image(aCompositeOutput.image, "Composite color", aImageExtent);
+		graph.Image(aCompositeOutput.image, "Composite color", outputExtent);
 		if (aPortalWave.wave.strength > 0.0f)
 			graph.Image(aPortalWave.maskImage, "Portal wave cellular mask", {cfg::kPortalWaveMaskSize, cfg::kPortalWaveMaskSize},
 				VK_FORMAT_R8G8B8A8_UNORM, 1, true);
@@ -303,7 +312,7 @@ void record_commands(
 
 		VkRenderingInfo uiRenderInfo{ VK_STRUCTURE_TYPE_RENDERING_INFO };
 		uiRenderInfo.renderArea.offset = { 0, 0 };
-		uiRenderInfo.renderArea.extent = aImageExtent;
+		uiRenderInfo.renderArea.extent = outputExtent;
 		uiRenderInfo.layerCount = 1;
 		uiRenderInfo.colorAttachmentCount = 1;
 		uiRenderInfo.pColorAttachments = &uiColorAttach;
@@ -485,9 +494,9 @@ void record_commands(
 	VkImageLayout shadowMapLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 	std::string_view graphView = "Main";
 
-	const auto copyWaveBackground = [&](VkImage source, VkImage sceneCopy, const std::string& name) {
+	const auto copyWaveBackground = [&](VkImage source, VkImage sceneCopy, const std::string& name, VkExtent2D extent) {
 		const VkImageSubresourceRange colorRange{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-		graph.Image(sceneCopy, "Refraction background", aImageExtent);
+		graph.Image(sceneCopy, "Refraction background", extent);
 		graph.Pass(name, "Transfer");
 		graph.Use(source, GraphAccess::CopySource);
 		graph.Use(sceneCopy, GraphAccess::CopyDestination);
@@ -500,7 +509,7 @@ void record_commands(
 			VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, colorRange);
 		VkImageCopy copy{};
 		copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-		copy.extent = {aImageExtent.width, aImageExtent.height, 1};
+		copy.extent = {extent.width, extent.height, 1};
 		vkCmdCopyImage(aCmdBuff, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
 			sceneCopy, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
 		lut::image_barrier(aCmdBuff, sceneCopy,
@@ -562,7 +571,7 @@ void record_commands(
 		graph.Pass(std::string(prefix) + "Portal ground fissures", "Overlay");
 		drawGround(fissureVertices, slabVertices);
 		graph.Pass(std::string(prefix) + "Portal ground vertex displacement", "Overlay");
-		graph.Use(aPortalWave.sceneCopy, GraphAccess::Sample);
+		graph.Use(prefix.empty() ? aPortalWave.sceneCopy : portalSceneCopy, GraphAccess::Sample);
 		drawGround(slabVertices, 0);
 	};
 
@@ -594,7 +603,7 @@ void record_commands(
         const bool temporal = aAntiAliasing && (view == 0 ? aAntiAliasing->temporal != nullptr : aAntiAliasing->portals[view < 3 ? 0 : 1] != nullptr);
         if (!draws.empty() || temporal || (view == 0 && aDeferred))
             aComposition->SeedReactive(aCmdBuff, view, view != 0 && aPortalWave.wave.strength > 0.f, aFrameGraph);
-        if (draws.empty()) return;
+        if (draws.empty() || (view == 0 && aGi && aGi->settings.indirectOnly)) return;
         aComposition->BeginTransparency(aCmdBuff, view, depth, aFrameGraph);
         for (const auto& draw : draws) {
             const auto& batch = *draw.batch;
@@ -879,7 +888,7 @@ void record_commands(
 		info.pColorAttachments = &colorAtt;
 
 		if (!aPortalWave.groundDraws.empty()) {
-			copyWaveBackground(color.image, aPortalWave.sceneCopy, prefix + "Copy refraction background");
+			copyWaveBackground(color.image, portalSceneCopy, prefix + "Copy refraction background", aImageExtent);
 			VkRenderingAttachmentInfo depthAtt{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
 			depthAtt.imageView = depth.view;
 			depthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
@@ -892,9 +901,9 @@ void record_commands(
 			info.pDepthAttachment = nullptr;
 		}
 
-		copyWaveBackground(color.image, aPortalWave.sceneCopy, prefix + "Copy crossing wave background");
+		copyWaveBackground(color.image, portalSceneCopy, prefix + "Copy crossing wave background", aImageExtent);
 		graph.Pass(prefix + "Crossing wave", "Overlay");
-		graph.Use(aPortalWave.sceneCopy, GraphAccess::Sample);
+		graph.Use(portalSceneCopy, GraphAccess::Sample);
 		graph.Use(aPortalWave.maskImage, GraphAccess::Sample);
 		graph.Use(depth.image, GraphAccess::Sample);
 		graph.Use(color.image, GraphAccess::LoadColor);
@@ -1637,7 +1646,8 @@ void record_commands(
 	vkCmdEndRendering(aCmdBuff); // <---- 鐪熸鐨?MRT 闃舵缁撴潫锛?
 	if (deferred) {
 		aDeferred->Light(aCmdBuff, aSceneUniform, aSceneDescriptors, aOffscreenColor, aBrightColor,
-			aNormalImage, aDepthAttach, aShadowMap.image, colorAtts[0].clearValue.color, aFrameGraph);
+			aNormalImage, aDepthAttach, aShadowMap.image, colorAtts[0].clearValue.color, aFrameGraph,
+			aGi ? aGi->renderer.RadianceSource() : ImageAndView{});
 		for (auto& attachment : colorAtts) attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
 		depthAttachmentInfo.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
 		graph.Pass("Forward surfaces (skybox / portals)", "Forward compatibility");
@@ -1714,10 +1724,14 @@ void record_commands(
 	}
 	vkCmdBeginRendering(aCmdBuff, &ssrRenderInfo);
 	// 銆愭牳蹇冧慨鏀广€戯細鍙湁寮€鍚簡 SSR锛屾墠缁?GPU 涓嬪彂缁樺埗鎸囦护锛?
-	if (aSceneUniform.renderMode == engine::view_mode::SSR ||
-        (aSceneUniform.renderMode == engine::view_mode::Default && aSsrEnabled)) {
-		vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSsrPipe);
-		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSsrLayout, 0, 1, &aSsrDS, 0, nullptr);
+	if (graphSsrDraw) {
+		VkPipelineLayout reflectionLayout = aSsrLayout;
+		if (deferred) {
+			reflectionLayout = aDeferred->BindReflections(aCmdBuff, aSceneDescriptors, aSsrDS, graph);
+		} else {
+			vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSsrPipe);
+			vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, reflectionLayout, 0, 1, &aSsrDS, 0, nullptr);
+		}
 
 		//float ssrParams[4] = { 0.2f /*姝ラ暱*/, 100.0f /*鏈€澶ф鏁?/, 0.1f /*鍘氬害*/, 0.0f /*鐣欑櫧*/ };
 		// 缂╁皬姝ラ暱璁╁皠绾挎洿瀵嗭紝澧炲姞鍘氬害闃叉灏勭嚎鈥滅┛妯♀€濇紡鍒?
@@ -1729,7 +1743,7 @@ void record_commands(
 			0.3f,   /* 馃敶 鍘氬害锛?.12 澶杽浼氬鑷村ぇ闈㈢Н婕忓垽锛?.5 浼氭嫋褰憋紝0.3 鏄渶瀹岀編鐨勯粍閲戠偣 */
 			100.0f  /* 鏈€澶у弽灏勮窛绂?*/
 		};
-		vkCmdPushConstants(aCmdBuff, aSsrLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float) * 4, ssrParams);
+		vkCmdPushConstants(aCmdBuff, reflectionLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float) * 4, ssrParams);
 		vkCmdSetViewport(aCmdBuff, 0, 1, &vp);
 		vkCmdSetScissor(aCmdBuff, 0, 1, &scissor);
 
@@ -1809,15 +1823,24 @@ void record_commands(
 
     const bool temporalActive = aAntiAliasing && aAntiAliasing->temporal && aAntiAliasing->geometry;
     if (deferred && aComposition) {
-        aComposition->ApplyHdrEffects(aCmdBuff, aEditorBackdrop, aFrameGraph);
-        drawTransparency(aSceneUniform, 0, aBatches, aDepthAttach, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        VkImageLayout depthLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        if (aGi || aDlssTemporal) {
+            depthRead(aDepthAttach, depthLayout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+            depthLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+            auto& motion = aGi ? aGi->motion : *aDlssTemporal;
+            motion.RecordMotion(aCmdBuff, aAntiAliasing->slot, *aAntiAliasing->geometry, aDepthAttach.image, aFrameGraph);
+        }
+        aComposition->ApplyHdrEffects(aCmdBuff, aEditorBackdrop, aFrameGraph, aGi);
+        drawTransparency(aSceneUniform, 0, aBatches, aDepthAttach, depthLayout);
         if (temporalActive)
             aAntiAliasing->temporal->Resolve(aCmdBuff, aAntiAliasing->slot, aOffscreenColor.image,
-                *aAntiAliasing->geometry, aDepthAttach.image, aFrameGraph, aComposition->Reactive(0).image, true);
+                *aAntiAliasing->geometry, aDepthAttach.image, aFrameGraph, aComposition->Reactive(0).image, true, "", aGi != nullptr);
         lut::image_barrier(aCmdBuff, aOffscreenColor.image, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
             VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, range);
         depthRead(aDepthAttach, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        if (aDlss)
+            aDlss->Record(aCmdBuff, aOffscreenColor, aDepthAttach, *aDlssTemporal, aFrameGraph);
         aComposition->ExtractBloom(aCmdBuff, aFrameGraph);
     }
 	// ==========================================================
@@ -1922,7 +1945,7 @@ void record_commands(
 	// ==========================================================
 
 	// 銆愭牳蹇冧慨澶嶃€戯細灏嗘繁搴﹀浘杞负鈥滃彧璇绘繁搴︽祴璇曗€濈姸鎬侊紒
-	lut::image_barrier(aCmdBuff, aDepthAttach.image,
+	if (!aDlss) lut::image_barrier(aCmdBuff, aDepthAttach.image,
 		VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 		VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
 		VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_SHADER_READ_BIT, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
@@ -1931,7 +1954,7 @@ void record_commands(
 
 	VkRenderingAttachmentInfo compDepthAtt{};
 	compDepthAtt.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-	compDepthAtt.imageView = aDepthAttach.view;
+	compDepthAtt.imageView = overlayDepth.view;
 	compDepthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 	compDepthAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;   // 淇濈暀涓嶉€忔槑鐗╀綋鐨勬繁搴︼紒
 	compDepthAtt.storeOp = VK_ATTACHMENT_STORE_OP_NONE; // 鍗婇€忔槑涓嶅啓娣卞害
@@ -1946,14 +1969,16 @@ void record_commands(
 	VkRenderingInfo compInfo{};
 	compInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
 	compInfo.renderArea.offset = { 0,0 };
-	compInfo.renderArea.extent = aImageExtent;
+	compInfo.renderArea.extent = outputExtent;
 	compInfo.layerCount = 1;
 	compInfo.colorAttachmentCount = 1;
 	compInfo.pColorAttachments = &compAtt;
 	compInfo.pDepthAttachment = &compDepthAtt; // 鎸傝浇娣卞害鐢绘澘锛?
 
+    const VkViewport outputViewport{0, 0, float(outputExtent.width), float(outputExtent.height), 0, 1};
+    const VkRect2D outputScissor{{}, outputExtent};
 	graph.Pass("Composite / tone mapping", "Post process");
-	for (const auto image : {aOffscreenColor.image, aFinalBloom.image, aSsrOutput.image, aSsaoRawOutput.image})
+	for (const auto image : {resolvedScene.image, aFinalBloom.image, aSsrOutput.image, aSsaoRawOutput.image})
 		graph.Use(image, GraphAccess::Sample);
 	graph.Use(aCompositeOutput.image, GraphAccess::Color);
 	vkCmdBeginRendering(aCmdBuff, &compInfo);
@@ -1961,25 +1986,27 @@ void record_commands(
 	// --- 1. 鐢诲叏灞忚儗鏅悎鎴?(SSAO + SSR + 鍦烘櫙搴曡壊) ---
 	vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aCompositePipe);
 	vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aCompositeLayout, 0, 1, &aCompositeDS, 0, nullptr);
-	const auto compositeParams = engine::MakeCompositeParameters(aExposure, aBloomStrength,
+	const auto compositeParams = engine::MakeCompositeParameters(aExposure, aGi && aGi->settings.indirectOnly ? 0.0f : aBloomStrength,
 		aEditorBackdrop, imguiRenderer.UsesSrgbOutput(), aToneMapping, deferred && aComposition);
 	vkCmdPushConstants(aCmdBuff, aCompositeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(compositeParams), &compositeParams);
-	vkCmdSetViewport(aCmdBuff, 0, 1, &vp);
-	vkCmdSetScissor(aCmdBuff, 0, 1, &scissor);
+	vkCmdSetViewport(aCmdBuff, 0, 1, &outputViewport);
+	vkCmdSetScissor(aCmdBuff, 0, 1, &outputScissor);
 	vkCmdDraw(aCmdBuff, 3, 1, 0, 0);
 
 	const bool resolveTemporal = aAntiAliasing && aAntiAliasing->temporal && aAntiAliasing->geometry;
 	glm::mat4 overlayViewProjection = aSceneUniform.projCam;
 	const bool drawGroundWave = !aPortalWave.groundDraws.empty();
 	const bool copyScene = aPortalShards || drawGroundWave;
-	if (resolveTemporal || copyScene) vkCmdEndRendering(aCmdBuff);
-	if (resolveTemporal) {
-		if (!deferred) aAntiAliasing->temporal->Resolve(aCmdBuff, aAntiAliasing->slot, aCompositeOutput.image,
+	const auto* overlayTemporal = aDlss ? aDlssTemporal : resolveTemporal ? aAntiAliasing->temporal : nullptr;
+	if (overlayTemporal || copyScene) vkCmdEndRendering(aCmdBuff);
+	if (resolveTemporal && !deferred)
+		aAntiAliasing->temporal->Resolve(aCmdBuff, aAntiAliasing->slot, aCompositeOutput.image,
 			*aAntiAliasing->geometry, aDepthAttach.image, aFrameGraph, aComposition ? aComposition->Reactive(0).image : VK_NULL_HANDLE);
+	if (overlayTemporal) {
 		glsl::SceneUniform overlayUniform = aSceneUniform;
 		glm::mat4 unjitter(1.0f);
-		unjitter[3][0] = -2.0f * aAntiAliasing->temporal->Jitter().x / float(aImageExtent.width);
-		unjitter[3][1] = -2.0f * aAntiAliasing->temporal->Jitter().y / float(aImageExtent.height);
+		unjitter[3][0] = -2.0f * overlayTemporal->Jitter().x / float(aImageExtent.width);
+		unjitter[3][1] = -2.0f * overlayTemporal->Jitter().y / float(aImageExtent.height);
 		overlayUniform.projection = unjitter * overlayUniform.projection;
 		overlayUniform.projCam = overlayUniform.projection * overlayUniform.camera;
 		overlayViewProjection = overlayUniform.projCam;
@@ -1987,19 +2014,19 @@ void record_commands(
 	}
 	if (copyScene)
 		copyWaveBackground(aCompositeOutput.image,
-			aPortalShards ? aPortalShards->sceneCopy : aPortalWave.sceneCopy, "Copy refraction background");
-	if (resolveTemporal || copyScene) {
+			aPortalShards ? aPortalShards->sceneCopy : aPortalWave.sceneCopy, "Copy refraction background", outputExtent);
+	if (overlayTemporal || copyScene) {
 		compAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
 		vkCmdBeginRendering(aCmdBuff, &compInfo);
 	}
 	if (drawGroundWave)
-		drawDisplacedGround(aPortalWave.descriptor, aCompositeOutput.image, aDepthAttach.image,
+		drawDisplacedGround(aPortalWave.descriptor, aCompositeOutput.image, overlayDepth.image,
 			overlayViewProjection, compositeParams.srgbOutput, compositeParams.exposure, "");
 	if (aPortalShards) {
 		graph.Pass("Portal shard refraction", "Overlay");
 		graph.Use(aPortalShards->sceneCopy, GraphAccess::Sample);
 		graph.Use(aCompositeOutput.image, GraphAccess::LoadColor);
-		graph.Use(aDepthAttach.image, GraphAccess::DepthRead);
+		graph.Use(overlayDepth.image, GraphAccess::DepthRead);
 		vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aPortalShards->pipeline);
 		const VkDescriptorSet sets[] = {aSceneDescriptors, aPortalShards->sceneCopyDescriptor};
 		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 0, 2, sets, 0, nullptr);
@@ -2030,7 +2057,7 @@ void record_commands(
 	}
 	graph.Pass("Particles / debug overlays", "Overlay");
 	graph.Use(aCompositeOutput.image, GraphAccess::LoadColor);
-	graph.Use(aDepthAttach.image, GraphAccess::DepthRead);
+	graph.Use(overlayDepth.image, GraphAccess::DepthRead);
 	if (particlesEnabled) {
 		vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, particlePipe);
 		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 0, 1, &aSceneDescriptors, 0, nullptr);
@@ -2079,7 +2106,7 @@ void record_commands(
 	VkRenderingInfo speedInfo{};
 	speedInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
 	speedInfo.renderArea.offset = { 0,0 };
-	speedInfo.renderArea.extent = aImageExtent;
+	speedInfo.renderArea.extent = outputExtent;
 	speedInfo.layerCount = 1;
 	speedInfo.colorAttachmentCount = 1;
 	speedInfo.pColorAttachments = &speedAtt;
@@ -2097,8 +2124,8 @@ void record_commands(
 	const auto& wave = aPortalWave.wave;
 	if (wave.strength > 0.0f) {
 		graph.Use(aPortalWave.maskImage, GraphAccess::Sample);
-		graph.Use(aDepthAttach.image, GraphAccess::Sample);
-		cameraEffects.waveWorldFromClip = glm::inverse(aSceneUniform.projCam);
+		graph.Use(overlayDepth.image, GraphAccess::Sample);
+		cameraEffects.waveWorldFromClip = glm::inverse(aDlss ? overlayViewProjection : aSceneUniform.projCam);
 		cameraEffects.waveOriginRadius = {wave.origin, wave.radius};
 		cameraEffects.waveShape = {wave.width, wave.strength, wave.textureScale, 0.0f};
 	}
@@ -2108,8 +2135,8 @@ void record_commands(
 	vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSpeedLayout, 0, 2, cameraSets, 0, nullptr);
 	vkCmdPushConstants(aCmdBuff, aSpeedLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
 		sizeof(cameraEffects), &cameraEffects);
-	vkCmdSetViewport(aCmdBuff, 0, 1, &vp);
-	vkCmdSetScissor(aCmdBuff, 0, 1, &scissor);
+	vkCmdSetViewport(aCmdBuff, 0, 1, &outputViewport);
+	vkCmdSetScissor(aCmdBuff, 0, 1, &outputScissor);
 	vkCmdDraw(aCmdBuff, 3, 1, 0, 0);
 	vkCmdEndRendering(aCmdBuff);
 

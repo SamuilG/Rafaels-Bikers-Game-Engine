@@ -1,6 +1,7 @@
+param([switch]$Ssgi)
 $ErrorActionPreference = 'Stop'
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
-$outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/rendering-performance'
+$outputDirectory = Join-Path $repoRoot $(if ($Ssgi) { 'Intermediate/Diagnostics/ssgi-performance' } else { 'Intermediate/Diagnostics/rendering-performance' })
 $projectFile = Join-Path $repoRoot 'Intermediate/Projects/Editor.vcxproj'
 if (-not (Test-Path -LiteralPath $projectFile)) { throw 'Generate the Visual Studio projects first.' }
 New-Item -ItemType Directory -Force -Path $outputDirectory | Out-Null
@@ -56,7 +57,9 @@ if ($LASTEXITCODE -ne 0) {
 
 $stdout = Join-Path $outputDirectory 'results.txt'
 $stderr = Join-Path $outputDirectory 'errors.txt'
-$process = Start-Process -FilePath $executable -ArgumentList ('"' + $outputDirectory + '"') `
+$benchmarkArguments = @('"' + $outputDirectory + '"')
+if ($Ssgi) { $benchmarkArguments += '--ssgi' }
+$process = Start-Process -FilePath $executable -ArgumentList $benchmarkArguments `
     -WorkingDirectory $repoRoot -WindowStyle Hidden -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
 # Retain the native process handle before it exits. Windows PowerShell 5 can
 # otherwise return a null ExitCode for a short-lived Start-Process -PassThru.

@@ -54,7 +54,7 @@ public:
     void ResetHistory();
     void Shutdown(); // Caller has completed outstanding graphics submissions.
     bool BeginFrame(const RenderSettings&, const glm::mat4& view, const glm::mat4& projection,
-        glm::vec2 viewportSize, const void* scene, bool enabled);
+        glm::vec2 viewportSize, const void* scene, bool enabled, bool jitterEnabled = true, uint32_t jitterPhases = 16);
     void Prepare(const labut2::VulkanContext&, const labut2::Allocator&, size_t slot,
         const glm::mat4& jitteredViewProjection, const glm::mat4& jitteredProjection,
         const std::vector<RenderBatch>& opaque, const std::vector<RenderBatch>& skinned,
@@ -63,9 +63,14 @@ public:
     // Input color is COLOR_ATTACHMENT_OPTIMAL and supports transfer destination.
     // Depth is DEPTH_STENCIL_READ_ONLY_OPTIMAL. Restores the input color layout.
     // History is saved before particles, debug overlays and camera effects.
+    void RecordMotion(VkCommandBuffer, size_t slot, const TemporalGeometry&, VkImage depth,
+        FrameGraph*, const char* viewName = "");
     void Resolve(VkCommandBuffer, size_t slot, VkImage color, const TemporalGeometry&,
         VkImage depth = VK_NULL_HANDLE, FrameGraph* graph = nullptr,
-        VkImage reactive = VK_NULL_HANDLE, bool preserveCoverage = false, const char* viewName = "");
+        VkImage reactive = VK_NULL_HANDLE, bool preserveCoverage = false, const char* viewName = "",
+        bool motionAlreadyRecorded = false);
+    const labut2::ImageWithView& Motion() const { return mMotion; }
+    std::array<glm::mat4, 2> MotionReprojection() const;
     void Submitted();
     glm::vec2 Jitter() const { return mJitter; }
     bool HistoryValid() const { return mHistoryValid; }

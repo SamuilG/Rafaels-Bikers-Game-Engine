@@ -132,15 +132,18 @@ uint32_t SelectMsaaSamples(uint32_t requested, uint32_t supported) {
     for (uint32_t count : {8u, 4u, 2u, 1u}) if (count <= requested && (count & supported)) return count;
     return 1;
 }
-glm::vec2 TemporalJitter(uint32_t frame) {
+namespace {
+glm::vec2 HaltonJitter(uint32_t frame, uint32_t phases) {
     auto halton = [](uint32_t n, uint32_t base) {
         float value = 0, fraction = 1;
         while (n) { fraction /= float(base); value += fraction * float(n % base); n /= base; }
         return value;
     };
-    const uint32_t n = frame % 16 + 1;
+    const uint32_t n = frame % phases + 1;
     return {halton(n, 2) - 0.5f, halton(n, 3) - 0.5f};
 }
+}
+glm::vec2 TemporalJitter(uint32_t frame) { return HaltonJitter(frame, 16); }
 void MsaaTargets::Configure(const lut::VulkanContext& context, const lut::Allocator& allocator,
     VkExtent2D extent, uint32_t count, VkResolveModeFlagBits mode) {
     for (auto& color : colors) color = {};
@@ -225,7 +228,7 @@ void TemporalAntiAliasing::Shutdown() {
     mSampler = {}; mDepthSampler = {}; ResetHistory();
 }
 bool TemporalAntiAliasing::BeginFrame(const RenderSettings& settings, const glm::mat4& view, const glm::mat4& projection,
-    glm::vec2 viewport, const void* scene, bool enabled) {
+    glm::vec2 viewport, const void* scene, bool enabled, bool jitterEnabled, uint32_t jitterPhases) {
     bool cut = mEnabled != enabled || scene != mLastScene || !(settings == mLastSettings) || viewport != mLastViewport;
     if (mHaveCamera) {
         const glm::mat4 world = glm::inverse(view), lastWorld = glm::inverse(mLastView);
@@ -241,7 +244,7 @@ bool TemporalAntiAliasing::BeginFrame(const RenderSettings& settings, const glm:
     if (cut || !enabled) ResetHistory();
     mEnabled = enabled; mLastScene = scene; mLastSettings = settings;
     mLastView = view; mLastProjection = projection; mLastViewport = viewport; mHaveCamera = enabled;
-    mJitter = enabled ? TemporalJitter(mFrameNumber) : glm::vec2(0);
+    mJitter = enabled && jitterEnabled ? HaltonJitter(mFrameNumber, jitterPhases) : glm::vec2(0);
     return enabled;
 }
 void TemporalAntiAliasing::Prepare(const lut::VulkanContext& context, const lut::Allocator& allocator, size_t slot,
@@ -319,15 +322,23 @@ void TemporalAntiAliasing::Prepare(const lut::VulkanContext& context, const lut:
     }
     mPendingViewProjection = vp; mPendingBones = bones;
 }
-void TemporalAntiAliasing::Resolve(VkCommandBuffer cmd, size_t slot, VkImage color, const TemporalGeometry& geometry,
-    VkImage depth, FrameGraph* frameGraph, VkImage reactive, bool preserveCoverage, const char* viewName) {
+std::array<glm::mat4, 2> TemporalAntiAliasing::MotionReprojection() const {
+    if (!mHistoryValid) return {glm::mat4(1.f), glm::mat4(1.f)};
+    const auto worldFromClip = glm::inverse(mPendingViewProjection);
+    const auto currentCamera = glm::inverse(mLastView)[3];
+    glm::mat4 shiftToPreviousOrigin(1.f);
+    shiftToPreviousOrigin[3] += mPreviousCameraPosition - currentCamera;
+    return {mPreviousViewProjection * worldFromClip,
+        mPreviousViewProjection * shiftToPreviousOrigin * worldFromClip};
+}
+
+void TemporalAntiAliasing::RecordMotion(VkCommandBuffer cmd, size_t slot, const TemporalGeometry& geometry,
+    VkImage depth, FrameGraph* frameGraph, const char* viewName) {
     if (!mEnabled) return;
     FrameGraphCapture graph(frameGraph);
     using Access = FrameGraph::Access;
     const std::string prefix = viewName[0] ? std::string(viewName) + " / " : "";
     graph.Image(mMotion.image, prefix + "TAA motion vectors", mExtent);
-    graph.Image(mHistory[0].image, prefix + "TAA history A", mExtent, VK_FORMAT_R16G16B16A16_SFLOAT, 1, true);
-    graph.Image(mHistory[1].image, prefix + "TAA history B", mExtent, VK_FORMAT_R16G16B16A16_SFLOAT, 1, true);
     graph.Pass(prefix + "TAA motion vectors", "Temporal AA");
     graph.Use(depth, Access::Sample);
     graph.Use(mMotion.image, Access::Color);
@@ -357,6 +368,25 @@ void TemporalAntiAliasing::Resolve(VkCommandBuffer cmd, size_t slot, VkImage col
     }
     vkCmdEndRendering(cmd);
     barrier(cmd, mMotion.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+}
+void TemporalAntiAliasing::Resolve(VkCommandBuffer cmd, size_t slot, VkImage color, const TemporalGeometry& geometry,
+    VkImage depth, FrameGraph* frameGraph, VkImage reactive, bool preserveCoverage, const char* viewName,
+    bool motionAlreadyRecorded) {
+    if (!mEnabled) return;
+    if (!motionAlreadyRecorded) RecordMotion(cmd, slot, geometry, depth, frameGraph, viewName);
+    FrameGraphCapture graph(frameGraph);
+    using Access = FrameGraph::Access;
+    const std::string prefix = viewName[0] ? std::string(viewName) + " / " : "";
+    graph.Image(mHistory[0].image, prefix + "TAA history A", mExtent, VK_FORMAT_R16G16B16A16_SFLOAT, 1, true);
+    graph.Image(mHistory[1].image, prefix + "TAA history B", mExtent, VK_FORMAT_R16G16B16A16_SFLOAT, 1, true);
+    auto& frame = mFrames.at(slot);
+    VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingInfo pass{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    pass.renderArea.extent = mExtent; pass.layerCount = pass.colorAttachmentCount = 1; pass.pColorAttachments = &attachment;
+    const VkViewport viewport{0, 0, float(mExtent.width), float(mExtent.height), 0, 1};
+    const VkRect2D scissor{{0, 0}, mExtent};
     for (uint32_t i = 0; i < 2; ++i) if (!mHistoryInitialized[i]) {
         graph.Pass(i == 0 ? prefix + "Initialize TAA history A" : prefix + "Initialize TAA history B", "Transfer");
         graph.Use(mHistory[i].image, Access::CopyDestination);
@@ -377,7 +407,9 @@ void TemporalAntiAliasing::Resolve(VkCommandBuffer cmd, size_t slot, VkImage col
     }
     barrier(cmd, mHistory[write].image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     attachment.imageView = mHistory[write].view; attachment.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    vkCmdBeginRendering(cmd, &pass); vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mResolvePipe.handle);
+    vkCmdBeginRendering(cmd, &pass);
+    vkCmdSetViewport(cmd, 0, 1, &viewport); vkCmdSetScissor(cmd, 0, 1, &scissor);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mResolvePipe.handle);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mResolveLayout.handle, 0, 1, &frame.resolveSets[mReadHistory], 0, nullptr);
     vkCmdDraw(cmd, 3, 1, 0, 0); vkCmdEndRendering(cmd);
     if (preserveCoverage) {
