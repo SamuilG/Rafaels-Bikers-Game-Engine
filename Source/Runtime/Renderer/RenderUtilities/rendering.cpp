@@ -2,6 +2,8 @@
 #include "DeferredRendering.hpp"
 #include "SceneComposition.hpp"
 #include "Bloom.hpp"
+#include "EyeAdaptationMeter.hpp"
+#include "VolumetricLighting.hpp"
 #include "ScreenSpaceGi.hpp"
 #include "DlssPass.hpp"
 #include "Transparency.hpp"
@@ -188,7 +190,9 @@ void record_commands(
 	lut::GpuPassTimer* aPassTimer,
 	const engine::ScreenSpaceGiFrame* aGi,
     engine::DlssPass* aDlss,
-    engine::TemporalAntiAliasing* aDlssTemporal
+    engine::TemporalAntiAliasing* aDlssTemporal,
+    engine::EyeAdaptationMeter* aEyeMeter,
+    const VolumetricLightingFrame* aVolumetric
 )
 {
 	// Begin command buffer
@@ -1825,6 +1829,9 @@ void record_commands(
             motion.RecordMotion(aCmdBuff, aAntiAliasing->slot, *aAntiAliasing->geometry, aDepthAttach.image, aFrameGraph);
         }
         aComposition->ApplyHdrEffects(aCmdBuff, aEditorBackdrop, aFrameGraph, aGi);
+        if (aVolumetric)
+            aVolumetric->renderer.Record(aCmdBuff, aSceneDescriptors, aSceneUniform, aVolumetric->settings,
+                aComposition->HdrScratch(), aShadowMap.image, depthLayout, aEditorBackdrop, aFrameGraph);
         drawTransparency(aSceneUniform, 0, aBatches, aDepthAttach, depthLayout);
         if (temporalActive)
             aAntiAliasing->temporal->Resolve(aCmdBuff, aAntiAliasing->slot, aOffscreenColor.image,
@@ -1847,6 +1854,8 @@ void record_commands(
 		VkImageSubresourceRange{ VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1 }
 	);
 	const bool screenEffectsApplied = deferred && aComposition;
+	if (aEyeMeter)
+		aEyeMeter->Record(aCmdBuff, aGpuTimerSlot, aEditorBackdrop, !screenEffectsApplied, aFrameGraph);
 	if (aBloomStrength > 0.0f)
 		aBloom.Record(aCmdBuff, aBloomSettings, aEditorBackdrop, !screenEffectsApplied, aFrameGraph);
 

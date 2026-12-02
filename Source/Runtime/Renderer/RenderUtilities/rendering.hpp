@@ -22,7 +22,8 @@
 #include "../../Debug/DebugRenderer.hpp"
 
 namespace lut = labut2;
-namespace engine { class FrameGraph; class DeferredRendering; class SceneComposition; class Bloom; struct BloomSettings; struct ScreenSpaceGiFrame; class DlssPass; }
+namespace engine { class FrameGraph; class DeferredRendering; class SceneComposition; class Bloom; struct BloomSettings; struct ScreenSpaceGiFrame; class DlssPass; class EyeAdaptationMeter; }
+namespace engine { class VolumetricLighting; struct VolumetricLightingSettings; }
 
 struct PortalShardPass {
 	std::span<const engine::PortalShardVisual> shards;
@@ -38,6 +39,11 @@ struct CheckpointSurfacePass {
 	VkPipeline pipeline;
 	VkPipelineLayout layout;
 	VkDescriptorSet descriptor;
+};
+
+struct VolumetricLightingFrame {
+	const engine::VolumetricLighting& renderer;
+	const engine::VolumetricLightingSettings& settings;
 };
 
 struct PortalGroundDraw {
@@ -207,7 +213,9 @@ void record_commands(
 	lut::GpuPassTimer* aPassTimer = nullptr,
 	const engine::ScreenSpaceGiFrame* aGi = nullptr,
 	engine::DlssPass* aDlss = nullptr,
-	engine::TemporalAntiAliasing* aDlssTemporal = nullptr
+	engine::TemporalAntiAliasing* aDlssTemporal = nullptr,
+	engine::EyeAdaptationMeter* aEyeMeter = nullptr,
+	const VolumetricLightingFrame* aVolumetric = nullptr
 );
 
 

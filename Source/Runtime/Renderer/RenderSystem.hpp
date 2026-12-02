@@ -17,6 +17,9 @@
 #include "RenderUtilities/DlssPass.hpp"
 #include "RenderUtilities/SceneComposition.hpp"
 #include "RenderUtilities/Bloom.hpp"
+#include "RenderUtilities/EyeAdaptationMeter.hpp"
+#include "RenderUtilities/EyeExposureController.hpp"
+#include "RenderUtilities/VolumetricLighting.hpp"
 #include "RenderUtilities/Transparency.hpp"
 #include "FrameGraphProfiling.hpp"
 #include <utility>
@@ -432,6 +435,7 @@ namespace engine {
         }
         void SetActiveScene(SceneManager* scene, AnimationSystem* animation) {
             ResetPerformanceHistory();
+            ResetEyeAdaptation();
             StopPortalShardPreview();
             mPortalShardBursts.clear();
             ClearCheckpointReplica();
@@ -521,6 +525,7 @@ namespace engine {
         void ClearSceneTransientResources() {
             WaitForGpuIdle();
             ResetPerformanceHistory();
+            ResetEyeAdaptation();
             StopPortalShardPreview();
             mPortalShardBursts.clear();
             ClearCheckpointReplica();
@@ -1306,7 +1311,8 @@ namespace engine {
 
                 // 给面板加上开关判断：
                 if (mState->editor.showEngineUi && mState->editor.showRenderSettings) {
-                    EngineUi::DrawRenderSettings(mState->render, mState->renderOverrides, mState->editor, mState->capabilities);
+                    EngineUi::DrawRenderSettings(mState->render, mState->renderOverrides, mState->editor, mState->capabilities,
+                        mState->renderStats.eyeAdaptation);
                 }
 
                 if (mState->editor.showEngineUi && mState->editor.showParticlePanel) {
@@ -1576,6 +1582,12 @@ namespace engine {
                     {mSsrOutputImage.image, mSsrOutputImage.view}, {mSsaoRawImage.image, mSsaoRawImage.view}, mState->render.path == RenderPath::Deferred,
                     mSceneExtent);
             }
+            if (mState->render.path == RenderPath::Deferred && mState->render.volumetricLighting.enabled &&
+                mVolumetricLighting.NeedsConfigure(mDepthBuffer.view)) {
+                vkDeviceWaitIdle(mWindow.device);
+                mVolumetricLighting.Configure(mWindow, mAllocator, mSceneLayout.handle, mSceneExtent,
+                    {mOffscreenImage.image, mOffscreenImage.view}, {mDepthBuffer.image, mDepthBuffer.view});
+            }
             if (UsesScreenSpaceGi(mState->render)) {
                 const auto& motion = mTemporalAa.Motion();
                 const ScreenSpaceGi::Inputs inputs{
@@ -1733,6 +1745,7 @@ namespace engine {
             if (mLastFrameRenderMode != frameRenderMode || mLastFrameRenderedGame != mRenderingGameViewport) {
                 // Do not average the diagnostic camera/pass and Game rendering together.
                 ResetPerformanceHistory();
+                ResetEyeAdaptation();
                 mLastFrameRenderMode = frameRenderMode;
                 mLastFrameRenderedGame = mRenderingGameViewport;
             }
@@ -2131,8 +2144,30 @@ namespace engine {
             }
             const bool temporalEnabled = mState->render.taaEnabled && defaultMode && !dlssActive;
             const bool giEnabled = UsesScreenSpaceGi(mState->render) && defaultMode;
+            const bool indirectOnly = giEnabled && mState->render.ssgi.indirectOnly;
+            const auto& volumeSettings = mState->render.volumetricLighting;
+            const auto towardSun = glm::vec3(sceneUniforms.lightPos);
+            const bool volumeActive = mState->render.path == RenderPath::Deferred && defaultMode && !indirectOnly && volumeSettings.enabled &&
+                volumeSettings.density > 0.0f && sceneUniforms.lightColor.w > 0.0f && glm::dot(towardSun, towardSun) > 0.001f;
+            const auto activeVolumeSettings = volumeActive ? std::optional{volumeSettings} : std::nullopt;
+            if (activeVolumeSettings != mLastVolumeSettings) {
+                mTemporalAa.ResetHistory();
+                mLastVolumeSettings = activeVolumeSettings;
+            }
+            const VolumetricLightingFrame volumeFrame{mVolumetricLighting, volumeSettings};
             const bool bloomActive = defaultMode && mState->render.bloomEnabled && mState->render.bloomStrength > 0.0f &&
-                !(giEnabled && mState->render.ssgi.indirectOnly);
+                !indirectOnly;
+            const auto& eyeSettings = mState->render.eyeAdaptation;
+            const bool eyeActive = eyeSettings.enabled && defaultMode && !indirectOnly;
+            if (eyeActive != mEyeAdaptationActive) {
+                ResetEyeAdaptation();
+                mEyeAdaptationActive = eyeActive;
+            }
+            const float manualExposure = mState->render.bloomExposure;
+            auto& eyeStatus = mState->renderStats.eyeAdaptation;
+            // The frame-slot fence above already covers the meter's image-to-buffer copy.
+            eyeStatus = eyeActive ? mEyeExposure.Update(eyeSettings, manualExposure, dt, mEyeMeter.Read(mFrameIndex))
+                : EyeAdaptationStatus{false, manualExposure, manualExposure, 0.0f};
             const bool motionEnabled = mTemporalAa.BeginFrame(mState->render, sceneUniforms.camera,
                 sceneUniforms.projection, glm::vec2(finalWidth, finalHeight), mSceneRenderer.Source(),
                 temporalEnabled || giEnabled || dlssActive, temporalEnabled || dlssActive, dlssActive ? mDlss.JitterPhases() : 16);
@@ -2246,6 +2281,19 @@ namespace engine {
                 configuration.Add(settings.bloomExposure); configuration.Add(settings.bloomStrength);
                 configuration.Add(settings.bloom.threshold); configuration.Add(settings.bloom.softKnee);
                 configuration.Add(settings.bloom.spread); configuration.Add(settings.bloom.clamp);
+                configuration.Add(eyeActive);
+                if (eyeActive) {
+                    configuration.Add(eyeSettings.minEv); configuration.Add(eyeSettings.maxEv);
+                    configuration.Add(eyeSettings.speedUp); configuration.Add(eyeSettings.speedDown);
+                    configuration.Add(eyeSettings.compensation);
+                    configuration.Add(eyeSettings.lowPercent); configuration.Add(eyeSettings.highPercent);
+                }
+                configuration.Add(volumeActive);
+                if (volumeActive) {
+                    configuration.Add(volumeSettings.density); configuration.Add(volumeSettings.scatteringStrength);
+                    configuration.Add(volumeSettings.anisotropy); configuration.Add(volumeSettings.maxDistance);
+                    configuration.Add(volumeSettings.stepCount);
+                }
                 configuration.Add(settings.environment.intensity); configuration.Add(settings.environment.diffuseIntensity);
                 configuration.Add(settings.environment.specularIntensity); configuration.Add(settings.environment.tint);
                 configuration.Add(settings.environment.saturation); configuration.Add(settings.environment.rotationDegrees);
@@ -2360,7 +2408,7 @@ namespace engine {
                 clearColor,                    // VkClearColorValue aClearColor
                 bloomActive ? mState->render.bloomStrength : 0.0f,
                 mState->render.bloom,
-                mState->render.bloomExposure,
+                eyeStatus.exposure,
                 mState->render.toneMapping,
                 editorBackdrop,
                 mBufferViewPipe.handle,
@@ -2449,7 +2497,8 @@ namespace engine {
                 portalShardPass.shards.empty() ? nullptr : &portalShardPass,
                 drawCheckpointSurface ? &checkpointSurface : nullptr,
                 mState->render.path == RenderPath::Deferred ? &mDeferred : nullptr, &mComposition, frameGraph ? &mPassTimer : nullptr,
-                giEnabled ? &giFrame : nullptr, dlssActive ? &mDlss : nullptr, dlssActive ? &mTemporalAa : nullptr
+                giEnabled ? &giFrame : nullptr, dlssActive ? &mDlss : nullptr, dlssActive ? &mTemporalAa : nullptr,
+                eyeActive ? &mEyeMeter : nullptr, volumeActive ? &volumeFrame : nullptr
             );
             if (frameGraph) {
                 frameGraph->comparison = mProfileHistory.Summaries();
@@ -2493,6 +2542,11 @@ namespace engine {
             mPortalTemporalAllocated = {};
             mComposition.Shutdown();
             mBloom.Shutdown();
+            mVolumetricLighting.Shutdown();
+            mLastVolumeSettings.reset();
+            mEyeMeter.Shutdown();
+            ResetEyeAdaptation();
+            mEyeAdaptationActive = false;
             mDlss.Shutdown();
             mDeferred.Shutdown();
 
@@ -2662,6 +2716,15 @@ namespace engine {
             vkUpdateDescriptorSets(mWindow.device, 3, writes, 0, nullptr);
         }
     private:
+        void ResetEyeAdaptation() {
+            mEyeMeter.DiscardSamples();
+            mEyeExposure.Reset();
+            if (mState) {
+                const float manualExposure = mState->render.bloomExposure;
+                mState->renderStats.eyeAdaptation = {false, manualExposure, manualExposure, 0.0f};
+            }
+        }
+
         void AllocateSceneTargets() {
             mDepthBuffer = create_depth_buffer(mWindow, mAllocator, mSceneExtent);
             mOffscreenImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent,
@@ -2688,6 +2751,8 @@ namespace engine {
             mSsaoRawImage = create_ssao_raw_buffer(mWindow, mAllocator, mSceneExtent);
             const auto hdr = mState->capabilities.dlssActive ? mDlss.Color() : ImageAndView{mOffscreenImage.image, mOffscreenImage.view};
             mBloom.Configure(mWindow, mAllocator, mWindow.swapchainExtent, hdr, {mBrightImage.image, mBrightImage.view},
+                {mSsrOutputImage.image, mSsrOutputImage.view}, {mSsaoRawImage.image, mSsaoRawImage.view});
+            mEyeMeter.Configure(mWindow, mAllocator, mCmdBuffers.size(), hdr, {mBrightImage.image, mBrightImage.view},
                 {mSsrOutputImage.image, mSsrOutputImage.view}, {mSsaoRawImage.image, mSsaoRawImage.view});
             if (mState->capabilities.dlssActive)
                 mPortalViewSceneCopy = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent);
@@ -3971,6 +4036,11 @@ void InitSkybox()
         // inserted here (bottom of class) so they correctly destruct BEFORE mAllocator
         lut::ImageWithView mBrightImage;
         Bloom mBloom;
+        VolumetricLighting mVolumetricLighting;
+        std::optional<VolumetricLightingSettings> mLastVolumeSettings;
+        EyeAdaptationMeter mEyeMeter;
+        EyeExposureController mEyeExposure;
+        bool mEyeAdaptationActive = false;
 
         lut::Pipeline mCompositePipe;
         lut::PipelineLayout mCompPipeLayout;

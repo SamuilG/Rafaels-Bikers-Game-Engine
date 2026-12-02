@@ -1533,7 +1533,8 @@ namespace engine {
             s_Console.Draw(PanelTitle("Console", "OutputConsole").c_str(), &editor.showConsole);
     }
 
-    void EngineUi::DrawRenderSettings(RenderSettings& render, const RenderOverrides& overrides, EditorState& editor, const RenderCapabilities& capabilities) {
+    void EngineUi::DrawRenderSettings(RenderSettings& render, const RenderOverrides& overrides, EditorState& editor,
+        const RenderCapabilities& capabilities, const EyeAdaptationStatus& eyeStatus) {
         if (!editor.showRenderSettings) return;
         if (ImGui::Begin(PanelTitle("Render Settings", "RenderSettings").c_str(), &editor.showRenderSettings)) {
             ImGui::TextWrapped("%s", _SL("Render settings are included when saving the scene. Stop Play before saving."));
@@ -1629,6 +1630,38 @@ namespace engine {
             ImGui::EndDisabled();
             ImGui::EndDisabled();
             ImGui::Checkbox(_SL("Particle System"), &render.particlesEnabled);
+            auto& fog = render.volumetricLighting;
+            const bool fogAvailable = !diagnosticsActive && render.path == RenderPath::Deferred &&
+                !(UsesScreenSpaceGi(render) && render.ssgi.indirectOnly);
+            ImGui::BeginDisabled(!fogAvailable);
+            ImGui::Checkbox(_SL("Volumetric Lighting"), &fog.enabled);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                ImGui::SetTooltip("%s", fogAvailable ? _SL("Scatters the primary directional light through fog in the main view.")
+                    : _SL("Available in the Deferred Default view with Show SSGI only turned off."));
+            }
+            if (fog.enabled) {
+                ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
+                ImGui::SliderFloat(_SL("Fog density"), &fog.density, 0.0f,
+                    VolumetricLightingSettings::kMaxDensity, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Extinction per scene unit. Higher values produce denser fog."));
+                ImGui::SliderFloat(_SL("Fog scattering strength"), &fog.scatteringStrength, 0.0f,
+                    VolumetricLightingSettings::kMaxScatteringStrength, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Scales the directional light scattered by the fog."));
+                ImGui::SliderFloat(_SL("Fog anisotropy (g)"), &fog.anisotropy,
+                    VolumetricLightingSettings::kMinAnisotropy, VolumetricLightingSettings::kMaxAnisotropy,
+                    "%+.2f", ImGuiSliderFlags_AlwaysClamp);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Positive values strengthen the glow when looking toward the light. Zero scatters uniformly."));
+                ImGui::SliderFloat(_SL("Fog distance"), &fog.maxDistance,
+                    VolumetricLightingSettings::kMinDistance, VolumetricLightingSettings::kMaxDistance,
+                    "%.1f", ImGuiSliderFlags_AlwaysClamp);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Maximum sampling distance from the camera in scene units."));
+                ImGui::SliderInt(_SL("Fog ray steps"), &fog.stepCount, VolumetricLightingSettings::kMinSteps,
+                    VolumetricLightingSettings::kMaxSteps, "%d", ImGuiSliderFlags_AlwaysClamp);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Higher step counts improve beam detail and increase GPU cost."));
+                ImGui::PopItemWidth();
+                if (ImGui::Button(_SL("Reset Volumetric Lighting"))) fog = VolumetricLightingSettings{};
+            }
+            ImGui::EndDisabled();
             ImGui::SeparatorText(_SL("Environment / IBL"));
             ImGui::Checkbox(_SL("Image-based Lighting (IBL)"), &render.iblEnabled);
             if (overrides.iblEnabled.has_value()) {
@@ -1676,6 +1709,7 @@ namespace engine {
             ImGui::SeparatorText(_SL("Tone Mapping / ACES"));
             ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
             ImGui::SliderFloat(_SL("Exposure"), &render.bloomExposure, 0.01f, 8.0f, "%.2f", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Sets manual exposure and the fallback before a valid reading. Automatic exposure limits are relative to this value."));
             ImGui::Checkbox(_SL("Enable ACES"), &render.toneMapping.acesEnabled);
             if (!render.toneMapping.acesEnabled)
                 ImGui::TextWrapped("%s", _SL("Without tone mapping, HDR values above display white are clipped."));
@@ -1694,6 +1728,42 @@ namespace engine {
             if (ImGui::Button(_SL("Reset tone mapping"))) {
                 render.toneMapping = ToneMappingSettings{};
                 render.bloomExposure = RenderSettings{}.bloomExposure;
+            }
+            auto& eye = render.eyeAdaptation;
+            ImGui::Checkbox(_SL("Enable Eye Adaptation"), &eye.enabled);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Automatic exposure targets middle gray at 0.18 before tone mapping."));
+            if (eye.enabled) {
+                if (eyeStatus.hasMeasurement) {
+                    ImGui::TextWrapped(_SL("Gain %.3gx  Target %.3gx  Metered luminance %.4g"),
+                        eyeStatus.exposure, eyeStatus.targetExposure, eyeStatus.sceneLuminance);
+                } else {
+                    ImGui::TextDisabled("%s", _SL("Awaiting scene measurement"));
+                }
+            }
+            if (ImGui::CollapsingHeader(_SL("Eye Adaptation settings"))) {
+                ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
+                ImGui::BeginDisabled(!eye.enabled);
+                if (ImGui::SliderFloat(_SL("Minimum adjustment (EV)"), &eye.minEv, -12.0f, 12.0f, "%+.2f", ImGuiSliderFlags_AlwaysClamp))
+                    eye.maxEv = std::max(eye.minEv, eye.maxEv);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Lower limit on exposure adjustment relative to the reference exposure."));
+                if (ImGui::SliderFloat(_SL("Maximum adjustment (EV)"), &eye.maxEv, -12.0f, 12.0f, "%+.2f", ImGuiSliderFlags_AlwaysClamp))
+                    eye.minEv = std::min(eye.minEv, eye.maxEv);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Upper limit on exposure adjustment relative to the reference exposure."));
+                ImGui::SliderFloat(_SL("Exposure compensation (EV)"), &eye.compensation, -6.0f, 6.0f, "%+.2f", ImGuiSliderFlags_AlwaysClamp);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Positive values bias automatic exposure brighter by the selected number of stops."));
+                ImGui::SliderFloat(_SL("Adapt to brighter scenes"), &eye.speedUp, 0.1f, 10.0f, "%.2f EV/s", ImGuiSliderFlags_AlwaysClamp);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Darkens at this rate until the last stop, then eases exponentially toward the target."));
+                ImGui::SliderFloat(_SL("Adapt to darker scenes"), &eye.speedDown, 0.1f, 10.0f, "%.2f EV/s", ImGuiSliderFlags_AlwaysClamp);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Brightens at this rate until the last stop, then eases exponentially toward the target."));
+                if (ImGui::SliderFloat(_SL("Low metering percentile"), &eye.lowPercent, 0.0f, 99.0f, "%.1f%%", ImGuiSliderFlags_AlwaysClamp))
+                    eye.highPercent = std::max(eye.lowPercent + 1.0f, eye.highPercent);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Excludes the darkest portion of the brightness distribution from metering."));
+                if (ImGui::SliderFloat(_SL("High metering percentile"), &eye.highPercent, 1.0f, 100.0f, "%.1f%%", ImGuiSliderFlags_AlwaysClamp))
+                    eye.lowPercent = std::min(eye.lowPercent, eye.highPercent - 1.0f);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Excludes pixels above this brightness percentile from metering."));
+                ImGui::EndDisabled();
+                ImGui::PopItemWidth();
+                if (ImGui::Button(_SL("Reset Eye Adaptation"))) eye = EyeAdaptationSettings{};
             }
             ImGui::Checkbox(_SL("Enable Mosaic Post-Process"), &render.mosaicEnabled);
             ImGui::EndDisabled();

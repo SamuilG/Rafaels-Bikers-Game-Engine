@@ -85,6 +85,11 @@ scene UBO is 1664 bytes and the composite push constants are 48 bytes.
 Bloom readbacks verify color preservation, the threshold and soft knee, the HDR
 clamp, coverage, Forward screen effects, extreme highlights, odd extents, and
 normalized filtering for both uniform and localized inputs.
+Eye Adaptation readbacks verify HDR luminance, Portal and backdrop masks, and
+Forward screen-space lighting. `run-eye-exposure-controller-tests.ps1` checks
+histogram percentiles, exposure limits, adaptation speeds, frame-step consistency,
+and manual fallback. The AA integration suite exercises the actual meter and
+its readback on Forward, Deferred TAA and DLSS paths.
 The harness builds its own pipeline and does not instantiate `RenderSystem`.
 See [PBR documentation](../../Docs/PBR.md) for the full suite and limitations.
 

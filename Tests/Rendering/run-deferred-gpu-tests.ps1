@@ -4,7 +4,8 @@ $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/deferred-gpu'
 $shaderDirectory = Join-Path $outputDirectory 'shaders'
 New-Item -ItemType Directory -Force -Path $shaderDirectory | Out-Null
 $compiler = Join-Path $repoRoot 'glslc.exe'
-foreach ($shader in @('fullscreen.vert', 'ibl_bake.frag', 'default.vert', 'default.frag', 'gbuffer.frag', 'deferred_lighting.frag', 'deferred_gi_lighting.frag', 'transparent.frag', 'scene_effects.frag', 'temporal_reactive.frag', 'portal.vert', 'portal.frag', 'skybox.vert', 'skybox.frag', 'composite.frag', 'ssgi_trace.frag', 'ssgi_temporal.frag', 'ssgi_spatial.frag', 'ssgi_composite.frag', 'ssr_deferred.frag')) {
+foreach ($shader in @('fullscreen.vert', 'ibl_bake.frag', 'default.vert', 'default.frag', 'gbuffer.frag', 'deferred_lighting.frag', 'deferred_gi_lighting.frag', 'transparent.frag', 'scene_effects.frag', 'temporal_reactive.frag', 'portal.vert', 'portal.frag', 'skybox.vert', 'skybox.frag', 'composite.frag', 'ssgi_trace.frag', 'ssgi_temporal.frag', 'ssgi_spatial.frag', 'ssgi_composite.frag', 'ssr_deferred.frag',
+    'volumetric_integrate.frag', 'volumetric_composite.frag')) {
     & $compiler --target-env=vulkan1.3 ('-I' + (Join-Path $repoRoot 'Assets/Shaders')) (Join-Path $repoRoot "Assets/Shaders/$shader") -o (Join-Path $shaderDirectory "$shader.spv")
     if ($LASTEXITCODE -ne 0) { throw "Production shader compilation failed: $shader" }
 }

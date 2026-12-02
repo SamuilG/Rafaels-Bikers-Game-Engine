@@ -21,6 +21,53 @@ struct Object {
     float metallic=.5f, roughness=.8f, cutoff=.5f; uint32_t flags=0; glm::vec4 clip{};
 };
 static_assert(sizeof(Scene) == 1664 && sizeof(Object) == 128);
+
+labut2::DescriptorSetLayout TestSetLayout(VkDevice device, std::initializer_list<uint32_t> images, bool uniform = false) {
+    std::vector<VkDescriptorSetLayoutBinding> bindings;
+    if (uniform) bindings.push_back({0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr});
+    for (auto binding : images)
+        bindings.push_back({binding, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr});
+    VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    info.bindingCount = uint32_t(bindings.size());
+    info.pBindings = bindings.data();
+    VkDescriptorSetLayout handle{};
+    VK_CHECK(vkCreateDescriptorSetLayout(device, &info, nullptr, &handle));
+    return labut2::DescriptorSetLayout(device, handle);
+}
+
+void DrawFullscreen(Gpu& gpu, VkPipeline pipeline, uint32_t extent, std::initializer_list<Image> targets,
+    VkPipelineLayout layout, std::span<const VkDescriptorSet> sets, const void* pushData, uint32_t pushBytes) {
+    gpu.Begin();
+    std::array<VkRenderingAttachmentInfo, 2> attachments{};
+    size_t i = 0;
+    for (const auto& target : targets) {
+        gpu.Barrier(target.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        attachments[i] = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        attachments[i].imageView = target.view;
+        attachments[i].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        attachments[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        attachments[i++].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    }
+    VkRenderingInfo pass{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    pass.renderArea.extent = {extent, extent};
+    pass.layerCount = 1;
+    pass.colorAttachmentCount = uint32_t(targets.size());
+    pass.pColorAttachments = attachments.data();
+    const VkViewport viewport{0,0,float(extent),float(extent),0,1};
+    const VkRect2D scissor{{0,0},{extent,extent}};
+    vkCmdBeginRendering(gpu.command, &pass);
+    vkCmdSetViewport(gpu.command, 0, 1, &viewport);
+    vkCmdSetScissor(gpu.command, 0, 1, &scissor);
+    vkCmdBindPipeline(gpu.command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+    vkCmdBindDescriptorSets(gpu.command, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, uint32_t(sets.size()), sets.data(), 0, nullptr);
+    vkCmdPushConstants(gpu.command, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, pushBytes, pushData);
+    vkCmdDraw(gpu.command, 3, 1, 0, 0);
+    vkCmdEndRendering(gpu.command);
+    for (const auto& target : targets)
+        gpu.Barrier(target.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    gpu.Submit();
+}
+
 Pixel TestParity(Gpu& gpu) {
     constexpr uint32_t size=16;
     const auto device = gpu.context.device;
@@ -274,6 +321,160 @@ void TestHdrEffects(Gpu& gpu) {
     Require(draw(seed.handle,0)[0]==0&&draw(seed.handle,1)[0]==1,"Reactive seed did not distinguish normal coverage and forced invalidation");
     std::cout<<"PASS HDR SSR/SSAO composition, Portal exclusion and reactive seed from scene-mask alpha\n";
 }
+
+void TestVolumetricLighting(Gpu& gpu) {
+    constexpr uint32_t size = 7, half = (size + 1) / 2;
+    constexpr size_t center = 3 * size + 3, centerRay = half + 1;
+    constexpr VkFormat hdr = VK_FORMAT_R16G16B16A16_SFLOAT;
+    const auto device = gpu.context.device;
+    struct Parameters {
+        glm::mat4 inverseViewProjection{1.0f};
+        glm::vec4 cameraPosition{0, 0, 0, 1};
+        glm::vec4 medium{.1f, 1.25f, 0, 6};
+        glm::vec4 controls{16, 0, 0, 0};
+    } parameters;
+    static_assert(sizeof(Parameters) == 112);
+    parameters.inverseViewProjection[2][2] = -8.0f;
+
+    auto image = [&](uint32_t extent, VkFormat format, uint32_t layers = 1u) {
+        const auto& target = gpu.Image(extent, format, layers);
+        return Image{target.image, target.view};
+    };
+    const auto depth = image(size, VK_FORMAT_D32_SFLOAT);
+    const auto shadow = image(1, VK_FORMAT_D32_SFLOAT, 4);
+    const auto sceneColor = image(size, VK_FORMAT_R32G32B32A32_SFLOAT);
+    const auto volume = image(half, hdr);
+    const auto composed = image(size, hdr);
+    std::array<float, size * size> depths;
+    depths.fill(.5f);
+    depths.back() = 1.0f;
+    gpu.Upload(depth.image, size, 1, depths.data(), sizeof(depths), VK_IMAGE_ASPECT_DEPTH_BIT);
+    const std::array litDepths{1.0f, 1.0f, 1.0f, 1.0f};
+    gpu.Upload(shadow.image, 1, 4, litDepths.data(), sizeof(litDepths), VK_IMAGE_ASPECT_DEPTH_BIT);
+    const Pixel surface{2, 1, .5f, .25f};
+    std::array<Pixel, size * size> colors;
+    colors.fill(surface);
+    gpu.Upload(sceneColor.image, size, 1, colors.data(), sizeof(colors));
+
+    Scene scene;
+    scene.cameraPos = parameters.cameraPosition;
+    scene.projCam = glm::inverse(parameters.inverseViewProjection);
+    scene.lightPos = {0, 0, -1, 0};
+    scene.lightColor = {2, 1, .5f, 3};
+    scene.cascadeSplits = {2, 4, 8, 0};
+    for (auto& cascade : scene.lightVP) cascade[2][2] = -.125f;
+    const auto ubo = gpu.Buffer(sizeof(scene), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &scene).buffer;
+    const auto sceneLayout = TestSetLayout(device, {1}, true);
+    const auto inputLayout = TestSetLayout(device, {0, 1, 2});
+    const std::array setLayouts{sceneLayout.handle, inputLayout.handle};
+    const VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(parameters)};
+    VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    layoutInfo.setLayoutCount = uint32_t(setLayouts.size()); layoutInfo.pSetLayouts = setLayouts.data();
+    layoutInfo.pushConstantRangeCount = 1; layoutInfo.pPushConstantRanges = &push;
+    VkPipelineLayout rawLayout{};
+    VK_CHECK(vkCreatePipelineLayout(device, &layoutInfo, nullptr, &rawLayout));
+    labut2::PipelineLayout layout(device, rawLayout);
+    const VkDescriptorPoolSize poolSizes[]{{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4}};
+    VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    poolInfo.maxSets = poolInfo.poolSizeCount = 2; poolInfo.pPoolSizes = poolSizes;
+    VkDescriptorPool rawPool{};
+    VK_CHECK(vkCreateDescriptorPool(device, &poolInfo, nullptr, &rawPool));
+    labut2::DescriptorPool pool(device, rawPool);
+    VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    allocate.descriptorPool = rawPool;
+    allocate.descriptorSetCount = uint32_t(setLayouts.size());
+    allocate.pSetLayouts = setLayouts.data();
+    std::array<VkDescriptorSet, 2> sets{};
+    VK_CHECK(vkAllocateDescriptorSets(device, &allocate, sets.data()));
+    const VkDescriptorBufferInfo sceneInfo{ubo, 0, sizeof(scene)};
+    VkWriteDescriptorSet sceneWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    sceneWrite.dstSet = sets[0]; sceneWrite.descriptorCount = 1;
+    sceneWrite.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; sceneWrite.pBufferInfo = &sceneInfo;
+    vkUpdateDescriptorSets(device, 1, &sceneWrite, 0, nullptr);
+
+    VkSamplerCreateInfo samplerInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    samplerInfo.magFilter = samplerInfo.minFilter = VK_FILTER_NEAREST;
+    samplerInfo.addressModeU = samplerInfo.addressModeV = samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    VkSampler rawSampler{};
+    VK_CHECK(vkCreateSampler(device, &samplerInfo, nullptr, &rawSampler));
+    labut2::Sampler sampler(device, rawSampler);
+    samplerInfo.compareEnable = VK_TRUE; samplerInfo.compareOp = VK_COMPARE_OP_LESS;
+    VkSampler rawComparison{};
+    VK_CHECK(vkCreateSampler(device, &samplerInfo, nullptr, &rawComparison));
+    labut2::Sampler comparison(device, rawComparison);
+    auto bind = [&](VkDescriptorSet set, uint32_t binding, Image texture, VkSampler textureSampler) {
+        const VkDescriptorImageInfo imageInfo{textureSampler, texture.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        write.dstSet = set; write.dstBinding = binding; write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; write.pImageInfo = &imageInfo;
+        vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+    };
+    bind(sets[0], 1, shadow, rawComparison);
+    bind(sets[1], 0, depth, rawSampler);
+    bind(sets[1], 1, sceneColor, rawSampler);
+    bind(sets[1], 2, volume, rawSampler);
+    const auto integral = gpu.Pipeline(rawLayout, false, false, false, false, false, false, false, "volumetric_integrate.frag.spv");
+    const auto composite = gpu.Pipeline(rawLayout, false, false, false, false, false, false, false, "volumetric_composite.frag.spv");
+    auto integrate = [&]() {
+        DrawFullscreen(gpu, integral.handle, half, {volume}, rawLayout, sets, &parameters, sizeof(parameters));
+        return gpu.Read(volume.image, half);
+    };
+    auto compose = [&]() {
+        DrawFullscreen(gpu, composite.handle, size, {composed}, rawLayout, sets, &parameters, sizeof(parameters));
+        return gpu.Read(composed.image, size);
+    };
+    const auto checkPixel = [](const Pixel& actual, const Pixel& expected, const char* message) {
+        for (uint32_t c = 0; c < 4; ++c)
+            Require(std::abs(actual[c] - expected[c]) < .003f, message);
+    };
+    constexpr float isotropicPhase = 1.0f / 12.56637061f;
+    const float surfaceT = std::exp(-parameters.medium.x * 4.0f);
+    const float skyT = std::exp(-parameters.medium.x * parameters.medium.w);
+    const float redLight = scene.lightColor.r * scene.lightColor.a * parameters.medium.y * isotropicPhase;
+    const float surfaceS = (1.0f - surfaceT) * redLight;
+    const float skyS = (1.0f - skyT) * redLight;
+    const auto litVolume = integrate();
+    checkPixel(litVolume[centerRay], {surfaceS, surfaceS * .5f, surfaceS * .25f, 4},
+        "Volumetric resolve lost exact segment integration or the surface ray distance");
+    checkPixel(litVolume.back(), {skyS, skyS * .5f, skyS * .25f, parameters.medium.w},
+        "Volumetric sky ray exceeded its maximum distance at the odd render edge");
+    const auto coveredColor = [&](float transmittance, float scattering, float coverage) -> Pixel {
+        return {surface[0] * transmittance + scattering * coverage,
+            surface[1] * transmittance + scattering * .5f * coverage,
+            surface[2] * transmittance + scattering * .25f * coverage, surface[3]};
+    };
+    const auto game = compose();
+    checkPixel(game[center], coveredColor(surfaceT, surfaceS, 1), "Volumetric HDR composition needs exact scene*T+S and original alpha");
+    checkPixel(game.back(), coveredColor(skyT, skyS, 1), "Volumetric sky composition does not respect the ray limit");
+
+    parameters.controls.y = 1;
+    colors[center - 1][3] = 0;
+    gpu.Upload(sceneColor.image, size, 1, colors.data(), sizeof(colors));
+    const auto editor = compose();
+    checkPixel(editor[center], coveredColor(surfaceT, surfaceS, surface[3]), "Fog scattering must respect premultiplied editor coverage");
+    checkPixel(editor[center - 1], colors[center - 1], "Volumetric composition overwrote blank editor paper");
+
+    const std::array darkDepths{0.0f, 0.0f, 0.0f, 0.0f};
+    gpu.Upload(shadow.image, 1, 4, darkDepths.data(), sizeof(darkDepths), VK_IMAGE_ASPECT_DEPTH_BIT);
+    const auto occluded = integrate();
+    checkPixel(occluded[centerRay], {0, 0, 0, 4}, "Fully shadowed CSM should remove scattering while keeping the ray distance");
+    checkPixel(compose()[center], coveredColor(surfaceT, 0, surface[3]), "Volumetric shadows should retain Beer-Lambert extinction");
+
+    gpu.Upload(shadow.image, 1, 4, litDepths.data(), sizeof(litDepths), VK_IMAGE_ASPECT_DEPTH_BIT);
+    depths.fill(1.0f);
+    depths[center - 1] = .5f;
+    gpu.Upload(depth.image, size, 1, depths.data(), sizeof(depths), VK_IMAGE_ASPECT_DEPTH_BIT);
+    colors[center - 1] = surface;
+    gpu.Upload(sceneColor.image, size, 1, colors.data(), sizeof(colors));
+    parameters.controls.y = 0;
+    integrate();
+    const auto edge = compose();
+    const float edgeDistance = glm::length(glm::vec2(2.0f / float(size), 4.0f));
+    checkPixel(edge[center - 1], coveredColor(std::exp(-parameters.medium.x * edgeDistance), 0, 1),
+        "Depth-aware fog resolve borrowed distant scattering across a thin foreground surface");
+    checkPixel(edge[center], coveredColor(skyT, skyS, 1), "Depth-aware fog resolve lost the adjacent lit sky");
+    std::cout << "PASS volumetric Beer-Lambert extinction, directional CSM scattering, capped sky, editor coverage and depth-aware resolve\n";
+}
 }
 void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
     constexpr uint32_t size = 64, half = size / 2;
@@ -411,35 +612,7 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
             pushData = &parameters;
             pushBytes = sizeof(parameters);
         }
-        gpu.Begin();
-        std::array<VkRenderingAttachmentInfo, 2> attachments{};
-        size_t i = 0;
-        for (const auto& target : targets) {
-            gpu.Barrier(target.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-            attachments[i] = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-            attachments[i].imageView = target.view;
-            attachments[i].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            attachments[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-            attachments[i++].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        }
-        VkRenderingInfo pass{VK_STRUCTURE_TYPE_RENDERING_INFO};
-        pass.renderArea.extent = {extent, extent};
-        pass.layerCount = 1;
-        pass.colorAttachmentCount = uint32_t(targets.size());
-        pass.pColorAttachments = attachments.data();
-        const VkViewport viewport{0,0,float(extent),float(extent),0,1};
-        const VkRect2D scissor{{0,0},{extent,extent}};
-        vkCmdBeginRendering(gpu.command, &pass);
-        vkCmdSetViewport(gpu.command, 0, 1, &viewport);
-        vkCmdSetScissor(gpu.command, 0, 1, &scissor);
-        vkCmdBindPipeline(gpu.command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-        vkCmdBindDescriptorSets(gpu.command, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, uint32_t(sets.size()), sets.data(), 0, nullptr);
-        vkCmdPushConstants(gpu.command, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, pushBytes, pushData);
-        vkCmdDraw(gpu.command, 3, 1, 0, 0);
-        vkCmdEndRendering(gpu.command);
-        for (const auto& target : targets)
-            gpu.Barrier(target.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        gpu.Submit();
+        DrawFullscreen(gpu, pipe, extent, targets, layout, sets, pushData, pushBytes);
     };
     draw(trace.handle, half, {raw});
     const auto hits = gpu.Read(raw.image, half);
@@ -637,21 +810,9 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
     environmentPixels.fill(Pixel{.5f,.5f,.5f,1});
     gpu.Upload(environment.image, 1, 6, environmentPixels.data(), sizeof(environmentPixels));
 
-    auto setLayoutFor = [&](std::initializer_list<uint32_t> images, bool uniform = false) {
-        std::vector<VkDescriptorSetLayoutBinding> bindings;
-        if (uniform) bindings.push_back({0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr});
-        for (auto binding : images)
-            bindings.push_back({binding, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr});
-        VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        info.bindingCount = uint32_t(bindings.size());
-        info.pBindings = bindings.data();
-        VkDescriptorSetLayout handle{};
-        VK_CHECK(vkCreateDescriptorSetLayout(device, &info, nullptr, &handle));
-        return labut2::DescriptorSetLayout(device, handle);
-    };
-    auto sceneLayout = setLayoutFor({2, 4}, true);
-    auto materialLayout = setLayoutFor({0, 2, 3});
-    auto traceLayout = setLayoutFor({0, 1, 2});
+    auto sceneLayout = TestSetLayout(device, {2, 4}, true);
+    auto materialLayout = TestSetLayout(device, {0, 2, 3});
+    auto traceLayout = TestSetLayout(device, {0, 1, 2});
     const VkDescriptorSetLayout traceLayouts[]{sceneLayout.handle, materialLayout.handle, traceLayout.handle};
     const VkPushConstantRange reflectionPush{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4 * sizeof(float)};
     VkPipelineLayoutCreateInfo reflectionLayoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -733,7 +894,7 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
 }
 int main(int argc,char** argv)try{
     Require(argc==3,"Usage: DeferredGpuTests shaders project-skybox");
-    {Gpu gpu(argv[1]);const auto skyLitWall=TestParity(gpu);TestHdrEffects(gpu);TestSsgi(gpu,skyLitWall);}
+    {Gpu gpu(argv[1]);TestVolumetricLighting(gpu);const auto skyLitWall=TestParity(gpu);TestHdrEffects(gpu);TestSsgi(gpu,skyLitWall);}
     Require(Gpu::validationErrors==0,"Deferred rendering has Vulkan validation errors");
     return 0;
 }catch(const std::exception& error){std::cerr<<"FAIL: "<<error.what()<<'\n';return 1;}

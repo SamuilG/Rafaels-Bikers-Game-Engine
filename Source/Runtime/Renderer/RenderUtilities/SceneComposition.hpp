@@ -20,6 +20,7 @@ public:
     void BeginTransparency(VkCommandBuffer, uint32_t view, const ImageAndView& depth, FrameGraph*);
     VkPipeline RigidPipeline() const { return mRigid.handle; }
     VkPipeline SkinnedPipeline() const { return mSkinned.handle; }
+    ImageAndView HdrScratch() const { return {mHdrScratch.image, mHdrScratch.view}; }
     const labut2::ImageWithView& Reactive(uint32_t view) const { return mReactive[MaskIndex(view)]; }
     static uint32_t MaskIndex(uint32_t view) { return (view + 1) / 2; }
 private:

@@ -80,6 +80,19 @@ static void ValidateDocuments() {
     bad([](Json& j) { j["entities"][2]["model"]={{"instance","missing"},{"part",0}}; }, "accepted missing model import");
     bad([](Json& j) { j[kSceneRenderSettings]["msaaSamples"] = 3; }, "accepted an invalid MSAA sample count");
     bad([](Json& j) { j[kSceneRenderSettings]["environment"]["tint"] = {1, 1}; }, "accepted a malformed IBL tint");
+    bad([](Json& j) { j[kSceneRenderSettings]["volumetricLighting"]["anisotropy"] = 1; },
+        "accepted out-of-range volumetric scattering anisotropy");
+    bad([](Json& j) { j[kSceneRenderSettings]["volumetricLighting"]["stepCount"] = 16.5; },
+        "accepted a fractional volumetric ray step count");
+    auto legacyRendering = valid;
+    legacyRendering[kSceneRenderSettings] = {{"bloomExposure", 1.0}};
+    const auto legacySettings = ReadSceneRenderSettings(legacyRendering);
+    Require(legacySettings && legacySettings->volumetricLighting == VolumetricLightingSettings{},
+        "legacy render settings did not retain the volumetric defaults");
+    legacyRendering[kSceneRenderSettings]["volumetricLighting"] = {{"enabled", true}};
+    const auto partialSettings = ReadSceneRenderSettings(legacyRendering);
+    Require(partialSettings && partialSettings->volumetricLighting == VolumetricLightingSettings{.enabled = true},
+        "partial volumetric settings did not retain the omitted defaults");
     auto imported = valid;
     imported["models"].push_back({{"id","import1"},{"asset","Assets/Models/example.glb"},
         {"physicsType",0},{"mass",0},{"transform",Identity()}});
@@ -107,6 +120,8 @@ static void SaveRoundTrip() {
     settings.bloomExposure = 0.8f;
     settings.environment.tint = {1.125f, 0.6f, 0.8f};
     settings.ssgi.enabled = true;
+    settings.volumetricLighting = {.enabled = true, .density = 0.03f, .scatteringStrength = 1.75f,
+        .anisotropy = -0.25f, .maxDistance = 75.0f, .stepCount = 24};
     scene[kSceneRenderSettings] = SerializeRenderSettings(settings);
     const auto originalCwd = fs::current_path();
     const auto saved = project_storage::Save(requested, source, scene);

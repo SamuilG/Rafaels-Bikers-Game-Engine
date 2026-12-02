@@ -50,7 +50,8 @@ flowchart TD
     PT --> S
     S --> E[SSR and SSAO]
     E --> H[HDR screen-space composition]
-    H --> A[Sorted Forward transparency]
+    H --> V[Main-view volumetric lighting when enabled]
+    V --> A[Sorted Forward transparency]
     A --> T[Main HDR TAA]
     T --> B[HDR Bloom prefilter and pyramid]
     B --> C[Composite / exposure / ACES]
@@ -107,6 +108,32 @@ without receiving temporal accumulation themselves.
 Frame Graph now includes per-Pass GPU timing and guarded Forward/Deferred
 comparisons. See [the measured performance assessment](RenderingPerformance.md)
 for the current workload results and Tile/Cluster/MSAA priorities.
+
+## Directional volumetric lighting
+
+Use **Render Settings → Rendering → Volumetric Lighting** in a Deferred view
+with a primary directional light. The effect defaults to off. Settings are
+stored in the scene, and **Reset Volumetric Lighting** restores the defaults.
+
+| Control | Default | Effect |
+| --- | ---: | --- |
+| Fog density | 0.015 | Extinction per scene unit through the medium |
+| Fog scattering strength | 1.0 | Scales the light scattered toward the camera |
+| Fog anisotropy (g) | 0.35 | Positive values favor views looking toward the sun |
+| Fog distance | 40 | Caps the ray length, including sky rays |
+| Fog ray steps | 16 | Sets the number of shadow samples along each ray |
+
+The integrator samples a uniform medium and the primary light's three CSM
+cascades at half the native render resolution. Each step uses one shadow lookup
+and stable spatial jitter. The depth-guided upscale composites linear HDR
+scattering and Beer–Lambert attenuation at full native resolution. Frame Graph
+reports integration, composition and the copy to scene color separately.
+
+The pass runs after SSR, SSAO and optional SSGI, before HDR transparency, TAA
+or DLSS, and the final exposure and Bloom chain. The main view integrates to
+the Portal surface using its depth. Remote Portal views and transparent materials
+keep their current shading path. This first version covers one directional
+light and a uniform medium. Forward and diagnostic views bypass the effect.
 
 ## Screen-space global illumination
 

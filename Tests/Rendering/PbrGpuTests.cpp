@@ -347,7 +347,7 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
     std::cout << "[PASS] MSAA editor edge coverage and paper compositing in both display paths.\n";
     std::cout << "[PASS] Production composite: HDR exposure, single tone map, display encoding and editor backdrop.\n";
 }
-void TestBloom(Gpu& gpu) {
+void TestBloomAndEyeMeter(Gpu& gpu) {
     const VkDevice device = gpu.context.device;
     std::array<VkDescriptorSetLayoutBinding, 4> bindings{};
     for (uint32_t i = 0; i < bindings.size(); ++i)
@@ -372,6 +372,9 @@ void TestBloom(Gpu& gpu) {
     auto prefilter = gpu.Pipeline(rawLayout, false, false, false, false, false, false, false, "bloom_prefilter.frag.spv");
     auto downsample = gpu.Pipeline(rawLayout, false, false, false, false, false, false, false, "bloom_downsample.frag.spv");
     auto upsample = gpu.Pipeline(rawLayout, false, false, false, false, false, false, false, "bloom_upsample.frag.spv");
+    constexpr VkFormat meterFormat = VK_FORMAT_R32_SFLOAT;
+    auto eyeMeter = gpu.Pipeline(rawLayout, false, false, false, false, false, false, false,
+        "eye_adaptation_meter.frag.spv", nullptr, meterFormat, VK_COLOR_COMPONENT_R_BIT);
 
     const VkDescriptorPoolSize density{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, uint32_t(bindings.size())};
     VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -397,7 +400,7 @@ void TestBloom(Gpu& gpu) {
     };
     const auto black = texture(1, {{0, 0, 0, 0}}), white = texture(1, {{1, 1, 1, 1}});
     auto draw = [&](VkPipeline pipeline, uint32_t size, std::array<VkImageView, 4> sources,
-                    const void* push = nullptr, uint32_t bytes = 0) {
+                    const void* push = nullptr, uint32_t bytes = 0, VkFormat outputFormat = VK_FORMAT_R16G16B16A16_SFLOAT) {
         std::array<VkDescriptorImageInfo, 4> images{};
         std::array<VkWriteDescriptorSet, 4> writes{};
         for (uint32_t i = 0; i < images.size(); ++i) {
@@ -407,7 +410,7 @@ void TestBloom(Gpu& gpu) {
             writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; writes[i].pImageInfo = &images[i];
         }
         vkUpdateDescriptorSets(device, uint32_t(writes.size()), writes.data(), 0, nullptr);
-        const auto& target = gpu.Image(size, VK_FORMAT_R16G16B16A16_SFLOAT);
+        const auto& target = gpu.Image(size, outputFormat);
         gpu.Begin();
         gpu.Barrier(target.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
@@ -494,6 +497,50 @@ void TestBloom(Gpu& gpu) {
     Require(widePixels.back()[0] < narrowPixels.back()[0] && widePixels[4][0] > narrowPixels[4][0],
         "Higher spread moves energy from a narrow highlight into a wider halo");
     std::cout << "[PASS] Bloom pyramid flat-field gain and adjustable halo spread.\n";
+
+    // Sky, a quarter-covered surface, blank editor paper, and a Portal.
+    const auto meteringScene = texture(2, {{4, .5f, 2, 1}, {1, .125f, .5f, .25f}, {8, 8, 8, 0}, {16, 8, 4, 1}});
+    const auto meteringMetadata = texture(2, {{0, 0, 0, 1}, {.25f, 0, 0, .25f}, {0, 0, 0, 0}, {0, 0, 0, 2}});
+    const auto meter = [&](uint32_t flags) {
+        const auto target = draw(eyeMeter.handle, 2, {meteringScene, meteringMetadata, reflection, occlusion},
+            &flags, sizeof(flags), meterFormat);
+        std::array<float, 4> values{};
+        const auto& staging = gpu.Buffer(sizeof(values), VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        gpu.Begin();
+        gpu.Barrier(target.first, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        VkBufferImageCopy copy{};
+        copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        copy.imageExtent = {2, 2, 1};
+        vkCmdCopyImageToBuffer(gpu.command, target.first, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, staging.buffer, 1, &copy);
+        VkBufferMemoryBarrier toHost{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+        toHost.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; toHost.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+        toHost.srcQueueFamilyIndex = toHost.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        toHost.buffer = staging.buffer; toHost.size = sizeof(values);
+        vkCmdPipelineBarrier(gpu.command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+            0, 0, nullptr, 1, &toHost, 0, nullptr);
+        gpu.Submit();
+        void* mapped{};
+        VK_CHECK(vmaMapMemory(gpu.allocator.allocator, staging.allocation, &mapped));
+        VK_CHECK(vmaInvalidateAllocation(gpu.allocator.allocator, staging.allocation, 0, VK_WHOLE_SIZE));
+        std::memcpy(values.data(), mapped, sizeof(values));
+        vmaUnmapMemory(gpu.allocator.allocator, staging.allocation);
+        return values;
+    };
+    const auto logLuminance = [](float r, float g, float b) {
+        return std::log2(r * .2126f + g * .7152f + b * .0722f);
+    };
+    constexpr float tolerance = .00002f;
+    const float skyLuminance = logLuminance(4, .5f, 2);
+    const auto gameMeter = meter(0);
+    Near(gameMeter[0], skyLuminance, tolerance, "Eye adaptation meters Game sky with Rec.709 log luminance");
+    Near(gameMeter[3], -100.0f, tolerance, "Eye adaptation excludes Portal alpha markers");
+    const auto editorMeter = meter(1);
+    Near(editorMeter[1], skyLuminance, tolerance, "Eye adaptation recovers covered editor radiance");
+    Near(editorMeter[2], -100.0f, tolerance, "Eye adaptation excludes blank editor paper");
+    const auto forwardMeter = meter(2);
+    Near(forwardMeter[0], logLuminance(4, 1.5625f, .75f), tolerance, "Forward metering includes late SSAO and SSR");
+    Near(forwardMeter[3], -100.0f, tolerance, "Forward metering retains Portal exclusion");
+    std::cout << "[PASS] Eye adaptation GPU metering, coverage, Portal exclusion, sky and Forward effects.\n";
 }
 void TestBake(Gpu& gpu) {
     constexpr uint32_t size = 32;
@@ -566,7 +613,7 @@ void TestProjectSkybox(Gpu& gpu, const char* path) {
 int main(int argc, char** argv) try {
     Require(argc == 3, "Usage: PbrGpuTests shader-directory project-skybox");
     {
-        Gpu gpu(argv[1]); TestBloom(gpu); TestBake(gpu); TestProjectSkybox(gpu,argv[2]);
+        Gpu gpu(argv[1]); TestBloomAndEyeMeter(gpu); TestBake(gpu); TestProjectSkybox(gpu,argv[2]);
     }
     Require(Gpu::validationErrors == 0, "No Vulkan validation errors");
     std::cout << "PBR GPU regression passed.\n"; return 0;

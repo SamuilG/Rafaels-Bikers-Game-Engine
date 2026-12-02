@@ -213,6 +213,85 @@ void RunEditorRegression() {
                 "HDR TAA did not sample transparent/portal reactivity");
         };
         checkHdr();
+        auto checkManualExposure = [&]() {
+            const auto& passes = renderer.GetFrameGraph().passes;
+            Require(std::none_of(passes.begin(), passes.end(), [](const auto& pass) {
+                return pass.name.starts_with("Eye adaptation ");
+            }), "Manual or diagnostic exposure recorded metering commands");
+            const auto& exposure = state.renderStats.eyeAdaptation;
+            Require(!exposure.hasMeasurement && exposure.exposure == state.render.bloomExposure,
+                "Manual exposure did not bypass the eye adaptation history");
+        };
+        checkManualExposure();
+        state.render.eyeAdaptation.enabled = true;
+        state.render.eyeAdaptation.minEv = state.render.eyeAdaptation.maxEv = 1.0f;
+        frame();
+        Require(!state.renderStats.eyeAdaptation.hasMeasurement, "Auto exposure consumed a stale frame-slot sample");
+        for (int i = 0; i < 6; ++i) frame();
+        const auto& eye = state.renderStats.eyeAdaptation;
+        Require(eye.hasMeasurement && std::isfinite(eye.sceneLuminance) && eye.sceneLuminance > 0.0f &&
+            std::abs(eye.exposure - state.render.bloomExposure * 2.0f) < 0.001f, "Eye adaptation did not use completed HDR metering and its EV bounds");
+        Require(passIndex("TAA write HDR color") < passIndex("Eye adaptation metering") &&
+            passIndex("Eye adaptation metering") < passIndex("Eye adaptation readback") &&
+            passIndex("Eye adaptation readback") < passIndex("Bloom prefilter"), "Eye adaptation did not sample unexposed, resolved HDR");
+        state.render.eyeAdaptation = {};
+        frame(); frame(); checkManualExposure();
+        std::cout << "PASS eye adaptation async readback, EV range, HDR order and manual bypass\n";
+        const auto makeVolumetricSun = [&]() {
+            return scene.create_light_entity("MainSun", LightType::Directional, {1.0f, 0.85f, 0.7f}, 2.0f,
+                glm::mat4(1), 0.0f, {0.3f, -1.0f, -0.4f});
+        };
+        const auto checkVolumetric = [&](bool enabled) {
+            const auto& graph = renderer.GetFrameGraph();
+            const auto integrations = std::count_if(graph.passes.begin(), graph.passes.end(), [](const auto& pass) {
+                return pass.name == "Volumetric lighting integration";
+            });
+            Require(integrations == (enabled ? 1 : 0), "Volumetric lighting must record once for an enabled main view");
+            if (!enabled) return;
+            const auto integrate = passIndex("Volumetric lighting integration");
+            Require(passIndex("Copy HDR effects to scene") < integrate &&
+                integrate < passIndex("Volumetric lighting composite") &&
+                passIndex("Volumetric lighting composite") < passIndex("Copy volumetric lighting to scene") &&
+                passIndex("Copy volumetric lighting to scene") < passIndex("Forward transparency (HDR)"),
+                "Volumetric lighting did not compose before HDR transparency");
+            const auto& pass = graph.passes[integrate];
+            const auto dimensions = [&](const char* name) -> const FrameGraph::TextureDesc& {
+                const auto resource = std::find_if(pass.uses.begin(), pass.uses.end(), [&](const auto& use) {
+                    return graph.textures[use.texture].name == name;
+                });
+                Require(resource != pass.uses.end(), name);
+                return graph.textures[resource->texture].desc;
+            };
+            const auto& native = dimensions("Scene depth");
+            const auto& half = dimensions("Volumetric scattering and ray depth");
+            Require(half.width == (native.width + 1) / 2 && half.height == (native.height + 1) / 2,
+                "Volumetric lighting did not use the rounded-up native half extent");
+            Require(std::count_if(pass.uses.begin(), pass.uses.end(), [&](const auto& use) {
+                return graph.textures[use.texture].name.starts_with("Shadow layer ") && use.access == FrameGraph::Access::Sample;
+            }) == 3, "Volumetric integration lost its directional shadow layers");
+        };
+        checkVolumetric(false);
+        state.render.volumetricLighting.enabled = true;
+        frame(); frame(); checkVolumetric(false);
+        auto volumeSun = makeVolumetricSun();
+        frame(); frame(); checkVolumetric(true);
+        Require(passIndex("Copy volumetric lighting to scene") < passIndex("TAA history resolve"),
+            "Volumetric lighting ran after HDR TAA");
+        glfwSetWindowSize(renderer.GetGLFWWindow(),847,575); glfwPollEvents(); frame(); frame(); frame();
+        checkVolumetric(true);
+        state.render.ssgi.enabled = true;
+        frame(); frame(); checkVolumetric(true);
+        state.render.ssgi.indirectOnly = true;
+        frame(); frame(); checkVolumetric(false);
+        state.render.ssgi = {};
+        editor_viewport::SelectSceneViewMode(state.editor, view_mode::Normals); frame(); frame(); checkVolumetric(false);
+        editor_viewport::SelectSceneViewMode(state.editor, view_mode::Default);
+        state.render.path = RenderPath::Forward; frame(); frame(); checkVolumetric(false);
+        state.render.path = RenderPath::Deferred;
+        state.render.volumetricLighting = {};
+        volumeSun.destruct();
+        frame(); frame(); checkVolumetric(false);
+        std::cout << "PASS main-view Volumetric lighting, CSM, HDR/TAA order, odd resize and view gates\n";
         for (bool effects : {false, true}) {
             state.render.ssrEnabled=effects; state.render.ssaoEnabled=effects;
             state.render.bloomEnabled=effects; state.render.toneMapping.acesEnabled=effects;
@@ -300,6 +379,7 @@ void RunEditorRegression() {
                 graph.passes[trace].gpu.milliseconds.value_or(-1.0) >= 0.0, "Missing SSGI GPU timestamp");
         }
         state.render.ssgi.indirectOnly = true;
+        state.render.eyeAdaptation.enabled = true;
         glfwSetWindowSize(renderer.GetGLFWWindow(), 913, 627);
         for (int i = 0; i < 8; ++i) frame();
         const auto& resizedGi = renderer.GetFrameGraph();
@@ -310,16 +390,21 @@ void RunEditorRegression() {
             raw->desc.height == (resizedGi.profileContext.height + 1) / 2, "SSGI resize did not round up half-resolution extent");
         Require(!containsPass("Forward transparency (HDR)"), "SSGI debug view rendered main-view transparency");
         checkBloom(false);
+        checkManualExposure();
         state.render.ssgi.indirectOnly = false;
         frame(); frame(); checkBloom(true);
         editor_viewport::SelectSceneViewMode(state.editor, view_mode::Normals); frame(); frame();
         Require(!containsPass("SSGI ray trace"), "Diagnostic view recorded SSGI");
+        checkManualExposure();
         editor_viewport::SelectSceneViewMode(state.editor, view_mode::Default);
         state.render.path = RenderPath::Forward; frame(); frame();
         Require(!containsPass("SSGI ray trace"), "Forward path recorded SSGI");
         checkBloom(true);
         Require(passIndex("SSR") < passIndex("Bloom prefilter") && passIndex("SSAO") < passIndex("Bloom prefilter"),
             "Forward Bloom ran before screen-space lighting");
+        Require(passIndex("SSAO") < passIndex("Eye adaptation metering") && passIndex("Eye adaptation readback") < passIndex("Bloom prefilter"),
+            "Forward eye adaptation ran outside HDR post-processing");
+        state.render.eyeAdaptation = {};
         state.render.ssgi = {};
         std::cout << "PASS production SSGI with TAA on/off, shared motion, history, odd resize, debug and path gates\n";
         state.render.path = RenderPath::Forward; state.render.msaaSamples = 1; state.render.taaEnabled = false; frame(); frame();
@@ -364,6 +449,9 @@ void RunEditorRegression() {
         Require(!state.capabilities.dlssActive && containsPass("TAA history resolve"),
             "DLSS must leave Scene Viewport on its native path");
         if (state.capabilities.dlssAvailable) {
+            state.render.eyeAdaptation.enabled = true;
+            state.render.volumetricLighting.enabled = true;
+            volumeSun = makeVolumetricSun();
             state.camera.RequestFree();
             Require(state.camera.SetFreeTransform(glm::translate(glm::mat4(1), glm::vec3(0, 0, 4))), "Cannot position Game camera");
             state.editor.focusGameViewport = true;
@@ -402,6 +490,11 @@ void RunEditorRegression() {
                     "Incorrect HDR upscaling or output depth pass order");
                 checkBloom(true);
                 Require(passIndex("DLSS Super Resolution") < passIndex("Bloom prefilter"), "Bloom ran before DLSS resolved HDR");
+                Require(passIndex("DLSS Super Resolution") < passIndex("Eye adaptation metering") &&
+                    state.renderStats.eyeAdaptation.hasMeasurement, "Eye adaptation did not meter the DLSS view");
+                checkVolumetric(true);
+                Require(passIndex("Copy volumetric lighting to scene") < passIndex("DLSS Super Resolution"),
+                    "Volumetric lighting ran after HDR upscaling");
                 Require(depth.uses.size() == 2, "Depth reconstruction lost its input or output");
                 const auto input = graph.textures[depth.uses[0].texture].desc;
                 const auto output = graph.textures[depth.uses[1].texture].desc;
@@ -429,6 +522,9 @@ void RunEditorRegression() {
             for (int i = 0; i < 8; ++i) frame();
             Require(state.capabilities.dlssActive, state.capabilities.dlssStatus);
             checkDlss();
+            state.render.eyeAdaptation = {};
+            state.render.volumetricLighting = {};
+            volumeSun.destruct();
             state.render.path = RenderPath::Forward;
             for (int i = 0; i < 4; ++i) frame();
             Require(!state.capabilities.dlssActive && !containsPass("DLSS Super Resolution"), "Forward path recorded DLSS");

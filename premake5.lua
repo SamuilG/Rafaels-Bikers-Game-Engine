@@ -379,6 +379,8 @@ workspace "EngineWorkspace"
             buildinputs { "Assets/Shaders/ssgi_common.glsl" }
         filter "files:Assets/Shaders/scene_effects.frag or files:Assets/Shaders/ssgi_composite.frag"
             buildinputs { "Assets/Shaders/deferred_screen_effects.glsl" }
+        filter "files:Assets/Shaders/volumetric_integrate.frag or files:Assets/Shaders/volumetric_composite.frag"
+            buildinputs { "Assets/Shaders/volumetric_common.glsl", "Assets/Shaders/pbr_scene.glsl" }
         filter "files:Assets/Shaders/ssr.frag or files:Assets/Shaders/ssr_deferred.frag"
             buildinputs { "Assets/Shaders/ssr_trace.glsl" }
         filter "files:Assets/Shaders/ssr_deferred.frag"

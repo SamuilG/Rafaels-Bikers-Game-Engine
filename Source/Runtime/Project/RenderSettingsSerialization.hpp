@@ -139,6 +139,17 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
         ssgi->Number("sliceSteps", gi.sliceSteps, ScreenSpaceGiSettings::kMinSliceSteps, ScreenSpaceGiSettings::kMaxSliceSteps);
         ssgi->Number("thickness", gi.thickness, ScreenSpaceGiSettings::kMinThickness, ScreenSpaceGiSettings::kMaxThickness);
     }
+    if (const auto volumetricLighting = root.Object("volumetricLighting")) {
+        auto& fog = settings.volumetricLighting;
+        volumetricLighting->Boolean("enabled", fog.enabled);
+        volumetricLighting->Number("density", fog.density, 0.0f, VolumetricLightingSettings::kMaxDensity);
+        volumetricLighting->Number("scatteringStrength", fog.scatteringStrength, 0.0f, VolumetricLightingSettings::kMaxScatteringStrength);
+        volumetricLighting->Number("anisotropy", fog.anisotropy,
+            VolumetricLightingSettings::kMinAnisotropy, VolumetricLightingSettings::kMaxAnisotropy);
+        volumetricLighting->Number("maxDistance", fog.maxDistance,
+            VolumetricLightingSettings::kMinDistance, VolumetricLightingSettings::kMaxDistance);
+        volumetricLighting->Number("stepCount", fog.stepCount, VolumetricLightingSettings::kMinSteps, VolumetricLightingSettings::kMaxSteps);
+    }
     if (const auto bloom = root.Object("bloom")) {
         bloom->Number("threshold", settings.bloom.threshold, 0.0f, 8.0f);
         bloom->Number("softKnee", settings.bloom.softKnee, 0.0f, 1.0f);
@@ -151,6 +162,7 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
 inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
     const auto& env = settings.environment;
     const auto& gi = settings.ssgi;
+    const auto& fog = settings.volumetricLighting;
     const auto& bloom = settings.bloom;
     const nlohmann::json value = {
         {"path", static_cast<std::uint32_t>(settings.path)}, {"vsyncEnabled", settings.vsyncEnabled},
@@ -168,6 +180,8 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
         {"ssgi", {{"enabled", gi.enabled}, {"indirectOnly", gi.indirectOnly}, {"intensity", gi.intensity}, {"radius", gi.radius},
             {"rayCount", gi.rayCount}, {"method", static_cast<std::uint32_t>(gi.method)}, {"sliceCount", gi.sliceCount},
             {"sliceSteps", gi.sliceSteps}, {"thickness", gi.thickness}}},
+        {"volumetricLighting", {{"enabled", fog.enabled}, {"density", fog.density}, {"scatteringStrength", fog.scatteringStrength},
+            {"anisotropy", fog.anisotropy}, {"maxDistance", fog.maxDistance}, {"stepCount", fog.stepCount}}},
         {"bloom", {{"threshold", bloom.threshold}, {"softKnee", bloom.softKnee}, {"spread", bloom.spread}, {"clamp", bloom.clamp}}}
     };
     (void)DeserializeRenderSettings(value);

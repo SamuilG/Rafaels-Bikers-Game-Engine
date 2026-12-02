@@ -23,6 +23,17 @@ struct ToneMappingSettings {
     std::array<float, 5> acesCurve{2.51f, 0.03f, 2.43f, 0.59f, 0.14f};
     bool operator==(const ToneMappingSettings&) const = default;
 };
+struct EyeAdaptationSettings {
+    bool enabled = false;
+    float minEv = -4.0f;
+    float maxEv = 4.0f;
+    float speedUp = 3.0f;
+    float speedDown = 1.5f;
+    float compensation = 0.0f;
+    float lowPercent = 10.0f;
+    float highPercent = 90.0f;
+    bool operator==(const EyeAdaptationSettings&) const = default;
+};
 struct BloomSettings {
     float threshold = 0.37f; // Scene-linear HDR peak.
     float softKnee = 0.84f; // Fraction of the threshold.
@@ -55,6 +66,24 @@ struct ScreenSpaceGiSettings {
     float thickness = 1.0f;
     bool operator==(const ScreenSpaceGiSettings&) const = default;
 };
+struct VolumetricLightingSettings {
+    static constexpr float kMaxDensity = 0.15f;
+    static constexpr float kMaxScatteringStrength = 4.0f;
+    static constexpr float kMinAnisotropy = -0.75f;
+    static constexpr float kMaxAnisotropy = 0.85f;
+    static constexpr float kMinDistance = 1.0f;
+    static constexpr float kMaxDistance = 150.0f;
+    static constexpr int kMinSteps = 8;
+    static constexpr int kMaxSteps = 48;
+
+    bool enabled = false;
+    float density = 0.015f;
+    float scatteringStrength = 1.0f;
+    float anisotropy = 0.35f;
+    float maxDistance = 40.0f;
+    int stepCount = 16;
+    bool operator==(const VolumetricLightingSettings&) const = default;
+};
 struct RenderSettings {
     RenderPath path = RenderPath::Deferred;
     bool vsyncEnabled = false; // Requests display synchronization; actual mode is a capability.
@@ -65,7 +94,9 @@ struct RenderSettings {
     bool iblEnabled = true;
     EnvironmentLightingSettings environment;
     ToneMappingSettings toneMapping;
+    EyeAdaptationSettings eyeAdaptation;
     ScreenSpaceGiSettings ssgi;
+    VolumetricLightingSettings volumetricLighting;
     bool bloomEnabled = true;
     BloomSettings bloom;
     bool ssrEnabled = true;
@@ -96,9 +127,16 @@ struct RenderCapabilities {
     bool dlssActive = false;
     const char* dlssStatus = "DLSS capability is being checked";
 };
+struct EyeAdaptationStatus {
+    bool hasMeasurement = false;
+    float exposure = 1.0f;
+    float targetExposure = 1.0f;
+    float sceneLuminance = 0.0f;
+};
 struct RenderStatistics {
     FramePerformanceStatistics performance;
     ModelResourceStatistics modelResources;
+    EyeAdaptationStatus eyeAdaptation;
     float frustumCullingOffFps = 0.0f; //off frustum culling fps
     float frustumCullingOnFps = 0.0f; // On frustum culling fps
     uint32_t frustumCullingTotalCandidates = 0; // new frustum culling

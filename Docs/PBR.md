@@ -116,6 +116,35 @@ an expandable five-coefficient curve editor. Its curve is
 Disabling ACES preserves exposure and display encoding, with HDR values clipped
 to the SDR display range. A denominator guard keeps extreme edits finite.
 Reset tone mapping restores the default curve, enables ACES and sets exposure to 4.5.
+
+### Eye Adaptation
+
+Select **Enable Eye Adaptation** under **Tone Mapping / ACES** to meter
+the active viewport. The setting defaults to off. The manual **Exposure** value
+is the starting gain and anchors the automatic range. The default −4 to +4 EV
+range permits gains from 1/16 to 16 times the manual gain. The panel shows
+the measured linear luminance, target gain and current gain.
+
+The meter samples 96×54 points in linear HDR after scene lighting and any HDR
+TAA or DLSS, before Bloom, tone mapping, and display overlays. It includes the
+Game sky and skips uncovered editor backdrop pixels and Portal interiors.
+It builds a histogram in log luminance, using the center 80% by default
+(10th to 90th percentile). The target gain maps the metered luminance to
+0.18 before tone mapping. Exposure compensation offsets the target in stops.
+The histogram and percentile controls follow established automatic-exposure
+practice. [Epic's eye adaptation documentation](https://dev.epicgames.com/documentation/unreal-engine/auto-exposure-in-unreal-engine)
+
+The default bright-scene and dark-scene speeds are 3.0 and 1.5 stops per second.
+Exposure advances at the selected speed away from the target and eases in
+exponentially over the final stop. GPU readback uses the existing per-frame fence.
+Scene changes, Scene/Game viewport transitions and leaving automatic mode clear
+the previous measurements. Camera movement and Portal traversal in the same
+view adapt continuously. Buffer diagnostics bypass exposure. The SSGI-only view
+uses manual exposure. **Reset Eye Adaptation** restores the automatic-exposure
+settings and turns the feature off.
+
+### Viewport presentation
+
 Diagnostic view modes bypass these effects and disable their controls. The neutral
 Scene backdrop retains its authored color; the Game sky receives the environment
 controls. Portal and recursive views inherit the main scene's environment settings
