@@ -1,5 +1,20 @@
 # Project descriptor regressions
 
+## Sponza sample portability
+
+`Tests/Project/run-sponza-project-tests.ps1` can be invoked from any working
+directory. It compiles the production project loader and CPU GLB decoder, then
+loads `Projects/Sponza/Sponza.steerproj` from an unrelated working directory and
+from an independent copy of the complete project. It verifies the scene's
+resource dependencies, every saved model part against the decoded geometry,
+relative project paths, the Save Project ownership marker, and exclusion of the
+unrelated 2.3 GB model. The copied scene must retain all authored settings.
+
+Run `git lfs pull` first so the sample's GLBs are available. No GPU or prebuilt
+engine is required. Build logs and results go to
+`Intermediate/Diagnostics/sponza-project`; uniquely created relocation fixtures
+are removed after the test without changing the source project.
+
 ## Generic scene projects
 
 `Tests/Project/run-generic-project-tests.ps1` compiles the production scene validator and transactional project storage service. It covers stable IDs, parent cycles/missing parents, finite transforms, rigid camera poses, resource traversal, Unicode Save As, changed/new asset synchronization, saving an opened package, project relocation, protected unrelated destinations, and rollback after a read-only scene blocks the commit. Fixtures are created under `Intermediate/Diagnostics/generic-project` and cleaned up without touching repository assets.

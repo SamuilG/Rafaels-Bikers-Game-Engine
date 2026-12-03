@@ -1,0 +1,4 @@
+# Per-user layouts and runtime caches; the scene and assets are shared.
+Sponza.steer/*.ini
+Sponza.steer/Assets/MySceneSave.json
+Sponza.steer/Assets/Sponza.glb

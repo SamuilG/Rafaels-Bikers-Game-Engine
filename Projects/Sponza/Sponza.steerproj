@@ -1,0 +1,8 @@
+{
+  "assetRoot": "Sponza.steer/Assets",
+  "contentModule": "scene",
+  "name": "Sponza",
+  "sceneSnapshot": "Sponza.steer/Scenes/Main.scene.json",
+  "schemaVersion": 1,
+  "startupScene": "main"
+}

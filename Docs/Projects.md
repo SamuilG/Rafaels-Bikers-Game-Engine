@@ -16,6 +16,20 @@
 
 **File → Open Project… / Ctrl+O** 打开已有 `.steerproj`；**New Project** 返回新的未保存工作区。原生 Bikers 工程继续使用下面的专用关卡工厂和快照流程，不能靠另存为通用场景转换其 C++ 玩法。
 
+## Sponza 示例工程
+
+共享入口为 `Projects/Sponza/Sponza.steerproj`。先执行 `git lfs install` 和
+`git lfs pull`，构建 Editor 及 Shaders，再通过 **File → Open Project… / Ctrl+O**
+打开它。项目保留当前场景的模型实例、层级、变换、相机、灯光、传送门与渲染设置。
+
+工程文件旁的 `Sponza.steer/` 包含场景、资源及保存所需的所有权标记，复制时需要一起保留。
+实际引用的 Sponza 模型是 `Assets/Models/sponza.glb`（约 50 MB），并不依赖此前超出
+GitHub LFS 上限的 2.3 GB `Assets/Sponza.glb`。着色器使用本版引擎的编译产物。
+详情见 [Sponza 工程说明](../Projects/Sponza/README.md)。
+
+以后需要共享的修改请在 `Projects/Sponza` 这一份工程中保存；原先
+`Intermediate/Packages` 下的副本仍独立存在，不会自动同步到此处。
+
 ## 单车 Demo 工程
 
 工程入口是 `Projects/Bikers/Bikers.steerproj`。它通过 `contentModule: bikers` 选择单车内容模块，通过 `startupScene: level1` 选择完整游戏关卡，并记录资源根和场景快照位置。

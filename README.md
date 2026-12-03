@@ -61,6 +61,21 @@ powershell -NoProfile -ExecutionPolicy Bypass -File Tools/Package-BikersProject.
 
 The package in `Intermediate/Packages/Bikers` contains its own Assets and project content source. Its `.steerproj` can be opened from another directory with this editor. The native Bikers module is compiled into the hosts; changing C++ requires rebuilding, and opening a project does not load arbitrary DLLs. See [project workflow](Docs/Projects.md).
 
+## Opening the Sponza project
+
+The saved Sponza workspace is included at `Projects/Sponza/Sponza.steerproj`.
+After `git lfs install` and `git lfs pull`, build Editor and open that file through
+**File > Open Project...** / **Ctrl+O**, or run:
+
+```powershell
+.\Bin\Release-x64\Editor.exe --project .\Projects\Sponza\Sponza.steerproj
+```
+
+Its scene, camera, lighting, rendering settings and required assets are included.
+Use the version under `Projects/Sponza` to save shared edits. See the
+[Sponza project instructions](Projects/Sponza/README.md) for portability and
+validation details.
+
 ## Technical Highlights
 
 | Subsystem | Key Capabilities |

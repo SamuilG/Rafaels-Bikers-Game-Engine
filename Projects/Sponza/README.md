@@ -1,0 +1,58 @@
+# Sponza scene project
+
+This is the saved Sponza workspace: its model instances, entity hierarchy,
+transforms, light, game camera, portal configuration and rendering settings are
+stored in `Sponza.steer/Scenes/Main.scene.json`.
+
+## Open the project
+
+1. Check out the `HowFarCanItGo` branch and download the Git LFS assets:
+
+   ```powershell
+   git lfs install
+   git lfs pull
+   ```
+
+2. Build **Editor** and its **Shaders** dependency as described in the
+   [repository README](../../README.md#building-on-windows).
+3. In Editor, use **File > Open Project...** / **Ctrl+O** and select
+   `Projects/Sponza/Sponza.steerproj`. Alternatively, from the repository root:
+
+   ```powershell
+   .\Bin\Release-x64\Editor.exe --project .\Projects\Sponza\Sponza.steerproj
+   ```
+
+   Use `Debug-x64` instead if that is the configuration you built. The project
+   opens in edit mode; **Play** runs the saved scene in the Game viewport.
+
+Keep `Sponza.steerproj` and the adjacent `Sponza.steer` directory together when
+copying the project. Paths are relative to the project file, so a different
+checkout location or working directory is supported. Use an Editor built from
+the same revision of this repository; shaders come from that engine build.
+
+## Shared files
+
+- `Sponza.steerproj`: project entry point.
+- `Sponza.steer/Scenes/Main.scene.json`: editable scene and rendering settings.
+- `Sponza.steer/Assets/Models`: the exact Sponza and Beacon models referenced by
+  this scene, tracked through the repository's `*.glb` Git LFS rule.
+- `Sponza.steer/Assets`: the required font, skybox, particle textures and editor
+  icons, so opening the project does not depend on a local package directory.
+- `Sponza.steer/.steer-project.json`: ownership marker required by **Ctrl+S**.
+
+The scene references the approximately 50 MB `Assets/Models/sponza.glb`. The
+separate 2.3 GB `Assets/Sponza.glb` is unused by this scene and is not part of this
+project. Each included asset is below the GitHub LFS per-file upload limit.
+Personal layout files, generated shaders and caches remain ignored.
+
+Edit this version under `Projects/Sponza` when preparing shared changes. A
+previously saved copy under `Intermediate/Packages` is a separate workspace and
+changes there will not update this version automatically.
+
+## Validate the package
+
+From the repository root, with Visual Studio C++ build tools installed:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File Tests/Project/run-sponza-project-tests.ps1
+```
