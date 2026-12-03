@@ -17,8 +17,7 @@ float waveCellMask(sampler2D waveCells, vec3 world, vec3 radial, float textureSc
 }
 
 vec2 portalWaveMask(vec2 uv, sampler2D sceneDepth, sampler2D waveCells, mat4 worldFromClip,
-    vec4 originRadius, vec3 shape, vec4 clipPlane) {
-    ivec2 extent = textureSize(sceneDepth, 0);
+    vec4 originRadius, vec3 shape, vec4 clipPlane, ivec2 extent) {
     ivec2 pixel = clamp(ivec2(uv * vec2(extent)), ivec2(0), extent - 1);
     vec2 depthUv = (vec2(pixel) + 0.5) / vec2(extent);
     float depth = texelFetch(sceneDepth, pixel, 0).r;
@@ -56,6 +55,11 @@ vec2 portalWaveMask(vec2 uv, sampler2D sceneDepth, sampler2D waveCells, mat4 wor
     float rim = 1.0 - smoothstep(0.03, 0.50, chord / radius);
     float cells = waveCellMask(waveCells, shellPoint, shellPoint - originRadius.xyz, shape.z);
     return vec2(rim * smoothstep(0.26, 0.78, cells) * 0.23, 0.0);
+}
+
+vec2 portalWaveMask(vec2 uv, sampler2D sceneDepth, sampler2D waveCells, mat4 worldFromClip,
+    vec4 originRadius, vec3 shape, vec4 clipPlane) {
+    return portalWaveMask(uv, sceneDepth, waveCells, worldFromClip, originRadius, shape, clipPlane, textureSize(sceneDepth, 0));
 }
 
 vec3 applyPortalWaveColor(vec3 color, vec2 mask) {

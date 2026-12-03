@@ -36,6 +36,11 @@ public:
     void Pass(std::string_view name, std::string_view category = "Graphics") {
         if (mGraph) mPass = mGraph->AddPass(std::string(name), std::string(category));
     }
+    void Viewport(VkExtent2D extent) {
+        if (!mGraph || mPass == FrameGraph::Invalid) return;
+        mGraph->passes[mPass].viewportWidth = extent.width;
+        mGraph->passes[mPass].viewportHeight = extent.height;
+    }
     void Use(VkImage image, Access access, uint32_t layer = 0) {
         if (!mGraph || !image) return;
         const auto texture = mGraph->FindTexture(Key(image), layer);

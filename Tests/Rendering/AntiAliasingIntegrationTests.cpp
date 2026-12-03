@@ -95,21 +95,77 @@ void RunEditorRegression() {
         for(int mode:{view_mode::Depth,view_mode::Normals,view_mode::SSAO,view_mode::SSR,view_mode::Default}) {
             editor_viewport::SelectSceneViewMode(state.editor,mode); frame(); frame();
         }
-        renderer.SetPortalPreview(glm::translate(glm::mat4(1),glm::vec3(0,0,1.5f)),
-            {0,0,4},{0,0,0});
+        const auto checkPortalExtent = [&](float portalZ, bool reduced) {
+            renderer.SetPortalPreview(glm::translate(glm::mat4(1), glm::vec3(0, 0, portalZ)), {0, 0, 4}, {0, 0, 0});
+            frame(); frame();
+            const auto& graph = renderer.GetFrameGraph();
+            const auto pass = std::find_if(graph.passes.begin(), graph.passes.end(), [](const auto& item) {
+                return item.name == "Portal A forward MRT";
+            });
+            const auto color = std::find_if(graph.textures.begin(), graph.textures.end(), [](const auto& texture) {
+                return texture.name == "Portal A color";
+            });
+            Require(pass != graph.passes.end() && color != graph.textures.end(), "Visible portal did not render");
+            const auto expectedWidth = reduced ? (color->desc.width + 1) / 2 : color->desc.width;
+            const auto expectedHeight = reduced ? (color->desc.height + 1) / 2 : color->desc.height;
+            Require(pass->viewportWidth == expectedWidth && pass->viewportHeight == expectedHeight,
+                "Portal viewport did not match its aperture size");
+        };
+        checkPortalExtent(-16.0f, true);
+        checkPortalExtent(3.55f, false);
+        const auto nestedPortal = glm::translate(glm::mat4(1), glm::vec3(0, 0, 1)) *
+            glm::rotate(glm::mat4(1), glm::pi<float>(), glm::vec3(0, 1, 0));
+        const auto visiblePortal = glm::translate(glm::mat4(1), glm::vec3(0, 0, -1));
+        const auto portalViewCount = [](const auto& graph) {
+            return std::count_if(graph.passes.begin(), graph.passes.end(), [](const auto& pass) {
+                return pass.name == "Portal A forward MRT" || pass.name == "Portal B forward MRT";
+            });
+        };
+        renderer.SetPortalPreviewPair(visiblePortal * glm::scale(glm::mat4(1), glm::vec3(0.08f, 0.08f, 1.0f)),
+            {0,0,4}, {0,0,0}, nestedPortal, {0,0,-4}, {0,0,0});
         frame(); frame();
-        renderer.SetPortalPreviewPair(glm::translate(glm::mat4(1),glm::vec3(0,0,-1)), {0,0,4}, {0,0,0},
-            glm::translate(glm::mat4(1),glm::vec3(0,0,1)) * glm::rotate(glm::mat4(1), glm::radians(180.f), glm::vec3(0,1,0)),
-            {0,0,-4}, {0,0,0});
+        Require(portalViewCount(renderer.GetFrameGraph()) == 1,
+            "A tiny linked aperture must show its first view without recording a recursive view");
+
+        auto sharedSpot = scene.create_light_entity("Portal shared shadow test spot", LightType::Spot,
+            {1.0f, 1.0f, 1.0f}, 3.0f, glm::translate(glm::mat4(1), glm::vec3(0, 0, 3)),
+            10.0f, {0, 0, -1});
+        auto portalSun = scene.create_light_entity("Portal shadow resolution test sun", LightType::Directional,
+            {1.0f, 1.0f, 1.0f}, 2.0f, glm::mat4(1), 40.0f, {-0.4f, -1.0f, -0.2f});
+        renderer.SetPortalPreviewPair(visiblePortal, {0,0,4}, {0,0,0}, nestedPortal, {0,0,-4}, {0,0,0});
         frame(); frame();
         const auto& portalGraph = renderer.GetFrameGraph();
-        const auto portalPasses = std::count_if(portalGraph.passes.begin(), portalGraph.passes.end(), [](const auto& pass) {
-            return pass.name == "Portal A forward MRT" || pass.name == "Portal B forward MRT";
-        });
-        Require(portalPasses > 1, "Linked Portal recursion was not captured");
+        const auto portalPasses = portalViewCount(portalGraph);
+        Require(portalPasses == 2, "A visible nested aperture should record exactly one additional view");
         Require(std::any_of(portalGraph.textures.begin(), portalGraph.textures.end(), [](const auto& texture) {
             return texture.name.find("scratch color") != std::string::npos && texture.firstUse != FrameGraph::Invalid;
         }), "Portal scratch RT lifetime was not captured");
+        Require(std::count_if(portalGraph.passes.begin(), portalGraph.passes.end(), [](const auto& pass) {
+            return pass.name == "Shared spotlight shadow";
+        }) == 1, "The recursive and main views must share a single spotlight shadow write");
+        const auto spotlight = std::find_if(portalGraph.textures.begin(), portalGraph.textures.end(), [](const auto& texture) {
+            return texture.name == "Shadow layer 3";
+        });
+        Require(spotlight != portalGraph.textures.end(), "Spotlight shadow layer is missing");
+        const auto spotlightId = static_cast<FrameGraph::Id>(spotlight - portalGraph.textures.begin());
+        const auto samplesSpotlight = [&](const auto& pass) {
+            return std::any_of(pass.uses.begin(), pass.uses.end(), [&](const auto& use) {
+                return use.texture == spotlightId && use.access == FrameGraph::Access::Sample;
+            });
+        };
+        Require(std::count_if(portalGraph.passes.begin(), portalGraph.passes.end(), [&](const auto& pass) {
+            return (pass.name == "Portal A forward MRT" || pass.name == "Portal B forward MRT") && samplesSpotlight(pass);
+        }) == portalPasses, "A portal view did not sample the shared spotlight shadow");
+        Require(std::count_if(portalGraph.passes.begin(), portalGraph.passes.end(), [](const auto& pass) {
+            return pass.category == "Shadow" && pass.name.starts_with("Portal ") &&
+                pass.viewportWidth == kShadowMapResolution / 2 && pass.viewportHeight == kShadowMapResolution / 2;
+        }) == 3, "The nested portal must use three lower-resolution directional cascades");
+        Require(std::count_if(portalGraph.passes.begin(), portalGraph.passes.end(), [](const auto& pass) {
+            return pass.category == "Shadow" && pass.name.starts_with("Main ") &&
+                pass.viewportWidth == kShadowMapResolution && pass.viewportHeight == kShadowMapResolution;
+        }) == 3, "The main view must keep its full-resolution directional cascades");
+        sharedSpot.destruct();
+        portalSun.destruct();
         state.camera.RequestFree();
         Require(state.camera.SetFreeTransform(glm::translate(glm::mat4(1),glm::vec3(0,0,4))), "Cannot position Game camera");
         state.editor.focusGameViewport = true; frame(); frame();
@@ -182,14 +238,21 @@ void RunEditorRegression() {
                 }), "Disabled Bloom recorded filter passes");
                 return;
             }
+            const auto prefilter = passIndex("Bloom prefilter");
             const auto upsample = passIndex("Bloom upsample 1");
             const auto composite = passIndex("Composite / tone mapping");
-            Require(passIndex("Bloom prefilter") < passIndex("Bloom downsample 2") &&
+            Require(prefilter < passIndex("Bloom downsample 2") &&
                 passIndex("Bloom downsample 2") < upsample && upsample < composite, "Bloom stages ran out of order");
+            const auto& prefilterPass = graph.passes[prefilter];
+            const auto source = std::find_if(prefilterPass.uses.begin(), prefilterPass.uses.end(), [&](const auto& use) {
+                return use.access == FrameGraph::Access::Sample && graph.textures[use.texture].name == "Scene color";
+            });
+            Require(source != prefilterPass.uses.end(), "Bloom did not sample the scene HDR input");
+            const auto& sourceSize = graph.textures[source->texture].desc;
             const auto& output = graph.passes[upsample].uses.back();
             const auto& target = graph.textures[output.texture].desc;
-            Require(target.width == (graph.profileContext.width + 1) / 2 && target.height == (graph.profileContext.height + 1) / 2,
-                "Bloom did not allocate a rounded-up half-resolution output");
+            Require(target.width == (sourceSize.width + 1) / 2 && target.height == (sourceSize.height + 1) / 2,
+                "Bloom did not allocate a rounded-up half-resolution output from its HDR source");
             const auto& compositePass = graph.passes[composite];
             Require(std::any_of(compositePass.uses.begin(), compositePass.uses.end(), [&](const auto& use) {
                 return use.texture == output.texture && use.access == FrameGraph::Access::Sample && use.input == output.output;
@@ -241,7 +304,7 @@ void RunEditorRegression() {
             return scene.create_light_entity("MainSun", LightType::Directional, {1.0f, 0.85f, 0.7f}, 2.0f,
                 glm::mat4(1), 0.0f, {0.3f, -1.0f, -0.4f});
         };
-        const auto checkVolumetric = [&](bool enabled) {
+        const auto checkVolumetric = [&](bool enabled, int directionalLayers = 3, bool spotShadow = false) {
             const auto& graph = renderer.GetFrameGraph();
             const auto integrations = std::count_if(graph.passes.begin(), graph.passes.end(), [](const auto& pass) {
                 return pass.name == "Volumetric lighting integration";
@@ -266,14 +329,33 @@ void RunEditorRegression() {
             const auto& half = dimensions("Volumetric scattering and ray depth");
             Require(half.width == (native.width + 1) / 2 && half.height == (native.height + 1) / 2,
                 "Volumetric lighting did not use the rounded-up native half extent");
-            Require(std::count_if(pass.uses.begin(), pass.uses.end(), [&](const auto& use) {
-                return graph.textures[use.texture].name.starts_with("Shadow layer ") && use.access == FrameGraph::Access::Sample;
-            }) == 3, "Volumetric integration lost its directional shadow layers");
+            const auto samplesShadow = [&](const std::string& name) {
+                return std::any_of(pass.uses.begin(), pass.uses.end(), [&](const auto& use) {
+                    return graph.textures[use.texture].name == name && use.access == FrameGraph::Access::Sample;
+                });
+            };
+            for (int layer = 0; layer < 3; ++layer)
+                Require(samplesShadow("Shadow layer " + std::to_string(layer)) == (layer < directionalLayers),
+                    "Volumetric integration selected the wrong directional shadow layers");
+            Require(samplesShadow("Shadow layer 3") == spotShadow, "Volumetric integration selected the wrong spotlight shadow layer");
         };
         checkVolumetric(false);
         state.render.volumetricLighting.enabled = true;
         frame(); frame(); checkVolumetric(false);
+        auto volumeSpot = scene.create_light_entity("Volumetric test spot", LightType::Spot, {0.7f, 0.85f, 1.0f}, 4.0f,
+            glm::translate(glm::mat4(1), glm::vec3(0, 0, 3)), 8.0f, {0, 0, -1});
+        frame(); frame(); checkVolumetric(true, 0, true);
+        auto spotSettings = volumeSpot.get<LightComponent>();
+        spotSettings.castsShadows = false;
+        volumeSpot.set<LightComponent>(spotSettings);
+        // Wait for the completed Frame Graph snapshots to reflect the new texture uses.
+        for (int i = 0; i < 8; ++i) frame();
+        checkVolumetric(true, 0);
         auto volumeSun = makeVolumetricSun();
+        spotSettings.castsShadows = true;
+        volumeSpot.set<LightComponent>(spotSettings);
+        frame(); frame(); checkVolumetric(true, 3, true);
+        volumeSpot.destruct();
         frame(); frame(); checkVolumetric(true);
         Require(passIndex("Copy volumetric lighting to scene") < passIndex("TAA history resolve"),
             "Volumetric lighting ran after HDR TAA");
@@ -291,7 +373,7 @@ void RunEditorRegression() {
         state.render.volumetricLighting = {};
         volumeSun.destruct();
         frame(); frame(); checkVolumetric(false);
-        std::cout << "PASS main-view Volumetric lighting, CSM, HDR/TAA order, odd resize and view gates\n";
+        std::cout << "PASS main-view volumetric lighting, spotlight-only and mixed shadow layers, HDR/TAA order, odd resize and view gates\n";
         for (bool effects : {false, true}) {
             state.render.ssrEnabled=effects; state.render.ssaoEnabled=effects;
             state.render.bloomEnabled=effects; state.render.toneMapping.acesEnabled=effects;
@@ -334,8 +416,15 @@ void RunEditorRegression() {
         Require(std::any_of(renderer.GetFrameGraph().textures.begin(),renderer.GetFrameGraph().textures.end(),[](const auto& texture){
             return texture.name.find("scratch color")!=std::string::npos&&texture.firstUse!=FrameGraph::Invalid;}), "Deferred Portal recursion lost scratch targets");
         for(const char* portal:{"Portal A","Portal B"}) {
-            auto has=[&](const std::string& name){return std::any_of(renderer.GetFrameGraph().passes.begin(),renderer.GetFrameGraph().passes.end(),[&](const auto& pass){return pass.name==name;});};
-            Require(has(std::string(portal)+" forward MRT")==has(std::string(portal)+" / TAA history resolve"),"Culled Portal advanced temporal history without rendering");
+            const auto& graph = renderer.GetFrameGraph();
+            const std::string name = portal;
+            const bool rendered = std::any_of(graph.textures.begin(), graph.textures.end(), [&](const auto& texture) {
+                return texture.name == name + " color" && texture.firstUse != FrameGraph::Invalid;
+            });
+            const bool resolved = std::any_of(graph.passes.begin(), graph.passes.end(), [&](const auto& pass) {
+                return pass.name == name + " / TAA history resolve";
+            });
+            Require(rendered == resolved, "Only a rendered primary Portal view advances temporal history");
         }
         std::cout<<"PASS Deferred HDR order, transparent depth/normal preservation, reactive TAA, effect toggles and independent Portal histories after resize\n";
         renderer.DisablePortalPreview();
@@ -489,9 +578,31 @@ void RunEditorRegression() {
                     passIndex("Reconstruct post-process depth") < passIndex("Composite / tone mapping"),
                     "Incorrect HDR upscaling or output depth pass order");
                 checkBloom(true);
-                Require(passIndex("DLSS Super Resolution") < passIndex("Bloom prefilter"), "Bloom ran before DLSS resolved HDR");
+                Require(passIndex("DLSS Super Resolution") < passIndex("Bloom prefilter"), "DLSS and Bloom pass order changed");
                 Require(passIndex("DLSS Super Resolution") < passIndex("Eye adaptation metering") &&
                     state.renderStats.eyeAdaptation.hasMeasurement, "Eye adaptation did not meter the DLSS view");
+                const auto sceneHdr = std::find_if(pass.uses.begin(), pass.uses.end(), [&](const auto& use) {
+                    return use.access == FrameGraph::Access::Sample && graph.textures[use.texture].name == "Scene color";
+                });
+                Require(sceneHdr != pass.uses.end() && sceneHdr->input != FrameGraph::Invalid, "DLSS did not read scene HDR");
+                const auto& prefilter = graph.passes[passIndex("Bloom prefilter")];
+                Require(std::any_of(prefilter.uses.begin(), prefilter.uses.end(), [&](const auto& use) {
+                    return use.access == FrameGraph::Access::Sample && use.texture == sceneHdr->texture && use.input == sceneHdr->input;
+                }), "Bloom did not read the same scene HDR version as DLSS");
+                const auto dlssHdr = std::find_if(pass.uses.begin(), pass.uses.end(), [&](const auto& use) {
+                    return use.access == FrameGraph::Access::StorageWrite && graph.textures[use.texture].name == "DLSS HDR output";
+                });
+                Require(dlssHdr != pass.uses.end() && dlssHdr->output != FrameGraph::Invalid, "DLSS did not write an HDR output");
+                const auto readsDlssHdr = [&](const char* name) {
+                    const auto& consumer = graph.passes[passIndex(name)];
+                    return std::any_of(consumer.uses.begin(), consumer.uses.end(), [&](const auto& use) {
+                        return use.access == FrameGraph::Access::Sample && use.texture == dlssHdr->texture &&
+                            use.input == dlssHdr->output;
+                    });
+                };
+                Require(!readsDlssHdr("Bloom prefilter"), "Bloom used temporally reconstructed HDR");
+                Require(readsDlssHdr("Eye adaptation metering") && readsDlssHdr("Composite / tone mapping"),
+                    "Eye adaptation or the base color composite lost the DLSS HDR output");
                 checkVolumetric(true);
                 Require(passIndex("Copy volumetric lighting to scene") < passIndex("DLSS Super Resolution"),
                     "Volumetric lighting ran after HDR upscaling");

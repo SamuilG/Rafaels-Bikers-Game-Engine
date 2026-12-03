@@ -881,7 +881,8 @@ lut::DescriptorSetLayout create_post_image_descriptor_layout(lut::VulkanContext 
 
 	return lut::DescriptorSetLayout(aContext.device, layout);
 }
-lut::ImageWithView create_depth_buffer(lut::VulkanWindow const& aWindow, lut::Allocator const& aAllocator, VkExtent2D extent)
+lut::ImageWithView create_depth_buffer(lut::VulkanWindow const& aWindow, lut::Allocator const& aAllocator,
+	VkExtent2D extent, VkImageUsageFlags extraUsage)
 {
 	if (!extent.width || !extent.height) extent = aWindow.swapchainExtent;
 	VkImageCreateInfo imageInfo{};
@@ -896,8 +897,7 @@ lut::ImageWithView create_depth_buffer(lut::VulkanWindow const& aWindow, lut::Al
 	imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
 	imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
 
-	//imageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
-	imageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+	imageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | extraUsage;
 	imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 	imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
@@ -2625,6 +2625,7 @@ static lut::Pipeline create_overlay_pipeline(lut::VulkanWindow const& aWindow,
 	VkFormat colorFormat, VkFormat depthFormat, VkCullModeFlags cullMode = VK_CULL_MODE_NONE)
 {
 	const bool depthTest = depthFormat != VK_FORMAT_UNDEFINED;
+	const bool colorOutput = colorFormat != VK_FORMAT_UNDEFINED;
 	auto const vertSpirV = lut::load_file_u32(vertPath);
 	auto const fragSpirV = lut::load_file_u32(fragPath);
 
@@ -2692,13 +2693,13 @@ static lut::Pipeline create_overlay_pipeline(lut::VulkanWindow const& aWindow,
 	VkPipelineColorBlendStateCreateInfo blendInfo{};
 	blendInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
 	blendInfo.logicOpEnable = VK_FALSE;
-	blendInfo.attachmentCount = 1;
-	blendInfo.pAttachments = blendStates;
+	blendInfo.attachmentCount = colorOutput ? 1u : 0u;
+	blendInfo.pAttachments = colorOutput ? blendStates : nullptr;
 
 	VkPipelineDepthStencilStateCreateInfo depthInfo{};
 	depthInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
 	depthInfo.depthTestEnable = depthTest;
-	depthInfo.depthWriteEnable = VK_FALSE;
+	depthInfo.depthWriteEnable = depthTest && !colorOutput;
 	depthInfo.depthCompareOp = depthTest ? VK_COMPARE_OP_LESS_OR_EQUAL : VK_COMPARE_OP_ALWAYS;
 	depthInfo.minDepthBounds = 0.f;
 	depthInfo.maxDepthBounds = 1.f;
@@ -2712,8 +2713,8 @@ static lut::Pipeline create_overlay_pipeline(lut::VulkanWindow const& aWindow,
 
 	VkPipelineRenderingCreateInfo renderingInfo{};
 	renderingInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
-	renderingInfo.colorAttachmentCount = 1;
-	renderingInfo.pColorAttachmentFormats = &colorFormat;
+	renderingInfo.colorAttachmentCount = blendInfo.attachmentCount;
+	renderingInfo.pColorAttachmentFormats = colorOutput ? &colorFormat : nullptr;
 	renderingInfo.depthAttachmentFormat = depthFormat;
 
 	VkGraphicsPipelineCreateInfo pipeInfo{};
@@ -2755,6 +2756,18 @@ lut::Pipeline create_portal_shard_pipeline(lut::VulkanWindow const& aWindow, VkP
 {
 	return create_overlay_pipeline(aWindow, aPipelineLayout, cfg::kPortalShardVertShaderPath,
 		cfg::kPortalShardFragShaderPath, VK_FORMAT_R16G16B16A16_SFLOAT, cfg::kDepthFormat, VK_CULL_MODE_BACK_BIT);
+}
+
+lut::Pipeline create_portal_backface_pipeline(lut::VulkanWindow const& aWindow, VkPipelineLayout aPipelineLayout)
+{
+	return create_overlay_pipeline(aWindow, aPipelineLayout, cfg::kPortalBackfaceVertShaderPath,
+		cfg::kPortalBackfaceFragShaderPath, VK_FORMAT_R16G16B16A16_SFLOAT, cfg::kDepthFormat);
+}
+
+lut::Pipeline create_portal_backface_depth_pipeline(lut::VulkanWindow const& aWindow, VkPipelineLayout aPipelineLayout)
+{
+	return create_overlay_pipeline(aWindow, aPipelineLayout, cfg::kPortalBackfaceVertShaderPath,
+		cfg::kPortalBackfaceDepthFragShaderPath, VK_FORMAT_UNDEFINED, cfg::kDepthFormat);
 }
 
 static VkPipelineVertexInputStateCreateInfo skinned_vertex_input()
@@ -3157,7 +3170,7 @@ lut::DescriptorSetLayout create_ssao_descriptor_layout(lut::VulkanContext const&
 	bindings[1].descriptorCount = 1;
 	bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
-	// Binding 2: Noise Texture (我们自己生成的 4x4 贴图)
+	// Binding 2: depth including AO-only occluders, used for kernel samples.
 	bindings[2].binding = 2;
 	bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 	bindings[2].descriptorCount = 1;

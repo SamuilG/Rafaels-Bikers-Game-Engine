@@ -54,7 +54,8 @@ public:
     void ResetHistory();
     void Shutdown(); // Caller has completed outstanding graphics submissions.
     bool BeginFrame(const RenderSettings&, const glm::mat4& view, const glm::mat4& projection,
-        glm::vec2 viewportSize, const void* scene, bool enabled, bool jitterEnabled = true, uint32_t jitterPhases = 16);
+        glm::vec2 viewportSize, const void* scene, bool enabled, bool jitterEnabled = true, uint32_t jitterPhases = 16,
+        VkExtent2D activeExtent = {});
     void Prepare(const labut2::VulkanContext&, const labut2::Allocator&, size_t slot,
         const glm::mat4& jitteredViewProjection, const glm::mat4& jitteredProjection,
         const std::vector<RenderBatch>& opaque, const std::vector<RenderBatch>& skinned,
@@ -109,6 +110,8 @@ private:
     std::vector<Frame> mFrames;
     std::array<bool, 2> mHistoryInitialized{};
     VkExtent2D mExtent{};
+    VkExtent2D mActiveExtent{};
+    VkExtent2D ActiveExtent() const { return mActiveExtent.width && mActiveExtent.height ? mActiveExtent : mExtent; }
     std::map<Key, PreviousObject> mPreviousObjects, mPendingObjects;
     std::vector<glm::mat4> mPreviousBones, mPendingBones;
     glm::mat4 mPreviousViewProjection{1}, mPendingViewProjection{1};

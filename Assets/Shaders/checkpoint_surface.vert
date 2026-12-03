@@ -40,19 +40,17 @@ float particleRandom(uint index) {
     return float(((bits >> 22u) ^ bits) >> 8u) * (1.0 / 16777216.0);
 }
 
-vec3 birthOffset(vec3 local, float birth) {
+vec3 birthOffset(vec3 local, float birth, vec4 currentWave) {
     CheckpointSpiralPosition point = checkpointSpiralPosition(local);
     float sampleIndex = (scene.dustTiming.w - birth) / scene.dustTiming.z;
     if (sampleIndex <= 0.0) {
-        vec4 wave = vec4(scene.waveCenterAndRadius.w, scene.waveShape.x, scene.waveShape.y * scene.waveShape.z,
-            scene.waveShape.w);
-        vec3 now = checkpointWaveOffset(local, point, wave);
+        vec3 now = checkpointSpiralOffset(local, point, currentWave);
         float blend = (birth - scene.dustTiming.w) / max(scene.dustTiming.x - scene.dustTiming.w, 0.0001);
-        return mix(checkpointWaveOffset(local, point, scene.dustHistory[0]), now, clamp(blend, 0.0, 1.0));
+        return mix(checkpointSpiralOffset(local, point, scene.dustHistory[0]), now, clamp(blend, 0.0, 1.0));
     }
     int index = min(int(sampleIndex), dustHistorySize - 2);
-    return mix(checkpointWaveOffset(local, point, scene.dustHistory[index]),
-        checkpointWaveOffset(local, point, scene.dustHistory[index + 1]), clamp(sampleIndex - float(index), 0.0, 1.0));
+    return mix(checkpointSpiralOffset(local, point, scene.dustHistory[index]),
+        checkpointSpiralOffset(local, point, scene.dustHistory[index + 1]), clamp(sampleIndex - float(index), 0.0, 1.0));
 }
 
 float emissionBoost(CheckpointSpiralPosition point, float birth) {
@@ -77,7 +75,7 @@ vec3 accumulatedPush(vec3 localAnchor, CheckpointSpiralPosition point, vec3 norm
     for (int i = 0; i < dustHistorySize; ++i) {
         float sampleTime = scene.dustTiming.w - float(i) * scene.dustTiming.z;
         if (sampleTime < birth) break;
-        vec3 offset = checkpointWaveOffset(localAnchor, point, scene.dustHistory[i]);
+        vec3 offset = checkpointSpiralOffset(localAnchor, point, scene.dustHistory[i]);
         if (offset == vec3(0.0)) continue;
         float normalOffset = dot(offset, normal);
         vec3 impulse = offset - min(normalOffset, 0.0) * normal + normal * (0.65 * length(offset));
@@ -123,7 +121,6 @@ void main() {
     vec2 newPoint = vec2(random.x, 1.0 - random.x) * sqrt(random.y);
     vec2 weights = mix(vec2(particle.bAndWeightB.w, particle.cAndWeightC.w), newPoint, 0.16);
     vec3 localAnchor = a + ab * weights.x + ac * weights.y;
-    vec3 anchor = center + localAnchor;
     CheckpointSpiralPosition point = checkpointSpiralPosition(localAnchor);
     float birth = scene.dustTiming.x - age;
     if (!ambient && particleRandom(key + 4u) >= emissionBoost(point, birth)) {
@@ -149,8 +146,13 @@ void main() {
         return;
     }
 
-    vec3 startOffset = birthOffset(a, birth) * (1.0 - weights.x - weights.y)
-        + birthOffset(b, birth) * weights.x + birthOffset(c, birth) * weights.y;
+    vec4 currentWave = checkpointWaveSample(scene.waveCenterAndRadius.w, scene.waveShape);
+    vec3 startOffset = birthOffset(a, birth, currentWave) * (1.0 - weights.x - weights.y)
+        + birthOffset(b, birth, currentWave) * weights.x + birthOffset(c, birth, currentWave) * weights.y;
+    vec3 grainCenter = localAnchor + startOffset + drift + push;
+    // Sample the ring at the airborne grain's current position, once, in the
+    // same frame as the mesh. The ring jolt is not kept as travel history.
+    vec3 ringJolt = checkpointRingOffset(grainCenter, length(grainCenter), currentWave);
     float angle = random.z * 6.2831853 + age * mix(-2.0, 2.0, random.x);
     mat2 rotation = mat2(cos(angle), sin(angle), -sin(angle), cos(angle));
     float size = particle.aAndSize.w * mix(0.38, 0.93, random.y * random.y)
@@ -158,7 +160,7 @@ void main() {
     vec2 corner = rotation * corners[gl_VertexIndex] * size;
     float tilt = smoothstep(0.0, 0.48, age) * sin(phase.y + random.z * 6.2831853);
     vec3 grainBitangent = bitangent * cos(tilt) + normal * sin(tilt);
-    v2fPos = anchor + startOffset + drift + push + tangent * corner.x + grainBitangent * corner.y;
+    v2fPos = center + grainCenter + ringJolt + tangent * corner.x + grainBitangent * corner.y;
     vec3 grainNormal = cross(tangent, grainBitangent);
     v2fNormal = dot(grainNormal, scene.cameraPosition.xyz - v2fPos) < 0.0 ? -grainNormal : grainNormal;
 

@@ -1636,7 +1636,7 @@ namespace engine {
             ImGui::BeginDisabled(!fogAvailable);
             ImGui::Checkbox(_SL("Volumetric Lighting"), &fog.enabled);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                ImGui::SetTooltip("%s", fogAvailable ? _SL("Scatters the primary directional light through fog in the main view.")
+                ImGui::SetTooltip("%s", fogAvailable ? _SL("Scatters the primary directional light and spotlights through fog in the main view.")
                     : _SL("Available in the Deferred Default view with Show SSGI only turned off."));
             }
             if (fog.enabled) {
@@ -1646,7 +1646,7 @@ namespace engine {
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Extinction per scene unit. Higher values produce denser fog."));
                 ImGui::SliderFloat(_SL("Fog scattering strength"), &fog.scatteringStrength, 0.0f,
                     VolumetricLightingSettings::kMaxScatteringStrength, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Scales the directional light scattered by the fog."));
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Scales the light scattered by the fog."));
                 ImGui::SliderFloat(_SL("Fog anisotropy (g)"), &fog.anisotropy,
                     VolumetricLightingSettings::kMinAnisotropy, VolumetricLightingSettings::kMaxAnisotropy,
                     "%+.2f", ImGuiSliderFlags_AlwaysClamp);

@@ -6,6 +6,11 @@ layout(location = 0) out float oAoColor;
 
 layout(set = 0, binding = 0) uniform sampler2D uDepthMap;
 layout(set = 0, binding = 1) uniform sampler2D uNormalMap;
+layout(set = 0, binding = 2) uniform sampler2D uOccluderDepthMap;
+
+layout(push_constant) uniform SsaoParameters {
+    layout(offset = 12) float useOccluderDepth;
+} pc;
 
 layout(set = 0, binding = 3) uniform SceneUniforms {
     mat4 view;
@@ -90,7 +95,9 @@ void main() {
         
         if(offset.x < 0.0 || offset.x > 1.0 || offset.y < 0.0 || offset.y > 1.0) continue;
 
-        float sampleDepth = texture(uDepthMap, offset.xy).r;
+        float sampleDepth = pc.useOccluderDepth > 0.5
+            ? texture(uOccluderDepthMap, offset.xy).r
+            : texture(uDepthMap, offset.xy).r;
         vec4 sampleClipPos = vec4(offset.xy * 2.0 - 1.0, sampleDepth, 1.0);
         vec4 sampleViewPos = projInv * sampleClipPos;
         float actualZ = sampleViewPos.z / sampleViewPos.w;

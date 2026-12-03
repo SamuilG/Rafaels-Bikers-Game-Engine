@@ -6,7 +6,7 @@ layout(push_constant) uniform VolumetricParameters {
     mat4 inverseViewProjection;
     vec4 cameraPosition;
     vec4 medium;   // Extinction density, scattering strength, anisotropy, maximum ray distance.
-    vec4 controls; // Step count, editor backdrop flag, reserved, reserved.
+    vec4 controls; // Step count, editor backdrop flag, spotlight bitmask, reserved.
 } fog;
 
 const float kHalfFloatMax = 65504.0;

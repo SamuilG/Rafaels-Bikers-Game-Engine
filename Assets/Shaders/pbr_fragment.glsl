@@ -73,7 +73,7 @@ float ditherThreshold4x4(vec2 fragCoord)
     return (bayer[index] + 0.5) / 16.0;
 }
 
-vec3 getNormalFromMap(float ringFlash)
+vec3 getNormalFromMap()
 {
     vec3 sampled = texture(uTexNormal, v2fTexCoord).xyz;
     vec3 tangentNormal = sampled * 2.0 - 1.0;
@@ -95,7 +95,7 @@ vec3 getNormalFromMap(float ringFlash)
             CheckpointSpiralPosition point = checkpointSpiralPosition(v2fPos - uScene.checkpointCenterAndRadius.xyz);
             float pulse = abs(checkpointWavePulse(point, uScene.checkpointCenterAndRadius.w,
                 uScene.checkpointShape.x, uScene.checkpointShape.w)) * uScene.checkpointShape.z;
-            float faceWeight = min(pulse + ringFlash, 1.0) * 0.22;
+            float faceWeight = pulse * 0.22;
             N = normalize(mix(N, dot(N, face) < 0.0 ? -face : face, faceWeight));
         }
     }
@@ -117,13 +117,6 @@ void main()
     vec3 emissive = texture(uTexEmissive, v2fTexCoord).rgb * pc.emissiveFactor.rgb;
     float emissiveIntensity = 5.0;
     emissive *= emissiveIntensity;
-    float ringFlash = 0.0;
-    if ((pc.drawFlags & checkpointWaveDrawBit) != 0u) {
-        float radius = length(v2fPos - uScene.checkpointCenterAndRadius.xyz);
-        ringFlash = checkpointRingPulse(radius, uScene.checkpointCenterAndRadius.w,
-            uScene.checkpointShape.x, uScene.checkpointShape.w) * uScene.checkpointShape.z;
-        emissive += mix(vec3(0.035), baseColor, 0.78) * (0.38 * ringFlash);
-    }
 
     // --- ORM 贴图解析 ---
     vec4 pbrSample = texture(uTexRoughness, v2fTexCoord);
@@ -135,7 +128,7 @@ void main()
 
 
     // --- 2. 几何向量计算 ---
-    vec3 N = getNormalFromMap(ringFlash);
+    vec3 N = getNormalFromMap();
     vec3 V = normalize(uScene.cameraPos.xyz - v2fPos);
     // =================================================================
     // 【核心修复】：高光抗锯齿 (Specular Anti-Aliasing)

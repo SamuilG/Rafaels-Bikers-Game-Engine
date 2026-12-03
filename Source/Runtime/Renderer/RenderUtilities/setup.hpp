@@ -51,10 +51,12 @@ namespace glsl {
 		engine::DirectionalShadowGpu directionalShadow;
 		CheckpointWaveParameters checkpointWave;
 		CheckpointDustMotion checkpointDust;
+		glm::vec4 portalViewport{0.0f};
 	};
     static_assert(offsetof(SceneUniform, environment) == 1568 && offsetof(SceneUniform, directionalShadow) == 1600 &&
         offsetof(SceneUniform, checkpointWave) == 1632 && offsetof(SceneUniform, checkpointDust) == 1664 &&
-        offsetof(CheckpointDustMotion, history) == 16 && sizeof(SceneUniform) == 2192);
+        offsetof(CheckpointDustMotion, history) == 16 && offsetof(SceneUniform, portalViewport) == 2192 &&
+        sizeof(SceneUniform) == 2208);
 }
 
 namespace cfg
@@ -118,6 +120,9 @@ namespace cfg
 	constexpr char const* kPortalVertShaderPath = SHADERDIR_ "portal.vert.spv";
 	constexpr char const* kPortalShardVertShaderPath = SHADERDIR_ "portal_shard.vert.spv";
 	constexpr char const* kPortalShardFragShaderPath = SHADERDIR_ "portal_shard.frag.spv";
+	constexpr char const* kPortalBackfaceVertShaderPath = SHADERDIR_ "portal_backface.vert.spv";
+	constexpr char const* kPortalBackfaceFragShaderPath = SHADERDIR_ "portal_backface.frag.spv";
+	constexpr char const* kPortalBackfaceDepthFragShaderPath = SHADERDIR_ "portal_backface_depth.frag.spv";
 	constexpr char const* kPortalFragShaderPath = SHADERDIR_ "portal.frag.spv";
 	// 【新增】：SSR 屏幕空间反射
 	constexpr char const* kSsrFragShaderPath = SHADERDIR_ "ssr.frag.spv";
@@ -163,7 +168,7 @@ lut::ImageWithView create_skybox_cubemap(lut::VulkanWindow const& aWindow, lut::
 lut::DescriptorSetLayout create_object_descriptor_layout( lut::VulkanWindow const& );
 lut::DescriptorSetLayout create_post_proc_descriptor_layout( lut::VulkanWindow const& );
 
-lut::ImageWithView create_depth_buffer( lut::VulkanWindow const&, lut::Allocator const&, VkExtent2D extent = {});
+lut::ImageWithView create_depth_buffer( lut::VulkanWindow const&, lut::Allocator const&, VkExtent2D extent = {}, VkImageUsageFlags extraUsage = 0);
 lut::ImageWithView create_offscreen_buffer(lut::VulkanWindow const&, lut::Allocator const&,
 	VkImageUsageFlags extraUsage = 0);
 lut::ImageWithView create_offscreen_buffer(lut::VulkanContext const&, lut::Allocator const&,
@@ -214,6 +219,8 @@ lut::PipelineLayout create_speed_post_pipeline_layout(lut::VulkanContext const& 
 lut::Pipeline create_speed_post_pipeline(lut::VulkanWindow const& aWindow, VkPipelineLayout aPipelineLayout, char const* fragPath = cfg::kSpeedPostFragShaderPath);
 lut::Pipeline create_portal_wave_surface_pipeline(lut::VulkanWindow const& window, VkPipelineLayout layout);
 lut::Pipeline create_portal_shard_pipeline(lut::VulkanWindow const& aWindow, VkPipelineLayout aPipelineLayout);
+lut::Pipeline create_portal_backface_pipeline(lut::VulkanWindow const& aWindow, VkPipelineLayout aPipelineLayout);
+lut::Pipeline create_portal_backface_depth_pipeline(lut::VulkanWindow const& aWindow, VkPipelineLayout aPipelineLayout);
 lut::Pipeline create_checkpoint_surface_pipeline(lut::VulkanWindow const& window, VkPipelineLayout layout,
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT);
 // p2_1.5 shadow mapping

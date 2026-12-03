@@ -14,11 +14,12 @@ layout(push_constant) uniform PortalWave {
     vec4 originRadius;
     vec4 shape;
     vec4 clipPlane;
+    vec4 viewport;
 } wave;
 
 void main() {
     vec2 mask = portalWaveMask(uv, sceneDepth, waveCells, wave.worldFromClip,
-        wave.originRadius, wave.shape.xyz, wave.clipPlane) * wave.shape.y;
+        wave.originRadius, wave.shape.xyz, wave.clipPlane, ivec2(wave.viewport.xy)) * wave.shape.y;
     vec4 color = texelFetch(sceneColor, ivec2(gl_FragCoord.xy), 0);
     outputColor = vec4(applyPortalWaveColor(color.rgb, mask), color.a);
 }

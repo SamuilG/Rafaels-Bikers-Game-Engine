@@ -8,6 +8,7 @@ struct VolumetricLightingSettings;
 
 class VolumetricLighting {
 public:
+    static bool HasLights(const glsl::SceneUniform&);
     bool NeedsConfigure(VkImageView depth) const;
     // Reconfigure only when the previous frame resources are idle.
     void Configure(const labut2::VulkanWindow&, const labut2::Allocator&, VkDescriptorSetLayout sceneLayout,

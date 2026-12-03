@@ -392,6 +392,8 @@ workspace "EngineWorkspace"
             buildinputs { "Assets/Shaders/portal_grade.glsl" }
         filter "files:Assets/Shaders/speed_postprocess.frag or files:Assets/Shaders/portal_wave_surface.frag"
             buildinputs { "Assets/Shaders/portal_wave_mask.glsl" }
+        filter "files:Assets/Shaders/portal.frag or files:Assets/Shaders/portal_backface.frag or files:Assets/Shaders/portal_backface.vert or files:Assets/Shaders/portal_backface_depth.frag"
+            buildinputs { "Assets/Shaders/portal_aperture.glsl" }
         filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/skybox.frag"
             buildinputs { "Assets/Shaders/environment.glsl" }
         filter "files:Assets/Shaders/taa_motion.vert or files:Assets/Shaders/taa_motion_skinned.vert"

@@ -9,8 +9,8 @@ struct BloomSettings;
 
 class Bloom {
 public:
-    // Reconfigure only when the previous frame resources are idle.
-    void Configure(const labut2::VulkanWindow&, const labut2::Allocator&, VkExtent2D resolvedExtent,
+    // Reconfigure when previous frames are idle. sourceExtent is the size of hdr.
+    void Configure(const labut2::VulkanWindow&, const labut2::Allocator&, VkExtent2D sourceExtent,
         const ImageAndView& hdr, const ImageAndView& metadata, const ImageAndView& ssr, const ImageAndView& ssao);
     ImageAndView Output() const;
     void Record(VkCommandBuffer, const BloomSettings&, bool editorBackdrop, bool applyScreenEffects, FrameGraph*);

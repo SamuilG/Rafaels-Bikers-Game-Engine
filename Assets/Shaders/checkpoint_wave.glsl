@@ -38,21 +38,28 @@ float checkpointWavePulse(CheckpointSpiralPosition point, float waveRadius, floa
     return sin(checkpointFullTurn * squared * squared) * smoothstep(0.0, 0.19, phase) * radialFade * axisFade;
 }
 
+float checkpointRingFlicker(float phase) {
+    float beats = 0.52 + 0.33 * sin(11.0 * phase) + 0.15 * sin(5.0 * phase + 1.6);
+    return mix(0.15, 0.64, smoothstep(0.27, 0.79, beats));
+}
+
 float checkpointRingPulse(float radius, float waveRadius, float halfWidth, float phase) {
     float front = abs(radius - waveRadius * 1.20) / max(0.44 * halfWidth, 0.001);
     if (front >= 1.0) return 0.0;
-
-    // The concentric front has its own flicker, independent of azimuth.
-    float beats = 0.52 + 0.33 * sin(11.0 * phase) + 0.15 * sin(5.0 * phase + 1.6);
-    float flicker = mix(0.15, 0.64, smoothstep(0.27, 0.79, beats));
-    return (0.5 + 0.5 * cos(0.5 * checkpointFullTurn * front)) * flicker;
+    float envelope = 0.5 + 0.5 * cos(0.5 * checkpointFullTurn * front);
+    return envelope * checkpointRingFlicker(phase);
 }
 
-vec3 checkpointWaveOffset(vec3 local, CheckpointSpiralPosition point, vec4 wave) {
+vec3 checkpointRingOffset(vec3 local, float radius, vec4 wave) {
+    if (wave.z <= 0.0) return vec3(0.0);
+    float strength = wave.z * checkpointRingPulse(radius, wave.x, wave.y, wave.w);
+    return local * (strength / max(0.001, radius));
+}
+
+vec3 checkpointSpiralOffset(vec3 local, CheckpointSpiralPosition point, vec4 wave) {
     if (wave.z <= 0.0) return vec3(0.0);
     float spiral = checkpointWavePulse(point, wave.x, wave.y, wave.w);
-    float ring = checkpointRingPulse(point.radius, wave.x, wave.y, wave.w);
-    if (spiral == 0.0 && ring == 0.0) return vec3(0.0);
+    if (spiral == 0.0) return vec3(0.0);
     vec3 radial = local / max(0.001, point.radius);
     vec3 tangent = vec3(local.z, 0.0, -local.x) / max(0.001, point.horizontalRadius);
 
@@ -62,12 +69,17 @@ vec3 checkpointWaveOffset(vec3 local, CheckpointSpiralPosition point, vec4 wave)
     float stretch = 0.5 + 0.5 * sin(band * 1.27 - wave.w * 2.0);
     vec3 drift = vec3(sideways * 0.16, -0.05 - 0.21 * stretch, -sideways * 0.11);
     vec3 spiralDirection = radial * (0.64 + stretch * 0.18) + tangent * 0.18 + drift;
-    return (spiralDirection * spiral + radial * ring) * wave.z;
+    return spiralDirection * (spiral * wave.z);
+}
+
+vec4 checkpointWaveSample(float radius, vec4 shape) {
+    return vec4(radius, shape.x, shape.y * shape.z, shape.w);
 }
 
 vec3 displaceCheckpointVertex(vec3 world, vec4 centerAndRadius, vec4 shape) {
     vec3 local = world - centerAndRadius.xyz;
-    vec4 wave = vec4(centerAndRadius.w, shape.x, shape.y * shape.z, shape.w);
-    return world + checkpointWaveOffset(local, checkpointSpiralPosition(local), wave);
+    vec4 wave = checkpointWaveSample(centerAndRadius.w, shape);
+    CheckpointSpiralPosition point = checkpointSpiralPosition(local);
+    return world + checkpointSpiralOffset(local, point, wave) + checkpointRingOffset(local, point.radius, wave);
 }
 #endif

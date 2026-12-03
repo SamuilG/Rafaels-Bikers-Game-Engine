@@ -363,7 +363,16 @@ void TestVolumetricLighting(Gpu& gpu) {
     scene.lightColor = {2, 1, .5f, 3};
     scene.cascadeSplits = {2, 4, 8, 0};
     for (auto& cascade : scene.lightVP) cascade[2][2] = -.125f;
-    const auto ubo = gpu.Buffer(sizeof(scene), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &scene).buffer;
+    const auto& uniform = gpu.Buffer(sizeof(scene), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &scene);
+    const auto ubo = uniform.buffer;
+    const auto uniformAllocation = uniform.allocation;
+    const auto updateScene = [&] {
+        void* mapped{};
+        VK_CHECK(vmaMapMemory(gpu.allocator.allocator, uniformAllocation, &mapped));
+        std::memcpy(mapped, &scene, sizeof(scene));
+        VK_CHECK(vmaFlushAllocation(gpu.allocator.allocator, uniformAllocation, 0, sizeof(scene)));
+        vmaUnmapMemory(gpu.allocator.allocator, uniformAllocation);
+    };
     const auto sceneLayout = TestSetLayout(device, {1}, true);
     const auto inputLayout = TestSetLayout(device, {0, 1, 2});
     const std::array setLayouts{sceneLayout.handle, inputLayout.handle};
@@ -474,6 +483,72 @@ void TestVolumetricLighting(Gpu& gpu) {
         "Depth-aware fog resolve borrowed distant scattering across a thin foreground surface");
     checkPixel(edge[center], coveredColor(skyT, skyS, 1), "Depth-aware fog resolve lost the adjacent lit sky");
     std::cout << "PASS volumetric Beer-Lambert extinction, directional CSM scattering, capped sky, editor coverage and depth-aware resolve\n";
+
+    depths.fill(.5f);
+    gpu.Upload(depth.image, size, 1, depths.data(), sizeof(depths), VK_IMAGE_ASPECT_DEPTH_BIT);
+    const auto sunDirection = scene.lightPos, sunColor = scene.lightColor;
+    scene.lightPos = scene.lightColor = glm::vec4(0);
+    scene.lightCount = 2;
+    // Spotlight at scene light index 1 to exercise routing through the mask.
+    auto* const spot = &scene.lights[4];
+    spot[0] = {0, 0, 1, 2};
+    spot[1] = {.25f, .5f, 1, 20};
+    spot[2] = {0, 0, -1, 6};
+    spot[3] = {glm::cos(glm::radians(15.f)), glm::cos(glm::radians(25.f)), 1, 2};
+    updateScene();
+    checkPixel(integrate()[centerRay], {0, 0, 0, 4}, "A spotlight outside the active mask should not scatter");
+    parameters.controls.z = 2;
+    const auto spotOnly = integrate()[centerRay];
+    Require(spotOnly[2] > .05f, "A spotlight-only scene must produce in-cone scattering");
+    checkPixel(spotOnly, {spotOnly[2] * .25f, spotOnly[2] * .5f, spotOnly[2], 4},
+        "Spotlight scattering must retain the light color and the surface ray guide");
+    checkPixel(compose()[center], {surface[0] * surfaceT + spotOnly[0], surface[1] * surfaceT + spotOnly[1],
+        surface[2] * surfaceT + spotOnly[2], surface[3]}, "Volumetric composite lost the spotlight contribution");
+
+    std::copy_n(spot, 4, &scene.lights[8]);
+    scene.lights[11].w = 0;
+    scene.lightCount = 3;
+    updateScene();
+    parameters.controls.z = 6;
+    checkPixel(integrate()[centerRay], {2 * spotOnly[0], 2 * spotOnly[1], 2 * spotOnly[2], 4},
+        "Multiple masked spotlights must accumulate");
+    parameters.controls.z = 2;
+    scene.lightCount = 2;
+    spot[2] = {1, 0, 0, 6};
+    updateScene();
+    checkPixel(integrate()[centerRay], {0, 0, 0, 4}, "Spotlight scattered outside its cone");
+    spot[2] = {0, 0, -1, .5f};
+    updateScene();
+    checkPixel(integrate()[centerRay], {0, 0, 0, 4}, "Spotlight scattered beyond its range");
+    spot[2].w = 6;
+    updateScene();
+    const std::array blockedSpotDepths{1.0f, 1.0f, 1.0f, 0.0f};
+    gpu.Upload(shadow.image, 1, 4, blockedSpotDepths.data(), sizeof(blockedSpotDepths), VK_IMAGE_ASPECT_DEPTH_BIT);
+    checkPixel(integrate()[centerRay], {0, 0, 0, 4}, "Spotlight shadow owner ignored depth-array layer 3");
+    spot[3].w = 0;
+    updateScene();
+    checkPixel(integrate()[centerRay], spotOnly, "A spotlight sampled another light's shadow layer");
+    scene.lightPos = sunDirection;
+    scene.lightColor = sunColor;
+    updateScene();
+    checkPixel(integrate()[centerRay], {spotOnly[0] + surfaceS, spotOnly[1] + surfaceS * .5f,
+        spotOnly[2] + surfaceS * .25f, 4}, "Spotlight and directional scattering must accumulate");
+
+    // The far ray crosses this narrow cone in only .035 world units. It must
+    // survive even when ordinary full-ray step intervals are much larger.
+    scene.lightPos = scene.lightColor = glm::vec4(0);
+    spot[0] = {1, 0, -2.17f, 2};
+    spot[1].w = 150;
+    spot[2] = {-1, 0, 0, 3};
+    spot[3] = {glm::cos(glm::radians(.5f)), glm::cos(glm::radians(1.f)), 1, 0};
+    updateScene();
+    parameters.medium.w = 40;
+    depths[center] = 1;
+    gpu.Upload(depth.image, size, 1, depths.data(), sizeof(depths), VK_IMAGE_ASPECT_DEPTH_BIT);
+    const auto narrow = integrate()[centerRay];
+    Require(std::isfinite(narrow[2]) && narrow[2] > .004f && narrow[3] == 40,
+        "A narrow spotlight crossing was missed along a long view ray");
+    std::cout << "PASS volumetric spot-only light, cone and range clipping, narrow beams, layer 3 shadows and additive sunlight\n";
 }
 }
 void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {

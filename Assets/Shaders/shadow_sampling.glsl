@@ -32,12 +32,24 @@ float SampleShadowCascade(int cascadeIdx)
 	vec2 texelSize = 1.0 / vec2(textureSize(uShadowMap, 0).xy);
 	float shadow = 0.0;
 	float filterSize = uScene.directionalShadowSampling.y;
+	float mapScale = uScene.directionalShadowRaster.w;
+	if (mapScale <= 0.0 || mapScale >= 1.0) {
+		for(int i = 0; i < 16; ++i) {
+			vec2 offset = poissonDisk[i] * texelSize * filterSize;
+			shadow += texture(uShadowMap, vec4(projCoords.xy + offset, float(cascadeIdx), currentDepth));
+		}
+		return shadow / 16.0;
+	}
+	vec2 shadowUv = projCoords.xy * mapScale;
 
-	for(int i = 0; i < 16; ++i)
-	{
+	for(int i = 0; i < 16; ++i) {
 		vec2 offset = poissonDisk[i] * texelSize * filterSize;
-		// 注意 texture() 搭配 sampler2DArrayShadow 返回的是 float(可见度 0.0~1.0)
-		shadow += texture(uShadowMap, vec4(projCoords.xy + offset, float(cascadeIdx), currentDepth));
+		vec2 uv = shadowUv + offset;
+		// Reproduce the sampler's lit border without reading the unused tile.
+		vec2 edge = clamp(min(uv, mapScale - uv) / texelSize + 0.5, 0.0, 1.0);
+		float coverage = edge.x * edge.y;
+		uv = clamp(uv, texelSize * 0.5, mapScale - texelSize * 0.5);
+		shadow += mix(1.0, texture(uShadowMap, vec4(uv, float(cascadeIdx), currentDepth)), coverage);
 	}
 	return shadow / 16.0;
 }

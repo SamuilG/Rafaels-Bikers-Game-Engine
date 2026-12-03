@@ -77,7 +77,7 @@ struct DirectionalLightState {
 // Appended to SceneUniform without moving the existing shader/IBL prefix.
 struct DirectionalShadowGpu {
     glm::vec4 sampling{0.00005f, 2.5f, 0.12f, 1.0f}; // receiver bias, filter, blend, strength
-    glm::vec4 raster{1.5f, 1.85f, 1.0f, 0.0f};       // constant, slope, enabled, unused
+    glm::vec4 raster{1.5f, 1.85f, 1.0f, 0.0f};       // constant, slope, enabled, map scale (zero uses the full layer)
 };
 inline DirectionalShadowGpu MakeDirectionalShadowGpu(const DirectionalLightState& light) {
     const auto& s = light.shadow;

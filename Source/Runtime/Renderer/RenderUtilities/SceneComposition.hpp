@@ -16,8 +16,8 @@ public:
         const ImageAndView& ssr, const ImageAndView& ssao, bool hdr, VkExtent2D extent = {});
     void Shutdown();
     void ApplyHdrEffects(VkCommandBuffer, bool editorBackdrop, FrameGraph*, const ScreenSpaceGiFrame* gi = nullptr);
-    void SeedReactive(VkCommandBuffer, uint32_t view, bool forceReactive, FrameGraph*);
-    void BeginTransparency(VkCommandBuffer, uint32_t view, const ImageAndView& depth, FrameGraph*);
+    void SeedReactive(VkCommandBuffer, uint32_t view, bool forceReactive, FrameGraph*, VkExtent2D viewport = {});
+    void BeginTransparency(VkCommandBuffer, uint32_t view, const ImageAndView& depth, FrameGraph*, VkExtent2D viewport = {});
     VkPipeline RigidPipeline() const { return mRigid.handle; }
     VkPipeline SkinnedPipeline() const { return mSkinned.handle; }
     ImageAndView HdrScratch() const { return {mHdrScratch.image, mHdrScratch.view}; }
@@ -25,7 +25,7 @@ public:
     static uint32_t MaskIndex(uint32_t view) { return (view + 1) / 2; }
 private:
     void Fullscreen(VkCommandBuffer, uint32_t view, VkPipeline, const ImageAndView& output,
-        VkAttachmentLoadOp load, float parameter);
+        VkAttachmentLoadOp load, float parameter, VkExtent2D viewport = {});
     Views mColors{}, mSceneMasks{};
     ImageAndView mSsr{}, mSsao{};
     labut2::ImageWithView mHdrScratch;

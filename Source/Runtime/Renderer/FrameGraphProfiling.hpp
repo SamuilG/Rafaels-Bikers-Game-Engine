@@ -16,7 +16,10 @@ public:
 };
 inline uint64_t PassLayoutSignature(const FrameGraph& graph) {
     ProfileHash hash;
-    for (const auto& pass : graph.passes) { hash.Text(pass.name); hash.Text(pass.category); }
+    for (const auto& pass : graph.passes) {
+        hash.Text(pass.name); hash.Text(pass.category);
+        hash.Add(pass.viewportWidth); hash.Add(pass.viewportHeight);
+    }
     return hash.value;
 }
 inline bool SameProfileLayout(const FrameGraph& a, const FrameGraph& b) {

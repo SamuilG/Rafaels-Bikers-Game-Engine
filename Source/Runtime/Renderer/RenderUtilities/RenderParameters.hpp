@@ -42,6 +42,7 @@ struct PortalWaveSurfaceParameters {
     glm::vec4 originRadius;
     glm::vec4 shape;
     glm::vec4 clipPlane;
+    glm::vec4 viewport;
 };
 struct PortalGroundMaterialMapping {
     glm::vec4 uAndSlab;
@@ -68,7 +69,7 @@ static_assert(offsetof(CameraPostParameters, portalSurfaceGrade) == 24);
 static_assert(offsetof(CameraPostParameters, waveWorldFromClip) == 32);
 static_assert(sizeof(CameraPostParameters) == 128);
 static_assert(sizeof(PortalGroundParameters) == 128);
-static_assert(sizeof(PortalWaveSurfaceParameters) == 112);
+static_assert(sizeof(PortalWaveSurfaceParameters) == 128);
 static_assert(sizeof(PortalGroundMaterialMapping) == 32);
 static_assert(sizeof(CheckpointWaveParameters) == 32);
 }

@@ -84,12 +84,13 @@ void SceneComposition::Shutdown() {
     mExtent = {}; mColors = {}; mSceneMasks = {};
 }
 void SceneComposition::Fullscreen(VkCommandBuffer cmd, uint32_t view, VkPipeline pipeline,
-    const ImageAndView& output, VkAttachmentLoadOp load, float parameter) {
+    const ImageAndView& output, VkAttachmentLoadOp load, float parameter, VkExtent2D extent) {
+    if (!extent.width || !extent.height) extent = mExtent;
     VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO}; attachment.imageView = output.view;
     attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; attachment.loadOp = load; attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO}; info.renderArea.extent = mExtent; info.layerCount = info.colorAttachmentCount = 1; info.pColorAttachments = &attachment;
+    VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO}; info.renderArea.extent = extent; info.layerCount = info.colorAttachmentCount = 1; info.pColorAttachments = &attachment;
     vkCmdBeginRendering(cmd, &info);
-    const VkViewport viewport{0, 0, float(mExtent.width), float(mExtent.height), 0, 1}; const VkRect2D scissor{{0, 0}, mExtent};
+    const VkViewport viewport{0, 0, float(extent.width), float(extent.height), 0, 1}; const VkRect2D scissor{{0, 0}, extent};
     vkCmdSetViewport(cmd, 0, 1, &viewport); vkCmdSetScissor(cmd, 0, 1, &scissor);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mLayout.handle, 0, 1, &mSets[view], 0, nullptr);
@@ -120,7 +121,7 @@ void SceneComposition::ApplyHdrEffects(VkCommandBuffer cmd, bool backdrop, Frame
     Barrier(cmd, mColors[0].image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     Barrier(cmd, mSceneMasks[0].image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
 }
-void SceneComposition::SeedReactive(VkCommandBuffer cmd, uint32_t view, bool force, FrameGraph* frameGraph) {
+void SceneComposition::SeedReactive(VkCommandBuffer cmd, uint32_t view, bool force, FrameGraph* frameGraph, VkExtent2D extent) {
     FrameGraphCapture graph(frameGraph); using Access = FrameGraph::Access;
     const auto& mask = Reactive(view);
     const std::string prefix = view == 0 ? "" : view < 3 ? "Portal A / " : "Portal B / ";
@@ -128,10 +129,11 @@ void SceneComposition::SeedReactive(VkCommandBuffer cmd, uint32_t view, bool for
     graph.Pass(prefix + "Portal reactive mask", "Temporal AA"); graph.Use(mSceneMasks[view].image, Access::Sample); graph.Use(mask.image, Access::Color);
     Barrier(cmd, mSceneMasks[view].image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     Barrier(cmd, mask.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    Fullscreen(cmd, view, mSeed.handle, {mask.image, mask.view}, VK_ATTACHMENT_LOAD_OP_DONT_CARE, force ? 1.f : 0.f);
+    Fullscreen(cmd, view, mSeed.handle, {mask.image, mask.view}, VK_ATTACHMENT_LOAD_OP_DONT_CARE, force ? 1.f : 0.f, extent);
     Barrier(cmd, mSceneMasks[view].image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
 }
-void SceneComposition::BeginTransparency(VkCommandBuffer cmd, uint32_t view, const ImageAndView& depth, FrameGraph* frameGraph) {
+void SceneComposition::BeginTransparency(VkCommandBuffer cmd, uint32_t view, const ImageAndView& depth, FrameGraph* frameGraph, VkExtent2D extent) {
+    if (!extent.width || !extent.height) extent = mExtent;
     FrameGraphCapture graph(frameGraph); using Access = FrameGraph::Access;
     const auto& mask = Reactive(view);
     graph.Pass(view == 0 ? "Forward transparency (HDR)" : view < 3 ? "Portal A / Forward transparency (HDR)" : "Portal B / Forward transparency (HDR)", "Transparency");
@@ -146,9 +148,9 @@ void SceneComposition::BeginTransparency(VkCommandBuffer cmd, uint32_t view, con
     graph.Use(depth.image, Access::DepthRead);
     VkRenderingAttachmentInfo depthInfo{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO}; depthInfo.imageView = depth.view;
     depthInfo.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL; depthInfo.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD; depthInfo.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO}; info.renderArea.extent = mExtent; info.layerCount = 1; info.colorAttachmentCount = 3; info.pColorAttachments = colors; info.pDepthAttachment = &depthInfo;
+    VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO}; info.renderArea.extent = extent; info.layerCount = 1; info.colorAttachmentCount = 3; info.pColorAttachments = colors; info.pDepthAttachment = &depthInfo;
     vkCmdBeginRendering(cmd, &info);
-    const VkViewport viewport{0, 0, float(mExtent.width), float(mExtent.height), 0, 1}; const VkRect2D scissor{{0, 0}, mExtent};
+    const VkViewport viewport{0, 0, float(extent.width), float(extent.height), 0, 1}; const VkRect2D scissor{{0, 0}, extent};
     vkCmdSetViewport(cmd, 0, 1, &viewport); vkCmdSetScissor(cmd, 0, 1, &scissor);
 }
 }

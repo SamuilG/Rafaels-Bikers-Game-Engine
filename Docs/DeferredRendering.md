@@ -109,31 +109,36 @@ Frame Graph now includes per-Pass GPU timing and guarded Forward/Deferred
 comparisons. See [the measured performance assessment](RenderingPerformance.md)
 for the current workload results and Tile/Cluster/MSAA priorities.
 
-## Directional volumetric lighting
+## Volumetric lighting
 
 Use **Render Settings → Rendering → Volumetric Lighting** in a Deferred view
-with a primary directional light. The effect defaults to off. Settings are
+with a primary directional light or a spotlight. The effect defaults to off. Settings are
 stored in the scene, and **Reset Volumetric Lighting** restores the defaults.
 
 | Control | Default | Effect |
 | --- | ---: | --- |
 | Fog density | 0.015 | Extinction per scene unit through the medium |
 | Fog scattering strength | 1.0 | Scales the light scattered toward the camera |
-| Fog anisotropy (g) | 0.35 | Positive values favor views looking toward the sun |
+| Fog anisotropy (g) | 0.35 | Positive values favor views looking toward a light source |
 | Fog distance | 40 | Caps the ray length, including sky rays |
-| Fog ray steps | 16 | Sets the number of shadow samples along each ray |
+| Fog ray steps | 16 | Sets the integration steps along each light's visible ray segment |
 
-The integrator samples a uniform medium and the primary light's three CSM
-cascades at half the native render resolution. Each step uses one shadow lookup
-and stable spatial jitter. The depth-guided upscale composites linear HDR
+The integrator samples a uniform medium at half the native render resolution
+using stable spatial jitter. The primary directional light reuses its three CSM
+cascades. Spotlights use their authored color, intensity, range, and inner and
+outer cone angles. Each spotlight marches only the part of the view ray inside
+its range and outer cone, which concentrates samples on narrow beams.
+The engine's assigned shadow-casting spotlight uses shadow layer 3. Additional
+spotlights contribute unshadowed scattering within their cones. Spotlights can
+illuminate the fog on their own or alongside the sun. The depth-guided upscale
+composites linear HDR
 scattering and Beer–Lambert attenuation at full native resolution. Frame Graph
 reports integration, composition and the copy to scene color separately.
 
 The pass runs after SSR, SSAO and optional SSGI, before HDR transparency, TAA
 or DLSS, and the final exposure and Bloom chain. The main view integrates to
 the Portal surface using its depth. Remote Portal views and transparent materials
-keep their current shading path. This first version covers one directional
-light and a uniform medium. Forward and diagnostic views bypass the effect.
+keep their current shading path. Forward and diagnostic views bypass the effect.
 
 ## Screen-space global illumination
 
@@ -219,10 +224,12 @@ with the configured antialiasing settings.
 The SDK chooses the scene resolution from the viewport render target's output
 size. The G-buffer, motion, Portal views and screen-space effects share the
 scene resolution. DLSS reconstructs HDR after Portal composition and transparent
-materials. Bloom reads the reconstructed HDR and starts at half the output
-resolution. Tone mapping, depth-tested overlays, refraction and
-camera effects run at the output resolution. The Frame Graph shows both sizes
-and a separate GPU duration for **DLSS Super Resolution**.
+materials. Bloom thresholds the scene HDR at the original render resolution so
+fine specular peaks can seed the glow. Its first level uses half the scene
+extent, rounded up, and the final composite adds the halo to the DLSS HDR.
+Exposure metering uses the reconstructed HDR. Tone mapping, depth-tested
+overlays, refraction and camera effects run at the output resolution. The Frame
+Graph shows both sizes and a separate GPU duration for **DLSS Super Resolution**.
 
 On Windows x64, extract the NVIDIA DLSS SDK and pass its root to Premake. The
 build links the NGX loader and copies the release runtime beside the executable.

@@ -228,8 +228,10 @@ void TemporalAntiAliasing::Shutdown() {
     mSampler = {}; mDepthSampler = {}; ResetHistory();
 }
 bool TemporalAntiAliasing::BeginFrame(const RenderSettings& settings, const glm::mat4& view, const glm::mat4& projection,
-    glm::vec2 viewport, const void* scene, bool enabled, bool jitterEnabled, uint32_t jitterPhases) {
+    glm::vec2 viewport, const void* scene, bool enabled, bool jitterEnabled, uint32_t jitterPhases, VkExtent2D activeExtent) {
     bool cut = mEnabled != enabled || scene != mLastScene || !(settings == mLastSettings) || viewport != mLastViewport;
+    cut |= activeExtent.width != mActiveExtent.width || activeExtent.height != mActiveExtent.height;
+    mActiveExtent = activeExtent;
     if (mHaveCamera) {
         const glm::mat4 world = glm::inverse(view), lastWorld = glm::inverse(mLastView);
         cut |= glm::length(glm::vec3(world[3] - lastWorld[3])) > 5.0f;
@@ -285,8 +287,9 @@ void TemporalAntiAliasing::Prepare(const lut::VulkanContext& context, const lut:
     };
     ensure(frame.objects, frame.objectCapacity, objects.size() * sizeof(Object));
     ensure(frame.bones, frame.boneCapacity, packedBones.size() * sizeof(glm::mat4));
+    const auto extent = ActiveExtent();
     Uniform uniform{vp, mHistoryValid ? mPreviousViewProjection : vp, glm::inverse(projection),
-        {std::clamp(mLastSettings.taaHistoryWeight, 0.0f, 0.98f), mHistoryValid ? 1.0f : 0.0f, float(mExtent.width), float(mExtent.height)},
+        {std::clamp(mLastSettings.taaHistoryWeight, 0.0f, 0.98f), mHistoryValid ? 1.0f : 0.0f, float(extent.width), float(extent.height)},
         glm::inverse(vp), glm::inverse(mLastView)[3], mPreviousCameraPosition, checkpointWave, {reactive ? 1.f : 0.f, 0, 0, 0}};
     upload(allocator, frame.uniform, &uniform, sizeof(uniform));
     upload(allocator, frame.objects, objects.data(), objects.size() * sizeof(Object));
@@ -348,9 +351,10 @@ void TemporalAntiAliasing::RecordMotion(VkCommandBuffer cmd, size_t slot, const 
     attachment.imageView = mMotion.view; attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     VkRenderingInfo pass{VK_STRUCTURE_TYPE_RENDERING_INFO};
-    pass.renderArea.extent = mExtent; pass.layerCount = pass.colorAttachmentCount = 1; pass.pColorAttachments = &attachment;
-    const VkViewport viewport{0, 0, float(mExtent.width), float(mExtent.height), 0, 1};
-    const VkRect2D scissor{{0, 0}, mExtent};
+    const auto extent = ActiveExtent();
+    pass.renderArea.extent = extent; pass.layerCount = pass.colorAttachmentCount = 1; pass.pColorAttachments = &attachment;
+    const VkViewport viewport{0, 0, float(extent.width), float(extent.height), 0, 1};
+    const VkRect2D scissor{{0, 0}, extent};
     vkCmdBeginRendering(cmd, &pass); vkCmdSetViewport(cmd, 0, 1, &viewport); vkCmdSetScissor(cmd, 0, 1, &scissor);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mMotionLayout.handle, 0, 1, &frame.motionSet, 0, nullptr);
     for (const auto& draw : frame.draws) {
@@ -384,9 +388,10 @@ void TemporalAntiAliasing::Resolve(VkCommandBuffer cmd, size_t slot, VkImage col
     attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     VkRenderingInfo pass{VK_STRUCTURE_TYPE_RENDERING_INFO};
-    pass.renderArea.extent = mExtent; pass.layerCount = pass.colorAttachmentCount = 1; pass.pColorAttachments = &attachment;
-    const VkViewport viewport{0, 0, float(mExtent.width), float(mExtent.height), 0, 1};
-    const VkRect2D scissor{{0, 0}, mExtent};
+    const auto extent = ActiveExtent();
+    pass.renderArea.extent = extent; pass.layerCount = pass.colorAttachmentCount = 1; pass.pColorAttachments = &attachment;
+    const VkViewport viewport{0, 0, float(extent.width), float(extent.height), 0, 1};
+    const VkRect2D scissor{{0, 0}, extent};
     for (uint32_t i = 0; i < 2; ++i) if (!mHistoryInitialized[i]) {
         graph.Pass(i == 0 ? prefix + "Initialize TAA history A" : prefix + "Initialize TAA history B", "Transfer");
         graph.Use(mHistory[i].image, Access::CopyDestination);
@@ -430,7 +435,7 @@ void TemporalAntiAliasing::Resolve(VkCommandBuffer cmd, size_t slot, VkImage col
         VkImageCopy copy{}; copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         graph.Pass(prefix + "TAA copy to composite", "Transfer");
         graph.Use(mHistory[write].image, Access::CopySource); graph.Use(color, Access::CopyDestination);
-        copy.extent = {mExtent.width, mExtent.height, 1};
+        copy.extent = {extent.width, extent.height, 1};
         vkCmdCopyImage(cmd, mHistory[write].image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, color, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
         barrier(cmd, mHistory[write].image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         barrier(cmd, color, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);

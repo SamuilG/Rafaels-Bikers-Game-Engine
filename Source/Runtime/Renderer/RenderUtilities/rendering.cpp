@@ -32,6 +32,65 @@ struct alignas(16) PortalSurfacePC {
 	glm::vec4 portalParams;
 };
 
+struct alignas(16) PortalViewPC {
+	PortalSurfacePC surface;
+	glm::vec4 viewExtents;
+};
+
+static PortalViewPC PortalViewConstants(const glm::mat4& transform, float time, float phase,
+	VkExtent2D destination, VkExtent2D source) {
+	return {{transform, {time, phase, 0.0f, 0.0f}},
+		{float(destination.width), float(destination.height), float(source.width), float(source.height)}};
+}
+
+struct alignas(16) PortalShardPC {
+	glm::mat4 transform;
+	glm::vec4 optics;
+	glm::vec4 riderCone;
+	glm::vec4 riderFade;
+};
+static_assert(sizeof(PortalShardPC) == 112);
+
+struct alignas(16) PortalBackfacePC {
+	PortalSurfacePC surface;
+	glm::vec4 clipPlane;
+	glm::vec4 viewport{};
+};
+static_assert(sizeof(PortalViewPC) == 96 && sizeof(PortalBackfacePC) == 112 &&
+	offsetof(PortalBackfacePC, clipPlane) == 80 && offsetof(PortalBackfacePC, viewport) == 96);
+
+static constexpr float kPortal2Phase = 5.37f;
+static constexpr uint32_t kPortalFacetGridSide = 6;
+
+static std::vector<PortalBackfacePC> FindPortalBackfaces(
+	const PortalShardPass& pass, const glsl::SceneUniform& camera, float time)
+{
+	std::vector<PortalBackfacePC> backfaces;
+	const auto frustum = engine::BuildFrustum(camera.projCam);
+	constexpr glm::vec3 localMin(-0.5f, -0.5f, 0.0f);
+	constexpr glm::vec3 localMax(0.5f, 0.5f, 0.0f);
+	for (std::size_t portal = 0; portal < pass.portalSurfaces.size(); ++portal) {
+		const auto* surface = pass.portalSurfaces[portal];
+		if (!surface) continue;
+		const auto relativeCamera = glm::inverse(*surface) * glm::vec4(glm::vec3(camera.cameraPos), 1.0f);
+		if (!(relativeCamera.z < 0.0f)) continue;
+
+		const glm::vec4 clip = glm::transpose(*surface) * camera.portalClipPlane;
+		const glm::vec3 clipCorner = glm::mix(localMin, localMax, glm::greaterThanEqual(glm::vec3(clip), glm::vec3(0.0f)));
+		if (glm::dot(clip, glm::vec4(clipCorner, 1.0f)) < 0.0f) continue;
+		glm::vec3 worldMin, worldMax;
+		engine::TransformAabb(localMin, localMax, *surface, worldMin, worldMax);
+		if (!engine::IntersectsAabb(frustum, worldMin, worldMax)) continue;
+
+		backfaces.push_back({{*surface, {time, portal == 0 ? 0.0f : kPortal2Phase,
+			float(kPortalFacetGridSide), 0.0f}}, camera.portalClipPlane});
+	}
+	std::ranges::sort(backfaces, {}, [&](const auto& backface) {
+		return (camera.camera * backface.surface.transform[3]).z;
+	});
+	return backfaces;
+}
+
 // multi-pass rendering
 // render scene to offscreen image
 // apply post processing and render to swapchain
@@ -140,8 +199,7 @@ void record_commands(
 	VkBuffer skyboxVBO,
 	bool aPortalEnabled,
 	glsl::SceneUniform const* aPortalSceneUniform,
-	glsl::SceneUniform const* aPortalRecursiveSceneUniforms,
-	uint32_t aPortalRecursiveSceneUniformCount,
+	PortalNestedViews const* aPortalNestedViews,
 	const std::vector<RenderBatch>* aPortalBatches,
 	ImageAndView const* aPortalColor,
 	ImageAndView const* aPortalBright,
@@ -158,8 +216,7 @@ void record_commands(
 	glm::mat4 const* aPortalSurfaceTransform,
 	bool aPortal2Enabled,
 	glsl::SceneUniform const* aPortal2SceneUniform,
-	glsl::SceneUniform const* aPortal2RecursiveSceneUniforms,
-	uint32_t aPortal2RecursiveSceneUniformCount,
+	PortalNestedViews const* aPortal2NestedViews,
 	const std::vector<RenderBatch>* aPortal2Batches,
 	ImageAndView const* aPortal2Color,
 	ImageAndView const* aPortal2Bright,
@@ -173,12 +230,6 @@ void record_commands(
 	VkDescriptorSet aPortal2RecursiveSurfaceDesc,
 	glm::mat4 const* aPortal2SurfaceTransform,
 	float aPortalEffectTime,
-	bool aPortalMainVisible,
-	bool aPortal2MainVisible,
-	bool aPortalVisibleInPortalView,
-	bool aPortalVisibleInPortal2View,
-	bool aPortal2VisibleInPortalView,
-	bool aPortal2VisibleInPortal2View,
 	const lut::GpuFrameTimer* aGpuTimer,
 	std::uint32_t aGpuTimerSlot,
 	const engine::AntiAliasingFrame* aAntiAliasing,
@@ -192,7 +243,8 @@ void record_commands(
     engine::DlssPass* aDlss,
     engine::TemporalAntiAliasing* aDlssTemporal,
     engine::EyeAdaptationMeter* aEyeMeter,
-    const VolumetricLightingFrame* aVolumetric
+    const VolumetricLightingFrame* aVolumetric,
+    const PortalRenderResolution* aPortalResolution
 )
 {
 	// Begin command buffer
@@ -225,6 +277,9 @@ void record_commands(
 	engine::FrameGraphCapture graph(aFrameGraph);
 	graph.Pass("Frame setup / uploads", "Setup");
 	using GraphAccess = engine::FrameGraph::Access;
+	constexpr uint32_t kSpotShadowLayer = kCascadeCount - 1;
+	const bool spotlightShadowEnabled = std::any_of(aSceneUniform.lights, aSceneUniform.lights + aSceneUniform.lightCount,
+		[](const engine::GpuLight& light) { return light.params.w == 2.0f; });
 	if (graph) {
 		graph.Image(aOffscreenColor.image, "Scene color", aImageExtent);
 		graph.Image(aBrightColor.image, "Scene coverage + Portal mask", aImageExtent, VK_FORMAT_R16G16B16A16_SFLOAT);
@@ -260,16 +315,18 @@ void record_commands(
 	}
 	auto graphShadows = [&](const glsl::SceneUniform& uniform) {
 		if (!graph) return;
-		for (uint32_t i = 0; i < kCascadeCount; ++i) {
-			if (i < 3 && uniform.directionalShadow.raster.z < 0.5f) continue;
-			graph.Use(aShadowMap.image, GraphAccess::Sample, i);
-		}
+		if (uniform.directionalShadow.raster.z >= 0.5f)
+			for (uint32_t i = 0; i < kSpotShadowLayer; ++i)
+				graph.Use(aShadowMap.image, GraphAccess::Sample, i);
+		if (spotlightShadowEnabled)
+			graph.Use(aShadowMap.image, GraphAccess::Sample, kSpotShadowLayer);
 	};
-	auto graphMrt = [&](const char* name, VkImage color, VkImage bright, VkImage normal, VkImage depth) {
+	auto graphMrt = [&](const char* name, VkImage color, VkImage bright, VkImage normal, VkImage depth, VkExtent2D extent = {}) {
 		if (!graph) return;
 		const auto* msaa = aAntiAliasing ? aAntiAliasing->msaa : nullptr;
 		const bool multisampled = msaa && msaa->samples > 1;
 		graph.Pass(name, multisampled ? "Graphics + MSAA resolve" : "Graphics MRT");
+		graph.Viewport(extent);
 		if (multisampled) {
 			for (const auto& target : msaa->colors) graph.Use(target.image, GraphAccess::Color);
 			graph.Use(msaa->depth.image, GraphAccess::Depth);
@@ -489,7 +546,7 @@ void record_commands(
         finishFrame();
         return;
     }
-	VkImageLayout shadowMapLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	VkImageLayout directionalShadowLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 	std::string_view graphView = "Main";
 
 	const auto copyWaveBackground = [&](VkImage source, VkImage sceneCopy, const std::string& name, VkExtent2D extent) {
@@ -517,6 +574,53 @@ void record_commands(
 			VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
 			VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
 			VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, colorRange);
+	};
+	const auto beginRefraction = [&](VkPipeline pipeline, VkImage background, VkDescriptorSet backgroundDescriptor,
+		VkImage color, VkImage depth, std::string_view name) {
+		graph.Pass(name, "Overlay");
+		graph.Use(background, GraphAccess::Sample);
+		graph.Use(color, GraphAccess::LoadColor);
+		graph.Use(depth, GraphAccess::DepthRead);
+		vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+		const VkDescriptorSet sets[] = {aSceneDescriptors, backgroundDescriptor};
+		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 0, 2, sets, 0, nullptr);
+	};
+	const auto drawPortalFacets = [&](std::span<const PortalBackfacePC> backfaces, VkExtent2D viewport = {}) {
+		for (auto pc : backfaces) {
+			pc.viewport = {float(viewport.width), float(viewport.height), 0.0f, 0.0f};
+			vkCmdPushConstants(aCmdBuff, aGraphicsLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+				0, sizeof(pc), &pc);
+			// Each cell has two base triangles, each with room for a three-way split.
+			vkCmdDraw(aCmdBuff, 18, kPortalFacetGridSide * kPortalFacetGridSide, 0, 0);
+		}
+	};
+	const auto drawPortalBackfaces = [&](std::span<const PortalBackfacePC> backfaces,
+		VkImage background, VkDescriptorSet backgroundDescriptor, VkImage color, VkImage depth, std::string_view name,
+		VkExtent2D viewport) {
+		beginRefraction(aPortalShards->backfacePipeline, background, backgroundDescriptor, color, depth, name);
+		drawPortalFacets(backfaces, viewport);
+	};
+	const auto drawRefractiveShards = [&](std::span<const engine::PortalShardVisual> shards,
+		const glsl::SceneUniform& camera, VkImage background, VkDescriptorSet backgroundDescriptor,
+		VkImage color, VkImage depth, std::string_view name) {
+		beginRefraction(aPortalShards->pipeline, background, backgroundDescriptor, color, depth, name);
+		std::vector<const engine::PortalShardVisual*> sorted;
+		sorted.reserve(shards.size());
+		for (const auto& shard : shards) sorted.push_back(&shard);
+		std::ranges::sort(sorted, {}, [&](const auto* shard) {
+			return (camera.camera * shard->transform[3]).z;
+		});
+		for (const auto* shard : sorted) {
+			const auto& material = shard->material;
+			const auto& clearance = shard->riderClearance;
+			const PortalShardPC pc{shard->transform,
+				{material.opacity, material.ior, material.refraction, material.dispersion},
+				{glm::mat3(camera.camera) * clearance.direction, clearance.sine},
+				{clearance.cosine, clearance.weight, 0.0f, 0.0f}};
+			vkCmdPushConstants(aCmdBuff, aGraphicsLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+				0, sizeof(pc), &pc);
+			vkCmdDraw(aCmdBuff, 12, 1, 0, 0);
+		}
 	};
 	const auto uploadVertexStorage = [&](VkBuffer buffer, std::span<const std::byte> data) {
 		if (data.empty()) return;
@@ -593,16 +697,16 @@ void record_commands(
             {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1});
     };
     auto drawTransparency = [&](const glsl::SceneUniform& camera, uint32_t view,
-        const std::vector<RenderBatch>& rigid, const ImageAndView& depth, VkImageLayout before) {
+        const std::vector<RenderBatch>& rigid, const ImageAndView& depth, VkImageLayout before, VkExtent2D extent = {}) {
         if (!aComposition) return;
         depthRead(depth, before, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
         const auto skin = aSkinnedBatches ? std::span<const RenderBatch>(*aSkinnedBatches) : std::span<const RenderBatch>{};
         const auto draws = engine::SortTransparency(rigid, skin, aMaterials, aMeshInfos, camera.camera, view != 0);
         const bool temporal = aAntiAliasing && (view == 0 ? aAntiAliasing->temporal != nullptr : aAntiAliasing->portals[view < 3 ? 0 : 1] != nullptr);
         if (!draws.empty() || temporal || (view == 0 && aDlss))
-            aComposition->SeedReactive(aCmdBuff, view, view != 0 && aPortalWave.wave.strength > 0.f, aFrameGraph);
+            aComposition->SeedReactive(aCmdBuff, view, view != 0 && aPortalWave.wave.strength > 0.f, aFrameGraph, extent);
         if (draws.empty() || (view == 0 && aGi && aGi->settings.indirectOnly)) return;
-        aComposition->BeginTransparency(aCmdBuff, view, depth, aFrameGraph);
+        aComposition->BeginTransparency(aCmdBuff, view, depth, aFrameGraph, extent);
         for (const auto& draw : draws) {
             const auto& batch = *draw.batch;
             const auto mesh = batch.meshIndex, material = batch.materialIndex;
@@ -633,32 +737,50 @@ void record_commands(
         }
         vkCmdEndRendering(aCmdBuff);
     };
-	auto renderShadowMap = [&](glsl::SceneUniform const& shadowSceneUniform) {
+	const VkImageSubresourceRange directionalShadowRange{ VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, kSpotShadowLayer };
+	const VkImageSubresourceRange spotlightShadowRange{ VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, kSpotShadowLayer, 1 };
+	constexpr VkPipelineStageFlags2 shadowAttachmentStages =
+		VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+	const auto initializeUnusedShadowLayers = [&](VkImageSubresourceRange range) {
+		// The descriptor spans the entire array, even when lighting skips some slots.
+		lut::image_barrier(aCmdBuff, aShadowMap.image,
+			VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+			VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+			VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, range);
+	};
+	auto renderShadowLayers = [&](const glsl::SceneUniform& shadowSceneUniform,
+		VkImageSubresourceRange range, VkImageLayout previousLayout) {
 		const VkPipelineStageFlags2 shadowOldStage =
-			(shadowMapLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+			(previousLayout == VK_IMAGE_LAYOUT_UNDEFINED)
 			? VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT
 			: VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
 		const VkAccessFlags2 shadowOldAccess =
-			(shadowMapLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+			(previousLayout == VK_IMAGE_LAYOUT_UNDEFINED)
 			? VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT
 			: VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
 
 		lut::image_barrier(aCmdBuff, aShadowMap.image,
 			shadowOldStage,
 			shadowOldAccess,
-			shadowMapLayout,
-			VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT,
-			VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+			previousLayout,
+			shadowAttachmentStages,
+			VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
 			VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
-			VkImageSubresourceRange{ VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, kCascadeCount }
+			range
 		);
 
-		for (uint32_t i = 0; i < kCascadeCount; ++i)
+		for (uint32_t i = range.baseArrayLayer; i < range.baseArrayLayer + range.layerCount; ++i)
 		{
-			if (i < 3 && shadowSceneUniform.directionalShadow.raster.z < 0.5f) continue;
+			const auto lightFrustum = engine::BuildFrustum(shadowSceneUniform.lightVP[i]);
+			const float mapScale = shadowSceneUniform.directionalShadow.raster.w;
+			const uint32_t shadowResolution = i < kSpotShadowLayer && mapScale > 0.0f
+				? static_cast<uint32_t>(float(kShadowMapResolution) * mapScale) : kShadowMapResolution;
+			const VkExtent2D shadowExtent{ shadowResolution, shadowResolution };
 			VkImageView currentLayerView = aShadowCascadeViews[i];
 			if (graph) {
-				graph.Pass(std::string(graphView) + " shadow layer " + std::to_string(i), "Shadow");
+				graph.Pass(i == kSpotShadowLayer ? "Shared spotlight shadow"
+					: std::string(graphView) + " shadow layer " + std::to_string(i), "Shadow");
+				graph.Viewport(shadowExtent);
 				graph.Use(aShadowMap.image, GraphAccess::Depth, i);
 			}
 
@@ -673,16 +795,16 @@ void record_commands(
 			VkRenderingInfo shadowRenderInfo{};
 			shadowRenderInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
 			shadowRenderInfo.renderArea.offset = { 0, 0 };
-			shadowRenderInfo.renderArea.extent = { kShadowMapResolution, kShadowMapResolution };
+			shadowRenderInfo.renderArea.extent = shadowExtent;
 			shadowRenderInfo.layerCount = 1;
 			shadowRenderInfo.pDepthAttachment = &shadowDepthInfo;
 
 			vkCmdBeginRendering(aCmdBuff, &shadowRenderInfo);
 			vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aShadowPipe);
 
-			VkViewport shadowVp{ 0.f, 0.f, float(kShadowMapResolution), float(kShadowMapResolution), 0.f, 1.f };
+			VkViewport shadowVp{ 0.f, 0.f, float(shadowResolution), float(shadowResolution), 0.f, 1.f };
 			vkCmdSetViewport(aCmdBuff, 0, 1, &shadowVp);
-			VkRect2D shadowScissor{ {0,0}, {kShadowMapResolution, kShadowMapResolution} };
+			const VkRect2D shadowScissor{ {0,0}, shadowExtent };
 			vkCmdSetScissor(aCmdBuff, 0, 1, &shadowScissor);
 
 			// 娣卞害鍋忕Щ锛堝彲璋冿級
@@ -700,6 +822,15 @@ void record_commands(
 				uint32_t meshIdx = batch.meshIndex;
 				uint32_t matIdx = batch.materialIndex;
 				if (aComposition && engine::IsBlendMaterial(matIdx, aMaterials)) continue;
+				const auto& mesh = aMeshInfos[meshIdx];
+				// Only rigid meshes with known bounds can be culled here. The
+				// light volume keeps off-camera geometry that can cast a shadow.
+				if (mesh.localAabbMin != mesh.localAabbMax &&
+					glm::all(glm::lessThanEqual(mesh.localAabbMin, mesh.localAabbMax))) {
+					glm::vec3 worldMin, worldMax;
+					engine::TransformAabb(mesh.localAabbMin, mesh.localAabbMax, batch.transform, worldMin, worldMax);
+					if (!engine::IntersectsAabb(lightFrustum, worldMin, worldMax, 0.05f)) continue;
+				}
 				// 銆愬叧閿€戯細杩欓噷涓€瀹氳涔樹笂 lightVP锛岀畻鍑烘姇褰辩┖闂寸煩闃碉紒
 				glm::mat4 lightModel = shadowSceneUniform.lightVP[i] * batch.transform;
 
@@ -773,16 +904,29 @@ void record_commands(
 		}
 
 		lut::image_barrier(aCmdBuff, aShadowMap.image,
-			VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+			shadowAttachmentStages,
 			VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
 			VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
 			VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
 			VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
 			VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL,
-			VkImageSubresourceRange{ VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, kCascadeCount }
+			range
 		);
-		shadowMapLayout = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
 	};
+	auto renderDirectionalShadows = [&](const glsl::SceneUniform& shadowSceneUniform) {
+		if (shadowSceneUniform.directionalShadow.raster.z >= 0.5f)
+			renderShadowLayers(shadowSceneUniform, directionalShadowRange, directionalShadowLayout);
+		else if (directionalShadowLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+			initializeUnusedShadowLayers(directionalShadowRange);
+		directionalShadowLayout = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
+	};
+
+	// Linked cameras share the main camera's spotlight matrix and caster input.
+	// Leave its layer readable as the directional cascades are redrawn per view.
+	if (spotlightShadowEnabled)
+		renderShadowLayers(aSceneUniform, spotlightShadowRange, VK_IMAGE_LAYOUT_UNDEFINED);
+	else
+		initializeUnusedShadowLayers(spotlightShadowRange);
 
 	auto portalReadyFor = [&](bool enabled,
 		glsl::SceneUniform const* sceneUniform,
@@ -829,8 +973,8 @@ void record_commands(
 	}
 
 	const bool portalScratchReady = portalReadyFor(
-		aPortalEnabled,
-		aPortalSceneUniform,
+		true,
+		&aSceneUniform,
 		aPortalRecursiveColor,
 		aPortalRecursiveBright,
 		aPortalRecursiveNormal,
@@ -838,8 +982,8 @@ void record_commands(
 		aPortalRecursiveSurfaceDesc,
 		aPortalSurfaceTransform);
 	const bool portal2ScratchReady = portalReadyFor(
-		aPortal2Enabled,
-		aPortal2SceneUniform,
+		true,
+		&aSceneUniform,
 		aPortal2RecursiveColor,
 		aPortal2RecursiveBright,
 		aPortal2RecursiveNormal,
@@ -854,6 +998,7 @@ void record_commands(
 		ImageAndView const* depth = nullptr;
 		VkDescriptorSet surfaceDesc = VK_NULL_HANDLE;
 		VkDescriptorSet waveDesc = VK_NULL_HANDLE;
+		VkExtent2D extent{};
 	};
 
 	struct NestedPortalSurface {
@@ -861,10 +1006,11 @@ void record_commands(
 		VkDescriptorSet surfaceDesc = VK_NULL_HANDLE;
 		glm::mat4 const* surfaceTransform = nullptr;
 		float phase = 0.0f;
+		VkExtent2D extent{};
 	};
 
 	const auto renderPortalWave = [&](const glsl::SceneUniform& camera,
-		const ImageAndView& color, const ImageAndView& depth, VkDescriptorSet descriptor) {
+		const ImageAndView& color, const ImageAndView& depth, VkDescriptorSet descriptor, VkExtent2D extent) {
 		const auto& wave = aPortalWave.wave;
 		if (wave.strength <= 0.0f) return;
 		const float reach = wave.radius + 2.1f * wave.width + 12.0f * aPortalWave.groundSpacing + 2.0f * wave.groundLift;
@@ -880,13 +1026,13 @@ void record_commands(
 		colorAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
 		colorAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 		VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
-		info.renderArea.extent = aImageExtent;
+		info.renderArea.extent = extent;
 		info.layerCount = 1;
 		info.colorAttachmentCount = 1;
 		info.pColorAttachments = &colorAtt;
 
 		if (!aPortalWave.groundDraws.empty()) {
-			copyWaveBackground(color.image, portalSceneCopy, prefix + "Copy refraction background", aImageExtent);
+			copyWaveBackground(color.image, portalSceneCopy, prefix + "Copy refraction background", extent);
 			VkRenderingAttachmentInfo depthAtt{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
 			depthAtt.imageView = depth.view;
 			depthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
@@ -899,14 +1045,15 @@ void record_commands(
 			info.pDepthAttachment = nullptr;
 		}
 
-		copyWaveBackground(color.image, portalSceneCopy, prefix + "Copy crossing wave background", aImageExtent);
+		copyWaveBackground(color.image, portalSceneCopy, prefix + "Copy crossing wave background", extent);
 		graph.Pass(prefix + "Crossing wave", "Overlay");
 		graph.Use(portalSceneCopy, GraphAccess::Sample);
 		graph.Use(aPortalWave.maskImage, GraphAccess::Sample);
 		graph.Use(depth.image, GraphAccess::Sample);
 		graph.Use(color.image, GraphAccess::LoadColor);
 		const glsl::PortalWaveSurfaceParameters params{glm::inverse(camera.projCam),
-			{wave.origin, wave.radius}, {wave.width, wave.strength, wave.textureScale, 0.0f}, camera.portalClipPlane};
+			{wave.origin, wave.radius}, {wave.width, wave.strength, wave.textureScale, 0.0f},
+			camera.portalClipPlane, camera.portalViewport};
 		vkCmdBeginRendering(aCmdBuff, &info);
 		vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aPortalWave.surfacePipeline);
 		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aPortalWave.groundLayout, 0, 1,
@@ -917,18 +1064,20 @@ void record_commands(
 		vkCmdEndRendering(aCmdBuff);
 	};
 
-	auto renderPortalView = [&](glsl::SceneUniform const& portalSceneUniform,
+	auto renderPortalView = [&](glsl::SceneUniform portalSceneUniform,
 		const std::vector<RenderBatch>* portalBatches,
 		ImageAndView const& portalColor,
 		ImageAndView const& portalBright,
 		ImageAndView const& portalNormal,
 		ImageAndView const& portalDepth,
 		VkDescriptorSet waveDescriptor,
+		VkExtent2D portalExtent,
 		NestedPortalSurface const& nestedPortalA,
 		NestedPortalSurface const& nestedPortalB) {
+		portalSceneUniform.portalViewport = {float(portalExtent.width), float(portalExtent.height), 0.0f, 0.0f};
 		uploadSceneUniform(portalSceneUniform);
 		graphMrt(graphView == "Portal A" ? "Portal A forward MRT" : "Portal B forward MRT",
-			portalColor.image, portalBright.image, portalNormal.image, portalDepth.image);
+			portalColor.image, portalBright.image, portalNormal.image, portalDepth.image, portalExtent);
 		graphShadows(portalSceneUniform);
 
 		VkImageSubresourceRange portalColorRange{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
@@ -976,6 +1125,7 @@ void record_commands(
 		portalColorAtts[2].clearValue.color = { 0.f, 0.f, 0.f, 0.f };
 
 		VkRenderingInfo portalInfo{ VK_STRUCTURE_TYPE_RENDERING_INFO };
+		// Clear the backing image to initialize pixels outside the active viewport.
 		portalInfo.renderArea.extent = aImageExtent;
 		portalInfo.layerCount = 1;
 		portalInfo.colorAttachmentCount = 3;
@@ -989,12 +1139,12 @@ void record_commands(
 		VkViewport portalVp{};
 		portalVp.x = 0.f;
 		portalVp.y = 0.f;
-		portalVp.width = float(aImageExtent.width);
-		portalVp.height = float(aImageExtent.height);
+		portalVp.width = float(portalExtent.width);
+		portalVp.height = float(portalExtent.height);
 		portalVp.minDepth = 0.f;
 		portalVp.maxDepth = 1.f;
 		vkCmdSetViewport(aCmdBuff, 0, 1, &portalVp);
-		VkRect2D portalScissor{ {0, 0}, aImageExtent };
+		VkRect2D portalScissor{ {0, 0}, portalExtent };
 		vkCmdSetScissor(aCmdBuff, 0, 1, &portalScissor);
 
 		vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsPipe);
@@ -1120,13 +1270,12 @@ void record_commands(
 
 			const uint32_t meshIdx = aPortalMeshIndex;
 			graphPortalRead(nestedPortal.surfaceDesc);
-			PortalSurfacePC portalPc{};
-			portalPc.transform = *nestedPortal.surfaceTransform;
-			portalPc.portalParams = glm::vec4(aPortalEffectTime, nestedPortal.phase, 0.0f, 0.0f);
+			const auto portalPc = PortalViewConstants(*nestedPortal.surfaceTransform, aPortalEffectTime,
+				nestedPortal.phase, portalExtent, nestedPortal.extent);
 			vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aPortalSurfacePipe);
 			vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 0, 1, &aSceneDescriptors, 0, nullptr);
 			vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 1, 1, &nestedPortal.surfaceDesc, 0, nullptr);
-			vkCmdPushConstants(aCmdBuff, aGraphicsLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PortalSurfacePC), &portalPc);
+			vkCmdPushConstants(aCmdBuff, aGraphicsLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(portalPc), &portalPc);
 			vkCmdBindVertexBuffers(aCmdBuff, 0, 1, &aMeshPositions[meshIdx].buffer, &portalZeroOffset);
 			vkCmdBindVertexBuffers(aCmdBuff, 1, 1, &aMeshTexCoords[meshIdx].buffer, &portalZeroOffset);
 			vkCmdBindVertexBuffers(aCmdBuff, 2, 1, &aMeshNormals[meshIdx].buffer, &portalZeroOffset);
@@ -1151,9 +1300,38 @@ void record_commands(
 		const uint32_t compositionView = portalColor.image == (aPortalColor ? aPortalColor->image : VK_NULL_HANDLE) ? 1u :
             portalColor.image == (aPortalRecursiveColor ? aPortalRecursiveColor->image : VK_NULL_HANDLE) ? 2u :
             portalColor.image == (aPortal2Color ? aPortal2Color->image : VK_NULL_HANDLE) ? 3u : 4u;
-        drawTransparency(portalSceneUniform, compositionView, batchesForPortal, portalDepth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        drawTransparency(portalSceneUniform, compositionView, batchesForPortal, portalDepth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, portalExtent);
         if (!aComposition) depthRead(portalDepth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
-        renderPortalWave(portalSceneUniform, portalColor, portalDepth, waveDescriptor);
+        renderPortalWave(portalSceneUniform, portalColor, portalDepth, waveDescriptor, portalExtent);
+		if (aPortalShards && aPortalShards->portalSceneCopyDescriptor && portalSceneCopy) {
+			const auto backfaces = FindPortalBackfaces(*aPortalShards, portalSceneUniform, aPortalEffectTime);
+			if (!backfaces.empty()) {
+				const std::string prefix = std::string(graphView) + " / ";
+				copyWaveBackground(portalColor.image, portalSceneCopy, prefix + "Copy backface refraction background", portalExtent);
+				VkRenderingAttachmentInfo colorAtt{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+				colorAtt.imageView = portalColor.view;
+				colorAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+				colorAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+				colorAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+				VkRenderingAttachmentInfo depthAtt{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+				depthAtt.imageView = portalDepth.view;
+				depthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+				depthAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+				depthAtt.storeOp = VK_ATTACHMENT_STORE_OP_NONE;
+				VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
+				info.renderArea.extent = portalExtent;
+				info.layerCount = 1;
+				info.colorAttachmentCount = 1;
+				info.pColorAttachments = &colorAtt;
+				info.pDepthAttachment = &depthAtt;
+				vkCmdBeginRendering(aCmdBuff, &info);
+				vkCmdSetViewport(aCmdBuff, 0, 1, &portalVp);
+				vkCmdSetScissor(aCmdBuff, 0, 1, &portalScissor);
+				drawPortalBackfaces(backfaces, portalSceneCopy, aPortalShards->portalSceneCopyDescriptor,
+					portalColor.image, portalDepth.image, prefix + "Portal backface refraction", portalExtent);
+				vkCmdEndRendering(aCmdBuff);
+			}
+		}
 		lut::image_barrier(aCmdBuff, portalColor.image,
 			VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
 			VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -1167,7 +1345,8 @@ void record_commands(
 		aPortalNormal,
 		aPortalDepth,
 		aPortalSurfaceDesc,
-		aPortalWave.portalDescriptors[0]
+		aPortalWave.portalDescriptors[0],
+		aPortalResolution ? aPortalResolution->primary[0] : aImageExtent
 	};
 	const PortalTargetSet portalScratchTarget{
 		aPortalRecursiveColor,
@@ -1175,7 +1354,8 @@ void record_commands(
 		aPortalRecursiveNormal,
 		aPortalRecursiveDepth,
 		aPortalRecursiveSurfaceDesc,
-		aPortalWave.portalDescriptors[1]
+		aPortalWave.portalDescriptors[1],
+		aPortalResolution ? aPortalResolution->nested[0] : aImageExtent
 	};
 	const PortalTargetSet portal2FinalTarget{
 		aPortal2Color,
@@ -1183,7 +1363,8 @@ void record_commands(
 		aPortal2Normal,
 		aPortal2Depth,
 		aPortal2SurfaceDesc,
-		aPortalWave.portalDescriptors[2]
+		aPortalWave.portalDescriptors[2],
+		aPortalResolution ? aPortalResolution->primary[1] : aImageExtent
 	};
 	const PortalTargetSet portal2ScratchTarget{
 		aPortal2RecursiveColor,
@@ -1191,130 +1372,40 @@ void record_commands(
 		aPortal2RecursiveNormal,
 		aPortal2RecursiveDepth,
 		aPortal2RecursiveSurfaceDesc,
-		aPortalWave.portalDescriptors[3]
+		aPortalWave.portalDescriptors[3],
+		aPortalResolution ? aPortalResolution->nested[1] : aImageExtent
 	};
 
-	auto portalLayerUniform = [&](uint32_t layer) -> glsl::SceneUniform const& {
-		if (aPortalRecursiveSceneUniforms && layer < aPortalRecursiveSceneUniformCount) {
-			return aPortalRecursiveSceneUniforms[layer];
-		}
-		return *aPortalSceneUniform;
-	};
-
-	auto portal2LayerUniform = [&](uint32_t layer) -> glsl::SceneUniform const& {
-		if (aPortal2RecursiveSceneUniforms && layer < aPortal2RecursiveSceneUniformCount) {
-			return aPortal2RecursiveSceneUniforms[layer];
-		}
-		return *aPortal2SceneUniform;
-	};
-
-	auto renderPortalOne = [&](PortalTargetSet const& target,
+	auto renderPortalTarget = [&](uint32_t endpoint, PortalTargetSet const& target,
 		glsl::SceneUniform const& sceneUniform,
-		NestedPortalSurface const& nestedPortal1,
-		NestedPortalSurface const& nestedPortal2) {
-		graphView = "Portal A";
-		renderShadowMap(sceneUniform);
-		renderPortalView(
-			sceneUniform,
-			aPortalBatches,
-			*target.color,
-			*target.bright,
-			*target.normal,
-			*target.depth,
-			target.waveDesc,
-			nestedPortal1,
-			nestedPortal2);
+		const std::vector<RenderBatch>* batches,
+		const std::array<NestedPortalSurface, 2>& nested) {
+		graphView = endpoint == 0 ? "Portal A" : "Portal B";
+		renderDirectionalShadows(sceneUniform);
+		renderPortalView(sceneUniform, batches, *target.color, *target.bright, *target.normal, *target.depth,
+			target.waveDesc, target.extent, nested[0], nested[1]);
 	};
 
-	auto renderPortalTwo = [&](PortalTargetSet const& target,
-		glsl::SceneUniform const& sceneUniform,
-		NestedPortalSurface const& nestedPortal1,
-		NestedPortalSurface const& nestedPortal2) {
-		graphView = "Portal B";
-		renderShadowMap(sceneUniform);
-		renderPortalView(
-			sceneUniform,
-			aPortal2Batches,
-			*target.color,
-			*target.bright,
-			*target.normal,
-			*target.depth,
-			target.waveDesc,
-			nestedPortal1,
-			nestedPortal2);
+	const PortalTargetSet scratchTargets[]{portalScratchTarget, portal2ScratchTarget};
+	const bool scratchReady[]{portalScratchReady, portal2ScratchReady};
+	const glm::mat4* surfaces[]{aPortalSurfaceTransform, aPortal2SurfaceTransform};
+	const float phases[]{0.0f, kPortal2Phase};
+	auto renderPortalRoot = [&](uint32_t endpoint, const PortalTargetSet& target,
+		const glsl::SceneUniform& camera, const std::vector<RenderBatch>* batches, const PortalNestedViews* children) {
+		std::array<NestedPortalSurface, 2> nested{};
+		if (children) for (uint32_t i = 0; i < children->size(); ++i) {
+			const auto& child = (*children)[i];
+			if (!child || !scratchReady[i]) continue;
+			const auto& scratch = scratchTargets[i];
+			renderPortalTarget(i, scratch, child->camera, &child->batches, {});
+			nested[i] = {true, scratch.surfaceDesc, surfaces[i], phases[i], scratch.extent};
+		}
+		renderPortalTarget(endpoint, target, camera, batches, nested);
 	};
-
-	constexpr uint32_t kPortalRecursionLayers = 4;
-	const uint32_t portalLayerCount = std::max(1u, std::min(kPortalRecursionLayers, aPortalRecursiveSceneUniformCount));
-	const uint32_t portal2LayerCount = std::max(1u, std::min(kPortalRecursionLayers, aPortal2RecursiveSceneUniformCount));
-	const uint32_t layerCount = std::max(portalLayerCount, portal2LayerCount);
-	constexpr bool kDrawNestedPortalSurfaces = true;
-	const bool portalRecursionRequested = kDrawNestedPortalSurfaces && layerCount > 1u && (
-		(portalReady && (aPortalVisibleInPortalView || aPortal2VisibleInPortalView)) ||
-		(portal2Ready && (aPortalVisibleInPortal2View || aPortal2VisibleInPortal2View)));
-	const bool portalRecursionReady =
-		(!portalReady || portalScratchReady) &&
-		(!portal2Ready || portal2ScratchReady);
-
-	if (portalRecursionRequested && portalRecursionReady) {
-		const PortalTargetSet portalTargets[2] = { portalFinalTarget, portalScratchTarget };
-		const PortalTargetSet portal2Targets[2] = { portal2FinalTarget, portal2ScratchTarget };
-		const uint32_t deepestLayer = layerCount - 1u;
-
-		uint32_t readIndex = layerCount % 2 == 0 ? 1u : 0u;
-		if (portalReady) {
-			renderPortalOne(portalTargets[readIndex], portalLayerUniform(std::min(deepestLayer, portalLayerCount - 1u)), {}, {});
-		}
-		if (portal2Ready) {
-			renderPortalTwo(portal2Targets[readIndex], portal2LayerUniform(std::min(deepestLayer, portal2LayerCount - 1u)), {}, {});
-		}
-
-		uint32_t writeIndex = 1u - readIndex;
-		for (uint32_t step = 1; step < layerCount; ++step) {
-			const uint32_t layer = deepestLayer - step;
-			if (portalReady) {
-				NestedPortalSurface nestedPortal1{
-					aPortalVisibleInPortalView && portalReady,
-					portalTargets[readIndex].surfaceDesc,
-					aPortalSurfaceTransform,
-					0.0f
-				};
-				NestedPortalSurface nestedPortal2{
-					aPortal2VisibleInPortalView && portal2Ready,
-					portal2Targets[readIndex].surfaceDesc,
-					aPortal2SurfaceTransform,
-					5.37f
-				};
-				renderPortalOne(portalTargets[writeIndex], portalLayerUniform(std::min(layer, portalLayerCount - 1u)), nestedPortal1, nestedPortal2);
-			}
-			if (portal2Ready) {
-				NestedPortalSurface nestedPortal1{
-					aPortalVisibleInPortal2View && portalReady,
-					portalTargets[readIndex].surfaceDesc,
-					aPortalSurfaceTransform,
-					0.0f
-				};
-				NestedPortalSurface nestedPortal2{
-					aPortal2VisibleInPortal2View && portal2Ready,
-					portal2Targets[readIndex].surfaceDesc,
-					aPortal2SurfaceTransform,
-					5.37f
-				};
-				renderPortalTwo(portal2Targets[writeIndex], portal2LayerUniform(std::min(layer, portal2LayerCount - 1u)), nestedPortal1, nestedPortal2);
-			}
-
-			readIndex = writeIndex;
-			writeIndex = 1 - writeIndex;
-		}
-	}
-	else {
-		if (portalReady) {
-			renderPortalOne(portalFinalTarget, *aPortalSceneUniform, {}, {});
-		}
-		if (portal2Ready) {
-			renderPortalTwo(portal2FinalTarget, *aPortal2SceneUniform, {}, {});
-		}
-	}
+	if (portalReady)
+		renderPortalRoot(0, portalFinalTarget, *aPortalSceneUniform, aPortalBatches, aPortalNestedViews);
+	if (portal2Ready)
+		renderPortalRoot(1, portal2FinalTarget, *aPortal2SceneUniform, aPortal2Batches, aPortal2NestedViews);
     // Final linked views have independent histories; recursive scratch views are current-frame inputs.
     if (aAntiAliasing && aAntiAliasing->geometry && aComposition) {
         const ImageAndView* colors[]{aPortalColor, aPortal2Color};
@@ -1333,7 +1424,7 @@ void record_commands(
         }
     }
     graphView = "Main";
-	renderShadowMap(aSceneUniform);
+	renderDirectionalShadows(aSceneUniform);
 	uploadSceneUniform(aSceneUniform);
     if (aSceneUniform.renderMode == engine::view_mode::Shadow) {
         renderGeometryView();
@@ -1495,34 +1586,32 @@ void record_commands(
 	}
 
 	auto drawForwardSurfaces = [&]() {
-		if (portalReady && aPortalMainVisible)
+		if (portalReady)
 		{
 			graphPortalRead(aPortalSurfaceDesc);
 			uint32_t meshIdx = aPortalMeshIndex;
-			PortalSurfacePC portalPc{};
-			portalPc.transform = *aPortalSurfaceTransform;
-			portalPc.portalParams = glm::vec4(aPortalEffectTime, 0.0f, 0.0f, 0.0f);
+			const auto portalPc = PortalViewConstants(*aPortalSurfaceTransform, aPortalEffectTime,
+				0.0f, aImageExtent, portalFinalTarget.extent);
 			vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aPortalSurfacePipe);
 			vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 0, 1, &aSceneDescriptors, 0, nullptr);
 			vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 1, 1, &aPortalSurfaceDesc, 0, nullptr);
-			vkCmdPushConstants(aCmdBuff, aGraphicsLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PortalSurfacePC), &portalPc);
+			vkCmdPushConstants(aCmdBuff, aGraphicsLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(portalPc), &portalPc);
 			vkCmdBindVertexBuffers(aCmdBuff, 0, 1, &aMeshPositions[meshIdx].buffer, &kZeroOffset);
 			vkCmdBindVertexBuffers(aCmdBuff, 1, 1, &aMeshTexCoords[meshIdx].buffer, &kZeroOffset);
 			vkCmdBindVertexBuffers(aCmdBuff, 2, 1, &aMeshNormals[meshIdx].buffer, &kZeroOffset);
 			vkCmdBindIndexBuffer(aCmdBuff, aMeshIndices[meshIdx].buffer, 0, VK_INDEX_TYPE_UINT32);
 			vkCmdDrawIndexed(aCmdBuff, static_cast<uint32_t>(aMeshInfos[meshIdx].indices.size()), 1, 0, 0, 0);
 		}
-		if (portal2Ready && aPortal2MainVisible)
+		if (portal2Ready)
 		{
 			graphPortalRead(aPortal2SurfaceDesc);
 			uint32_t meshIdx = aPortalMeshIndex;
-			PortalSurfacePC portalPc{};
-			portalPc.transform = *aPortal2SurfaceTransform;
-			portalPc.portalParams = glm::vec4(aPortalEffectTime, 5.37f, 0.0f, 0.0f);
+			const auto portalPc = PortalViewConstants(*aPortal2SurfaceTransform, aPortalEffectTime,
+				kPortal2Phase, aImageExtent, portal2FinalTarget.extent);
 			vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aPortalSurfacePipe);
 			vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 0, 1, &aSceneDescriptors, 0, nullptr);
 			vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 1, 1, &aPortal2SurfaceDesc, 0, nullptr);
-			vkCmdPushConstants(aCmdBuff, aGraphicsLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PortalSurfacePC), &portalPc);
+			vkCmdPushConstants(aCmdBuff, aGraphicsLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(portalPc), &portalPc);
 			vkCmdBindVertexBuffers(aCmdBuff, 0, 1, &aMeshPositions[meshIdx].buffer, &kZeroOffset);
 			vkCmdBindVertexBuffers(aCmdBuff, 1, 1, &aMeshTexCoords[meshIdx].buffer, &kZeroOffset);
 			vkCmdBindVertexBuffers(aCmdBuff, 2, 1, &aMeshNormals[meshIdx].buffer, &kZeroOffset);
@@ -1758,6 +1847,60 @@ void record_commands(
         return;
     }
 
+	const auto backfaces = aPortalShards ? FindPortalBackfaces(*aPortalShards, aSceneUniform, aPortalEffectTime)
+		: std::vector<PortalBackfacePC>{};
+	const bool drawSsao = aSsaoEnabled || aSceneUniform.renderMode == engine::view_mode::SSAO;
+	const bool backfaceAo = drawSsao && !backfaces.empty();
+	if (backfaceAo) {
+		// Use separate occluder depth so the refractive surface still reads the scene behind it.
+		const auto& occluders = aPortalShards->ssaoDepth;
+		graph.Image(occluders.image, "SSAO occluder depth", aImageExtent, cfg::kDepthFormat);
+		graph.Pass("Copy SSAO occluder depth", "Transfer");
+		graph.Use(aDepthAttach.image, GraphAccess::CopySource);
+		graph.Use(occluders.image, GraphAccess::CopyDestination);
+		lut::image_barrier(aCmdBuff, aDepthAttach.image,
+			VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+			VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+			VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, depthRange);
+		lut::image_barrier(aCmdBuff, occluders.image,
+			VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+			VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, depthRange);
+		VkImageCopy copy{};
+		copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
+		copy.extent = {aImageExtent.width, aImageExtent.height, 1};
+		vkCmdCopyImage(aCmdBuff, aDepthAttach.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+			occluders.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+		lut::image_barrier(aCmdBuff, aDepthAttach.image,
+			VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+			VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, depthRange);
+		constexpr auto depthStages = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+		lut::image_barrier(aCmdBuff, occluders.image,
+			VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+			depthStages, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+			VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, depthRange);
+
+		graph.Pass("Portal backface AO depth", "SSAO");
+		graph.Use(occluders.image, GraphAccess::LoadDepth);
+		VkRenderingAttachmentInfo aoDepth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+		aoDepth.imageView = occluders.view;
+		aoDepth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+		aoDepth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+		aoDepth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+		VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
+		info.renderArea.extent = aImageExtent;
+		info.layerCount = 1;
+		info.pDepthAttachment = &aoDepth;
+		vkCmdBeginRendering(aCmdBuff, &info);
+		vkCmdSetViewport(aCmdBuff, 0, 1, &vp);
+		vkCmdSetScissor(aCmdBuff, 0, 1, &scissor);
+		vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aPortalShards->backfaceDepthPipeline);
+		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 0, 1, &aSceneDescriptors, 0, nullptr);
+		drawPortalFacets(backfaces);
+		vkCmdEndRendering(aCmdBuff);
+		lut::image_barrier(aCmdBuff, occluders.image,
+			depthStages, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+			VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, depthRange);
+	}
 
 	// ==========================================================
 	// SSAO Pass (娴佺▼鍚?SSR锛屽厛杞姸鎬併€佸啀娓叉煋銆佹渶鍚庤浆鍥炲彧璇?
@@ -1785,19 +1928,21 @@ void record_commands(
 	ssaoRenderInfo.colorAttachmentCount = 1;
 	ssaoRenderInfo.pColorAttachments = &ssaoAtt;
 
-	graph.Pass(aSsaoEnabled || aSceneUniform.renderMode == engine::view_mode::SSAO ? "SSAO" : "SSAO clear (disabled)", "Post process");
+	graph.Pass(drawSsao ? "SSAO" : "SSAO clear (disabled)", "Post process");
 	graph.Use(aSsaoRawOutput.image, GraphAccess::Color);
-	if (aSsaoEnabled || aSceneUniform.renderMode == engine::view_mode::SSAO) {
+	if (drawSsao) {
 		graph.Use(aNormalImage.image, GraphAccess::Sample);
 		graph.Use(aDepthAttach.image, GraphAccess::Sample);
+		if (backfaceAo) graph.Use(aPortalShards->ssaoDepth.image, GraphAccess::Sample);
 	}
 	vkCmdBeginRendering(aCmdBuff, &ssaoRenderInfo);
-	if (aSceneUniform.renderMode == engine::view_mode::SSAO || aSsaoEnabled) {
+	if (drawSsao) {
 		vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSsaoPipe);
-		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSsaoLayout, 0, 1, &aSsaoDS, 0, nullptr);
+		const VkDescriptorSet ssaoDescriptor = backfaceAo ? aPortalShards->backfaceSsaoDescriptor : aSsaoDS;
+		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSsaoLayout, 0, 1, &ssaoDescriptor, 0, nullptr);
 
 		// 鎺ㄩ€?SSAO 鍙傛暟锛歔閲囨牱鍗婂緞, 鍋忕Щ瀹瑰樊, 闃村奖寮哄害, 鍗犱綅绗
-		float ssaoParams[4] = { 0.5f, 0.025f, 1.5f, 0.0f };
+		float ssaoParams[4] = { 0.5f, 0.025f, 1.5f, backfaceAo ? 1.0f : 0.0f };
 		vkCmdPushConstants(aCmdBuff, aSsaoLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float) * 4, ssaoParams);
 
 		vkCmdSetViewport(aCmdBuff, 0, 1, &vp);
@@ -1920,7 +2065,8 @@ void record_commands(
 	const bool resolveTemporal = aAntiAliasing && aAntiAliasing->temporal && aAntiAliasing->geometry;
 	glm::mat4 overlayViewProjection = aSceneUniform.projCam;
 	const bool drawGroundWave = !aPortalWave.groundDraws.empty();
-	const bool copyScene = aPortalShards || drawGroundWave;
+	const bool drawShards = aPortalShards && !aPortalShards->shards.empty();
+	const bool copyScene = drawShards || !backfaces.empty() || drawGroundWave;
 	const auto* overlayTemporal = aDlss ? aDlssTemporal : resolveTemporal ? aAntiAliasing->temporal : nullptr;
 	if (overlayTemporal || copyScene) vkCmdEndRendering(aCmdBuff);
 	if (resolveTemporal && !deferred)
@@ -1946,39 +2092,12 @@ void record_commands(
 	if (drawGroundWave)
 		drawDisplacedGround(aPortalWave.descriptor, aCompositeOutput.image, overlayDepth.image,
 			overlayViewProjection, compositeParams.srgbOutput, compositeParams.exposure, "");
-	if (aPortalShards) {
-		graph.Pass("Portal shard refraction", "Overlay");
-		graph.Use(aPortalShards->sceneCopy, GraphAccess::Sample);
-		graph.Use(aCompositeOutput.image, GraphAccess::LoadColor);
-		graph.Use(overlayDepth.image, GraphAccess::DepthRead);
-		vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aPortalShards->pipeline);
-		const VkDescriptorSet sets[] = {aSceneDescriptors, aPortalShards->sceneCopyDescriptor};
-		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 0, 2, sets, 0, nullptr);
-		std::vector<const engine::PortalShardVisual*> sortedShards;
-		sortedShards.reserve(aPortalShards->shards.size());
-		for (const auto& shard : aPortalShards->shards) sortedShards.push_back(&shard);
-		std::ranges::sort(sortedShards, {}, [&](const auto* shard) {
-			return (aSceneUniform.camera * shard->transform[3]).z;
-		});
-		struct alignas(16) ShardPC {
-			glm::mat4 transform;
-			glm::vec4 optics;
-			glm::vec4 riderCone;
-			glm::vec4 riderFade;
-		};
-		static_assert(sizeof(ShardPC) == 112);
-		const glm::mat3 worldToView(aSceneUniform.camera);
-		for (const auto* shard : sortedShards) {
-			const auto& material = shard->material;
-			const auto& clearance = shard->riderClearance;
-			const ShardPC pc{shard->transform,
-				{material.opacity, material.ior, material.refraction, material.dispersion},
-				{worldToView * clearance.direction, clearance.sine},
-				{clearance.cosine, clearance.weight, 0.0f, 0.0f}};
-			vkCmdPushConstants(aCmdBuff, aGraphicsLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
-			vkCmdDraw(aCmdBuff, 12, 1, 0, 0);
-		}
-	}
+	if (!backfaces.empty())
+		drawPortalBackfaces(backfaces, aPortalShards->sceneCopy, aPortalShards->sceneCopyDescriptor,
+			aCompositeOutput.image, overlayDepth.image, "Portal backface refraction", outputExtent);
+	if (drawShards)
+		drawRefractiveShards(aPortalShards->shards, aSceneUniform, aPortalShards->sceneCopy, aPortalShards->sceneCopyDescriptor,
+			aCompositeOutput.image, overlayDepth.image, "Portal shard refraction");
 	graph.Pass("Particles / debug overlays", "Overlay");
 	graph.Use(aCompositeOutput.image, GraphAccess::LoadColor);
 	graph.Use(overlayDepth.image, GraphAccess::DepthRead);
@@ -2041,7 +2160,7 @@ void record_commands(
 	auto cameraEffects = aCameraEffects;
 	cameraEffects.srgbOutput = compositeParams.srgbOutput;
 	if (cameraEffects.portalStrength > 0.0f && cameraEffects.highSpeedPortalGrade == 0.0f &&
-		((portalReady && aPortalMainVisible) || (portal2Ready && aPortal2MainVisible))) {
+		(portalReady || portal2Ready)) {
 		cameraEffects.portalSurfaceGrade = 1.0f;
 		graph.Use(aBrightColor.image, GraphAccess::Sample);
 	}

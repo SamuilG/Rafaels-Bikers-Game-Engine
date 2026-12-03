@@ -4,6 +4,7 @@
 #include "../../Rhi/load.hpp"
 #include "../../Rhi/error.hpp"
 #include <glm/gtc/matrix_inverse.hpp>
+#include <algorithm>
 
 namespace {
 namespace lut = labut2;
@@ -159,7 +160,12 @@ void DeferredRendering::Light(VkCommandBuffer cmd, const glsl::SceneUniform& uni
     Barrier(cmd, normal.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     Barrier(cmd, depth.image, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_DEPTH_BIT);
     graph.Use(normal.image, Access::Sample); graph.Use(depth.image, Access::Sample);
-    for (uint32_t i = 0; i < kCascadeCount; ++i) if (i == 3 || uniform.directionalShadow.raster.z >= 0.5f) graph.Use(shadow, Access::Sample, i);
+    if (uniform.directionalShadow.raster.z >= 0.5f)
+        for (uint32_t i = 0; i < kCascadeCount - 1; ++i)
+            graph.Use(shadow, Access::Sample, i);
+    if (std::any_of(uniform.lights, uniform.lights + uniform.lightCount,
+        [](const GpuLight& light) { return light.params.w == 2.0f; }))
+        graph.Use(shadow, Access::Sample, kCascadeCount - 1);
     graph.Use(color.image, Access::Color); graph.Use(bright.image, Access::Color);
     const uint32_t colorCount = giSource.image ? 3 : 2;
     VkRenderingAttachmentInfo colors[3]{};

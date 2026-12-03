@@ -22,6 +22,7 @@ layout(std140, set = 2, binding = 0) uniform SceneCamera {
     vec4 legacyLightColor;
     uint lightCount;
     layout(offset = 1552) vec4 portalClipPlane;
+    layout(offset = 2192) vec4 portalViewport;
 } camera;
 layout(push_constant) uniform GroundWave {
     mat4 viewProjection;
@@ -39,10 +40,20 @@ layout(location = 4) in vec2 groundUv;
 layout(location = 5) in float edgeDistance;
 layout(location = 0) out vec4 outputColor;
 
+vec2 activeExtent(vec2 backing) {
+    return camera.portalViewport.x > 0.0 ? camera.portalViewport.xy : backing;
+}
+
 float depthAt(vec2 uv) {
-    ivec2 size = textureSize(sceneDepth, 0);
+    ivec2 size = ivec2(activeExtent(vec2(textureSize(sceneDepth, 0))));
     ivec2 pixel = clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1);
     return texelFetch(sceneDepth, pixel, 0).r;
+}
+
+vec3 sceneSample(vec2 uv) {
+    vec2 backing = vec2(textureSize(sceneColor, 0));
+    vec2 extent = activeExtent(backing);
+    return textureLod(sceneColor, clamp(uv * extent, vec2(0.5), extent - 0.5) / backing, 0.0).rgb;
 }
 
 float viewZ(float depth) {
@@ -88,7 +99,7 @@ vec3 groundTop() {
             float depth = depthAt(uv);
             float originalZ = (camera.view * vec4(baseWorld, 1.0)).z;
             if (depth < 1.0 && abs(viewZ(depth) - originalZ) < max(0.065, abs(originalZ) * 0.010)) {
-                vec3 color = textureLod(sceneColor, uv, 0.0).rgb;
+                vec3 color = sceneSample(uv);
                 if (encoded) color = srgbToLinear(color);
                 color *= shading;
                 return encoded ? linearToSrgb(color) : color;
@@ -107,7 +118,7 @@ vec2 visibleRefractionUv(vec2 candidate, vec2 fallback, vec2 margin) {
 }
 
 vec3 fractureRefraction(vec3 ray, vec3 viewNormal, float grazing) {
-    vec2 extent = vec2(textureSize(sceneColor, 0));
+    vec2 extent = activeExtent(vec2(textureSize(sceneColor, 0)));
     vec2 margin = 0.5 / extent;
     vec2 uv = gl_FragCoord.xy / extent;
     vec3 transmitted = refract(ray, viewNormal, 1.0 / 1.46);
@@ -118,9 +129,9 @@ vec3 fractureRefraction(vec3 ray, vec3 viewNormal, float grazing) {
     vec2 red = visibleRefractionUv(uv + bend * (1.0 - dispersion), middle, margin);
     vec2 blue = visibleRefractionUv(uv + bend * (1.0 + dispersion), middle, margin);
     return vec3(
-        textureLod(sceneColor, red, 0.0).r,
-        textureLod(sceneColor, middle, 0.0).g,
-        textureLod(sceneColor, blue, 0.0).b);
+        sceneSample(red).r,
+        sceneSample(middle).g,
+        sceneSample(blue).b);
 }
 
 void main() {

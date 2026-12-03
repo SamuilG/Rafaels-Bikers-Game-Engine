@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <vector>
 #include <memory>
+#include <optional>
 #include <span>
 #include <unordered_map>
 
@@ -30,6 +31,12 @@ struct PortalShardPass {
 	VkImage sceneCopy;
 	VkPipeline pipeline;
 	VkDescriptorSet sceneCopyDescriptor;
+	std::array<const glm::mat4*, 2> portalSurfaces;
+	VkDescriptorSet portalSceneCopyDescriptor;
+	VkPipeline backfacePipeline;
+	ImageAndView ssaoDepth;
+	VkPipeline backfaceDepthPipeline;
+	VkDescriptorSet backfaceSsaoDescriptor;
 };
 
 struct CheckpointSurfacePass {
@@ -46,11 +53,22 @@ struct VolumetricLightingFrame {
 	const engine::VolumetricLightingSettings& settings;
 };
 
+struct PortalRenderResolution {
+    VkExtent2D primary[2], nested[2];
+};
+
 struct PortalGroundDraw {
 	uint32_t materialIndex;
 	uint32_t firstSlab;
 	uint32_t slabCount;
 };
+
+struct PortalNestedView {
+	glsl::SceneUniform camera;
+	std::vector<RenderBatch> batches;
+};
+
+using PortalNestedViews = std::array<std::optional<PortalNestedView>, 2>;
 
 struct PortalWavePass {
 	engine::PortalWaveVisual wave;
@@ -162,8 +180,7 @@ void record_commands(
 
 	bool aPortalEnabled = false,
 	glsl::SceneUniform const* aPortalSceneUniform = nullptr,
-	glsl::SceneUniform const* aPortalRecursiveSceneUniforms = nullptr,
-	uint32_t aPortalRecursiveSceneUniformCount = 0,
+	PortalNestedViews const* aPortalNestedViews = nullptr,
 	const std::vector<RenderBatch>* aPortalBatches = nullptr,
 	ImageAndView const* aPortalColor = nullptr,
 	ImageAndView const* aPortalBright = nullptr,
@@ -181,8 +198,7 @@ void record_commands(
 
 	bool aPortal2Enabled = false,
 	glsl::SceneUniform const* aPortal2SceneUniform = nullptr,
-	glsl::SceneUniform const* aPortal2RecursiveSceneUniforms = nullptr,
-	uint32_t aPortal2RecursiveSceneUniformCount = 0,
+	PortalNestedViews const* aPortal2NestedViews = nullptr,
 	const std::vector<RenderBatch>* aPortal2Batches = nullptr,
 	ImageAndView const* aPortal2Color = nullptr,
 	ImageAndView const* aPortal2Bright = nullptr,
@@ -196,12 +212,6 @@ void record_commands(
 	VkDescriptorSet aPortal2RecursiveSurfaceDesc = VK_NULL_HANDLE,
 	glm::mat4 const* aPortal2SurfaceTransform = nullptr,
 	float aPortalEffectTime = 0.0f,
-	bool aPortalMainVisible = false,
-	bool aPortal2MainVisible = false,
-	bool aPortalVisibleInPortalView = false,
-	bool aPortalVisibleInPortal2View = false,
-	bool aPortal2VisibleInPortalView = false,
-	bool aPortal2VisibleInPortal2View = false,
 	const lut::GpuFrameTimer* aGpuTimer = nullptr,
 	std::uint32_t aGpuTimerSlot = 0,
 	const engine::AntiAliasingFrame* aAntiAliasing = nullptr,
@@ -215,7 +225,8 @@ void record_commands(
 	engine::DlssPass* aDlss = nullptr,
 	engine::TemporalAntiAliasing* aDlssTemporal = nullptr,
 	engine::EyeAdaptationMeter* aEyeMeter = nullptr,
-	const VolumetricLightingFrame* aVolumetric = nullptr
+	const VolumetricLightingFrame* aVolumetric = nullptr,
+	const PortalRenderResolution* aPortalResolution = nullptr
 );
 
 

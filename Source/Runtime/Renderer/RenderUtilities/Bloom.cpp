@@ -88,9 +88,9 @@ void Draw(VkCommandBuffer cmd, VkPipelineLayout layout, VkPipeline pipeline, VkD
 }
 
 namespace engine {
-void Bloom::Configure(const lut::VulkanWindow& window, const lut::Allocator& allocator, VkExtent2D resolvedExtent,
+void Bloom::Configure(const lut::VulkanWindow& window, const lut::Allocator& allocator, VkExtent2D sourceExtent,
     const ImageAndView& hdr, const ImageAndView& metadata, const ImageAndView& ssr, const ImageAndView& ssao) {
-    assert(resolvedExtent.width && resolvedExtent.height);
+    assert(sourceExtent.width && sourceExtent.height);
     if (!mLayout.handle) {
         std::array<VkDescriptorSetLayoutBinding, 4> bindings{};
         for (uint32_t i = 0; i < bindings.size(); ++i)
@@ -121,7 +121,7 @@ void Bloom::Configure(const lut::VulkanWindow& window, const lut::Allocator& all
     mLevels = {};
     mInputs = {hdr, metadata, ssr, ssao};
     mLevelCount = 0;
-    VkExtent2D extent = HalfExtent(resolvedExtent);
+    VkExtent2D extent = HalfExtent(sourceExtent);
     while (mLevelCount < kMaxLevels) {
         auto& level = mLevels[mLevelCount++];
         level.extent = extent;

@@ -21,7 +21,7 @@ layout(std140, set = 0, binding = 4) uniform TemporalCamera {
 vec3 toYCoCg(vec3 c) { return vec3(dot(c, vec3(0.25, 0.5, 0.25)), (c.r - c.b) * 0.5, (-c.r + 2.0*c.g - c.b) * 0.25); }
 vec3 fromYCoCg(vec3 c) { return vec3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
 void main() {
-    ivec2 size = textureSize(currentColor, 0), pixel = ivec2(gl_FragCoord.xy);
+    ivec2 size = ivec2(camera.parameters.zw), pixel = ivec2(gl_FragCoord.xy);
     vec3 current = texelFetch(currentColor, pixel, 0).rgb;
     float depth = texelFetch(currentDepth, pixel, 0).r;
     vec4 view = camera.inverseProjection * vec4(uv * 2.0 - 1.0, depth, 1.0);
@@ -58,7 +58,8 @@ void main() {
     mean /= 9.0; squareMean /= 9.0;
     vec3 sigma = sqrt(max(squareMean - mean*mean, vec3(0)));
     low = max(low, mean - 1.25 * sigma); high = min(high, mean + 1.25 * sigma);
-    vec3 history = clamp(toYCoCg(texture(historyColor, previousUv).rgb), low, high);
+    vec2 historyUv = previousUv * vec2(size) / vec2(textureSize(historyColor, 0));
+    vec3 history = clamp(toYCoCg(texture(historyColor, historyUv).rgb), low, high);
     // Keep more current information at high screen-space velocity.
     float speed = length(motion.xy * vec2(size));
     float weight = camera.parameters.x * mix(1.0, 0.65, clamp(speed / 32.0, 0.0, 1.0));

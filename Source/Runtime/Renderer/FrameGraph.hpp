@@ -44,7 +44,13 @@ public:
         double averageMs = 0, peakMs = 0;
         uint32_t samples = 0;
     };
-    struct Pass { std::string name, category; std::vector<Use> uses; uint32_t level = 0; Metric gpu; };
+    struct Pass {
+        std::string name, category;
+        std::vector<Use> uses;
+        uint32_t level = 0;
+        Metric gpu;
+        uint32_t viewportWidth = 0, viewportHeight = 0;
+    };
     enum class TimingState { Disabled, Unsupported, Pending, Ready, Unavailable, Overflow };
     struct ProfileContext {
         std::string renderer;

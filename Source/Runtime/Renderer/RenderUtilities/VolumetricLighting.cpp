@@ -11,7 +11,9 @@ namespace {
 constexpr auto kHdrFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr VkImageSubresourceRange kColorRange{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
 constexpr VkImageSubresourceRange kDepthRange{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
-constexpr VkImageSubresourceRange kDirectionalCascades{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, kCascadeCount - 1};
+constexpr uint32_t kSpotLayer = kCascadeCount - 1;
+constexpr VkImageSubresourceRange kDirectionalCascades{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, kSpotLayer};
+constexpr VkImageSubresourceRange kSpotDepth{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, kSpotLayer, 1};
 constexpr auto kColorOutput = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
 constexpr auto kColorWrite = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
 constexpr auto kFragment = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
@@ -28,9 +30,34 @@ struct alignas(16) Parameters {
     glm::mat4 inverseViewProjection;
     glm::vec4 cameraPosition;
     glm::vec4 medium;   // Density, scattering strength, anisotropy, maximum distance.
-    glm::vec4 controls; // Steps, editor backdrop, padding.
+    glm::vec4 controls; // Steps, editor backdrop, spot light mask, padding.
 };
 static_assert(sizeof(Parameters) == 112);
+static_assert(engine::MAX_LIGHTS <= 24); // All mask bits must survive conversion to float.
+
+struct ActiveSpots {
+    uint32_t mask = 0;
+    bool samplesShadow = false;
+};
+
+ActiveSpots FindActiveSpots(const glsl::SceneUniform& scene) {
+    ActiveSpots result;
+    const uint32_t lightCount = std::min(scene.lightCount, engine::MAX_LIGHTS);
+    for (uint32_t i = 0; i < lightCount; ++i) {
+        const auto& light = scene.lights[i];
+        if (light.position.w != float(engine::LightType::Spot) || light.color.a <= 0.0f ||
+            std::max({light.color.r, light.color.g, light.color.b}) <= 0.0f || light.direction.w <= 0.0f)
+            continue;
+        result.mask |= uint32_t(1) << i;
+        result.samplesShadow |= light.params.w == 2.0f;
+    }
+    return result;
+}
+
+bool HasDirectionalLight(const glsl::SceneUniform& scene) {
+    const glm::vec3 towardSun(scene.lightPos);
+    return scene.lightColor.w > 0.0f && glm::dot(towardSun, towardSun) > 0.001f;
+}
 
 void Check(VkResult result, const char* what) {
     if (result != VK_SUCCESS) throw lut::Error("{} failed ({})", what, int(result));
@@ -86,6 +113,10 @@ void Draw(VkCommandBuffer cmd, VkPipelineLayout layout, VkPipeline pipeline, VkD
 }
 
 namespace engine {
+bool VolumetricLighting::HasLights(const glsl::SceneUniform& scene) {
+    return HasDirectionalLight(scene) || FindActiveSpots(scene).mask != 0;
+}
+
 bool VolumetricLighting::NeedsConfigure(VkImageView depth) const {
     return !mSet || mSceneDepth.view != depth;
 }
@@ -168,17 +199,18 @@ void VolumetricLighting::Record(VkCommandBuffer cmd, VkDescriptorSet sceneSet, c
     FrameGraphCapture graph(frameGraph);
     graph.Image(mScattering.image, "Volumetric scattering and ray depth", mHalfExtent);
 
+    const auto spots = FindActiveSpots(uniform);
     const Parameters pc{glm::inverse(uniform.projCam), uniform.cameraPos,
         {std::clamp(settings.density, 0.0f, settings.kMaxDensity),
             std::clamp(settings.scatteringStrength, 0.0f, settings.kMaxScatteringStrength),
             std::clamp(settings.anisotropy, settings.kMinAnisotropy, settings.kMaxAnisotropy),
             std::clamp(settings.maxDistance, settings.kMinDistance, settings.kMaxDistance)},
-        {float(std::clamp(settings.stepCount, settings.kMinSteps, settings.kMaxSteps)), editorBackdrop ? 1.0f : 0.0f, 0.0f, 0.0f}};
+        {float(std::clamp(settings.stepCount, settings.kMinSteps, settings.kMaxSteps)), editorBackdrop ? 1.0f : 0.0f, float(spots.mask), 0.0f}};
 
     graph.Pass("Volumetric lighting integration", "HDR composition");
     graph.Use(mSceneDepth.image, Access::Sample);
     graph.Use(mScattering.image, Access::Color);
-    std::array<VkImageMemoryBarrier2, 3> integrationBarriers{
+    std::array<VkImageMemoryBarrier2, 4> integrationBarriers{
         ImageBarrier(mSceneDepth.image, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
             depthLayout, kFragment, kSampleRead, kSampled, kDepthRange),
         ImageBarrier(mScattering.image, kFragment, kSampleRead, VK_IMAGE_LAYOUT_UNDEFINED,
@@ -191,6 +223,12 @@ void VolumetricLighting::Record(VkCommandBuffer cmd, VkDescriptorSet sceneSet, c
         integrationBarriers[barrierCount++] = ImageBarrier(shadowMap, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
             VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, kFragment, kSampleRead,
             VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, kDirectionalCascades);
+    }
+    if (spots.samplesShadow) {
+        graph.Use(shadowMap, Access::Sample, kSpotLayer);
+        integrationBarriers[barrierCount++] = ImageBarrier(shadowMap, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+            VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, kFragment, kSampleRead,
+            VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, kSpotDepth);
     }
     Sync(cmd, {integrationBarriers.data(), barrierCount});
     Draw(cmd, mLayout.handle, mIntegrate.handle, sceneSet, mSet, mScattering.view, mHalfExtent, pc);
