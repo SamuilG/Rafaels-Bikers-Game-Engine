@@ -141,17 +141,20 @@ void LensAndOrbit() {
 
 void Occlusion() {
     Fixture f;
-    f.Click("Coverage", 0.7f);
+    const float legacyCoverage = f.Camera().settings.occlusionFadeCoverage;
+    Require(!items.contains(f.Id("Coverage")), "cutout inspector has no retained coverage control");
     f.Click("FadeSpeed", 0.6f);
     f.Click("TargetHeight", 0.6f);
-    Require(f.Camera().settings.occlusionFadeCoverage > 0.6f && f.Camera().settings.occlusionFadeSpeed > 15.0f &&
-        f.Camera().settings.occlusionTargetHeight > 1.5f, "occlusion sliders update all three authored settings");
+    Require(f.Camera().settings.occlusionFadeSpeed > 15.0f && f.Camera().settings.occlusionTargetHeight > 1.5f,
+        "cutout sliders update the authored response and target height");
+    Near(f.Camera().settings.occlusionFadeCoverage, legacyCoverage, "cutout controls preserve the legacy coverage setting");
     f.Click("OcclusionEnabled");
     Require(!f.Camera().settings.occlusionFadeEnabled, "occlusion toggle writes setting");
     f.Camera().settingsDirty = false;
     const auto before = f.Camera().settings;
-    f.Click("Coverage", 0.2f);
-    Require(f.Camera().settings == before && !f.Camera().settingsDirty, "disabled fade controls cannot mutate authoring");
+    f.Click("FadeSpeed", 0.2f);
+    f.Click("TargetHeight", 0.2f);
+    Require(f.Camera().settings == before && !f.Camera().settingsDirty, "disabled cutout controls cannot mutate authoring");
     std::puts("PASS occlusion controls and disabled-state input");
 }
 
@@ -192,7 +195,7 @@ void ModeAndTakeover() {
 void Language() {
     Fixture f;
     const char* controls[] = {"Mode", "AutomaticFov", "Fov", "NearClip", "FarClip", "Yaw", "Pitch",
-        "Distance", "ResetOrbit", "OcclusionEnabled", "Coverage", "FadeSpeed", "TargetHeight"};
+        "Distance", "ResetOrbit", "OcclusionEnabled", "FadeSpeed", "TargetHeight"};
     std::unordered_map<ImGuiID, std::string> english;
     for (const char* control : controls) english.emplace(f.Id(control), f.Control(control).label);
     engine::Translator::SetLanguage(engine::Language::Chinese);
@@ -218,7 +221,7 @@ void Language() {
 void NarrowLayout() {
     Fixture f(300.0f);
     const char* controls[] = {"Mode", "AutomaticFov", "Fov", "NearClip", "FarClip", "Yaw", "Pitch",
-        "Distance", "ResetOrbit", "OcclusionEnabled", "Coverage", "FadeSpeed", "TargetHeight"};
+        "Distance", "ResetOrbit", "OcclusionEnabled", "FadeSpeed", "TargetHeight"};
     for (const auto language : {engine::Language::English, engine::Language::Chinese}) {
         engine::Translator::SetLanguage(language);
         f.Frame(); f.Frame();

@@ -1751,12 +1751,19 @@ namespace engine {
                 mLastFrameRenderedGame = mRenderingGameViewport;
             }
             // 【关键修复】：调用函数！
+            const CameraState& renderCamera = RenderCameraState();
             update_scene_uniforms(
                 sceneUniforms,
                 static_cast<uint32_t>(finalWidth),
                 static_cast<uint32_t>(finalHeight),
-                RenderCameraState(), frameRenderMode
+                renderCamera, frameRenderMode
             );
+            const bool renderingGameCamera = !mState->editor.showEngineUi || mRenderingGameViewport;
+            if (renderingGameCamera && renderCamera.mode == CameraMode::Follow) {
+                constexpr float kOcclusionOuterRadius = 8.0f;
+                sceneUniforms.occlusionTargetAndRadius = glm::vec4(
+                    renderCamera.OcclusionTarget(mState->player.State().position), kOcclusionOuterRadius);
+            }
             const glm::mat4 portalShardClipFromWorld = sceneUniforms.projCam;
 
             if (mState->editor.showEngineUi && !mRenderingGameViewport && mSceneManager) {
@@ -2225,6 +2232,7 @@ namespace engine {
                 ProfileHash sceneCamera;
                 sceneCamera.Add(reinterpret_cast<uintptr_t>(mSceneRenderer.Source()));
                 sceneCamera.Add(sceneUniforms.camera); sceneCamera.Add(profileProjection);
+                sceneCamera.Add(sceneUniforms.occlusionTargetAndRadius);
                 sceneCamera.Add(sceneUniforms.iblEnabled); sceneCamera.Add(sceneUniforms.environment);
                 for (uint32_t i = 0; i < sceneUniforms.lightCount; ++i) sceneCamera.Add(sceneUniforms.lights[i]);
                 auto hashBatches = [&](const auto& batches) {
@@ -3166,6 +3174,7 @@ namespace engine {
             portalUniform.cameraPos = glm::vec4(cameraPosition, 1.0f);
             portalUniform.renderMode = 0;
             portalUniform.portalClipPlane = glm::vec4(0.0f);
+            portalUniform.occlusionTargetAndRadius = glm::vec4(0.0f);
 
             const glm::mat4 spotlightLightVP = portalUniform.lightVP[3];
             update_directional_shadows(portalUniform, mSceneRenderer.GetDirectionalLight(),

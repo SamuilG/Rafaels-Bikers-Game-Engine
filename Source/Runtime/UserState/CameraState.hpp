@@ -8,9 +8,9 @@ enum class CameraMode { Follow, Free, Portal, Cinematic };
 struct CameraState {
     CameraMode mode = CameraMode::Follow;
     bool thirdPersonMode = true;
-    // Third-person camera occlusion dither-fade controls.
+    // Third-person camera occlusion cutout controls.
     bool occlusionFadeEnabled = true;
-    float occlusionFadeCoverage = 0.3f; // fraction of occluder fragments kept
+    float occlusionFadeCoverage = 0.3f; // legacy coverage setting for saved camera round trips
     float occlusionFadeSpeed = 8.0f;    // response rate used for smoothing
     float occlusionTargetHeight = 0.8f; // ray target height above the bike root
     bool automaticFov = true;
@@ -36,6 +36,10 @@ struct CameraState {
     glm::mat4 portalCameraEntrySurface = glm::mat4(1.0f);
     glm::mat4 portalCameraExitSurface = glm::mat4(1.0f);
     glm::mat4 portalCameraInverseExitSurface = glm::mat4(1.0f);
+
+    glm::vec3 OcclusionTarget(const glm::vec3& playerPosition) const {
+        return playerPosition + glm::vec3(0.0f, occlusionTargetHeight, 0.0f);
+    }
 };
 
 struct CameraInput {

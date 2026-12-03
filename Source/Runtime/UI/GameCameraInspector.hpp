@@ -25,7 +25,7 @@ inline bool DrawGameCameraInspector(flecs::entity entity, const CameraState& liv
     };
     float labelWidth = 0.0f;
     for (const char* text : {"Camera Mode", "FOV", "Near Clip", "Far Clip", "Yaw", "Pitch", "Distance",
-        "Retained Coverage", "Fade Response", "Target Height"})
+        "Cutout Response", "Target Height"})
         labelWidth = std::max(labelWidth, ImGui::CalcTextSize(_SL(text)).x);
     // Keep right-hand labels visible in the default narrow inspector dock.
     ImGui::PushItemWidth(std::max(48.0f,
@@ -67,12 +67,10 @@ inline bool DrawGameCameraInspector(flecs::entity entity, const CameraState& liv
         }
     }
 
-    ImGui::SeparatorText(_SL("Camera Occlusion Fade"));
-    changed |= ImGui::Checkbox(label("Enable Occlusion Fade", "OcclusionEnabled").c_str(), &settings.occlusionFadeEnabled);
+    ImGui::SeparatorText(_SL("Camera Occlusion Cutout"));
+    changed |= ImGui::Checkbox(label("Enable Occlusion Cutout", "OcclusionEnabled").c_str(), &settings.occlusionFadeEnabled);
     ImGui::BeginDisabled(!settings.occlusionFadeEnabled || settings.mode != CameraMode::Follow);
-    changed |= ImGui::SliderFloat(label("Retained Coverage", "Coverage").c_str(), &settings.occlusionFadeCoverage,
-        0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-    changed |= ImGui::SliderFloat(label("Fade Response", "FadeSpeed").c_str(), &settings.occlusionFadeSpeed,
+    changed |= ImGui::SliderFloat(label("Cutout Response", "FadeSpeed").c_str(), &settings.occlusionFadeSpeed,
         0.1f, 30.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
     changed |= ImGui::SliderFloat(label("Target Height", "TargetHeight").c_str(), &settings.occlusionTargetHeight,
         0.0f, 3.0f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);

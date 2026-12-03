@@ -1,19 +1,50 @@
 newoption {
     trigger = "dlss-sdk",
     value = "PATH",
-    description = "Enable Windows Vulkan DLSS Super Resolution using an extracted NVIDIA DLSS SDK."
+    description = "Use an extracted NVIDIA DLSS SDK at this path for Windows Vulkan."
 }
 
-local dlssSdk = _OPTIONS["dlss-sdk"]
-local dlssLibrary, dlssRuntime
-if dlssSdk then
-    dlssSdk = path.getabsolute(dlssSdk)
-    dlssLibrary = path.join(dlssSdk, "lib/Windows_x86_64/x64")
-    dlssRuntime = path.join(dlssSdk, "lib/Windows_x86_64/rel/nvngx_dlss.dll")
-    if not os.isfile(path.join(dlssSdk, "include/nvsdk_ngx_helpers_vk.h")) or
-       not os.isfile(path.join(dlssLibrary, "nvsdk_ngx_d.lib")) or
-       not os.isfile(path.join(dlssLibrary, "nvsdk_ngx_d_dbg.lib")) or not os.isfile(dlssRuntime) then
-        error("Invalid --dlss-sdk directory: " .. dlssSdk)
+newoption {
+    trigger = "no-dlss",
+    description = "Build without DLSS even when a local SDK is available."
+}
+
+local function dlssFiles(sdk)
+    local library = path.join(sdk, "lib/Windows_x86_64/x64")
+    local runtime = path.join(sdk, "lib/Windows_x86_64/rel/nvngx_dlss.dll")
+    if os.isfile(path.join(sdk, "include/nvsdk_ngx_helpers_vk.h")) and
+       os.isfile(path.join(library, "nvsdk_ngx_d.lib")) and
+       os.isfile(path.join(library, "nvsdk_ngx_d_dbg.lib")) and os.isfile(runtime) then
+        return library, runtime
+    end
+end
+
+local dlssSdk, dlssLibrary, dlssRuntime
+local explicitDlssSdk = _OPTIONS["dlss-sdk"]
+if explicitDlssSdk and _OPTIONS["no-dlss"] then
+    error("--dlss-sdk and --no-dlss cannot be combined.")
+elseif explicitDlssSdk then
+    dlssSdk = path.getabsolute(explicitDlssSdk)
+    dlssLibrary, dlssRuntime = dlssFiles(dlssSdk)
+    if not dlssLibrary then error("Invalid --dlss-sdk directory: " .. dlssSdk) end
+elseif os.target() == "windows" and not _OPTIONS["no-dlss"] then
+    local candidates = os.matchdirs("Intermediate/ThirdParty/DLSS-*")
+    table.sort(candidates)
+    table.insert(candidates, 1, "Intermediate/ThirdParty/DLSS")
+    for _, candidate in ipairs(candidates) do
+        local sdk = path.getabsolute(candidate)
+        dlssLibrary, dlssRuntime = dlssFiles(sdk)
+        if dlssLibrary then
+            dlssSdk = sdk
+            break
+        end
+    end
+end
+if os.target() == "windows" then
+    if dlssSdk then
+        print("Vulkan DLSS enabled using " .. dlssSdk)
+    else
+        print("Vulkan DLSS disabled (" .. (_OPTIONS["no-dlss"] and "--no-dlss" or "local SDK not found") .. ")")
     end
 end
 

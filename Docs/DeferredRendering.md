@@ -231,9 +231,11 @@ Exposure metering uses the reconstructed HDR. Tone mapping, depth-tested
 overlays, refraction and camera effects run at the output resolution. The Frame
 Graph shows both sizes and a separate GPU duration for **DLSS Super Resolution**.
 
-On Windows x64, extract the NVIDIA DLSS SDK and pass its root to Premake. The
-build links the NGX loader and copies the release runtime beside the executable.
-Omit the option to build without the SDK.
+On Windows x64, Premake discovers a complete NVIDIA DLSS SDK in
+`Intermediate/ThirdParty/DLSS` or `Intermediate/ThirdParty/DLSS-*`.
+The build links the NGX loader and copies the release runtime beside the
+executable. Pass `--dlss-sdk` to choose another location or `--no-dlss` to
+build without the SDK.
 
 ```powershell
 .\premake5.exe --dlss-sdk="Intermediate/ThirdParty/DLSS-310.9.16" vs2026

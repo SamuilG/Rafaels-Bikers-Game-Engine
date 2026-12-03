@@ -966,12 +966,14 @@ namespace engine {
             if (mState && mState->camera.State().thirdPersonMode) {
                 const CameraState& cameraState = mState->camera.State();
                 glm::vec3 cameraPos = glm::vec3(cameraState.camera2world[3]);
+                const float response = std::clamp(cameraState.occlusionFadeSpeed * dt, 0.0f, 1.0f);
 
                 m_world->defer_begin();
                 m_world->query<OpacityComponent>().each([&](flecs::entity e, OpacityComponent& op) {
-                    op.currentFade += (op.targetFade - op.currentFade) * cameraState.occlusionFadeSpeed * dt;
+                    op.currentFade = std::lerp(op.currentFade, op.targetFade, response);
+                    if (std::abs(op.currentFade - op.targetFade) < 0.01f) op.currentFade = op.targetFade;
                     op.targetFade = 1.0f;
-                    if (op.currentFade >= 0.99f && op.targetFade == 1.0f) {
+                    if (op.currentFade == 1.0f) {
                         e.remove<OpacityComponent>();
                     }
                     });
@@ -990,11 +992,14 @@ namespace engine {
                         }
 
                         if (bikeBodyID != JPH::BodyID::cInvalidBodyID) {
-                            glm::vec3 bikePos = glm::vec3(bikeEntity.get<WorldTransform>().matrix[3]);
-                            bikePos.y += cameraState.occlusionTargetHeight;
+                            const glm::vec3 bikePos = cameraState.OcclusionTarget(mState->player.State().position);
 
                             std::vector<uint32_t> ignoredIDs;
                             ignoredIDs.push_back(bikeBodyID);
+                            const auto openCutout = [](flecs::entity e) {
+                                if (!e.has<OpacityComponent>()) e.set<OpacityComponent>({1.0f, 0.0f});
+                                else e.get_mut<OpacityComponent>().targetFade = 0.0f;
+                            };
 
                             m_world->defer_begin();
                             while (true) {
@@ -1008,15 +1013,13 @@ namespace engine {
 
                                 m_world->query<const PhysicsBody>().each([&](flecs::entity e, const PhysicsBody& pb) {
                                     if (pb.bodyID == hitBodyID) {
-                                        if (!e.has<OpacityComponent>()) e.set<OpacityComponent>({ 1.0f, cameraState.occlusionFadeCoverage });
-                                        else e.get_mut<OpacityComponent>().targetFade = cameraState.occlusionFadeCoverage;
+                                        openCutout(e);
                                     }
                                     });
 
                                 m_world->query<const CompoundParent>().each([&](flecs::entity e, const CompoundParent& cp) {
                                     if (cp.bodyID == hitBodyID) {
-                                        if (!e.has<OpacityComponent>()) e.set<OpacityComponent>({ 1.0f, cameraState.occlusionFadeCoverage });
-                                        else e.get_mut<OpacityComponent>().targetFade = cameraState.occlusionFadeCoverage;
+                                        openCutout(e);
                                     }
                                     });
 

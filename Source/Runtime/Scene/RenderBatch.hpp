@@ -9,7 +9,7 @@ struct RenderBatch {
     std::uint32_t meshIndex;
     std::uint32_t materialIndex;
     glm::mat4 transform;
-    // Fraction retained by the opaque dither-fade pass (not alpha blending).
+    // Camera cutout fade. 1 closes the cutout, 0 opens it to its full radius.
     float ditherFade = 1.0f;
     std::uint64_t entityId = 0;
     std::uint32_t compoundBodyID = UINT32_MAX;

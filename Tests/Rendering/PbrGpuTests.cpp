@@ -63,11 +63,15 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
         glm::vec4 directionalShadowSampling{0.00005f, 2.5f, 0.12f, 1};
         glm::vec4 directionalShadowRaster{1.5f, 1.85f, 1, 0};
         glsl::CheckpointWaveParameters checkpointWave;
+        glsl::CheckpointDustMotion checkpointDust;
+        glm::vec4 portalViewport{0.0f};
+        glm::vec4 occlusionTargetAndRadius{0.0f};
     } scene;
     struct Object {
         glm::mat4 transform{1}; glm::vec4 base{1}, emissive{0,0,0,1}; float metallic = 1, roughness = 1, cutoff = 0, pad = 0; glm::vec4 clip{};
     } object;
-    static_assert(sizeof(Scene) == 1664 && offsetof(Scene,environment) == 1568 && sizeof(Object) == 128);
+    static_assert(offsetof(Scene, environment) == 1568 && offsetof(Scene, occlusionTargetAndRadius) == 2208 &&
+        sizeof(Scene) == 2224 && sizeof(Object) == 128);
     const VkBuffer ubo = gpu.Buffer(sizeof(scene),VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,&scene).buffer;
     // All draws finish before their uniform storage is reused.
     auto updateScene = [&]() { auto it = std::find_if(gpu.buffers.begin(),gpu.buffers.end(),[&](auto& b) { return b.buffer == ubo; }); void* p{}; VK_CHECK(vmaMapMemory(gpu.allocator.allocator,it->allocation,&p)); std::memcpy(p,&scene,sizeof(scene)); vmaFlushAllocation(gpu.allocator.allocator,it->allocation,0,sizeof(scene)); vmaUnmapMemory(gpu.allocator.allocator,it->allocation); };

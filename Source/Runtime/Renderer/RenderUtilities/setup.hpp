@@ -52,11 +52,12 @@ namespace glsl {
 		CheckpointWaveParameters checkpointWave;
 		CheckpointDustMotion checkpointDust;
 		glm::vec4 portalViewport{0.0f};
+		glm::vec4 occlusionTargetAndRadius{0.0f}; // world position and radius at target depth
 	};
     static_assert(offsetof(SceneUniform, environment) == 1568 && offsetof(SceneUniform, directionalShadow) == 1600 &&
         offsetof(SceneUniform, checkpointWave) == 1632 && offsetof(SceneUniform, checkpointDust) == 1664 &&
         offsetof(CheckpointDustMotion, history) == 16 && offsetof(SceneUniform, portalViewport) == 2192 &&
-        sizeof(SceneUniform) == 2208);
+        offsetof(SceneUniform, occlusionTargetAndRadius) == 2208 && sizeof(SceneUniform) == 2224);
 }
 
 namespace cfg

@@ -267,7 +267,7 @@ void TemporalAntiAliasing::Prepare(const lut::VulkanContext& context, const lut:
             if (skin && batch.boneBaseIndex >= bones.size()) continue;
             // Copies created for portal crossings are reactive; the moving clip
             // boundary and dither coverage must not reuse another surface's history.
-            valid &= !batch.isPortalClone && batch.ditherFade > 0.999f && glm::dot(batch.clipPlane, batch.clipPlane) < 0.0001f;
+            valid &= !batch.isPortalClone && batch.ditherFade >= 1.0f && glm::dot(batch.clipPlane, batch.clipPlane) < 0.0001f;
             if (skin && valid) valid &= old->second.boneBase < mPreviousBones.size();
             const bool displaced = batch.mainViewOnly && checkpointWave.Active();
             // A held sample can jump between poses. Keep the current depth coverage but reject its old color.

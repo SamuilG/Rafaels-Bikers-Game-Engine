@@ -58,8 +58,7 @@ vec3 LIGHT_COLOR = uScene.lightColor.rgb;
 #include "pbr_lighting.glsl"
 #endif
 
-// Ordered 4x4 dither used by the camera occlusion fade.  The object stays in
-// the opaque, depth-writing pipeline; only individual fragments are removed.
+// Ordered 4x4 dither for partially covered fragments.
 float ditherThreshold4x4(vec2 fragCoord)
 {
     ivec2 cell = ivec2(mod(floor(fragCoord), 4.0));
@@ -71,6 +70,58 @@ float ditherThreshold4x4(vec2 fragCoord)
         15.0,  7.0, 13.0,  5.0
     );
     return (bayer[index] + 0.5) / 16.0;
+}
+
+float cameraOcclusionNoise(vec2 position)
+{
+    vec2 cell = floor(position);
+    vec2 weight = smoothstep(vec2(0.0), vec2(1.0), fract(position));
+    float seed = dot(cell, vec2(1.0, 57.0));
+    vec4 corners = fract((seed + vec4(0.0, 1.0, 57.0, 58.0)) * 0.1031);
+    corners *= corners + 33.33;
+    corners = fract(2.0 * corners * corners);
+    return mix(mix(corners.x, corners.y, weight.x),
+               mix(corners.z, corners.w, weight.x), weight.y);
+}
+
+float cameraOcclusionCoverage()
+{
+    // The per-draw fade scales the core and ring together as the hole opens.
+    if (pc.emissiveFactor.a >= 1.0) return 1.0;
+    float outerRadius = uScene.occlusionTargetAndRadius.w * (1.0 - pc.emissiveFactor.a);
+    if (outerRadius <= 0.0) return 1.0;
+
+    vec3 toTarget = uScene.occlusionTargetAndRadius.xyz - uScene.cameraPos.xyz;
+    float targetDistanceSquared = dot(toTarget, toTarget);
+    if (targetDistanceSquared < 1e-6) return 1.0;
+
+    vec3 toFragment = v2fPos - uScene.cameraPos.xyz;
+    float depthFraction = dot(toFragment, toTarget) / targetDistanceSquared;
+    if (depthFraction <= 0.0 || depthFraction >= 1.0) return 1.0;
+
+    // Compare at fragment depth, where the cutout radius scales with distance
+    // from the camera. This keeps the projected hole aligned with the rider.
+    vec3 offset = toFragment - depthFraction * toTarget;
+    float fragmentRadius = outerRadius * depthFraction;
+    float distanceSquared = dot(offset, offset);
+    if (distanceSquared >= fragmentRadius * fragmentRadius) return 1.0;
+
+    const float clearCore = 2.5 / 8.0;
+    const float ringStart = 3.75 / 8.0;
+    const float outerFadeStart = 6.0 / 8.0;
+    float distanceFromCenter = sqrt(distanceSquared) / fragmentRadius;
+    if (distanceFromCenter <= clearCore) return 0.0;
+    float coverage = 0.50 * smoothstep(clearCore, ringStart, distanceFromCenter) +
+                     0.25 * smoothstep(ringStart, outerFadeStart, distanceFromCenter) +
+                     0.25 * smoothstep(outerFadeStart, 1.0, distanceFromCenter);
+
+    // Sample in rider-relative projected coordinates so the noise follows the
+    // cutout and lines up across overlapping occluders on the same view ray.
+    vec2 noisePosition = (mat3(uScene.camera) * offset).xy / fragmentRadius;
+    float noise = mix(cameraOcclusionNoise(noisePosition * 7.0),
+                      cameraOcclusionNoise(noisePosition * 17.0 + vec2(5.2, 9.1)), 0.30);
+    // Reduce the distortion to zero at fully transparent and opaque coverage.
+    return coverage + (2.0 * noise - 1.0) * 0.85 * coverage * (1.0 - coverage);
 }
 
 vec3 getNormalFromMap()
@@ -166,10 +217,12 @@ void main()
     if (finalAlpha <= 0.00001) discard;
 #endif
 
-    // emissiveFactor.a is unused by the material model and carries the
-    // per-instance dither coverage for both static and skinned meshes.
-    float ditherFade = clamp(pc.emissiveFactor.a * v2fCoverage, 0.0, 1.0);
-    if (ditherFade < 0.9999 && ditherFade <= ditherThreshold4x4(gl_FragCoord.xy)) {
+    float coverage = cameraOcclusionCoverage() * clamp(v2fCoverage, 0.0, 1.0);
+    if (coverage <= 0.0) {
+        discard;
+    }
+
+    if (coverage < 0.9999 && coverage <= ditherThreshold4x4(gl_FragCoord.xy)) {
         discard;
     }
 

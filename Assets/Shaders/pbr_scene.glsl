@@ -32,6 +32,7 @@ layout( scalar, set = 0, binding = 0 ) uniform UScene
     vec4 directionalShadowRaster;
     vec4 checkpointCenterAndRadius;
     vec4 checkpointShape;
+    layout(offset = 2208) vec4 occlusionTargetAndRadius;
 } uScene;
 
 layout( set = 0, binding = 1 ) uniform sampler2DArrayShadow uShadowMap;

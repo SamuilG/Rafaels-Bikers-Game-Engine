@@ -125,7 +125,9 @@ foreach ($name in $targetNames) {
             Assert-Target ($definitions -ccontains $required) "$name/$configuration is missing shared definition $required (case-sensitive)."
         }
         $compileContracts["$name/$configuration"] = @{
-            AbiDefinitions = @($definitions | Where-Object { $_ -cmatch '^(flecs_|FLECS_|JPH_|GLM_)' }); Includes = $includes
+            AbiDefinitions = @($definitions | Where-Object { $_ -cmatch '^(flecs_|FLECS_|JPH_|GLM_)' })
+            Includes = $includes
+            DlssEnabled = $definitions -ccontains 'STEER_ENABLE_DLSS'
         }
     }
 }
@@ -185,11 +187,23 @@ Write-Host '[PASS] Applications share BikersProject and Engine without reverse c
 
 foreach ($configuration in @('Debug', 'Release')) {
     $engineContract = $compileContracts["Engine/$configuration"]
+    $ngxIncludes = @()
+    if ($engineContract.DlssEnabled) {
+        # Only Engine compiles against the optional NGX SDK.
+        $ngxIncludes = @($engineContract.Includes | Where-Object {
+            Test-Path -LiteralPath (Join-Path $_ 'nvsdk_ngx_helpers_vk.h') -PathType Leaf
+        })
+        Assert-Target ($ngxIncludes.Count -eq 1) "Engine/$configuration must include the NGX SDK when DLSS is enabled."
+    }
+    $sharedIncludes = @($engineContract.Includes | Where-Object { $_ -notin $ngxIncludes })
     foreach ($name in @('BikersProject', 'Editor', 'Demo')) {
         $contract = $compileContracts["$name/$configuration"]
         Assert-Target (($engineContract.AbiDefinitions -join ';') -ceq ($contract.AbiDefinitions -join ';')) "$name/$configuration differs from Engine's FLECS/JPH/GLM definitions."
-        foreach ($include in $engineContract.Includes) {
+        foreach ($include in $sharedIncludes) {
             Assert-Target ($contract.Includes -contains $include) "$name/$configuration is missing shared Engine include directory $include."
+        }
+        foreach ($include in $ngxIncludes) {
+            Assert-Target ($contract.Includes -notcontains $include) "$name/$configuration exposes Engine's private NGX SDK headers."
         }
     }
 }

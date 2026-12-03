@@ -15,12 +15,15 @@ struct Scene {
     glsl::EnvironmentParameters environment;
     glm::vec4 shadowSampling{.00005f,2.5f,.12f,1}, shadowRaster{1.5f,1.85f,1,0};
     glsl::CheckpointWaveParameters checkpointWave;
+    glsl::CheckpointDustMotion checkpointDust;
+    glm::vec4 portalViewport{0.0f};
+    glm::vec4 occlusionTargetAndRadius{0.0f};
 };
 struct Object {
     glm::mat4 transform{1}; glm::vec4 base{.8f,.9f,.7f,1}, emissive{.2f,.5f,.7f,1};
     float metallic=.5f, roughness=.8f, cutoff=.5f; uint32_t flags=0; glm::vec4 clip{};
 };
-static_assert(sizeof(Scene) == 1664 && sizeof(Object) == 128);
+static_assert(offsetof(Scene, occlusionTargetAndRadius) == 2208 && sizeof(Scene) == 2224 && sizeof(Object) == 128);
 
 labut2::DescriptorSetLayout TestSetLayout(VkDevice device, std::initializer_list<uint32_t> images, bool uniform = false) {
     std::vector<VkDescriptorSetLayoutBinding> bindings;
@@ -151,9 +154,23 @@ Pixel TestParity(Gpu& gpu) {
     };
     float maximumError=0;
     Pixel skyLitWall{};
-    for(int test=0;test<16;++test){
+    constexpr int localizedCutout = 9;
+    constexpr int disabledCutout = 16;
+    constexpr int behindTarget = 17;
+    constexpr int partialCutout = 18;
+    for(int test=0;test<=partialCutout;++test){
         Scene scene;Object object;scene.cameraPos={.1f,-.15f,3,1};scene.camera=glm::lookAt(glm::vec3(scene.cameraPos),glm::vec3(.2f,.1f,0),glm::vec3(0,1,0));
-        scene.projection=glm::perspectiveRH_ZO(glm::radians(60.f),1.f,.1f,50.f);scene.projection[1][1]*=-1;scene.projCam=scene.projection*scene.camera;
+        const bool occlusionTest = test == localizedCutout || test >= disabledCutout;
+        if (occlusionTest) {
+            scene.cameraPos = {0, 0, 18, 1};
+            scene.camera = glm::lookAt(glm::vec3(scene.cameraPos), glm::vec3(0), glm::vec3(0, 1, 0));
+            scene.occlusionTargetAndRadius = {3.0f, 0, test == behindTarget ? 4.0f : 0.0f,
+                test == disabledCutout ? 0.0f : 8.0f};
+            // One draw spans the viewport, so any holes far from the target are erroneous.
+            object.transform = glm::scale(glm::mat4(1), glm::vec3(30, 30, 1));
+            object.emissive.w = test == partialCutout ? 0.5f : 0.0f;
+        }
+        scene.projection=glm::perspectiveRH_ZO(glm::radians(occlusionTest ? 50.f : 60.f),1.f,.1f,50.f);scene.projection[1][1]*=-1;scene.projCam=scene.projection*scene.camera;
         scene.iblEnabled=test==1?0:1;scene.lightCount=3;
         scene.lights[0]={0,0,1,0};scene.lights[1]={1,.7f,.4f,.8f};scene.lights[3]={0,0,1,1};
         scene.lights[4]={1,1,2,1};scene.lights[5]={.2f,.5f,1,.7f};scene.lights[6]={0,0,-1,10};scene.lights[7]={0,0,.8f,0};
@@ -164,11 +181,10 @@ Pixel TestParity(Gpu& gpu) {
         if(test==5)object.roughness=1;
         if(test==6)object.emissive={10,8,6,1};
         if(test==7)object.base.a=.75f;
-        if(test==9)object.emissive.w=.5f;
         if(test==10)object.clip={-1,0,0,0};
         if(test==11){scene.environment.scalesRotation={.4f,.2f,.7f,1.1f};scene.environment.tintSaturation={.7f,1,.6f,.3f};}
         if(test==12){const float dark[]{0,0,0,0};gpu.Upload(shadow.image,1,4,dark,sizeof(dark),VK_IMAGE_ASPECT_DEPTH_BIT);}
-        const bool wallTest = test >= 14;
+        const bool wallTest = test == 14 || test == 15;
         if (wallTest) {
             scene.lightCount = 0;
             scene.iblEnabled = test == 14;
@@ -212,6 +228,62 @@ Pixel TestParity(Gpu& gpu) {
         if(test==6)Require(std::any_of(b.begin(),b.end(),[](const auto& pixel){return pixel[0]>1 && pixel[3]>.5f;}),
             "Deferred lighting lost HDR emission");
         if(test==8)for(const auto& pixel:b)Require(pixel[3]==0,"G-buffer alpha cutout did not discard");
+        if (test == localizedCutout || test == partialCutout) {
+            struct Samples { unsigned total = 0, discarded = 0; };
+            Samples core, innerTransition, annulus, outerFade, exterior;
+            std::array<float, 16> nearestRetained;
+            nearestRetained.fill(8.0f);
+            std::array<float, 16> farthestDiscarded{};
+            const float opening = 1.0f - object.emissive.w;
+            const glm::vec3 toTarget = glm::vec3(scene.occlusionTargetAndRadius - scene.cameraPos);
+            for (unsigned y = 0; y < size; ++y) {
+                for (unsigned x = 0; x < size; ++x) {
+                    const unsigned pixel = y * size + x;
+                    // Intersect the pixel's view ray with the plane through the off-center target.
+                    const glm::vec2 ndc = 2.0f * (glm::vec2(x, y) + 0.5f) / float(size) - 1.0f;
+                    const glm::vec3 ray(ndc.x / scene.projection[0][0], ndc.y / scene.projection[1][1], -1.0f);
+                    const glm::vec3 targetPlanePoint = ray * (glm::dot(toTarget, toTarget) / glm::dot(ray, toTarget));
+                    const float radius = glm::length(targetPlanePoint - toTarget) / opening;
+                    const bool discarded = ad[pixel] == 1.0f;
+                    Require(a[pixel][3] == (discarded ? 0.0f : 1.0f), "Camera cutout color and depth coverage disagree");
+                    auto record = [&](Samples& samples) {
+                        ++samples.total;
+                        samples.discarded += discarded;
+                    };
+                    if (radius < 2.45f) record(core);
+                    else if (radius > 2.9f && radius < 3.7f) record(innerTransition);
+                    else if (radius > 3.8f && radius < 4.8f) record(annulus);
+                    else if (radius > 6.05f && radius < 7.6f) record(outerFade);
+                    else if (radius > 8.05f) record(exterior);
+                    if (radius > 3.75f && radius < 8.0f) {
+                        const unsigned phase = (y % 4) * 4 + x % 4;
+                        if (discarded) farthestDiscarded[phase] = std::max(farthestDiscarded[phase], radius);
+                        else nearestRetained[phase] = std::min(nearestRetained[phase], radius);
+                    }
+                }
+            }
+            Require(core.total > 0 && core.discarded == core.total, "Camera cutout core must discard every fragment");
+            Require(exterior.total > 0 && exterior.discarded == 0, "Camera cutout removed geometry outside its outer radius");
+            const auto mixed = [](Samples samples) { return samples.discarded > 0 && samples.discarded < samples.total; };
+            Require(mixed(innerTransition), "The transition inside 3.75 m must have mixed dither coverage");
+            Require(mixed(annulus), "The 3.75 to 6 m ring must have mixed dither coverage");
+            if (test == localizedCutout) {
+                Require(mixed(outerFade), "The 6 to 8 m fade must keep partial dither coverage");
+                Require(innerTransition.discarded * annulus.total > annulus.discarded * innerTransition.total &&
+                    annulus.discarded * outerFade.total > outerFade.discarded * annulus.total,
+                    "Camera dither must become less transparent farther from the center");
+                // At a fixed Bayer threshold, a radial-only mask can never discard farther than it retains.
+                bool unevenContour = false;
+                for (unsigned phase = 0; phase < farthestDiscarded.size(); ++phase) {
+                    unevenContour |= farthestDiscarded[phase] > nearestRetained[phase] + 0.1f;
+                }
+                Require(unevenContour, "Camera dither contour must vary with direction");
+            }
+        }
+        if (test == disabledCutout || test == behindTarget) {
+            Require(std::all_of(ad.begin(), ad.end(), [](float depth) { return depth < 1.0f; }),
+                test == disabledCutout ? "Disabled camera cutout removed geometry" : "Camera cutout removed geometry behind the target");
+        }
         if (wallTest) {
             const auto source = gpu.Read(giLit[2].image, size, 0, 1, 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
             const auto wall = std::find_if(source.begin(), source.end(), [](const auto& pixel) { return pixel[3] > .5f; });
@@ -227,7 +299,7 @@ Pixel TestParity(Gpu& gpu) {
         }
         std::cout<<"PASS Forward / Deferred pixel parity case "<<test<<'\n';
     }
-    std::cout<<"PASS G-buffer material/normal packing and depth, PBR/IBL/CSM/spot lighting, cutout/dither/clip, HDR and classification; max absolute HDR error="<<maximumError<<'\n';
+    std::cout<<"PASS G-buffer material/normal packing and depth, PBR/IBL/CSM/spot lighting, alpha and camera cutouts, clipping, HDR and classification; max absolute HDR error="<<maximumError<<'\n';
     Scene transparentScene;
     auto buffer=std::find_if(gpu.buffers.begin(),gpu.buffers.end(),[&](const auto& value){return value.buffer==ubo;});
     void* mapped{};VK_CHECK(vmaMapMemory(gpu.allocator.allocator,buffer->allocation,&mapped));std::memcpy(mapped,&transparentScene,sizeof(transparentScene));

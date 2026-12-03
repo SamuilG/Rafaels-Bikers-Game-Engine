@@ -26,6 +26,11 @@ Install Visual Studio with the **Desktop development with C++** workload and a W
 
 Open (or reload) `EngineWorkspace.slnx` in Visual Studio 2026, select `Debug | x64`, and build the solution. `Debug` and `Release` are build configurations; Editor and Demo are separate application targets. The default startup project is **Demo**.
 
+Premake enables Vulkan DLSS when it finds a complete Windows SDK in
+`Intermediate/ThirdParty/DLSS` or a versioned `DLSS-*` directory under
+`Intermediate/ThirdParty`. Use `--dlss-sdk=<path>` for another SDK location
+or `--no-dlss` for a build without the SDK.
+
 | Target | Responsibility | Debug output |
 | --- | --- | --- |
 | Engine | Shared static runtime library; no application entry point or concrete demo scene | `Intermediate/Bin/Debug-x64/Engine/Engine.lib` |

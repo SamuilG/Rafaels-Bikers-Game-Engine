@@ -105,8 +105,8 @@ struct EngineMesh generate_uv_sphere(float radius, uint32_t rings, uint32_t sect
 namespace flecs { class world; }
 
 struct OpacityComponent {
-    float currentFade = 1.0f; // 当前保留覆盖率
-    float targetFade = 1.0f; // 目标保留覆盖率
+    float currentFade = 1.0f; // 1 closes the camera cutout, 0 opens it fully
+    float targetFade = 1.0f;
 };
 
 // Distance-based LOD component.

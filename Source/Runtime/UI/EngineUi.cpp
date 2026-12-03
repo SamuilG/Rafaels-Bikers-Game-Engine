@@ -2071,21 +2071,17 @@ namespace engine {
             }
         }
 
-        ImGui::SeparatorText("Camera Occlusion Dither Fade");
+        ImGui::SeparatorText(_SL("Camera Occlusion Cutout"));
         bool occlusionEnabled = camera.occlusionFadeEnabled;
-        if (ImGui::Checkbox("Enable Occlusion Fade", &occlusionEnabled))
+        if (ImGui::Checkbox(_SL("Enable Occlusion Cutout"), &occlusionEnabled))
             controller.SetOcclusionFadeEnabled(occlusionEnabled);
-        ImGui::BeginDisabled(!camera.thirdPersonMode || takenOver);
-        float fadeCoverage = camera.occlusionFadeCoverage;
-        if (ImGui::SliderFloat("Retained Coverage", &fadeCoverage, 0.0f, 1.0f, "%.2f"))
-            controller.SetOcclusionFadeCoverage(fadeCoverage);
-        float fadeSpeed = camera.occlusionFadeSpeed;
-        if (ImGui::SliderFloat("Fade Response", &fadeSpeed, 0.1f, 30.0f, "%.1f"))
-            controller.SetOcclusionFadeSpeed(fadeSpeed);
+        ImGui::BeginDisabled(!occlusionEnabled || !camera.thirdPersonMode || takenOver);
+        float cutoutResponse = camera.occlusionFadeSpeed;
+        if (ImGui::SliderFloat(_SL("Cutout Response"), &cutoutResponse, 0.1f, 30.0f, "%.1f"))
+            controller.SetOcclusionFadeSpeed(cutoutResponse);
         float targetHeight = camera.occlusionTargetHeight;
-        if (ImGui::SliderFloat("Target Height", &targetHeight, 0.0f, 3.0f, "%.2f m"))
+        if (ImGui::SliderFloat(_SL("Target Height"), &targetHeight, 0.0f, 3.0f, "%.2f m"))
             controller.SetOcclusionTargetHeight(targetHeight);
-        ImGui::TextWrapped("Retained Coverage controls how much of an occluding object remains visible. The fade uses the opaque dither path.");
         ImGui::EndDisabled();
         ImGui::End();
     }
