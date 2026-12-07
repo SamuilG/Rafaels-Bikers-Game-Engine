@@ -3156,7 +3156,7 @@ lut::Pipeline create_ssr_pipeline(lut::VulkanWindow const& aWindow, VkPipelineLa
 }
 lut::DescriptorSetLayout create_ssao_descriptor_layout(lut::VulkanContext const& aContext)
 {
-	VkDescriptorSetLayoutBinding bindings[5]{};
+	VkDescriptorSetLayoutBinding bindings[4]{};
 
 	// Binding 0: Depth Map
 	bindings[0].binding = 0;
@@ -3170,7 +3170,7 @@ lut::DescriptorSetLayout create_ssao_descriptor_layout(lut::VulkanContext const&
 	bindings[1].descriptorCount = 1;
 	bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
-	// Binding 2: depth including AO-only occluders, used for kernel samples.
+	// Binding 2: AO-only occluder depth during tracing, low-resolution AO during upsampling.
 	bindings[2].binding = 2;
 	bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 	bindings[2].descriptorCount = 1;
@@ -3182,15 +3182,9 @@ lut::DescriptorSetLayout create_ssao_descriptor_layout(lut::VulkanContext const&
 	bindings[3].descriptorCount = 1;
 	bindings[3].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
-	// Binding 4: Kernel UBO (64 个采样点)
-	bindings[4].binding = 4;
-	bindings[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-	bindings[4].descriptorCount = 1;
-	bindings[4].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
 	VkDescriptorSetLayoutCreateInfo info{};
 	info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-	info.bindingCount = 5;
+	info.bindingCount = 4;
 	info.pBindings = bindings;
 
 	VkDescriptorSetLayout layout = VK_NULL_HANDLE;

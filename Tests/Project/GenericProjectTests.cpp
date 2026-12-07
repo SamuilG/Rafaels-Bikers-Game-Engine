@@ -119,10 +119,15 @@ static void SaveRoundTrip() {
     RenderSettings settings;
     settings.bloomExposure = 0.8f;
     settings.environment.tint = {1.125f, 0.6f, 0.8f};
+    settings.ssaoHalfResolution = false;
     settings.ssgi.enabled = true;
     settings.volumetricLighting = {.enabled = true, .density = 0.03f, .scatteringStrength = 1.75f,
         .anisotropy = -0.25f, .maxDistance = 75.0f, .stepCount = 24};
     scene[kSceneRenderSettings] = SerializeRenderSettings(settings);
+    auto legacySettings = scene[kSceneRenderSettings];
+    legacySettings.erase("ssaoHalfResolution");
+    Require(DeserializeRenderSettings(legacySettings).ssaoHalfResolution,
+        "legacy scenes must use the default SSAO resolution");
     const auto originalCwd = fs::current_path();
     const auto saved = project_storage::Save(requested, source, scene);
     Require(fs::current_path()==originalCwd, "save changed process resource root");

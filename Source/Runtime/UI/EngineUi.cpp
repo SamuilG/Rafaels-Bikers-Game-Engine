@@ -1602,6 +1602,9 @@ namespace engine {
             ImGui::SeparatorText("Rendering");
             ImGui::Checkbox("Screen-space Reflections (SSR)", &render.ssrEnabled);
             ImGui::Checkbox("Ambient Occlusion (SSAO)", &render.ssaoEnabled);
+            ImGui::Checkbox(_SL("Half-resolution SSAO"), &render.ssaoHalfResolution);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", _SL("Computes occlusion at half width and height, then uses scene depth and normals to preserve edges."));
             ImGui::BeginDisabled(render.path != RenderPath::Deferred);
             ImGui::Checkbox(_SL("Screen Space Global Illumination (SSGI)"), &render.ssgi.enabled);
             ImGui::BeginDisabled(!render.ssgi.enabled);
@@ -1770,7 +1773,8 @@ namespace engine {
             ImGui::SeparatorText("Visibility & detail");
             ImGui::Checkbox("Frustum Culling", &render.frustumCullingEnabled);
             ImGui::BeginDisabled(!render.frustumCullingEnabled);
-            ImGui::SliderFloat("Frustum Padding", &render.frustumCullingPadding, 0.0f, 10.0f, "%.2f");
+            ImGui::SliderFloat("Frustum Padding", &render.frustumCullingPadding, 0.0f, 10.0f, "%.2f",
+                ImGuiSliderFlags_AlwaysClamp);
             ImGui::EndDisabled();
 
         }

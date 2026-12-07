@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <glm/glm.hpp>
+#include "../Renderer/RenderUtilities/frustum.hpp"
 
 // CPU draw contract shared by scene preparation and GPU recording. It carries
 // opaque IDs for grouping/attachment and has no ECS, physics, or game headers.
@@ -21,4 +22,5 @@ struct RenderBatch {
     bool isPortalClone = false;
     // Draw in the viewer's scene, including when portal views reuse its batch list.
     bool mainViewOnly = false;
+    engine::RenderBounds bounds;
 };

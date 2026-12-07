@@ -102,6 +102,7 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
     root.Boolean("bloomEnabled", settings.bloomEnabled);
     root.Boolean("ssrEnabled", settings.ssrEnabled);
     root.Boolean("ssaoEnabled", settings.ssaoEnabled);
+    root.Boolean("ssaoHalfResolution", settings.ssaoHalfResolution);
     root.Boolean("particlesEnabled", settings.particlesEnabled);
     root.Boolean("frustumCullingEnabled", settings.frustumCullingEnabled);
     root.Number("frustumCullingPadding", settings.frustumCullingPadding);
@@ -169,7 +170,8 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
         {"msaaSamples", settings.msaaSamples}, {"taaEnabled", settings.taaEnabled},
         {"superResolution", static_cast<std::uint32_t>(settings.superResolution)}, {"taaHistoryWeight", settings.taaHistoryWeight},
         {"iblEnabled", settings.iblEnabled}, {"bloomEnabled", settings.bloomEnabled},
-        {"ssrEnabled", settings.ssrEnabled}, {"ssaoEnabled", settings.ssaoEnabled}, {"particlesEnabled", settings.particlesEnabled},
+        {"ssrEnabled", settings.ssrEnabled}, {"ssaoEnabled", settings.ssaoEnabled},
+        {"ssaoHalfResolution", settings.ssaoHalfResolution}, {"particlesEnabled", settings.particlesEnabled},
         {"frustumCullingEnabled", settings.frustumCullingEnabled}, {"frustumCullingPadding", settings.frustumCullingPadding},
         {"lodEnabled", settings.lodEnabled}, {"mosaicEnabled", settings.mosaicEnabled},
         {"bloomExposure", settings.bloomExposure}, {"bloomStrength", settings.bloomStrength},

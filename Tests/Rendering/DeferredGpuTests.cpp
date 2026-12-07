@@ -63,12 +63,134 @@ void DrawFullscreen(Gpu& gpu, VkPipeline pipeline, uint32_t extent, std::initial
     vkCmdSetScissor(gpu.command, 0, 1, &scissor);
     vkCmdBindPipeline(gpu.command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     vkCmdBindDescriptorSets(gpu.command, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, uint32_t(sets.size()), sets.data(), 0, nullptr);
-    vkCmdPushConstants(gpu.command, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, pushBytes, pushData);
+    if (pushBytes) vkCmdPushConstants(gpu.command, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, pushBytes, pushData);
     vkCmdDraw(gpu.command, 3, 1, 0, 0);
     vkCmdEndRendering(gpu.command);
     for (const auto& target : targets)
         gpu.Barrier(target.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     gpu.Submit();
+}
+
+void TestSsaoUpsample(Gpu& gpu) {
+    constexpr uint32_t fullSize = 9, halfSize = (fullSize + 1) / 2;
+    const auto device = gpu.context.device;
+    const auto makeTarget = [&](uint32_t size, VkFormat format) {
+        const auto& target = gpu.Image(size, format);
+        return Image{target.image, target.view};
+    };
+    const auto depth = makeTarget(fullSize, VK_FORMAT_D32_SFLOAT);
+    const auto normals = makeTarget(fullSize, VK_FORMAT_R32G32B32A32_SFLOAT);
+    const auto halfAo = makeTarget(halfSize, VK_FORMAT_R8_UNORM);
+    const auto fullAo = makeTarget(fullSize, VK_FORMAT_R8_UNORM);
+
+    const std::array camera{glm::mat4(1), glm::perspectiveRH_ZO(glm::radians(60.0f), 1.0f, 0.1f, 50.0f)};
+    const auto deviceDepth = [&](float distance) {
+        const auto clip = camera[1] * glm::vec4(0, 0, -distance, 1);
+        return clip.z / clip.w;
+    };
+    const auto pixelIndex = [](uint32_t x, uint32_t y) { return y * fullSize + x; };
+    std::array<float, fullSize * fullSize> depths{};
+    std::array<Pixel, fullSize * fullSize> worldNormals{};
+    for (uint32_t y = 0; y < fullSize; ++y) {
+        for (uint32_t x = 0; x < fullSize; ++x) {
+            depths[pixelIndex(x, y)] = x == 8 ? 1.f : deviceDepth(x < 3 ? 2.f : 10.f);
+            worldNormals[pixelIndex(x, y)] = x == 8 ? Pixel{0, 0, 0, 0}
+                : x == 7 ? Pixel{0, 1, 0, 0} : Pixel{0, 0, 1, 0};
+        }
+    }
+    depths[pixelIndex(6, 4)] = deviceDepth(1.f);
+    const std::array<uint8_t, halfSize> row{51, 204, 230, 25, 0};
+    std::array<uint8_t, halfSize * halfSize> occlusion{};
+    for (uint32_t y = 0; y < halfSize; ++y)
+        std::copy(row.begin(), row.end(), occlusion.begin() + y * halfSize);
+    occlusion[halfSize * (halfSize - 1)] = 90;
+    gpu.Upload(depth.image, fullSize, 1, depths.data(), sizeof(depths), VK_IMAGE_ASPECT_DEPTH_BIT);
+    gpu.Upload(normals.image, fullSize, 1, worldNormals.data(), sizeof(worldNormals));
+    gpu.Upload(halfAo.image, halfSize, 1, occlusion.data(), sizeof(occlusion));
+
+    const VkDescriptorSetLayoutBinding bindings[]{
+        {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {3, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+    };
+    VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    setInfo.bindingCount = uint32_t(std::size(bindings));
+    setInfo.pBindings = bindings;
+    VkDescriptorSetLayout setLayout{};
+    VK_CHECK(vkCreateDescriptorSetLayout(device, &setInfo, nullptr, &setLayout));
+    labut2::DescriptorSetLayout setOwner(device, setLayout);
+    VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    layoutInfo.setLayoutCount = 1;
+    layoutInfo.pSetLayouts = &setLayout;
+    VkPipelineLayout layout{};
+    VK_CHECK(vkCreatePipelineLayout(device, &layoutInfo, nullptr, &layout));
+    labut2::PipelineLayout layoutOwner(device, layout);
+    const auto pipeline = gpu.Pipeline(layout, false, false, false, false, false, false, false,
+        "ssao_upsample.frag.spv", nullptr, VK_FORMAT_R8_UNORM, VK_COLOR_COMPONENT_R_BIT);
+
+    const VkDescriptorPoolSize sizes[]{{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1}};
+    VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    poolInfo.maxSets = 1;
+    poolInfo.poolSizeCount = uint32_t(std::size(sizes));
+    poolInfo.pPoolSizes = sizes;
+    VkDescriptorPool pool{};
+    VK_CHECK(vkCreateDescriptorPool(device, &poolInfo, nullptr, &pool));
+    labut2::DescriptorPool poolOwner(device, pool);
+    VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    allocate.descriptorPool = pool;
+    allocate.descriptorSetCount = 1;
+    allocate.pSetLayouts = &setLayout;
+    VkDescriptorSet set{};
+    VK_CHECK(vkAllocateDescriptorSets(device, &allocate, &set));
+
+    VkSamplerCreateInfo samplerInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    samplerInfo.magFilter = samplerInfo.minFilter = VK_FILTER_NEAREST;
+    samplerInfo.addressModeU = samplerInfo.addressModeV = samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    VkSampler sampler{};
+    VK_CHECK(vkCreateSampler(device, &samplerInfo, nullptr, &sampler));
+    labut2::Sampler samplerOwner(device, sampler);
+    const VkDescriptorImageInfo images[]{
+        {sampler, depth.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+        {sampler, normals.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+        {sampler, halfAo.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+    };
+    const auto cameraBuffer = gpu.Buffer(sizeof(camera), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, camera.data()).buffer;
+    const VkDescriptorBufferInfo buffer{cameraBuffer, 0, sizeof(camera)};
+    std::array<VkWriteDescriptorSet, 4> writes{};
+    for (uint32_t i = 0; i < writes.size(); ++i) {
+        writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        writes[i].dstSet = set;
+        writes[i].dstBinding = i;
+        writes[i].descriptorType = bindings[i].descriptorType;
+        writes[i].descriptorCount = 1;
+    }
+    for (uint32_t i = 0; i < std::size(images); ++i) writes[i].pImageInfo = &images[i];
+    writes.back().pBufferInfo = &buffer;
+    vkUpdateDescriptorSets(device, uint32_t(writes.size()), writes.data(), 0, nullptr);
+    DrawFullscreen(gpu, pipeline.handle, fullSize, {fullAo}, layout, std::span(&set, 1), nullptr, 0);
+
+    const auto& readback = gpu.Buffer(fullSize * fullSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    gpu.Begin();
+    gpu.Barrier(fullAo.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    VkBufferImageCopy copy{};
+    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    copy.imageExtent = {fullSize, fullSize, 1};
+    vkCmdCopyImageToBuffer(gpu.command, fullAo.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.buffer, 1, &copy);
+    gpu.Submit();
+    void* mapped{};
+    VK_CHECK(vmaMapMemory(gpu.allocator.allocator, readback.allocation, &mapped));
+    VK_CHECK(vmaInvalidateAllocation(gpu.allocator.allocator, readback.allocation, 0, VK_WHOLE_SIZE));
+    std::array<uint8_t, fullSize * fullSize> actual{};
+    std::memcpy(actual.data(), mapped, actual.size());
+    vmaUnmapMemory(gpu.allocator.allocator, readback.allocation);
+    const auto sample = [&](uint32_t x, uint32_t y) { return actual[pixelIndex(x, y)]; };
+    Require(sample(2, 3) == 51 && sample(3, 3) == 204, "SSAO upsample bled across a depth edge");
+    Require(std::abs(int(sample(4, 3)) - 217) <= 1, "SSAO upsample lost same-surface bilinear interpolation");
+    Require(sample(6, 3) == 230 && sample(7, 3) == 25, "SSAO upsample bled across a normal edge");
+    Require(sample(6, 4) == 255 && sample(8, 3) == 255, "SSAO fallback shaded unmatched geometry or the sky");
+    Require(sample(1, 7) == 51 && sample(1, 8) == 90, "SSAO upsample misaligned the odd final row");
+    std::puts("PASS production SSAO upsample: depth/normal edges, interpolation, neutral fallback and odd extents");
 }
 
 Pixel TestParity(Gpu& gpu) {
@@ -1041,7 +1163,7 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
 }
 int main(int argc,char** argv)try{
     Require(argc==3,"Usage: DeferredGpuTests shaders project-skybox");
-    {Gpu gpu(argv[1]);TestVolumetricLighting(gpu);const auto skyLitWall=TestParity(gpu);TestHdrEffects(gpu);TestSsgi(gpu,skyLitWall);}
+    {Gpu gpu(argv[1]);TestSsaoUpsample(gpu);TestVolumetricLighting(gpu);const auto skyLitWall=TestParity(gpu);TestHdrEffects(gpu);TestSsgi(gpu,skyLitWall);}
     Require(Gpu::validationErrors==0,"Deferred rendering has Vulkan validation errors");
     return 0;
 }catch(const std::exception& error){std::cerr<<"FAIL: "<<error.what()<<'\n';return 1;}

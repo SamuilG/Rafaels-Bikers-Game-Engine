@@ -1,5 +1,6 @@
 #pragma once
 #include <vector>
+#include <span>
 #include <cstdint>
 #include <glm/glm.hpp>
 #include <glm/gtc/constants.hpp>
@@ -124,6 +125,11 @@ struct LODComponent {
     float lodBias             = 1.0f; // per-entity scale multiplier on all distance thresholds
 };
 
+struct RigidRenderCandidate {
+    RenderBatch batch;
+    LODComponent lod;
+};
+
 // Binds a character entity to follow a bike entity (seat positioning + orientation)
 struct RiderBinding {
     uint64_t  bikeEntityId = 0;
@@ -197,6 +203,9 @@ namespace engine {
         std::vector<RenderBatch> get_render_batches(const Frustum* frustum = nullptr, float frustumPadding = 0.0f,
             glm::vec3 cameraPos = glm::vec3(0.0f), bool updateFrustumStats = true);
         std::vector<::RenderBatch> BuildRenderBatches(const SceneRenderRequest& request) override;
+        void CollectRigidRenderCandidates(std::vector<RigidRenderCandidate>& candidates, bool prepareBounds) const;
+        std::vector<RenderBatch> SelectRigidRenderBatches(std::span<const RigidRenderCandidate> candidates,
+            const SceneRenderRequest& request, std::vector<RenderBatch>* shadowCasters = nullptr);
 
         // Attach LOD levels to an existing entity.
         // lodMeshIndices: globally-registered mesh indices for LOD1, LOD2, ... (LOD0 = MeshComponent::meshIndex).
@@ -265,6 +274,8 @@ namespace engine {
     private:
         flecs::world* m_world = nullptr;
         flecs::system mTransformSystem;
+        flecs::query<const WorldTransform, const MeshComponent, const MaterialComponent, const EntityStatus,
+            const OpacityComponent*, const LODComponent*, const LayerComponent*, const CompoundParent*, const PhysicsBody*> mRigidRenderQuery;
         EngineModel mModel;
         // Stable across scene reloads, unique across imports in the same world.
         uint32_t mStaticEntityCounter = 0;
@@ -282,6 +293,7 @@ namespace engine {
         PhysicsSystem* m_physics_system; // Optional dependency
 
         void cache_model_for_culling(const EngineModel& model, uint32_t baseMeshIdx, uint32_t baseMatIdx);
+        RenderBounds RigidBounds(uint32_t meshIndex, const glm::mat4& transform) const;
 
         uint32_t mLastFrustumCullingCandidates = 0;
         uint32_t mLastFrustumCullingVisible = 0;

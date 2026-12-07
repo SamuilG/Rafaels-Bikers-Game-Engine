@@ -92,6 +92,9 @@ namespace engine {
         m_world = new flecs::world();
 
         m_world->component<LODComponent>();
+        mRigidRenderQuery = m_world->query_builder<const WorldTransform, const MeshComponent, const MaterialComponent,
+            const EntityStatus, const OpacityComponent*, const LODComponent*, const LayerComponent*,
+            const CompoundParent*, const PhysicsBody*>().without<SkinComponent>().cached().build();
 
         // Robust hierarchical transform system
         mTransformSystem = m_world->system<WorldTransform, const LocalTransform>("UpdateWorldTransform")
@@ -105,6 +108,7 @@ namespace engine {
     }
 
     void SceneManager::Shutdown() {
+        mRigidRenderQuery = {};
         mTransformSystem = flecs::system{};
         if (m_world) {
             delete m_world;
@@ -751,80 +755,80 @@ namespace engine {
         return BuildSceneLighting(std::move(candidates));
     }
 
-    std::vector<RenderBatch> SceneManager::get_render_batches(const Frustum* frustum, float frustumPadding,
-        glm::vec3 cameraPos, bool updateFrustumStats) {
-        std::vector<RenderBatch> batches;
-        uint32_t candidates = 0;
-        uint32_t visible = 0;
+    RenderBounds SceneManager::RigidBounds(uint32_t meshIndex, const glm::mat4& transform) const {
+        if (meshIndex >= mModel.meshes.size()) return {};
+        const auto& mesh = mModel.meshes[meshIndex];
+        return MakeRenderBounds(mesh.localAabbMin, mesh.localAabbMax, transform);
+    }
 
-        const bool doLOD = mState && mState->render.lodEnabled;
-
-        m_world->query<const WorldTransform, const MeshComponent, const MaterialComponent, const EntityStatus, const OpacityComponent*, const LODComponent*>()
-            .each([&](flecs::entity e, const WorldTransform& wt, const MeshComponent& mc, const MaterialComponent& matc, const EntityStatus& status, const OpacityComponent* op, const LODComponent* lod) {
-
-            if (!scene_hierarchy::Visible(e)) return;
-            if (e.has<SkinComponent>()) return;
-            ++candidates;
-
-            if (frustum && mc.meshIndex < mModel.meshes.size()) {
-                const EngineMesh& mesh = mModel.meshes[mc.meshIndex];
-
-                glm::vec3 worldAabbMin(0.0f);
-                glm::vec3 worldAabbMax(0.0f);
-                TransformAabb(mesh.localAabbMin, mesh.localAabbMax, wt.matrix, worldAabbMin, worldAabbMax);
-
-                if (!IntersectsAabb(*frustum, worldAabbMin, worldAabbMax, frustumPadding)) {
-                    return;
-                }
-            }
-
-            ++visible;
-
-            // --- LOD selection ---
-            uint32_t selectedMesh = mc.meshIndex;
-            if (doLOD && lod && lod->levelCount > 0) {
-                glm::vec3 entityPos = glm::vec3(wt.matrix[3]);
-                float dist = mState->editor.lodDebugDistance >= 0.0f
-                    ? mState->editor.lodDebugDistance
-                    : glm::length(entityPos - cameraPos);
-                float distSq = dist * dist;
-                float biasSq = lod->lodBias * lod->lodBias;
-                for (int i = 0; i < lod->levelCount; ++i) {
-                    if (distSq > lod->levels[i].maxDistSq * biasSq)
-                        selectedMesh = lod->levels[i].meshIndex;
-                }
-            }
-
-            float ditherFade = op ? op->currentFade : 1.0f;
-
-            // 检查实体的渲染层决定是否投射阴影
-            bool castsShadow = true;
-            if (e.has<LayerComponent>()) {
-                if (e.get<LayerComponent>().layer == RenderLayer::Emissive) {
-                    castsShadow = false;
-                }
-            }
+    void SceneManager::CollectRigidRenderCandidates(std::vector<RigidRenderCandidate>& candidates,
+        bool prepareBounds) const {
+        candidates.clear();
+        mRigidRenderQuery.each([&](flecs::entity entity, const WorldTransform& transform,
+            const MeshComponent& mesh, const MaterialComponent& material, const EntityStatus& status,
+            const OpacityComponent* opacity, const LODComponent* lod, const LayerComponent* layer,
+            const CompoundParent* compound, const PhysicsBody* body) {
+            if (!status.should_render || !scene_hierarchy::Visible(entity.parent())) return;
 
             RenderBatch batch{};
-            batch.meshIndex = selectedMesh;
-            batch.materialIndex = matc.materialIndex;
-            batch.transform = wt.matrix;
-            batch.ditherFade = ditherFade;
-            batch.entityId = e.id();
-            batch.castShadow = castsShadow;
-            if (e.has<CompoundParent>()) {
-                batch.compoundBodyID = e.get<CompoundParent>().bodyID;
-            }
-            else if (e.has<PhysicsBody>()) {
-                batch.compoundBodyID = e.get<PhysicsBody>().bodyID;
-            }
-            batches.push_back(batch);
-                });
-        if (updateFrustumStats) {
-            mLastFrustumCullingCandidates = candidates;
-            mLastFrustumCullingVisible = visible;
+            batch.meshIndex = mesh.meshIndex;
+            batch.materialIndex = material.materialIndex;
+            batch.transform = transform.matrix;
+            batch.ditherFade = opacity ? opacity->currentFade : 1.0f;
+            batch.entityId = entity.id();
+            batch.castShadow = !layer || layer->layer != RenderLayer::Emissive;
+            if (compound) batch.compoundBodyID = compound->bodyID;
+            else if (body) batch.compoundBodyID = body->bodyID;
+            if (prepareBounds) batch.bounds = RigidBounds(batch.meshIndex, batch.transform);
+            candidates.push_back({batch, lod ? *lod : LODComponent{}});
+        });
+    }
+
+    std::vector<RenderBatch> SceneManager::SelectRigidRenderBatches(
+        std::span<const RigidRenderCandidate> candidates, const SceneRenderRequest& request,
+        std::vector<RenderBatch>* shadowCasters) {
+        std::vector<RenderBatch> visible;
+        visible.reserve(candidates.size());
+        if (shadowCasters) {
+            shadowCasters->clear();
+            shadowCasters->reserve(candidates.size());
         }
-        return batches;
+
+        const bool useLod = mState && mState->render.lodEnabled;
+        for (const auto& candidate : candidates) {
+            const auto& lod = candidate.lod;
+            auto batch = candidate.batch;
+            if (useLod && lod.levelCount > 0) {
+                const auto offset = glm::vec3(batch.transform[3]) - request.cameraPosition;
+                const float debugDistance = mState->editor.lodDebugDistance;
+                const float distanceSq = debugDistance >= 0.0f ? debugDistance * debugDistance : glm::dot(offset, offset);
+                const float biasSq = lod.lodBias * lod.lodBias;
+                for (int level = 0; level < std::min(lod.levelCount, LODComponent::kMaxLevels); ++level) {
+                    if (distanceSq > lod.levels[level].maxDistSq * biasSq)
+                        batch.meshIndex = lod.levels[level].meshIndex;
+                }
+            }
+            if (batch.meshIndex != candidate.batch.meshIndex && (request.frustum || shadowCasters))
+                batch.bounds = RigidBounds(batch.meshIndex, batch.transform);
+
+            // Shadows use the main view's LOD but an independent light volume.
+            if (shadowCasters && batch.castShadow) shadowCasters->push_back(batch);
+            if (!request.frustum || IntersectsBounds(*request.frustum, batch.bounds, request.frustumPadding))
+                visible.push_back(batch);
+        }
+
+        if (request.updateFrustumStats) {
+            mLastFrustumCullingCandidates = static_cast<uint32_t>(candidates.size());
+            mLastFrustumCullingVisible = static_cast<uint32_t>(visible.size());
+        }
+        return visible;
+    }
+
+    std::vector<RenderBatch> SceneManager::get_render_batches(const Frustum* frustum, float frustumPadding,
+        glm::vec3 cameraPos, bool updateFrustumStats) {
+        std::vector<RigidRenderCandidate> candidates;
+        CollectRigidRenderCandidates(candidates, frustum != nullptr);
+        return SelectRigidRenderBatches(candidates, {frustum, frustumPadding, cameraPos, updateFrustumStats});
     }
 
     std::vector<::RenderBatch> SceneManager::BuildRenderBatches(const SceneRenderRequest& request) {

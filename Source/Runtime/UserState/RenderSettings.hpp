@@ -101,6 +101,7 @@ struct RenderSettings {
     BloomSettings bloom;
     bool ssrEnabled = true;
     bool ssaoEnabled = true;
+    bool ssaoHalfResolution = true;
     bool particlesEnabled = true; // Shared simulation/rendering switch.
     bool frustumCullingEnabled = false; //frustum culling
     float frustumCullingPadding = 0.5f; // new frustum culling

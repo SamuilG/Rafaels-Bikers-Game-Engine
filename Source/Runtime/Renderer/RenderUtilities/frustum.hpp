@@ -1,84 +1,104 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <glm/glm.hpp>
 
 namespace engine {
 
-    struct FrustumPlane {
-        glm::vec3 normal = glm::vec3(0.0f);
-        float distance = 0.0f;
-    };
+struct FrustumPlane {
+    glm::vec3 normal{};
+    float distance = 0.0f;
+};
 
-    struct Frustum {
-        FrustumPlane planes[6];
-    };
+struct Frustum {
+    FrustumPlane planes[7]{};
+    int planeCount = 6;
+};
 
-    inline FrustumPlane NormalizeFrustumPlane(const glm::vec4& planeEquation)
-    {
-        float planeLength = glm::length(glm::vec3(planeEquation));
-        if (planeLength <= 0.0001f) {
-            return {};
-        }
+inline FrustumPlane NormalizeFrustumPlane(const glm::vec4& equation) {
+    const auto magnitude = glm::abs(glm::vec3(equation));
+    const float scale = std::max({magnitude.x, magnitude.y, magnitude.z});
+    if (!(scale > 0.0f) || !std::isfinite(scale)) return {};
+    const glm::vec4 scaled = equation / scale;
+    const glm::vec4 plane = scaled / glm::length(glm::vec3(scaled));
+    for (int axis = 0; axis < 4; ++axis)
+        if (!std::isfinite(plane[axis])) return {};
+    return {glm::vec3(plane), plane.w};
+}
 
-        glm::vec4 normalizedPlane = planeEquation / planeLength;
-        return { glm::vec3(normalizedPlane), normalizedPlane.w };
+// Vulkan clip depth is [0, w]. A guard band on the side planes accounts
+// for subpixel jitter applied after visibility is determined.
+inline Frustum BuildFrustum(const glm::mat4& viewProjection,
+    glm::vec2 ndcMargin = glm::vec2(0.0f), glm::vec4 clipPlane = glm::vec4(0.0f)) {
+    const glm::mat4 rows = glm::transpose(viewProjection);
+    const glm::vec4 x = rows[3] * (1.0f + ndcMargin.x);
+    const glm::vec4 y = rows[3] * (1.0f + ndcMargin.y);
+    Frustum result{};
+    result.planes[0] = NormalizeFrustumPlane(x + rows[0]);
+    result.planes[1] = NormalizeFrustumPlane(x - rows[0]);
+    result.planes[2] = NormalizeFrustumPlane(y + rows[1]);
+    result.planes[3] = NormalizeFrustumPlane(y - rows[1]);
+    result.planes[4] = NormalizeFrustumPlane(rows[2]);
+    result.planes[5] = NormalizeFrustumPlane(rows[3] - rows[2]);
+    // Match the portal fragment shaders' test for an enabled clip plane.
+    if (glm::dot(glm::vec3(clipPlane), glm::vec3(clipPlane)) > 0.0001f)
+        result.planes[result.planeCount++] = NormalizeFrustumPlane(clipPlane);
+    return result;
+}
+
+struct RenderBounds {
+    glm::vec3 center{};
+    glm::vec3 halfExtent{-1.0f};
+
+    bool Valid() const { return halfExtent.x >= 0.0f; }
+};
+
+inline RenderBounds TransformBounds(const glm::vec3& localMin,
+    const glm::vec3& localMax, const glm::mat4& transform) {
+    const glm::vec3 localCenter = localMin * 0.5f + localMax * 0.5f;
+    const glm::vec3 localExtent = localMax * 0.5f - localMin * 0.5f;
+    const glm::mat3 linear(transform);
+    const glm::mat3 absolute(glm::abs(linear[0]), glm::abs(linear[1]), glm::abs(linear[2]));
+    return {glm::vec3(transform * glm::vec4(localCenter, 1.0f)), absolute * localExtent};
+}
+
+inline RenderBounds MakeRenderBounds(const glm::vec3& localMin,
+    const glm::vec3& localMax, const glm::mat4& transform) {
+    // A point box is the default for meshes without bounds. Flat boxes
+    // with a nonzero extent on another axis still have useful bounds.
+    if (localMin == localMax || !glm::all(glm::lessThanEqual(localMin, localMax)) ||
+        glm::vec4(transform[0][3], transform[1][3], transform[2][3], transform[3][3]) != glm::vec4(0, 0, 0, 1))
+        return {};
+    const auto bounds = TransformBounds(localMin, localMax, transform);
+    for (int axis = 0; axis < 3; ++axis)
+        if (!std::isfinite(bounds.center[axis]) || !std::isfinite(bounds.halfExtent[axis])) return {};
+    return bounds;
+}
+
+inline void TransformAabb(const glm::vec3& localMin, const glm::vec3& localMax,
+    const glm::mat4& transform, glm::vec3& outWorldMin, glm::vec3& outWorldMax) {
+    const auto bounds = TransformBounds(localMin, localMax, transform);
+    outWorldMin = bounds.center - bounds.halfExtent;
+    outWorldMax = bounds.center + bounds.halfExtent;
+}
+
+inline bool IntersectsBounds(const Frustum& frustum, const RenderBounds& bounds, float padding = 0.0f) {
+    if (!bounds.Valid()) return true;
+    padding = std::max(0.0f, padding);
+    for (int i = 0; i < frustum.planeCount; ++i) {
+        const auto& plane = frustum.planes[i];
+        const float radius = glm::dot(glm::abs(plane.normal), bounds.halfExtent);
+        if (glm::dot(plane.normal, bounds.center) + plane.distance + radius < -padding - 0.0001f)
+            return false;
     }
+    return true;
+}
 
-    inline Frustum BuildFrustum(const glm::mat4& viewProjection)
-    {
-        //transpose first so m[i] becomes the i-th row of the matrix.
-        glm::mat4 m = glm::transpose(viewProjection);
-
-        Frustum frustum{};
-        frustum.planes[0] = NormalizeFrustumPlane(m[3] + m[0]); // left
-        frustum.planes[1] = NormalizeFrustumPlane(m[3] - m[0]); //  right
-        frustum.planes[2] = NormalizeFrustumPlane(m[3] + m[1]); //bottom
-        frustum.planes[3] = NormalizeFrustumPlane(m[3] - m[1]); // top
-        frustum.planes[4] = NormalizeFrustumPlane(m[3] + m[2]); // near
-        frustum.planes[5] = NormalizeFrustumPlane(m[3] - m[2]); //  far
-        return frustum;
-    }
-
-    inline void TransformAabb(
-        const glm::vec3& localMin,
-        const glm::vec3& localMax,
-        const glm::mat4& transform,
-        glm::vec3& outWorldMin,
-        glm::vec3& outWorldMax)
-    {
-        //convert the local mesh AABB into a world-space AABB.
-        glm::vec3 localCenter = (localMin + localMax) * 0.5f;
-        glm::vec3 localExtents = (localMax - localMin) * 0.5f;
-
-        glm::vec3 worldCenter = glm::vec3(transform * glm::vec4(localCenter, 1.0f));
-        glm::mat3 linearPart = glm::mat3(transform);
-        glm::mat3 absLinearPart(
-            glm::abs(linearPart[0]),
-            glm::abs(linearPart[1]),
-            glm::abs(linearPart[2])
-        );
-        glm::vec3 worldExtents = absLinearPart * localExtents;
-
-        outWorldMin = worldCenter - worldExtents;
-        outWorldMax = worldCenter + worldExtents;
-    }
-
-    inline bool IntersectsAabb(const Frustum& frustum, const glm::vec3& worldMin, const glm::vec3& worldMax, float padding = 0.0f)
-    {
-        for (const FrustumPlane& plane : frustum.planes) {
-            glm::vec3 positiveVertex = worldMin;
-
-            if (plane.normal.x >= 0.0f) positiveVertex.x = worldMax.x;
-            if (plane.normal.y >= 0.0f) positiveVertex.y = worldMax.y;
-            if (plane.normal.z >= 0.0f) positiveVertex.z = worldMax.z;
-
-            //if the most positive vertex is still outside, the whole AABB is outside.
-            if (glm::dot(plane.normal, positiveVertex) + plane.distance < -padding) {
-                return false;
-            }
-        }
-
-        return true;
-    }
+inline bool IntersectsAabb(const Frustum& frustum, const glm::vec3& worldMin,
+    const glm::vec3& worldMax, float padding = 0.0f) {
+    return IntersectsBounds(frustum, {worldMin * 0.5f + worldMax * 0.5f,
+        worldMax * 0.5f - worldMin * 0.5f}, padding);
+}
 
 } // namespace engine

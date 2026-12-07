@@ -143,11 +143,7 @@ void record_commands(
 	VkPipelineLayout aSsrLayout,        // <--- 銆愭柊澧炪€?
 	VkDescriptorSet aSsrDS,             // <--- 銆愭柊澧炪€?
 	// ==============================================================
-	ImageAndView const& aSsaoRawOutput, // SSAO 鍘熷鍣偣鍥捐緭鍑虹洰鏍?
-	VkPipeline aSsaoPipe,               // SSAO 娓叉煋绠＄嚎
-	VkPipelineLayout aSsaoLayout,       // SSAO 绠＄嚎甯冨眬 (鐢ㄤ簬浼?PushConstants)
-	VkDescriptorSet aSsaoDS,            // SSAO 鎻忚堪绗﹂泦 (缁戝畾浜嗘繁搴︺€佹硶绾裤€佸櫔澹拌创鍥惧拰閲囨牱鏍?
-	bool aSsaoEnabled,                  // SSAO 寮€鍏?
+	const SsaoPass& aSsao,
 	// ==============================================================
 	bool aSsrEnabled,
 	ImageAndView const& aCompositeOutput, // modified from aFinalSceneColor; used for bloom transfer
@@ -286,7 +282,7 @@ void record_commands(
 		graph.Image(aNormalImage.image, "Normals + roughness", aImageExtent);
 		graph.Image(aDepthAttach.image, "Scene depth", aImageExtent, VK_FORMAT_D32_SFLOAT);
 		graph.Image(aSsrOutput.image, "SSR reflection", aImageExtent);
-		graph.Image(aSsaoRawOutput.image, "SSAO occlusion", aImageExtent, VK_FORMAT_R8_UNORM);
+		graph.Image(aSsao.output.image, "SSAO occlusion", aImageExtent, VK_FORMAT_R8_UNORM);
 		graph.Image(aCompositeOutput.image, "Composite color", outputExtent);
 		if (aPortalWave.wave.strength > 0.0f)
 			graph.Image(aPortalWave.maskImage, "Portal wave cellular mask", {cfg::kPortalWaveMaskSize, cfg::kPortalWaveMaskSize},
@@ -403,7 +399,7 @@ void record_commands(
         graph.Pass("Buffer diagnostic display", "Diagnostics");
         if (aSceneUniform.renderMode == engine::view_mode::Normals) graph.Use(aNormalImage.image, GraphAccess::Sample);
         if (aSceneUniform.renderMode == engine::view_mode::SSR) graph.Use(aSsrOutput.image, GraphAccess::Sample);
-        if (aSceneUniform.renderMode == engine::view_mode::SSAO) graph.Use(aSsaoRawOutput.image, GraphAccess::Sample);
+        if (aSceneUniform.renderMode == engine::view_mode::SSAO) graph.Use(aSsao.output.image, GraphAccess::Sample);
         graph.Use(aFinalSceneColor.image, GraphAccess::Color);
         const VkImageSubresourceRange range{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
         lut::image_barrier(aCmdBuff, aFinalSceneColor.image,
@@ -825,12 +821,9 @@ void record_commands(
 				const auto& mesh = aMeshInfos[meshIdx];
 				// Only rigid meshes with known bounds can be culled here. The
 				// light volume keeps off-camera geometry that can cast a shadow.
-				if (mesh.localAabbMin != mesh.localAabbMax &&
-					glm::all(glm::lessThanEqual(mesh.localAabbMin, mesh.localAabbMax))) {
-					glm::vec3 worldMin, worldMax;
-					engine::TransformAabb(mesh.localAabbMin, mesh.localAabbMax, batch.transform, worldMin, worldMax);
-					if (!engine::IntersectsAabb(lightFrustum, worldMin, worldMax, 0.05f)) continue;
-				}
+				const auto bounds = batch.bounds.Valid() ? batch.bounds :
+					engine::MakeRenderBounds(mesh.localAabbMin, mesh.localAabbMax, batch.transform);
+				if (!engine::IntersectsBounds(lightFrustum, bounds, 0.05f)) continue;
 				// 銆愬叧閿€戯細杩欓噷涓€瀹氳涔樹笂 lightVP锛岀畻鍑烘姇褰辩┖闂寸煩闃碉紒
 				glm::mat4 lightModel = shadowSceneUniform.lightVP[i] * batch.transform;
 
@@ -1849,7 +1842,7 @@ void record_commands(
 
 	const auto backfaces = aPortalShards ? FindPortalBackfaces(*aPortalShards, aSceneUniform, aPortalEffectTime)
 		: std::vector<PortalBackfacePC>{};
-	const bool drawSsao = aSsaoEnabled || aSceneUniform.renderMode == engine::view_mode::SSAO;
+	const bool drawSsao = aSsao.enabled || aSceneUniform.renderMode == engine::view_mode::SSAO;
 	const bool backfaceAo = drawSsao && !backfaces.empty();
 	if (backfaceAo) {
 		// Use separate occluder depth so the refractive surface still reads the scene behind it.
@@ -1902,60 +1895,77 @@ void record_commands(
 			VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, depthRange);
 	}
 
-	// ==========================================================
-	// SSAO Pass (娴佺▼鍚?SSR锛屽厛杞姸鎬併€佸啀娓叉煋銆佹渶鍚庤浆鍥炲彧璇?
-	// ==========================================================
-	// ==========================================================
-	// 鎵ц SSAO Pass
-	// ==========================================================
+	// The resolve uses receiver depth, while the trace can use Portal-only occluder depth.
+	const bool halfSsao = drawSsao && aSsao.halfOutput.image;
+	const auto& traceTarget = halfSsao ? aSsao.halfOutput : aSsao.output;
+	const auto traceExtent = halfSsao ? aSsao.halfExtent : aImageExtent;
+	if (halfSsao) {
+		graph.Image(traceTarget.image, "SSAO half-resolution occlusion", traceExtent, VK_FORMAT_R8_UNORM);
+	}
+	const auto beginAoTarget = [&](const ImageAndView& target, VkExtent2D extent) {
+		lut::image_barrier(aCmdBuff, target.image,
+			VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+			VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+			VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, range);
 
-	// 銆愪慨姝ｃ€戯細鍙妸 SSAO 鐨勭敾鏉胯浆涓哄彲鍐欑姸鎬侊紒涓嶈纰?SSR锛?
-	lut::image_barrier(aCmdBuff, aSsaoRawOutput.image,
-		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, range);
+		VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+		color.imageView = target.view;
+		color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+		color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+		color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+		color.clearValue.color = {1.0f, 1.0f, 1.0f, 1.0f};
 
-	VkRenderingAttachmentInfo ssaoAtt{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-	ssaoAtt.imageView = aSsaoRawOutput.view;
-	ssaoAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-	ssaoAtt.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-	ssaoAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-	// 榛樿娓呯┖涓虹函鐧?(1.0)锛岃〃绀烘病鏈夐伄钄?
-	ssaoAtt.clearValue.color = { 1.0f, 1.0f, 1.0f, 1.0f };
+		VkRenderingInfo render{VK_STRUCTURE_TYPE_RENDERING_INFO};
+		render.renderArea.extent = extent;
+		render.layerCount = 1;
+		render.colorAttachmentCount = 1;
+		render.pColorAttachments = &color;
+		vkCmdBeginRendering(aCmdBuff, &render);
 
-	VkRenderingInfo ssaoRenderInfo{ VK_STRUCTURE_TYPE_RENDERING_INFO };
-	ssaoRenderInfo.renderArea.extent = aImageExtent;
-	ssaoRenderInfo.layerCount = 1;
-	ssaoRenderInfo.colorAttachmentCount = 1;
-	ssaoRenderInfo.pColorAttachments = &ssaoAtt;
+		const VkViewport viewport{0.0f, 0.0f, float(extent.width), float(extent.height), 0.0f, 1.0f};
+		const VkRect2D clip{{0, 0}, extent};
+		vkCmdSetViewport(aCmdBuff, 0, 1, &viewport);
+		vkCmdSetScissor(aCmdBuff, 0, 1, &clip);
+	};
+	const auto endAoTarget = [&](VkImage image) {
+		vkCmdEndRendering(aCmdBuff);
+		lut::image_barrier(aCmdBuff, image,
+			VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+			VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+			VK_ACCESS_2_SHADER_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, range);
+	};
 
-	graph.Pass(drawSsao ? "SSAO" : "SSAO clear (disabled)", "Post process");
-	graph.Use(aSsaoRawOutput.image, GraphAccess::Color);
+	graph.Pass(!drawSsao ? "SSAO clear (disabled)" : halfSsao ? "SSAO (half resolution)" : "SSAO", "Post process");
+	graph.Use(traceTarget.image, GraphAccess::Color);
 	if (drawSsao) {
 		graph.Use(aNormalImage.image, GraphAccess::Sample);
 		graph.Use(aDepthAttach.image, GraphAccess::Sample);
 		if (backfaceAo) graph.Use(aPortalShards->ssaoDepth.image, GraphAccess::Sample);
 	}
-	vkCmdBeginRendering(aCmdBuff, &ssaoRenderInfo);
+	beginAoTarget(traceTarget, traceExtent);
 	if (drawSsao) {
-		vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSsaoPipe);
-		const VkDescriptorSet ssaoDescriptor = backfaceAo ? aPortalShards->backfaceSsaoDescriptor : aSsaoDS;
-		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSsaoLayout, 0, 1, &ssaoDescriptor, 0, nullptr);
-
-		// 鎺ㄩ€?SSAO 鍙傛暟锛歔閲囨牱鍗婂緞, 鍋忕Щ瀹瑰樊, 闃村奖寮哄害, 鍗犱綅绗
-		float ssaoParams[4] = { 0.5f, 0.025f, 1.5f, backfaceAo ? 1.0f : 0.0f };
-		vkCmdPushConstants(aCmdBuff, aSsaoLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float) * 4, ssaoParams);
-
-		vkCmdSetViewport(aCmdBuff, 0, 1, &vp);
-		vkCmdSetScissor(aCmdBuff, 0, 1, &scissor);
-
+		vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSsao.tracePipeline);
+		const VkDescriptorSet descriptor = backfaceAo ? aPortalShards->backfaceSsaoDescriptor : aSsao.traceDescriptor;
+		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSsao.layout, 0, 1, &descriptor, 0, nullptr);
+		const float params[]{halfSsao ? 1.0f : 0.0f, 0.0f, 0.0f, backfaceAo ? 1.0f : 0.0f};
+		vkCmdPushConstants(aCmdBuff, aSsao.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(params), params);
 		vkCmdDraw(aCmdBuff, 3, 1, 0, 0);
 	}
-	vkCmdEndRendering(aCmdBuff);
+	endAoTarget(traceTarget.image);
 
-	// SSAO 杈撳嚭瀹屾瘯锛岃浆涓哄彧璇伙紝鍑嗗缁欎笅涓樁娈碉紙Blur 鎴栬€?Composite锛変娇鐢?
-	lut::image_barrier(aCmdBuff, aSsaoRawOutput.image,
-		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-		VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, range);
+	if (halfSsao) {
+		graph.Pass("SSAO depth-aware upsample", "Post process");
+		graph.Use(traceTarget.image, GraphAccess::Sample);
+		graph.Use(aDepthAttach.image, GraphAccess::Sample);
+		graph.Use(aNormalImage.image, GraphAccess::Sample);
+		graph.Use(aSsao.output.image, GraphAccess::Color);
+		beginAoTarget(aSsao.output, aImageExtent);
+		vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSsao.upsamplePipeline);
+		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSsao.layout,
+			0, 1, &aSsao.upsampleDescriptor, 0, nullptr);
+		vkCmdDraw(aCmdBuff, 3, 1, 0, 0);
+		endAoTarget(aSsao.output.image);
+	}
     if (aSceneUniform.renderMode == engine::view_mode::SSAO) {
         renderBufferView();
         finishFrame();
@@ -2046,7 +2056,7 @@ void record_commands(
     const VkViewport outputViewport{0, 0, float(outputExtent.width), float(outputExtent.height), 0, 1};
     const VkRect2D outputScissor{{}, outputExtent};
 	graph.Pass("Composite / tone mapping", "Post process");
-	for (const auto image : {resolvedScene.image, aSsrOutput.image, aSsaoRawOutput.image})
+	for (const auto image : {resolvedScene.image, aSsrOutput.image, aSsao.output.image})
 		graph.Use(image, GraphAccess::Sample);
 	if (aBloomStrength > 0.0f) graph.Use(aBloom.Output().image, GraphAccess::Sample);
 	graph.Use(aCompositeOutput.image, GraphAccess::Color);

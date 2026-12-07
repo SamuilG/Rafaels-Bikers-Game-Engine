@@ -1,5 +1,6 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
+#include "ssao_geometry.glsl"
 
 layout(location = 0) in vec2 inUV;
 layout(location = 0) out float oAoColor;
@@ -9,6 +10,7 @@ layout(set = 0, binding = 1) uniform sampler2D uNormalMap;
 layout(set = 0, binding = 2) uniform sampler2D uOccluderDepthMap;
 
 layout(push_constant) uniform SsaoParameters {
+    layout(offset = 0) float halfResolution;
     layout(offset = 12) float useOccluderDepth;
 } pc;
 
@@ -21,15 +23,22 @@ float hash(vec2 p) {
     return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
 }
 
-vec3 reconstructViewPos(vec2 uv, mat4 projInv) {
-    float depth = texture(uDepthMap, uv).r;
+vec3 reconstructViewPos(vec2 uv, float depth, mat4 projInv) {
     vec4 clipPos = vec4(uv * 2.0 - 1.0, depth, 1.0);
     vec4 viewPos = projInv * clipPos;
     return viewPos.xyz / viewPos.w;
 }
 
 void main() {
-    vec4 normalRaw = texture(uNormalMap, inUV);
+    bool halfResolution = pc.halfResolution > 0.5;
+    ivec2 representative = ivec2(0);
+    vec2 uv = inUV;
+    if (halfResolution) {
+        ivec2 size = textureSize(uDepthMap, 0);
+        representative = ssaoFullPixel(ivec2(gl_FragCoord.xy), size);
+        uv = (vec2(representative) + 0.5) / vec2(size);
+    }
+    vec4 normalRaw = halfResolution ? texelFetch(uNormalMap, representative, 0) : texture(uNormalMap, uv);
     // 过滤背景
     if (length(normalRaw.xyz) < 0.1) {
         oAoColor = 1.0; 
@@ -46,7 +55,8 @@ void main() {
     vec3 normal = normalize(mat3(uScene.view) * normalWorld);
 
     mat4 projInv = inverse(uScene.proj);
-    vec3 fragPos = reconstructViewPos(inUV, projInv);
+    float depth = halfResolution ? texelFetch(uDepthMap, representative, 0).r : texture(uDepthMap, uv).r;
+    vec3 fragPos = reconstructViewPos(uv, depth, projInv);
 
     // ==========================================
     // 物理参数调优
@@ -61,8 +71,8 @@ void main() {
     float power = 7.0; // 加深死角的黑度
 
     vec3 randomVec = normalize(vec3(
-        hash(inUV) * 2.0 - 1.0,
-        hash(inUV + 1.23) * 2.0 - 1.0,
+        hash(uv) * 2.0 - 1.0,
+        hash(uv + 1.23) * 2.0 - 1.0,
         0.0
     ));
 

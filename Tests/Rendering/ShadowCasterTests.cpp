@@ -5,6 +5,7 @@
 #include "Runtime/UserState/UserState.hpp"
 #include <algorithm>
 #include <cstdio>
+#include <limits>
 #include <stdexcept>
 
 using namespace engine;
@@ -12,16 +13,53 @@ static void Require(bool value, const char* message) { if (!value) throw std::ru
 static bool Contains(const std::vector<RenderBatch>& batches, flecs::entity entity) {
     return std::ranges::any_of(batches, [&](const auto& batch) { return batch.entityId == entity.id(); });
 }
-static flecs::entity Import(SceneManager& scene, const char* name, glm::vec3 position, uint32_t meshIndex) {
+static flecs::entity Import(SceneManager& scene, const char* name, glm::vec3 position, uint32_t meshIndex,
+    glm::vec3 minimum = glm::vec3(-0.25f), glm::vec3 maximum = glm::vec3(0.25f)) {
     EngineModel model;
     EngineMesh mesh;
-    mesh.localAabbMin = glm::vec3(-0.25f); mesh.localAabbMax = glm::vec3(0.25f);
+    mesh.localAabbMin = minimum;
+    mesh.localAabbMax = maximum;
     model.meshes.push_back(mesh);
     model.scenes.push_back({0, glm::translate(glm::mat4(1), position), name});
     return scene.load_static_model(model, meshIndex, 0, RenderLayer::Default);
 }
+
+static void TestFrustumPlanes() {
+    const auto view = BuildFrustum(glm::perspectiveRH_ZO(glm::radians(60.0f), 1.0f, 0.05f, 1000.0f));
+    const RenderBounds tooNear{{0, 0, -0.035f}, glm::vec3(0.003f)};
+    Require(!IntersectsBounds(view, tooNear), "Vulkan's near plane must reject geometry before z=0");
+    Require(IntersectsBounds(view, tooNear, 0.02f), "padding must retain a near-plane candidate");
+    Require(IntersectsBounds(view, {{0, 0, -0.05f}, glm::vec3(0.003f)}), "geometry straddling the near plane must survive");
+    Require(!IntersectsBounds(view, {{0, 0, -1050}, glm::vec3(0.25f)}), "small far-plane normals must remain active");
+    Require(IntersectsBounds(view, {{0, 0, -995}, glm::vec3(0.25f)}), "geometry before the far plane must survive");
+
+    const RenderBounds atSide{{1.0006f, 0, 0.5f}, glm::vec3(0.0001f)};
+    Require(!IntersectsBounds(BuildFrustum(glm::mat4(1)), atSide) &&
+        IntersectsBounds(BuildFrustum(glm::mat4(1), glm::vec2(0.001f)), atSide),
+        "the subpixel guard band must retain geometry that jitter can reveal");
+    const auto portal = BuildFrustum(glm::mat4(1), glm::vec2(0), glm::vec4(1, 0, 0, 0));
+    Require(!IntersectsBounds(portal, {{-0.5f, 0, 0.5f}, glm::vec3(0.1f)}) &&
+        IntersectsBounds(portal, {{0, 0, 0.5f}, glm::vec3(0.1f)}),
+        "portal clipping must reject only boxes completely behind the destination plane");
+    Require(IntersectsBounds(portal, {{0.05f, 0, 0.5f}, glm::vec3(0.05f)}, -2.0f),
+        "negative padding must not shrink the visible volume");
+
+    const auto matrix = glm::rotate(glm::mat4(1), 0.6f, glm::vec3(0, 1, 0)) *
+        glm::scale(glm::mat4(1), glm::vec3(-2, 3, 0.5f));
+    const auto flat = MakeRenderBounds({-1, -2, 0}, {1, 2, 0}, matrix);
+    Require(flat.Valid() && flat.halfExtent.z > 0 && flat.halfExtent.y == 6,
+        "rotated, mirrored flat meshes must produce a valid enclosing box");
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    Require(!MakeRenderBounds({nan, 0, 0}, {1, 1, 1}, matrix).Valid() &&
+        !MakeRenderBounds({2, 0, 0}, {1, 1, 1}, matrix).Valid() &&
+        IntersectsBounds(view, MakeRenderBounds({}, {}, matrix)),
+        "missing or malformed bounds must fail open");
+}
+
 int main() {
     try {
+        TestFrustumPlanes();
+        std::puts("PASS Vulkan near/far planes, padding, jitter, portal clip, and conservative bounds");
         UserState state;
         auto sceneState = state.Scene();
         SceneManager scene;
@@ -38,7 +76,7 @@ int main() {
         const auto child = Import(scene, "hidden-child", casterPosition, 4);
         child.child_of(hiddenParent);
 
-        const auto projection = glm::perspective(glm::radians(60.0f), 1.0f, 0.1f, 100.0f);
+        const auto projection = glm::perspectiveRH_ZO(glm::radians(60.0f), 1.0f, 0.1f, 100.0f);
         const auto cameraFrustum = BuildFrustum(projection);
         const auto visible = renderer.BuildOpaque({&cameraFrustum, 0, {0, 0, 0}});
         Require(Contains(visible, receiver) && !Contains(visible, caster), "fixture must cull the offscreen caster but retain its receiver");
@@ -70,6 +108,16 @@ int main() {
         const auto portalFrustum = BuildFrustum(projection * otherCamera);
         Require(!Contains(renderer.BuildOpaque({&portalFrustum, 0, {0, 0, -10}}), caster), "portal camera must independently cull the caster");
         Require(Contains(renderer.BuildShadowCasters({0, 0, 0}), caster), "portal shadows must have the same unculled caster source");
+        std::vector<RigidRenderCandidate> frameCandidates;
+        std::vector<RenderBatch> frameCasters;
+        scene.CollectRigidRenderCandidates(frameCandidates, true);
+        const auto mainDraws = scene.SelectRigidRenderBatches(frameCandidates, {&cameraFrustum}, &frameCasters);
+        const auto portalDraws = scene.SelectRigidRenderBatches(frameCandidates, {&portalFrustum, 0, {0, 0, -10}, false});
+        Require(Contains(mainDraws, receiver) && Contains(frameCasters, caster) &&
+            !Contains(mainDraws, caster) && !Contains(portalDraws, caster),
+            "shared candidates must preserve independent camera and shadow visibility");
+        Require(scene.LastFrustumCandidates() == candidates && scene.LastFrustumVisible() == count,
+            "portal selection from a shared snapshot must retain main view statistics");
         const auto unculled = renderer.BuildOpaque({nullptr, 0, {0, 0, 0}});
         auto expected = unculled;
         std::erase_if(expected, [](const auto& batch) { return !batch.castShadow; });
@@ -97,6 +145,17 @@ int main() {
         Require(renderer.BuildSkinned(bones, 8, boneCount).empty(), "hidden animated geometry must remain excluded");
         Require(SceneRenderer{}.BuildShadowCasters({0, 0, 0}).empty(), "empty scene has no shadow casters");
         std::puts("PASS real scene: shadow LOD and offscreen skinning preserve mesh and bone contracts");
+        const auto lodSource = Import(scene, "lod-bounds-source", {5, 0, -5}, 6);
+        const auto lodMesh = Import(scene, "lod-bounds-section", {0, 0, -5}, 7, {-5.25f, -0.25f, -0.25f},
+            {-4.75f, 0.25f, 0.25f});
+        lodMesh.set<EntityStatus>({false, false});
+        scene.SetupEntityLOD(lodSource, {7}, {2});
+        scene.CollectRigidRenderCandidates(frameCandidates, true);
+        const auto lodDraws = scene.SelectRigidRenderBatches(frameCandidates, {&cameraFrustum}, &frameCasters);
+        const auto selected = std::ranges::find_if(lodDraws, [&](const auto& batch) { return batch.entityId == lodSource.id(); });
+        Require(selected != lodDraws.end() && selected->meshIndex == 7 && std::abs(selected->bounds.center.x) < 0.001f,
+            "a visible LOD extending beyond its original mesh must survive culling and use its own bounds");
+        std::puts("PASS shared candidates select LOD before camera culling");
         return 0;
     } catch (const std::exception& error) { std::fprintf(stderr, "FAIL: %s\n", error.what()); return 1; }
 }

@@ -19,6 +19,7 @@
 #include "RenderUtilities/Bloom.hpp"
 #include "RenderUtilities/EyeAdaptationMeter.hpp"
 #include "RenderUtilities/EyeExposureController.hpp"
+#include "RenderUtilities/FullscreenEffectPipeline.hpp"
 #include "RenderUtilities/VolumetricLighting.hpp"
 #include "RenderUtilities/Transparency.hpp"
 #include "FrameGraphProfiling.hpp"
@@ -115,7 +116,6 @@ namespace lut = labut2;
 #include "../Scene/ModelAsset.hpp"
 #include "RenderUtilities/frustum.hpp"
 #include "../UI/CameraGizmoGeometry.hpp"
-#include "RenderUtilities/SSAO.hpp"
 namespace glsl {
     struct MosaicUniform {
         int   mosaicOn;
@@ -153,6 +153,7 @@ namespace engine {
         bool& mAppRunning;
         SceneManager* mSceneManager;
         SceneRenderer mSceneRenderer;
+        std::vector<RigidRenderCandidate> mRigidRenderCandidates;
         engine::AnimationSystem* mAnimationSystem = nullptr;
         engine::AudioSystem* mAudioSystem = nullptr;
         InitProgressCallback mInitProgressCallback;
@@ -904,7 +905,6 @@ namespace engine {
             // ==========================================
             // 【清理修复】：SSAO 资源与管线初始化
             // ==========================================
-            mSsaoResources = engine::create_ssao_resources(mWindow, mCmdPool.handle);
             mSsaoDescLayout = create_ssao_descriptor_layout(mWindow);
             mSsaoPipeLayout = create_ssao_pipeline_layout(mWindow, mSsaoDescLayout.handle);
             mSsaoPipe = create_ssao_pipeline(mWindow, mSsaoPipeLayout.handle);
@@ -1127,25 +1127,20 @@ namespace engine {
 
             vkUpdateDescriptorSets(mWindow.device, 4, w, 0, nullptr);
         }
-        // 【新增】：只更新，不分配！
-        void UpdateSsaoDesc(VkDescriptorSet ds, VkImageView occluderDepthView) {
-            VkDescriptorImageInfo imgs[3]{};
-            imgs[0] = { mPostSampler.handle, mDepthBuffer.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-            imgs[1] = { mPostSampler.handle, mNormalImage.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-            imgs[2] = { mPostSampler.handle, occluderDepthView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-
-            VkDescriptorBufferInfo ubos[2]{};
-            ubos[0] = { mSceneUBO.buffer, 0, sizeof(glsl::SceneUniform) };
-            ubos[1] = { mSsaoResources.kernelBuffer.buffer, 0, sizeof(glm::vec4) * 64 };
-
-            VkWriteDescriptorSet w[5]{};
-            w[0] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgs[0], nullptr, nullptr };
-            w[1] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgs[1], nullptr, nullptr };
-            w[2] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 2, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgs[2], nullptr, nullptr };
-            w[3] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 3, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &ubos[0], nullptr };
-            w[4] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 4, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &ubos[1], nullptr };
-
-            vkUpdateDescriptorSets(mWindow.device, 5, w, 0, nullptr);
+        void UpdateSsaoDesc(VkDescriptorSet ds, VkImageView secondaryView) {
+            const VkDescriptorImageInfo images[]{
+                {mPostSampler.handle, mDepthBuffer.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {mPostSampler.handle, mNormalImage.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {mPostSampler.handle, secondaryView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}
+            };
+            const VkDescriptorBufferInfo ubo{mSceneUBO.buffer, 0, sizeof(glsl::SceneUniform)};
+            const VkWriteDescriptorSet writes[]{
+                {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &images[0], nullptr, nullptr},
+                {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &images[1], nullptr, nullptr},
+                {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 2, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &images[2], nullptr, nullptr},
+                {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 3, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &ubo, nullptr}
+            };
+            vkUpdateDescriptorSets(mWindow.device, uint32_t(std::size(writes)), writes, 0, nullptr);
         }
 
 
@@ -1846,20 +1841,22 @@ namespace engine {
             //UI system 拖拽
             // =========================================================
             // 1. 获取正常场景里的所有实体渲染批次
-            //std::vector<RenderBatch> finalBatches = mSceneManager ? mSceneManager->get_render_batches() : std::vector<RenderBatch>{};
-            const Frustum* activeFrustum = nullptr; // new frustum culling
-            Frustum cameraFrustum{}; // new frustum culling
-            if (mSceneManager && mState->render.frustumCullingEnabled) {
-                cameraFrustum = BuildFrustum(sceneUniforms.projCam); // new frustum culling
-                activeFrustum = &cameraFrustum; // new frustum culling
-            }
-
-            //std::vector<RenderBatch> finalBatches = mSceneManager ? mSceneManager->get_render_batches(activeFrustum) : std::vector<RenderBatch>{};
-            glm::vec3 camPosWorld = glm::vec3(sceneUniforms.cameraPos);
-            std::vector<RenderBatch> finalBatches = mSceneRenderer.BuildOpaque({ activeFrustum, mState->render.frustumCullingPadding, camPosWorld });
+            const bool cullingEnabled = mState->render.frustumCullingEnabled;
+            const float cullingPadding = mState->render.frustumCullingPadding;
+            const bool jittered = mState->render.taaEnabled || mState->capabilities.dlssActive;
+            const glm::vec2 cullingMargin = jittered
+                ? 1.0f / glm::vec2(mSceneExtent.width, mSceneExtent.height) : glm::vec2(0.0f);
+            const glm::vec3 camPosWorld(sceneUniforms.cameraPos);
+            std::vector<RenderBatch> finalBatches;
+            std::vector<RenderBatch> shadowBatches;
             if (mSceneManager) {
-                mState->renderStats.frustumCullingTotalCandidates = mSceneRenderer.LastFrustumCandidates(); // new frustum culling
-                mState->renderStats.frustumCullingVisibleCandidates = mSceneRenderer.LastFrustumVisible(); // new frustum culling
+                mSceneManager->CollectRigidRenderCandidates(mRigidRenderCandidates, true);
+                const auto cameraFrustum = cullingEnabled
+                    ? BuildFrustum(sceneUniforms.projCam, cullingMargin) : Frustum{};
+                finalBatches = mSceneManager->SelectRigidRenderBatches(mRigidRenderCandidates,
+                    {cullingEnabled ? &cameraFrustum : nullptr, cullingPadding, camPosWorld}, &shadowBatches);
+                mState->renderStats.frustumCullingTotalCandidates = mSceneRenderer.LastFrustumCandidates();
+                mState->renderStats.frustumCullingVisibleCandidates = mSceneRenderer.LastFrustumVisible();
             }
             // 2. 如果正在拖拽预览，把预览的 Batch 强行加进列表最后面！
             auto appendPreviewBatches = [&](std::vector<RenderBatch>& batches) {
@@ -1875,9 +1872,6 @@ namespace engine {
             };
             appendPreviewBatches(finalBatches);
             finalBatches.insert(finalBatches.end(), mCheckpointReplica.rigid.begin(), mCheckpointReplica.rigid.end());
-            // Collect once without a viewer frustum. Main, portal and recursive
-            // shadow maps all need offscreen casters, including preview meshes.
-            auto shadowBatches = mSceneRenderer.BuildShadowCasters(camPosWorld);
             appendPreviewBatches(shadowBatches);
             // =========================================================
             std::vector<engine::GpuLight> lights;
@@ -1982,10 +1976,10 @@ namespace engine {
                 ? BuildPortal2SceneUniform(sceneUniforms, finalWidth, finalHeight) : sceneUniforms;
             const auto buildPortalBatches = [&](const glsl::SceneUniform& camera) {
                 if (!mSceneManager) return finalBatches;
-                const auto frustum = BuildFrustum(camera.projCam);
-                auto batches = mSceneRenderer.BuildOpaque({
-                    mState->render.frustumCullingEnabled ? &frustum : nullptr,
-                    mState->render.frustumCullingPadding, glm::vec3(camera.cameraPos) });
+                const auto frustum = cullingEnabled
+                    ? BuildFrustum(camera.projCam, cullingMargin, camera.portalClipPlane) : Frustum{};
+                auto batches = mSceneManager->SelectRigidRenderBatches(mRigidRenderCandidates, {
+                    cullingEnabled ? &frustum : nullptr, cullingPadding, glm::vec3(camera.cameraPos), false });
                 appendPreviewBatches(batches);
                 if (portalTransition.active) applyPortalTransitionVisual(batches);
                 return batches;
@@ -2197,7 +2191,8 @@ namespace engine {
                 configuration.Add(context.taa); configuration.Add(context.lights); configuration.Add(frameRenderMode);
                 configuration.Add(dlssActive); configuration.Add(mSceneExtent.width); configuration.Add(mSceneExtent.height);
                 configuration.Add(mRenderingGameViewport); configuration.Add(editorBackdrop);
-                configuration.Add(settings.ssrEnabled); configuration.Add(settings.ssaoEnabled); configuration.Add(settings.bloomEnabled);
+                configuration.Add(settings.ssrEnabled); configuration.Add(settings.ssaoEnabled);
+                configuration.Add(settings.ssaoHalfResolution); configuration.Add(settings.bloomEnabled);
                 configuration.Add(giEnabled); configuration.Add(settings.ssgi.indirectOnly);
                 configuration.Add(settings.ssgi.intensity); configuration.Add(settings.ssgi.radius);
                 configuration.Add(settings.ssgi.method);
@@ -2291,6 +2286,7 @@ namespace engine {
                 surfaceParticles, mCheckpointSurfaceDirty, mCheckpointSurfaceBuffer.buffer,
                 mCheckpointSurfacePipe.handle, mSkinnedPipeLayout.handle, mCheckpointSurfaceDesc
             };
+            const auto ssaoPass = PrepareSsaoPass(frameRenderMode);
             record_commands(
                 mCmdBuffers[mFrameIndex],
                 currentOpaque,
@@ -2326,15 +2322,7 @@ namespace engine {
                 mSsrPipeLayout.handle,                                  // aSsrLayout
                 mSsrDescriptors[mFrameIndex],                           // aSsrDS
                 // ==========================================================
-                // ==========================================================
-            // 【新增】：传递给 rendering.cpp 的 SSAO 资源参数
-            // ==========================================================
-                ImageAndView{ mSsaoRawImage.image, mSsaoRawImage.view }, // aSsaoRawOutput
-                mSsaoPipe.handle,                                        // aSsaoPipe
-                mSsaoPipeLayout.handle,                                  // aSsaoLayout
-                mSsaoDescriptors[mFrameIndex],                           // aSsaoDS
-                mState->render.ssaoEnabled,                                     // aSsaoEnabled (记得在状态机或UI里加上这个布尔值)
-                // ==========================================================
+                ssaoPass,
                 mState->render.ssrEnabled,
                 // 【注意这里的变化】：
                 // 原本这里传的是 finalSceneTarget，现在 Composite 必须输出到 mCompositeOutputImage
@@ -2652,6 +2640,31 @@ namespace engine {
             }
         }
 
+        SsaoPass PrepareSsaoPass(int renderMode) {
+            const auto& settings = mState->render;
+            SsaoPass pass{{mSsaoRawImage.image, mSsaoRawImage.view}, mSsaoPipe.handle,
+                mSsaoPipeLayout.handle, mSsaoDescriptors[mFrameIndex], settings.ssaoEnabled};
+            const bool drawsAo = renderMode == view_mode::SSAO ||
+                (renderMode == view_mode::Default && settings.ssaoEnabled);
+            if (!drawsAo || !settings.ssaoHalfResolution) return pass;
+
+            const VkExtent2D extent{(mSceneExtent.width + 1) / 2, (mSceneExtent.height + 1) / 2};
+            if (!mSsaoUpsamplePipe.handle) {
+                mSsaoUpsamplePipe = CreateFullscreenEffectPipeline(mWindow, mSsaoPipeLayout.handle,
+                    "Assets/Shaders/spirv/ssao_upsample.frag.spv", VK_FORMAT_R8_UNORM, VK_COLOR_COMPONENT_R_BIT);
+                mSsaoUpsampleDescriptor = lut::alloc_desc_set(mWindow, mDescPool.handle, mSsaoDescLayout.handle);
+            }
+            if (!mSsaoHalfImage.image) {
+                mSsaoHalfImage = create_ssao_raw_buffer(mWindow, mAllocator, extent);
+                UpdateSsaoDesc(mSsaoUpsampleDescriptor, mSsaoHalfImage.view);
+            }
+            pass.halfOutput = {mSsaoHalfImage.image, mSsaoHalfImage.view};
+            pass.halfExtent = extent;
+            pass.upsamplePipeline = mSsaoUpsamplePipe.handle;
+            pass.upsampleDescriptor = mSsaoUpsampleDescriptor;
+            return pass;
+        }
+
         void AllocateSceneTargets() {
             mDepthBuffer = create_depth_buffer(mWindow, mAllocator, mSceneExtent, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
             mSsaoPortalDepth = create_depth_buffer(mWindow, mAllocator, mSceneExtent, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
@@ -2677,6 +2690,7 @@ namespace engine {
             mSsrOutputImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent);
             mBrightImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent);
             mSsaoRawImage = create_ssao_raw_buffer(mWindow, mAllocator, mSceneExtent);
+            mSsaoHalfImage = {};
             const ImageAndView sceneHdr{mOffscreenImage.image, mOffscreenImage.view};
             const auto resolvedHdr = mState->capabilities.dlssActive ? mDlss.Color() : sceneHdr;
             // Threshold scene samples directly so narrow highlights can seed
@@ -4061,14 +4075,13 @@ void InitSkybox()
         // 创建 SSAO 的单通道 R8_UNORM 渲染目标
        
 
-                lut::ImageWithView mSsaoRawImage;       // 存 SSAO 计算出的原始黑白遮蔽图
-                lut::DescriptorSetLayout mSsaoDescLayout;
-                lut::PipelineLayout mSsaoPipeLayout;
-                lut::Pipeline mSsaoPipe;
-                std::vector<VkDescriptorSet> mSsaoDescriptors;
-                lut::ImageWithView mSsaoPortalDepth;
-                VkDescriptorSet mSsaoPortalDescriptor = VK_NULL_HANDLE;
-                engine::SSAOResources mSsaoResources;   // 我们在 SSAO.hpp 里打包好的噪声图和半球核
+        lut::ImageWithView mSsaoRawImage, mSsaoHalfImage, mSsaoPortalDepth;
+        lut::DescriptorSetLayout mSsaoDescLayout;
+        lut::PipelineLayout mSsaoPipeLayout;
+        lut::Pipeline mSsaoPipe, mSsaoUpsamplePipe;
+        std::vector<VkDescriptorSet> mSsaoDescriptors;
+        VkDescriptorSet mSsaoUpsampleDescriptor = VK_NULL_HANDLE;
+        VkDescriptorSet mSsaoPortalDescriptor = VK_NULL_HANDLE;
 
 
         // 【新增】：构建 SSR 的描述符
@@ -4095,10 +4108,9 @@ void InitSkybox()
             vkUpdateDescriptorSets(mWindow.device, 4, w, 0, nullptr);
             return ds;
         }
-        // 【新增】：构建 SSAO 的描述符
-        VkDescriptorSet BuildSsaoDesc(VkImageView occluderDepthView) {
+        VkDescriptorSet BuildSsaoDesc(VkImageView secondaryView) {
             VkDescriptorSet ds = lut::alloc_desc_set(mWindow, mDescPool.handle, mSsaoDescLayout.handle);
-            UpdateSsaoDesc(ds, occluderDepthView);
+            UpdateSsaoDesc(ds, secondaryView);
             return ds;
         }
         private:

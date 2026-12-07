@@ -107,6 +107,7 @@ private:
         for (const auto& source : sources) {
             ::RenderBatch clone = source;
             clone.transform = visual.cloneMap * source.transform;
+            clone.bounds = {};
             clone.clipPlane = visual.cloneClipPlane;
             clone.castShadow = false;
             clone.isPortalClone = true;
