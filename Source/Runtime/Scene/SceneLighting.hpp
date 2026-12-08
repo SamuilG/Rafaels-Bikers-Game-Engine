@@ -1,5 +1,6 @@
 #pragma once
 #include "../Renderer/RenderUtilities/light.hpp"
+#include <array>
 #include <vector>
 #include <string>
 #include <tuple>
@@ -15,15 +16,25 @@ struct SceneLightCandidate {
 struct SceneLightingData {
     std::vector<GpuLight> lights;
     DirectionalLightState directional;
+    std::array<uint64_t, MAX_LIGHTS> lightEntityIds{};
+
+    uint32_t LightMask(uint64_t entityId) const {
+        const auto found = std::find(lightEntityIds.begin(), lightEntityIds.end(), entityId);
+        return entityId != 0 && found != lightEntityIds.end()
+            ? uint32_t(1) << (found - lightEntityIds.begin()) : 0;
+    }
 };
-inline SceneLightingData BuildSceneLighting(std::vector<SceneLightCandidate> candidates) {
+inline SceneLightingData BuildSceneLighting(std::vector<SceneLightCandidate> candidates, uint64_t requiredSpotId = 0) {
     candidates.erase(std::remove_if(candidates.begin(), candidates.end(), [](const auto& c) {
         return !c.visible || !c.light.IsValid();
     }), candidates.end());
     // Keep primary selection stable when ECS archetypes/query order change.
     std::sort(candidates.begin(), candidates.end(), [](const auto& a, const auto& b) { return a.id < b.id; });
     const SceneLightCandidate* primary = nullptr;
+    const SceneLightCandidate* requiredSpot = nullptr;
     for (const auto& c : candidates) {
+        if (requiredSpotId != 0 && c.id == requiredSpotId && c.light.type == LightType::Spot)
+            requiredSpot = &c;
         if (c.light.type != LightType::Directional) continue;
         const auto rank = [](const auto& light) { return std::tuple{!light.light.primaryDirectional, light.name != "MainSun", light.id}; };
         if (!primary || rank(c) < rank(*primary)) primary = &c;
@@ -34,16 +45,21 @@ inline SceneLightingData BuildSceneLighting(std::vector<SceneLightCandidate> can
             primary->light.shadow, primary->light.castsShadows && primary->light.intensity > 0};
         result.directional.light.params.w = result.directional.castsShadows ? 1.0f : 0.0f;
         result.lights.push_back(result.directional.light);
+        result.lightEntityIds.front() = primary->id;
     }
     bool spotAssigned = false;
     for (const auto& c : candidates) {
         if (primary && c.id == primary->id) continue;
         if (result.lights.size() >= MAX_LIGHTS) break;
-        auto gpu = MakeGpuLight(c.light, c.world);
-        if (!spotAssigned && c.light.type == LightType::Spot && c.light.castsShadows && c.light.intensity > 0) {
+        // The required spotlight only displaces a light if the list would otherwise fill without it.
+        const auto& selected = requiredSpot && result.lights.size() + 1 == MAX_LIGHTS ? *requiredSpot : c;
+        if (&selected == requiredSpot) requiredSpot = nullptr;
+        auto gpu = MakeGpuLight(selected.light, selected.world);
+        if (!spotAssigned && selected.light.type == LightType::Spot && selected.light.castsShadows && selected.light.intensity > 0) {
             gpu.params.w = 2.0f;
             spotAssigned = true;
         }
+        result.lightEntityIds[result.lights.size()] = selected.id;
         result.lights.push_back(gpu);
     }
     return result;

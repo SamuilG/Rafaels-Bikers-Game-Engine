@@ -267,7 +267,7 @@ namespace engine {
         );
 
         void get_light_data(std::vector<GpuLight>& outLights);
-        SceneLightingData GetLightingData();
+        SceneLightingData GetLightingData(uint64_t requiredSpotId = 0);
         DirectionalLightState GetDirectionalLight() override { return GetLightingData().directional; }
         void CollectLights(std::vector<GpuLight>& outLights) override { get_light_data(outLights); }
 

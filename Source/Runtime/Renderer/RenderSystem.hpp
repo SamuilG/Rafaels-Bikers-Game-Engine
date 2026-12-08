@@ -13,6 +13,9 @@
 #include "../Core/EditorPlayController.hpp"
 #include "RenderUtilities/CheckpointWave.hpp"
 #include "RenderUtilities/DeferredRendering.hpp"
+#include "RenderUtilities/RestrictedPlayerDepth.hpp"
+#include "RenderUtilities/ScanPointCloudDraw.hpp"
+#include "RenderUtilities/SceneScanCapture.hpp"
 #include "RenderUtilities/ScreenSpaceGi.hpp"
 #include "RenderUtilities/SsrDepthHierarchy.hpp"
 #include "RenderUtilities/DlssPass.hpp"
@@ -98,6 +101,7 @@ namespace lut = labut2;
 #include "../Physics/PhysicsSystem.hpp"
 #include "../Scene/SceneRenderSource.hpp"
 #include "../Scene/EditorSceneAdapter.hpp"
+#include "../Scene/SceneHierarchy.hpp"
 #include "../Scene/SceneRenderer.hpp"
 #include "../UserState/StateViews.hpp"
 #include <glm/gtx/matrix_decompose.hpp>
@@ -264,6 +268,13 @@ namespace engine {
             mRuntimeUiEnabled = runtimeUiEnabled;
             mGameContentUiEnabled = runtimeUiEnabled;
             if (mState) mState->editor.showEngineUi = mShowEditorInitially;
+        }
+
+        void EnableSceneScanner() { mSceneScannerEnabled = true; }
+        void EnableRestrictedPlayerView(std::string headlightPath = {}, std::string playerPath = {}) {
+            mRestrictedPlayerViewAvailable = true;
+            mRestrictedHeadlightPath = std::move(headlightPath);
+            mRestrictedPlayerPath = std::move(playerPath);
         }
 
         using GameHudDraw = std::function<void(const HudData&, const ImVec2&, const ImVec2&)>;
@@ -438,6 +449,8 @@ namespace engine {
         void SetActiveScene(SceneManager* scene, AnimationSystem* animation) {
             ResetPerformanceHistory();
             ResetEyeAdaptation();
+            mSceneScanCapture.Clear();
+            mSceneScanNeedsPress = false;
             StopPortalShardPreview();
             mPortalShardBursts.clear();
             ClearCheckpointReplica();
@@ -528,6 +541,8 @@ namespace engine {
             WaitForGpuIdle();
             ResetPerformanceHistory();
             ResetEyeAdaptation();
+            mSceneScanCapture.Clear();
+            mSceneScanNeedsPress = false;
             StopPortalShardPreview();
             mPortalShardBursts.clear();
             ClearCheckpointReplica();
@@ -1438,6 +1453,7 @@ namespace engine {
                     mThumbnailAlphaPipe = create_alpha_pipeline_1_attachment(mWindow, mPipeLayout.handle, VK_FORMAT_R8G8B8A8_UNORM);
                     CreateDebugViewPipelines();
                     mSpeedPostPipe = create_speed_post_pipeline(mWindow, mSpeedPostPipeLayout.handle);
+                    mRestrictedPlayerViewPipe = {};
                     mBufferViewPipe = create_speed_post_pipeline(mWindow, mSpeedPostPipeLayout.handle, cfg::kDebugBufferFragShaderPath);
                     mPostProcPipe = create_post_proc_pipeline(mWindow, mPostPipeLayout.handle, mPostLayout.handle);
 
@@ -1479,12 +1495,6 @@ namespace engine {
                 mComposition.Configure(mWindow, mAllocator, mPipeLayout.handle, mSkinnedPipeLayout.handle, colors, bright,
                     {mSsrOutputImage.image, mSsrOutputImage.view}, {mSsaoRawImage.image, mSsaoRawImage.view}, mState->render.path == RenderPath::Deferred,
                     mSceneExtent);
-            }
-            if (mState->render.path == RenderPath::Deferred && mState->render.volumetricLighting.enabled &&
-                mVolumetricLighting.NeedsConfigure(mDepthBuffer.view)) {
-                WaitForSceneResources(sceneResourcesIdle);
-                mVolumetricLighting.Configure(mWindow, mAllocator, mSceneLayout.handle, mSceneExtent,
-                    {mOffscreenImage.image, mOffscreenImage.view}, {mDepthBuffer.image, mDepthBuffer.view});
             }
             if (UsesScreenSpaceGi(mState->render)) {
                 const auto& motion = mTemporalAa.Motion();
@@ -1591,6 +1601,12 @@ namespace engine {
             // Update state
             // Editor and gameplay cameras have independent ownership.
             if (mSceneManager) ApplyGameCameraEdits(mSceneManager->get_world(), mState->camera, mState->player.State());
+            const bool visionOwnsZeroKey = mRestrictedPlayerViewAvailable && mState->camera.State().mode == CameraMode::Follow;
+            if (visionOwnsZeroKey && mState->frame.runGameplay && mInputSystem &&
+                GameViewportAcceptsGameplayInput() && !editorCapturesKeyboard &&
+                mInputSystem->IsActionPressed("ToggleRestrictedPlayerView")) {
+                mRestrictedPlayerViewEnabled = !mRestrictedPlayerViewEnabled;
+            }
             if (mState->editor.showEngineUi) {
                 const bool sceneInput = mState->editor.isSceneViewportVisible &&
                     mState->editor.isSceneViewportFocused &&
@@ -1607,7 +1623,8 @@ namespace engine {
                 gameRoute.isSceneViewportHovered = previewCameraInput;
                 update_camera(mState->camera, mState->player.State(), gameRoute,
                     mState->frame.runSimulationSystems || previewCameraInput ? dt : 0.0f,
-                    (GameViewportAcceptsGameplayInput() || previewCameraInput) && !editorCapturesKeyboard ? mInputSystem : nullptr);
+                    (GameViewportAcceptsGameplayInput() || previewCameraInput) && !editorCapturesKeyboard ? mInputSystem : nullptr,
+                    !visionOwnsZeroKey);
             }
             if (mSceneManager) {
                 if (previewCameraInput) RecordGameCameraPreview(mSceneManager->get_world(), mState->camera);
@@ -1645,6 +1662,11 @@ namespace engine {
                 renderCamera, frameRenderMode
             );
             const bool renderingGameCamera = !mState->editor.showEngineUi || mRenderingGameViewport;
+            const bool defaultMode = frameRenderMode == view_mode::Default;
+            const bool gameSession = (!mState->editor.showEngineUi || IsEditorPlaying()) &&
+                (mState->frame.flowState == GameFlowState::Playing || mState->frame.flowState == GameFlowState::Paused);
+            const bool restrictedPlayerView = mRestrictedPlayerViewEnabled && renderingGameCamera && defaultMode &&
+                gameSession && renderCamera.mode == CameraMode::Follow;
             if (renderingGameCamera && renderCamera.mode == CameraMode::Follow) {
                 constexpr float kOcclusionOuterRadius = 8.0f;
                 sceneUniforms.occlusionTargetAndRadius = glm::vec4(
@@ -1763,14 +1785,11 @@ namespace engine {
             finalBatches.insert(finalBatches.end(), mCheckpointReplica.rigid.begin(), mCheckpointReplica.rigid.end());
             appendPreviewBatches(shadowBatches);
             // =========================================================
-            std::vector<engine::GpuLight> lights;
-            if (mSceneManager) {
-                lights = mSceneRenderer.CollectLights();
-                sceneUniforms.lightCount = static_cast<uint32_t>(std::min(lights.size(), std::size(sceneUniforms.lights)));
-                for (size_t i = 0; i < sceneUniforms.lightCount; ++i) {
-                    sceneUniforms.lights[i] = lights[i];
-                }
-            }
+            const auto headlightId = restrictedPlayerView && mSceneManager && !mRestrictedHeadlightPath.empty()
+                ? mSceneManager->find_entity(mRestrictedHeadlightPath.c_str()).id() : uint64_t{0};
+            const auto lighting = mSceneManager ? mSceneManager->GetLightingData(headlightId) : SceneLightingData{};
+            sceneUniforms.lightCount = static_cast<uint32_t>(std::min(lighting.lights.size(), std::size(sceneUniforms.lights)));
+            std::copy_n(lighting.lights.begin(), sceneUniforms.lightCount, sceneUniforms.lights);
             // --- 【新增】：为车头灯计算独有的 Shadow 矩阵，并塞进第 4 个槽位 (索引 3) ---
             for (size_t i = 0; i < sceneUniforms.lightCount; ++i) {
                 if (sceneUniforms.lights[i].params.w == 2.0f) {
@@ -1787,7 +1806,7 @@ namespace engine {
                 }
             }
             // Draw scene-provided debug geometry without evaluating gameplay.
-            const auto directionalLight = mSceneRenderer.GetDirectionalLight();
+            const auto& directionalLight = lighting.directional;
             update_directional_shadows(sceneUniforms, directionalLight,
                 RenderCameraState().nearPlane, RenderCameraState().farPlane);
             if (mState->editor.showEngineUi && !mRenderingGameViewport && mSceneDebugDraw) mSceneDebugDraw(mDebugRenderer);
@@ -1963,7 +1982,6 @@ namespace engine {
                         mCheckpointReplica.waveSeed);
             }
             const glm::mat4 profileProjection = sceneUniforms.projection;
-            const bool defaultMode = ActiveRenderMode() == view_mode::Default;
             const bool dlssActive = mState->capabilities.dlssActive;
             if (dlssActive) {
                 const auto mode = mState->camera.State().mode;
@@ -1976,16 +1994,23 @@ namespace engine {
             const bool giEnabled = UsesScreenSpaceGi(mState->render) && defaultMode;
             const bool indirectOnly = giEnabled && mState->render.ssgi.indirectOnly;
             const auto& volumeSettings = mState->render.volumetricLighting;
-            const bool volumeActive = mState->render.path == RenderPath::Deferred && defaultMode && !indirectOnly && volumeSettings.enabled &&
-                volumeSettings.density > 0.0f && VolumetricLighting::HasLights(sceneUniforms);
-            const auto activeVolumeSettings = volumeActive ? std::optional{volumeSettings} : std::nullopt;
+            VolumetricLightingFrame volumeFrame{mVolumetricLighting, volumeSettings};
+            if (restrictedPlayerView) volumeFrame.lights = {false, lighting.LightMask(headlightId)};
+            const bool volumeActive = (restrictedPlayerView || mState->render.path == RenderPath::Deferred) &&
+                defaultMode && !indirectOnly && volumeSettings.enabled && volumeSettings.density > 0.0f &&
+                VolumetricLighting::HasLights(sceneUniforms, volumeFrame.lights);
+            if (volumeActive && mVolumetricLighting.NeedsConfigure(mDepthBuffer.view)) {
+                WaitForSceneResources(sceneResourcesIdle);
+                mVolumetricLighting.Configure(mWindow, mAllocator, mSceneLayout.handle, mSceneExtent,
+                    {mOffscreenImage.image, mOffscreenImage.view}, {mDepthBuffer.image, mDepthBuffer.view});
+            }
+            const auto activeVolumeSettings = volumeActive && !restrictedPlayerView ? std::optional{volumeSettings} : std::nullopt;
             if (activeVolumeSettings != mLastVolumeSettings) {
                 mTemporalAa.ResetHistory();
                 mLastVolumeSettings = activeVolumeSettings;
             }
-            VolumetricLightingFrame volumeFrame{mVolumetricLighting, volumeSettings};
-            const bool bloomActive = defaultMode && mState->render.bloomEnabled && mState->render.bloomStrength > 0.0f &&
-                !indirectOnly;
+            const bool bloomActive = defaultMode && !restrictedPlayerView && !indirectOnly &&
+                mState->render.bloomEnabled && mState->render.bloomStrength > 0.0f;
             const auto& eyeSettings = mState->render.eyeAdaptation;
             const bool eyeActive = eyeSettings.enabled && defaultMode && !indirectOnly;
             if (eyeActive != mEyeAdaptationActive) {
@@ -2030,7 +2055,7 @@ namespace engine {
                 needsScratch(0) ? portalResolution.nested[0] : VkExtent2D{},
                 portal2VisibleForFrame ? portalResolution.primary[1] : VkExtent2D{},
                 needsScratch(1) ? portalResolution.nested[1] : VkExtent2D{}});
-            if (volumeActive && mPortalPreviewPairLinked) {
+            if (volumeActive && !restrictedPlayerView && mPortalPreviewPairLinked) {
                 const std::optional<glm::vec4>* apertures[]{&portalAperture, &portal2Aperture};
                 const glm::mat4* surfaces[]{&mPortalSurfaceTransform, &mPortal2SurfaceTransform};
                 for (std::size_t i = 0; i < volumeFrame.portals.size(); ++i) {
@@ -2141,6 +2166,7 @@ namespace engine {
                 configuration.Add(dlssActive); configuration.Add(mSceneExtent.width); configuration.Add(mSceneExtent.height);
                 configuration.Add(mRenderingGameViewport); configuration.Add(editorBackdrop);
                 configuration.Add(settings.ssrEnabled); configuration.Add(settings.ssaoEnabled);
+                configuration.Add(restrictedPlayerView);
                 configuration.Add(settings.ssaoHalfResolution); configuration.Add(settings.bloomEnabled);
                 configuration.Add(giEnabled); configuration.Add(settings.ssgi.indirectOnly);
                 configuration.Add(settings.ssgi.intensity); configuration.Add(settings.ssgi.radius);
@@ -2235,7 +2261,61 @@ namespace engine {
                 surfaceParticles, mCheckpointSurfaceDirty, mCheckpointSurfaceBuffer.buffer,
                 mCheckpointSurfacePipe.handle, mSkinnedPipeLayout.handle, mCheckpointSurfaceDesc
             };
-            const auto ssaoPass = PrepareSsaoPass(frameRenderMode);
+            const auto ssaoPass = PrepareSsaoPass(frameRenderMode, restrictedPlayerView);
+            RestrictedPlayerView restrictedView{};
+            std::vector<RenderBatch> playerRigid, playerSkinned;
+            if (restrictedPlayerView) {
+                const auto ao = ssaoPass.RestrictedInput().view;
+                const auto scattering = volumeActive ? mVolumetricLighting.Scattering().view : ao;
+                restrictedView = PrepareRestrictedPlayerView(ao, scattering, sceneResourcesIdle);
+                if (mSceneManager && !mRestrictedPlayerPath.empty()) {
+                    const auto player = mSceneManager->find_entity(mRestrictedPlayerPath.c_str());
+                    if (IsEntityAlive(player)) {
+                        const auto attachedEntities = scene_hierarchy::Subtree(player);
+                        const auto entityId = [](flecs::entity entity) { return entity.id(); };
+                        const auto bodyId = player.has<CompoundParent>() ? player.get<CompoundParent>().bodyID
+                            : player.has<PhysicsBody>() ? player.get<PhysicsBody>().bodyID : UINT32_MAX;
+                        const auto belongsToPlayer = [&](const RenderBatch& batch) {
+                            if (!batch.entityId || batch.isPortalClone || batch.mainViewOnly) return false;
+                            return batch.attachedEntityId == player.id() ||
+                                (bodyId != UINT32_MAX && batch.compoundBodyID == bodyId) ||
+                                std::ranges::find(attachedEntities, batch.entityId, entityId) != attachedEntities.end();
+                        };
+                        std::ranges::copy_if(finalBatches, std::back_inserter(playerRigid), belongsToPlayer);
+                        std::ranges::copy_if(skinnedBatches, std::back_inserter(playerSkinned), belongsToPlayer);
+                    }
+                }
+                restrictedView.rigid = playerRigid;
+                restrictedView.skinned = playerSkinned;
+            }
+            const bool scannerGameView = mSceneScannerEnabled && renderingGameCamera && defaultMode;
+            const bool scannerView = scannerGameView && mState->camera.FreeFlightOwnsDriveInput();
+            const bool scannerInput = scannerGameView && mState->frame.runGameplay && mInputSystem &&
+                GameViewportAcceptsGameplayInput() && !editorCapturesKeyboard;
+            if (scannerInput) {
+                if (scannerView && mInputSystem->IsActionPressed("CameraScan")) mSceneScanNeedsPress = false;
+                if (mInputSystem->IsActionPressed("CameraScanClear")) {
+                    mSceneScanCapture.Clear();
+                    mSceneScanNeedsPress = true;
+                }
+            }
+            const bool scannerHeld = scannerView && scannerInput && !mSceneScanNeedsPress &&
+                mInputSystem->IsActionHeld("CameraScan");
+            mSceneScanDelay = scannerHeld ? mSceneScanDelay - dt : 0.0f;
+            const bool captureScan = scannerHeld && mSceneScanDelay <= 0.0f;
+            if (captureScan && !mSceneScanCapture.Points()) {
+                mSceneScannerEnabled = mSceneScanCapture.Configure(mWindow, mAllocator,
+                    mPipeLayout.handle, mSkinnedPipeLayout.handle);
+            }
+            if (captureScan) mSceneScanDelay = 1.0f / 20.0f;
+            const bool showScanner = (scannerView || restrictedPlayerView) && mSceneScanCapture.Points() &&
+                (captureScan || mSceneScanCapture.Count() > 0);
+            if (showScanner && mSceneScanOutputFormat != mWindow.swapchainFormat) {
+                if (mSceneScanOutputFormat != VK_FORMAT_UNDEFINED) WaitForSceneResources(sceneResourcesIdle);
+                mSceneScanDraw.Configure(mWindow, mWindow.swapchainFormat);
+                mSceneScanOutputFormat = mWindow.swapchainFormat;
+            }
+            const SceneScanFrame scanFrame{mSceneScanCapture, mSceneScanDraw, profileProjection, captureScan, scannerHeld};
             record_commands(
                 mCmdBuffers[mFrameIndex],
                 currentOpaque,
@@ -2364,7 +2444,8 @@ namespace engine {
                 mState->render.path == RenderPath::Deferred ? &mDeferred : nullptr, &mComposition, frameGraph ? &mPassTimer : nullptr,
                 giEnabled ? &giFrame : nullptr, dlssActive ? &mDlss : nullptr, dlssActive ? &mTemporalAa : nullptr,
                 eyeActive ? &mEyeMeter : nullptr, volumeActive ? &volumeFrame : nullptr, &portalResolution, &portalShadowPass,
-                &mSsrDepthHierarchy
+                &mSsrDepthHierarchy, showScanner ? &scanFrame : nullptr,
+                restrictedPlayerView ? &restrictedView : nullptr
             );
             if (frameGraph) {
                 frameGraph->comparison = mProfileHistory.Summaries();
@@ -2404,6 +2485,13 @@ namespace engine {
             mPassTimer.Shutdown(); mPassGraphs.clear();
             mScreenSpaceGi = {};
             mSsrDepthHierarchy = {};
+            mRestrictedPlayerViewPipe = {};
+            mRestrictedPlayerViewLayout = {};
+            mRestrictedPlayerViewInputsLayout = {};
+            mRestrictedPlayerDepth.Shutdown();
+            mRestrictedViewAo = {};
+            mSceneScanDraw.Shutdown();
+            mSceneScanCapture.Shutdown();
             mTemporalAa.Shutdown();
             for (auto& temporal : mPortalTemporal) temporal.Shutdown();
             mPortalTemporalAllocated = {};
@@ -2601,12 +2689,16 @@ namespace engine {
             }
         }
 
-        SsaoPass PrepareSsaoPass(int renderMode) {
+        SsaoPass PrepareSsaoPass(int renderMode, bool restrictedPlayerView) {
             const auto& settings = mState->render;
             SsaoPass pass{{mSsaoRawImage.image, mSsaoRawImage.view}, mSsaoPipe.handle,
                 mSsaoPipeLayout.handle, mSsaoDescriptors[mFrameIndex], settings.ssaoEnabled};
+            if (restrictedPlayerView && !settings.ssaoEnabled) {
+                if (!mRestrictedViewAo.image) mRestrictedViewAo = create_ssao_raw_buffer(mWindow, mAllocator, mSceneExtent);
+                pass.restrictedOutput = {mRestrictedViewAo.image, mRestrictedViewAo.view};
+            }
             const bool drawsAo = renderMode == view_mode::SSAO ||
-                (renderMode == view_mode::Default && settings.ssaoEnabled);
+                (renderMode == view_mode::Default && (settings.ssaoEnabled || restrictedPlayerView));
             if (!drawsAo || !settings.ssaoHalfResolution) return pass;
 
             const VkExtent2D extent{(mSceneExtent.width + 1) / 2, (mSceneExtent.height + 1) / 2};
@@ -2624,6 +2716,44 @@ namespace engine {
             pass.upsamplePipeline = mSsaoUpsamplePipe.handle;
             pass.upsampleDescriptor = mSsaoUpsampleDescriptor;
             return pass;
+        }
+
+        RestrictedPlayerView PrepareRestrictedPlayerView(VkImageView ao, VkImageView scattering, bool& sceneResourcesIdle) {
+            const auto samples = mState->render.path == RenderPath::Forward ? mMsaa.samples : VK_SAMPLE_COUNT_1_BIT;
+            if (mRestrictedPlayerDepth.NeedsConfigure(mSceneOutputExtent, samples)) {
+                if (mRestrictedPlayerDepth.Depth().image) WaitForSceneResources(sceneResourcesIdle);
+                mRestrictedPlayerDepth.Configure(mWindow, mAllocator, mSceneOutputExtent,
+                    mPipeLayout.handle, mSkinnedPipeLayout.handle, samples);
+            }
+            if (!mRestrictedPlayerViewLayout.handle) {
+                mRestrictedPlayerViewInputsLayout = create_restricted_view_input_layout(mWindow);
+                mRestrictedPlayerViewLayout = create_speed_post_pipeline_layout(mWindow, mPostImageLayout.handle,
+                    mPortalWaveDescLayout.handle, mRestrictedPlayerViewInputsLayout.handle);
+                mRestrictedPlayerViewInputSets.resize(mCmdBuffers.size());
+            }
+            if (!mRestrictedPlayerViewPipe.handle) {
+                mRestrictedPlayerViewPipe = create_speed_post_pipeline(mWindow, mRestrictedPlayerViewLayout.handle,
+                    "Assets/Shaders/spirv/restricted_player_view.frag.spv");
+            }
+            auto& inputs = mRestrictedPlayerViewInputSets[mFrameIndex];
+            if (!inputs) inputs = lut::alloc_desc_set(mWindow, mDescPool.handle, mRestrictedPlayerViewInputsLayout.handle);
+            const VkDescriptorImageInfo images[]{
+                {mPostSampler.handle, ao, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {mPostSampler.handle, scattering, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {mPostSampler.handle, mRestrictedPlayerDepth.Depth().view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL}
+            };
+            VkWriteDescriptorSet writes[std::size(images)]{};
+            for (uint32_t i = 0; i < std::size(images); ++i) {
+                writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                writes[i].dstSet = inputs;
+                writes[i].dstBinding = i;
+                writes[i].descriptorCount = 1;
+                writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                writes[i].pImageInfo = &images[i];
+            }
+            vkUpdateDescriptorSets(mWindow.device, uint32_t(std::size(writes)), writes, 0, nullptr);
+            return {mRestrictedPlayerViewPipe.handle, mRestrictedPlayerViewLayout.handle, inputs,
+                mState->player.State().position, &mRestrictedPlayerDepth, {}, {}};
         }
 
         struct PortalRenderTarget {
@@ -2705,6 +2835,7 @@ namespace engine {
             mSsrOutputImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent);
             mBrightImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent);
             mSsaoRawImage = create_ssao_raw_buffer(mWindow, mAllocator, mSceneExtent);
+            mRestrictedViewAo = {};
             mSsaoHalfImage = {};
             const ImageAndView sceneHdr{mOffscreenImage.image, mOffscreenImage.view};
             const auto resolvedHdr = mState->capabilities.dlssActive ? mDlss.Color() : sceneHdr;
@@ -3757,6 +3888,16 @@ void InitSkybox()
         MsaaTargets mMsaa;
         TemporalAntiAliasing mTemporalAa;
         DeferredRendering mDeferred;
+        bool mSceneScannerEnabled = false;
+        bool mRestrictedPlayerViewAvailable = false;
+        bool mRestrictedPlayerViewEnabled = false;
+        std::string mRestrictedHeadlightPath;
+        std::string mRestrictedPlayerPath;
+        bool mSceneScanNeedsPress = false;
+        float mSceneScanDelay = 0.0f;
+        VkFormat mSceneScanOutputFormat = VK_FORMAT_UNDEFINED;
+        SceneScanCapture mSceneScanCapture;
+        ScanPointCloudDraw mSceneScanDraw;
         ScreenSpaceGi mScreenSpaceGi;
         SceneComposition mComposition;
         DlssPass mDlss;
@@ -4007,6 +4148,11 @@ void InitSkybox()
         lut::Pipeline mPortalGroundPipe;
         lut::Pipeline mPortalWaveSurfacePipe;
         lut::Pipeline mSpeedPostPipe;
+        lut::Pipeline mRestrictedPlayerViewPipe;
+        lut::PipelineLayout mRestrictedPlayerViewLayout;
+        lut::DescriptorSetLayout mRestrictedPlayerViewInputsLayout;
+        std::vector<VkDescriptorSet> mRestrictedPlayerViewInputSets;
+        RestrictedPlayerDepth mRestrictedPlayerDepth;
         lut::Pipeline mBufferViewPipe;
         std::array<std::vector<VkDescriptorSet>, 3> mBufferViewDescriptors;
         lut::PipelineLayout mSpeedPostPipeLayout;
@@ -4033,6 +4179,7 @@ void InitSkybox()
        
 
         lut::ImageWithView mSsaoRawImage, mSsaoHalfImage, mSsaoPortalDepth;
+        lut::ImageWithView mRestrictedViewAo;
         lut::DescriptorSetLayout mSsaoDescLayout;
         lut::PipelineLayout mSsaoPipeLayout;
         lut::Pipeline mSsaoPipe, mSsaoUpsamplePipe;

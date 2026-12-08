@@ -6,6 +6,13 @@ namespace engine {
 class FrameGraph;
 struct VolumetricLightingSettings;
 
+struct VolumetricLightSelection {
+    bool directional = true;
+    uint32_t spotMask = ~uint32_t{0};
+
+    bool operator==(const VolumetricLightSelection&) const = default;
+};
+
 class VolumetricLighting {
 public:
     struct PortalTarget {
@@ -14,8 +21,9 @@ public:
         VkExtent2D extent{};
     };
 
-    static bool HasLights(const glsl::SceneUniform&);
+    static bool HasLights(const glsl::SceneUniform&, VolumetricLightSelection = {});
     bool NeedsConfigure(VkImageView depth) const;
+    ImageAndView Scattering() const { return {mScattering.image, mScattering.view}; }
     // Reconfigure only when the previous frame resources are idle.
     void Configure(const labut2::VulkanWindow&, const labut2::Allocator&, VkDescriptorSetLayout sceneLayout,
         VkExtent2D, const ImageAndView& sceneColor, const ImageAndView& sceneDepth);
@@ -24,14 +32,19 @@ public:
     // its prior transfer-source use. Restore both layouts and the input depth layout.
     void Record(VkCommandBuffer, VkDescriptorSet sceneSet, const glsl::SceneUniform&,
         const VolumetricLightingSettings&, const ImageAndView& hdrScratch, VkImage shadowMap,
-        VkImageLayout depthLayout, bool editorBackdrop, FrameGraph*) const;
+        VkImageLayout depthLayout, bool editorBackdrop, FrameGraph*, VolumetricLightSelection = {}) const;
+    // Integrate the selected headlights for the final restricted-view composite.
+    // Restores the input depth layout and leaves Scattering() shader-readable.
+    void RecordRestricted(VkCommandBuffer, VkDescriptorSet sceneSet, const glsl::SceneUniform&,
+        const VolumetricLightingSettings&, VkImage shadowMap, VkImageLayout depthLayout,
+        VolumetricLightSelection, glm::vec3 playerPosition, FrameGraph*) const;
     // Descriptor and scattering image follow the lifetime of the owning portal render target.
     PortalTarget CreatePortalTarget(const labut2::VulkanWindow&, const labut2::Allocator&, VkDescriptorPool,
         VkExtent2D viewport, VkImageView depth);
     void RecordPortal(VkCommandBuffer, VkDescriptorSet sceneSet, const glsl::SceneUniform&,
         const VolumetricLightingSettings&, const PortalTarget&, const ImageAndView& color,
         const ImageAndView& depth, VkExtent2D viewport, VkImage shadowMap, float weight,
-        FrameGraph*, const char* viewName) const;
+        FrameGraph*, const char* viewName, VolumetricLightSelection = {}) const;
     void Shutdown();
 
 private:

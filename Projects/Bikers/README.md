@@ -13,6 +13,23 @@ the original editable scene, preserving unsaved edits. The optional **Project >
 Run Saved Project in Separate Window** command launches the saved project in
 the standalone Demo application.
 
+During Play, capture the mouse in the **Game Viewport**. From the follow camera,
+press **T** to enter free flight and hold the **left mouse button** to scan
+surfaces in view up to 100 m away. Releasing the mouse stops the beams and keeps
+the points visible. Points use the surfaces' material base color. The scan
+history belongs to the current level and replaces the oldest returns when full.
+Press **`'`** (apostrophe) to clear all scan points. Press the left mouse button
+again in free flight to start a new scan.
+Press **T** again to return to the follow camera. If the scene starts with an
+authored Free Camera, use **T** to enter follow mode first.
+
+In the follow camera, press **0** to toggle restricted vision. This view shades
+the environment in grayscale using inverted SSAO and fades it to black at 15 m.
+The rider and bike retain their normal surface colors and hide scan points
+behind them. Scanned points remain visible through the environment.
+Bloom is disabled in this view. When volumetric lighting is enabled, only the
+bike's headlight contributes to the restricted view.
+
 Create a portable content package from the repository root:
 
 ```powershell

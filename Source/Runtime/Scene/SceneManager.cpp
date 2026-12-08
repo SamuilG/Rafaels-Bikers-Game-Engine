@@ -746,13 +746,13 @@ namespace engine {
     void SceneManager::get_light_data(std::vector<GpuLight>& outLights) {
         outLights = GetLightingData().lights;
     }
-    SceneLightingData SceneManager::GetLightingData() {
+    SceneLightingData SceneManager::GetLightingData(uint64_t requiredSpotId) {
         std::vector<SceneLightCandidate> candidates;
         m_world->query<const WorldTransform, const LightComponent, const EntityStatus>()
             .each([&](flecs::entity entity, const WorldTransform& wt, const LightComponent& light, const EntityStatus& status) {
                 candidates.push_back({entity.id(), entity.name().c_str() ? entity.name().c_str() : "", wt.matrix, light, scene_hierarchy::Visible(entity)});
             });
-        return BuildSceneLighting(std::move(candidates));
+        return BuildSceneLighting(std::move(candidates), requiredSpotId);
     }
 
     RenderBounds SceneManager::RigidBounds(uint32_t meshIndex, const glm::mat4& transform) const {

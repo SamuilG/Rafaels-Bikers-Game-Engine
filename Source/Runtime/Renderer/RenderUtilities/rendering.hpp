@@ -26,7 +26,25 @@
 
 namespace lut = labut2;
 namespace engine { class FrameGraph; class DeferredRendering; class SceneComposition; class Bloom; struct BloomSettings; struct ScreenSpaceGiFrame; class DlssPass; class EyeAdaptationMeter; }
-namespace engine { class SsrDepthHierarchy; }
+namespace engine { class SsrDepthHierarchy; class SceneScanCapture; class ScanPointCloudDraw; class RestrictedPlayerDepth; }
+
+struct SceneScanFrame {
+	engine::SceneScanCapture& capture;
+	const engine::ScanPointCloudDraw& draw;
+	glm::mat4 projection;
+	bool captureRequested;
+	bool emitting;
+};
+
+struct RestrictedPlayerView {
+	VkPipeline pipeline;
+	VkPipelineLayout layout;
+	VkDescriptorSet inputs;
+	glm::vec3 playerPosition;
+	engine::RestrictedPlayerDepth* depth;
+	std::span<const RenderBatch> rigid;
+	std::span<const RenderBatch> skinned;
+};
 
 struct PortalShardPass {
 	std::span<const engine::PortalShardVisual> shards;
@@ -51,6 +69,8 @@ struct SsaoPass {
 	VkExtent2D halfExtent{};
 	VkPipeline upsamplePipeline = VK_NULL_HANDLE;
 	VkDescriptorSet upsampleDescriptor = VK_NULL_HANDLE;
+	ImageAndView restrictedOutput{};
+	const ImageAndView& RestrictedInput() const { return restrictedOutput.image ? restrictedOutput : output; }
 };
 
 struct CheckpointSurfacePass {
@@ -67,6 +87,7 @@ struct VolumetricLightingFrame {
 	const engine::VolumetricLightingSettings& settings;
 	std::array<const engine::VolumetricLighting::PortalTarget*, 2> portals{};
 	std::array<float, 2> portalWeights{};
+	engine::VolumetricLightSelection lights{};
 };
 
 struct PortalRenderResolution {
@@ -253,7 +274,9 @@ void record_commands(
 	const VolumetricLightingFrame* aVolumetric = nullptr,
 	const PortalRenderResolution* aPortalResolution = nullptr,
 	const PortalDirectionalShadowPass* aPortalShadows = nullptr,
-	const engine::SsrDepthHierarchy* aSsrDepthHierarchy = nullptr
+	const engine::SsrDepthHierarchy* aSsrDepthHierarchy = nullptr,
+	const SceneScanFrame* aSceneScan = nullptr,
+	const RestrictedPlayerView* aRestrictedView = nullptr
 );
 
 

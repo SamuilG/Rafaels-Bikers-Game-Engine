@@ -30,6 +30,13 @@ struct CameraPostParameters {
     glm::vec4 waveOriginRadius{0.0f};
     glm::vec4 waveShape{0.0f};
 };
+struct RestrictedVisionParameters {
+    glm::mat4 worldFromClip{1.0f};
+    glm::vec4 playerPositionAndSrgbOutput{0.0f, 0.0f, 0.0f, 1.0f};
+    glm::vec4 headlight{0.0f}; // Exposure, enabled, input UV correction (xy).
+    glm::vec4 acesCurve{0.0f};
+    glm::vec4 acesOptions{0.0f};
+};
 struct PortalGroundParameters {
     glm::mat4 viewProjection;
     glm::vec4 originRadius;
@@ -68,6 +75,8 @@ static_assert(offsetof(CameraPostParameters, highSpeedPortalGrade) == 20);
 static_assert(offsetof(CameraPostParameters, portalSurfaceGrade) == 24);
 static_assert(offsetof(CameraPostParameters, waveWorldFromClip) == 32);
 static_assert(sizeof(CameraPostParameters) == 128);
+static_assert(offsetof(RestrictedVisionParameters, playerPositionAndSrgbOutput) == 64 &&
+    offsetof(RestrictedVisionParameters, headlight) == 80 && sizeof(RestrictedVisionParameters) == 128);
 static_assert(sizeof(PortalGroundParameters) == 128);
 static_assert(sizeof(PortalWaveSurfaceParameters) == 128);
 static_assert(sizeof(PortalGroundMaterialMapping) == 32);

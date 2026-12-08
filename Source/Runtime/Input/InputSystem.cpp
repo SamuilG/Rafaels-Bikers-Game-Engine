@@ -114,6 +114,10 @@ namespace engine {
         // --- Camera & View ---
         MapKeyboardAction("CameraThirdPersonToggle", GLFW_KEY_T);
         MapGamepadButtonAction("CameraThirdPersonToggle", GLFW_GAMEPAD_BUTTON_Y);
+        MapMouseButtonAction("CameraScan", GLFW_MOUSE_BUTTON_LEFT);
+        MapKeyboardAction("CameraScanClear", GLFW_KEY_APOSTROPHE);
+        MapKeyboardAction("ToggleRestrictedPlayerView", GLFW_KEY_0);
+        MapKeyboardAction("ToggleRestrictedPlayerView", GLFW_KEY_KP_0);
 
         MapMouseButtonAction("CaptureMouse", GLFW_MOUSE_BUTTON_MIDDLE);
         MapKeyboardAction("ReleaseMouse", GLFW_KEY_F1);

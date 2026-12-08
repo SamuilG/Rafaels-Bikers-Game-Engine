@@ -393,7 +393,7 @@ workspace "EngineWorkspace"
                 "{MKDIR} \"%{wks.location}/Assets/Shaders/spirv\"",
                 "glslc \"%{file.abspath}\" -o \"%{wks.location}/Assets/Shaders/spirv/%{file.name}.spv\""
             }
-        filter "files:Assets/Shaders/debug_mip.frag or files:Assets/Shaders/debug_depth.frag or files:Assets/Shaders/debug_deriv.frag or files:Assets/Shaders/overdraw.frag or files:Assets/Shaders/debug_albedo.frag or files:Assets/Shaders/debug_shadow.frag or files:Assets/Shaders/debug_wireframe.frag"
+        filter "files:Assets/Shaders/debug_mip.frag or files:Assets/Shaders/debug_depth.frag or files:Assets/Shaders/debug_deriv.frag or files:Assets/Shaders/overdraw.frag or files:Assets/Shaders/debug_albedo.frag or files:Assets/Shaders/debug_shadow.frag or files:Assets/Shaders/debug_wireframe.frag or files:Assets/Shaders/restricted_player_depth.frag"
             buildinputs { "Assets/Shaders/debug_common.glsl" }
         filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/debug_shadow.frag"
             buildinputs { "Assets/Shaders/shadow_sampling.glsl" }
@@ -419,7 +419,7 @@ workspace "EngineWorkspace"
         filter "files:Assets/Shaders/ssr_deferred.frag"
             buildinputs { "Assets/Shaders/pbr_specular_ibl.glsl", "Assets/Shaders/pbr_scene.glsl",
                 "Assets/Shaders/pbr_common.glsl", "Assets/Shaders/environment.glsl" }
-        filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/composite.frag or files:Assets/Shaders/speed_postprocess.frag or files:Assets/Shaders/portal_ground_wave.frag"
+        filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/composite.frag or files:Assets/Shaders/speed_postprocess.frag or files:Assets/Shaders/portal_ground_wave.frag or files:Assets/Shaders/scan_overlay.frag or files:Assets/Shaders/restricted_player_view.frag"
             buildinputs { "Assets/Shaders/tonemap.glsl" }
         filter "files:Assets/Shaders/speed_postprocess.frag or files:Assets/Shaders/portal_ground_wave.frag"
             buildinputs { "Assets/Shaders/portal_grade.glsl" }

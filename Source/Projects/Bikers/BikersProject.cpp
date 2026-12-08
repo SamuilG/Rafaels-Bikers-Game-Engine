@@ -43,6 +43,8 @@ ApplicationOptions CreateOptions(const ProjectDescriptor& project, bool editor) 
     options.editorCameraPosition = glm::vec3(-145.0f, 10.0f, -72.0f);
     options.editorCameraTarget = glm::vec3(-152.0f, 3.0f, -84.0f);
     options.configureRenderer = [](RenderSystem& renderer) {
+        renderer.EnableSceneScanner();
+        renderer.EnableRestrictedPlayerView("Bike_0::headlight", "Bike_0");
         renderer.SetGameHudCallbacks(
             [&renderer](const HudData& hud, const ImVec2& position, const ImVec2& size) {
                 GameUi::DrawHud(hud, position, size,

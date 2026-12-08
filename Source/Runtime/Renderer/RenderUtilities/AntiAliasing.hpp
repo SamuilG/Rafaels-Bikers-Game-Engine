@@ -34,6 +34,7 @@ struct MsaaTargets {
         uint32_t count, VkResolveModeFlagBits);
     void Attach(VkCommandBuffer, VkRenderingAttachmentInfo* colors,
         VkRenderingAttachmentInfo& depth) const;
+    void AttachDepth(VkCommandBuffer, VkRenderingAttachmentInfo& depth) const;
 };
 
 struct TemporalGeometry {

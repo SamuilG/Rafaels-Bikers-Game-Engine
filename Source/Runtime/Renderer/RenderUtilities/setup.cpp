@@ -881,6 +881,22 @@ lut::DescriptorSetLayout create_post_image_descriptor_layout(lut::VulkanContext 
 
 	return lut::DescriptorSetLayout(aContext.device, layout);
 }
+lut::DescriptorSetLayout create_restricted_view_input_layout(lut::VulkanContext const& context)
+{
+	const VkDescriptorSetLayoutBinding bindings[]{
+		{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+		{1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+		{2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}
+	};
+	VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+	info.bindingCount = uint32_t(std::size(bindings));
+	info.pBindings = bindings;
+	VkDescriptorSetLayout layout = VK_NULL_HANDLE;
+	if (const auto result = vkCreateDescriptorSetLayout(context.device, &info, nullptr, &layout); result != VK_SUCCESS)
+		throw lut::Error("Unable to create restricted view input layout: {}", lut::to_string(result));
+	return lut::DescriptorSetLayout(context.device, layout);
+}
+
 lut::ImageWithView create_depth_buffer(lut::VulkanWindow const& aWindow, lut::Allocator const& aAllocator,
 	VkExtent2D extent, VkImageUsageFlags extraUsage)
 {
@@ -2591,18 +2607,18 @@ lut::PipelineLayout create_portal_ground_pipeline_layout(lut::VulkanContext cons
 }
 
 lut::PipelineLayout create_speed_post_pipeline_layout(lut::VulkanContext const& aContext,
-	VkDescriptorSetLayout aDescriptorLayout, VkDescriptorSetLayout aWaveLayout)
+	VkDescriptorSetLayout aDescriptorLayout, VkDescriptorSetLayout aWaveLayout, VkDescriptorSetLayout restrictedInputs)
 {
 	VkPushConstantRange pushConstant{};
 	pushConstant.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 	pushConstant.offset = 0;
 	pushConstant.size = sizeof(glsl::CameraPostParameters);
 
-	const VkDescriptorSetLayout layouts[] = {aDescriptorLayout, aWaveLayout};
+	const VkDescriptorSetLayout layouts[] = {aDescriptorLayout, aWaveLayout, restrictedInputs};
 
 	VkPipelineLayoutCreateInfo layoutInfo{};
 	layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-	layoutInfo.setLayoutCount = 2;
+	layoutInfo.setLayoutCount = restrictedInputs ? 3 : 2;
 	layoutInfo.pSetLayouts = layouts;
 	layoutInfo.pushConstantRangeCount = 1;
 	layoutInfo.pPushConstantRanges = &pushConstant;

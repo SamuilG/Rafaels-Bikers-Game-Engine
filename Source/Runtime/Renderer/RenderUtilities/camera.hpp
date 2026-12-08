@@ -40,7 +40,7 @@ namespace engine {
 namespace engine { class InputSystem; }
 
 void update_camera(engine::CameraController& controller, const engine::PlayerState& player,
-    const engine::EditorState& editor, float dt, engine::InputSystem* inputSys);
+    const engine::EditorState& editor, float dt, engine::InputSystem* inputSys, bool allowZoomOut = true);
 
 void update_scene_uniforms(glsl::SceneUniform& aSceneUniforms, std::uint32_t aFramebufferWidth, std::uint32_t aFramebufferHeight, const engine::CameraState& camera, int renderMode);
 void update_directional_shadows(glsl::SceneUniform& uniforms, const engine::DirectionalLightState& light,

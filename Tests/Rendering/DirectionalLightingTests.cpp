@@ -53,6 +53,15 @@ int main() {
     auto spot = fill; spot.type = LightType::Spot;
     auto spots = BuildSceneLighting({{1,"first",glm::mat4(1),spot},{2,"second",glm::mat4(1),spot}});
     Require(spots.lights[0].params.w == 2 && spots.lights[1].params.w == 0, "spot shadow assignment is explicit");
+    many[1].light = spot;
+    many.push_back({102, "headlight", parent, spot});
+    const auto ordinaryVolumeLights = BuildSceneLighting(many);
+    const auto restrictedVolumeLights = BuildSceneLighting(many, 102);
+    Require(ordinaryVolumeLights.LightMask(102) == 0 && restrictedVolumeLights.LightMask(102) == (1u << 15),
+        "the required headlight keeps its exact GPU index even when the ordinary light budget is full");
+    Require(restrictedVolumeLights.LightMask(2) == (1u << 2) && restrictedVolumeLights.lights[2].params.w == 2 &&
+        restrictedVolumeLights.lights.back().params.w == 0,
+        "reserving the headlight does not give it another spotlight's shadow");
     auto disabled = sun; disabled.castsShadows = false;
     auto off = BuildSceneLighting({{42,"MainSun",parent,disabled}});
     auto offFrame = BuildDirectionalShadowFrame(off.directional, view, glm::radians(60.0f), 1, 0.1f, 1000);

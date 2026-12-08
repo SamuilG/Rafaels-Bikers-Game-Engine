@@ -162,6 +162,10 @@ void MsaaTargets::Attach(VkCommandBuffer cmd, VkRenderingAttachmentInfo* attachm
         a.resolveImageLayout = a.imageLayout; a.imageView = colors[i].view;
         a.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
     }
+    AttachDepth(cmd, depthAttachment);
+}
+void MsaaTargets::AttachDepth(VkCommandBuffer cmd, VkRenderingAttachmentInfo& depthAttachment) const {
+    if (samples == VK_SAMPLE_COUNT_1_BIT) return;
     barrier(cmd, depth.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_ASPECT_DEPTH_BIT);
     depthAttachment.resolveMode = depthResolve; depthAttachment.resolveImageView = depthAttachment.imageView;
     depthAttachment.resolveImageLayout = depthAttachment.imageLayout; depthAttachment.imageView = depth.view;

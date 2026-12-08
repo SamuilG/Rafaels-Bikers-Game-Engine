@@ -6,7 +6,7 @@
 #include <algorithm>
 
 void update_camera(engine::CameraController& controller, const engine::PlayerState& player,
-                   const engine::EditorState& editor, float dt, engine::InputSystem* inputSys)
+                   const engine::EditorState& editor, float dt, engine::InputSystem* inputSys, bool allowZoomOut)
 {
     engine::CameraInput input;
     if (inputSys) {
@@ -21,7 +21,7 @@ void update_camera(engine::CameraController& controller, const engine::PlayerSta
             const glm::vec2 mouse = inputSys->IsMouseCaptured() ? inputSys->GetMouseDelta() : glm::vec2(0.0f);
             input.lookDelta = mouse * cfg::kCameraMouseSensitivity + inputSys->GetGamepadRightStick() * (2.5f * dt);
             input.distanceDelta = controller.FollowScrollDelta(-inputSys->GetScrollY());
-            input.fovDelta = ((inputSys->IsActionHeld("ZoomOut") ? 1.0f : 0.0f) -
+            input.fovDelta = ((allowZoomOut && inputSys->IsActionHeld("ZoomOut") ? 1.0f : 0.0f) -
                               (inputSys->IsActionHeld("ZoomIn") ? 1.0f : 0.0f)) * 70.0f * dt;
             const float speed = cfg::kCameraBaseSpeed *
                 (inputSys->IsActionHeld("Fast") ? cfg::kCameraFastMult : 1.0f) *

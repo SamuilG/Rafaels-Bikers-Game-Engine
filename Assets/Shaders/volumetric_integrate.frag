@@ -158,8 +158,9 @@ void main() {
     // Stable screen-space dither reduces visible layers without changing over time.
     float sampleOffset = 0.25 + 0.5 * fract(52.9829189 *
         fract(dot(vec2(volumePixel), vec2(0.06711056, 0.00583715))));
-    vec3 scattering = integrateSun(ray, stepCount, sampleOffset);
-    uint activeSpots = uint(fog.controls.z);
+    uint lightMask = uint(fog.controls.z);
+    vec3 scattering = (lightMask & kDirectionalBit) != 0u ? integrateSun(ray, stepCount, sampleOffset) : vec3(0.0);
+    uint activeSpots = lightMask & ~kDirectionalBit;
     while (activeSpots != 0u) {
         int index = findLSB(activeSpots);
         activeSpots &= activeSpots - 1u;

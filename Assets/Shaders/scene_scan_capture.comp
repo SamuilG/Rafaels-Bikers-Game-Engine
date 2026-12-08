@@ -1,0 +1,61 @@
+#version 450
+
+layout(local_size_x = 64) in;
+
+layout(set = 0, binding = 0) uniform sampler2D albedoImage;
+layout(set = 0, binding = 1) uniform sampler2D depthImage;
+
+struct ScanPoint {
+    vec4 position;
+    vec4 color;
+};
+
+layout(std430, set = 0, binding = 2) writeonly buffer ScanPoints {
+    ScanPoint points[];
+};
+
+layout(push_constant) uniform Capture {
+    mat4 inverseViewProjection;
+    vec4 originAndRange;
+    uint firstPoint;
+    uint phase;
+} pc;
+
+void main() {
+    const uint tileSize = 8u;
+    uvec2 extent = uvec2(textureSize(depthImage, 0));
+    uvec2 grid = extent / tileSize;
+    uint ray = gl_GlobalInvocationID.x;
+    if (ray >= grid.x * grid.y) return;
+
+    // Each tile is progressively covered in a scrambled order, keeping a
+    // stationary scan from emitting the same ray on consecutive pulses.
+    uvec2 cell = uvec2(ray % grid.x, ray / grid.x);
+    uint scramble = ray;
+    scramble ^= scramble >> 16u;
+    scramble *= 0x7feb352du;
+    scramble ^= scramble >> 15u;
+    scramble *= 0x846ca68bu;
+    scramble ^= scramble >> 16u;
+    const uint tileArea = tileSize * tileSize;
+    uint stride = (scramble / tileArea) | 1u;
+    uint offset = (pc.phase * stride + scramble) % tileArea;
+    uvec2 pixel = cell * tileSize + uvec2(offset % tileSize, offset / tileSize);
+
+    ScanPoint result = ScanPoint(vec4(0.0), vec4(0.0));
+    float depth = texelFetch(depthImage, ivec2(pixel), 0).r;
+    if (depth < 1.0) {
+        vec2 ndc = ((vec2(pixel) + 0.5) / vec2(extent)) * 2.0 - 1.0;
+        vec4 world = pc.inverseViewProjection * vec4(ndc, depth, 1.0);
+        if (abs(world.w) > 1e-6) {
+            vec3 position = world.xyz / world.w;
+            vec3 delta = position - pc.originAndRange.xyz;
+            float range = pc.originAndRange.w;
+            if (dot(delta, delta) <= range * range) {
+                result.position = vec4(position, 1.0);
+                result.color = vec4(texelFetch(albedoImage, ivec2(pixel), 0).rgb, 1.0);
+            }
+        }
+    }
+    points[pc.firstPoint + ray] = result;
+}

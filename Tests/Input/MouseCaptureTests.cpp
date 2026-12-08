@@ -139,9 +139,11 @@ int main() {
         input.Update(0.016f);
         Require(input.IsGameplayActionHeld("MoveForward") && input.IsGameplayActionHeld("pedal0"),
             "Focused gameplay receives held keys and pedal buttons");
+        Require(input.IsActionPressed("CameraScan") && input.IsActionHeld("CameraScan"),
+            "Left click also supplies the independent scanner action");
         focused = false; input.Update(0.016f);
         Require(!input.IsMouseCaptured() && !input.IsGameplayInputEnabled() &&
-            !input.IsActionHeld("MoveForward") && !input.IsActionHeld("pedal0") &&
+            !input.IsActionHeld("MoveForward") && !input.IsActionHeld("pedal0") && !input.IsActionHeld("CameraScan") &&
             input.GetMouseDelta() == glm::vec2(0),
             "Alt+Tab clears capture, held controls, gameplay forwarding and look delta");
         focused = true; middle = GLFW_PRESS; input.Update(0.016f);
@@ -149,6 +151,25 @@ int main() {
             !input.IsActionPressed("MoveForward") && !input.IsActionPressed("pedal0"),
             "Focus return does not turn physically held controls into new presses/capture");
         keys.clear(); middle = left = GLFW_RELEASE; input.Update(0.016f);
+        Require(!input.IsActionHeld("CameraScan"), "Releasing left click stops the scanner action");
+        keys[GLFW_KEY_APOSTROPHE] = GLFW_PRESS;
+        input.Update(0.016f);
+        Require(input.IsActionPressed("CameraScanClear") && !input.IsActionHeld("CameraScan"),
+            "Apostrophe clears the scan without starting one");
+        input.Update(0.016f);
+        Require(!input.IsActionPressed("CameraScanClear"), "Holding apostrophe does not repeat the clear action");
+        keys.clear(); input.Update(0.016f);
+        keys[GLFW_KEY_0] = GLFW_PRESS;
+        input.Update(0.016f);
+        Require(input.IsActionPressed("ToggleRestrictedPlayerView") && input.IsActionHeld("ZoomOut"),
+            "Top-row zero exposes a restricted-view toggle and preserves the zoom binding for other cameras");
+        input.Update(0.016f);
+        Require(!input.IsActionPressed("ToggleRestrictedPlayerView"), "Holding zero does not repeat the toggle");
+        keys.clear(); input.Update(0.016f);
+        keys[GLFW_KEY_KP_0] = GLFW_PRESS;
+        input.Update(0.016f);
+        Require(input.IsActionPressed("ToggleRestrictedPlayerView"), "Keypad zero also toggles the restricted view");
+        keys.clear(); input.Update(0.016f);
         cursor = 150; input.SetMouseCaptured(true);
         input.Shutdown();
         Require(!input.IsMouseCaptured(), "Shutdown releases cursor confinement");

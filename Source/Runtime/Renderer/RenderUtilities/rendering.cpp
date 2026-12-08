@@ -6,6 +6,9 @@
 #include "VolumetricLighting.hpp"
 #include "ScreenSpaceGi.hpp"
 #include "SsrDepthHierarchy.hpp"
+#include "RestrictedPlayerDepth.hpp"
+#include "ScanPointCloudDraw.hpp"
+#include "SceneScanCapture.hpp"
 #include "DlssPass.hpp"
 #include "Transparency.hpp"
 
@@ -245,7 +248,9 @@ void record_commands(
     const VolumetricLightingFrame* aVolumetric,
     const PortalRenderResolution* aPortalResolution,
 	const PortalDirectionalShadowPass* aPortalShadows,
-	const engine::SsrDepthHierarchy* aSsrDepthHierarchy
+	const engine::SsrDepthHierarchy* aSsrDepthHierarchy,
+	const SceneScanFrame* aSceneScan,
+	const RestrictedPlayerView* aRestrictedView
 )
 {
 	// Begin command buffer
@@ -348,7 +353,6 @@ void record_commands(
 		lut::buffer_barrier(aCmdBuff, aSceneUBO, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, kShaderStages, VK_ACCESS_UNIFORM_READ_BIT);
 	};
 
-	uploadSceneUniform(aSceneUniform);
 	auto finishFrame = [&]() {
 		graph.Pass("Editor / runtime UI", "UI");
 		graph.Viewport(aSwapchainExtent);
@@ -443,6 +447,42 @@ void record_commands(
         vkCmdEndRendering(aCmdBuff);
     };
 
+    auto drawGeometryBatches = [&](std::span<const RenderBatch> batches, bool skinned, VkPipeline pipeline, bool opaqueOnly) {
+        const VkPipelineLayout layout = skinned ? aSkinnedPipeLayout : aGraphicsLayout;
+        if (pipeline == VK_NULL_HANDLE) return;
+        if (skinned && (!aMeshJoints || !aMeshWeights || aBoneDescriptorSet == VK_NULL_HANDLE)) return;
+        vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &aSceneDescriptors, 0, nullptr);
+        if (skinned) vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 2, 1, &aBoneDescriptorSet, 0, nullptr);
+        const VkDeviceSize offset = 0;
+        for (const auto& batch : batches) {
+            const uint32_t mesh = batch.meshIndex, material = batch.materialIndex;
+            if (opaqueOnly && (batch.mainViewOnly || engine::IsBlendMaterial(material, aMaterials))) continue;
+            if (mesh >= aMeshInfos.size() || mesh >= aMeshPositions.size() || mesh >= aMeshTexCoords.size() ||
+                mesh >= aMeshNormals.size() || mesh >= aMeshIndices.size() || material >= aMaterialDescriptors.size()) continue;
+            if (skinned) {
+                const auto joints = aMeshJoints->find(mesh), weights = aMeshWeights->find(mesh);
+                if (joints == aMeshJoints->end() || weights == aMeshWeights->end()) continue;
+                vkCmdBindVertexBuffers(aCmdBuff, 3, 1, &joints->second.buffer, &offset);
+                vkCmdBindVertexBuffers(aCmdBuff, 4, 1, &weights->second.buffer, &offset);
+            }
+            ObjectPC pc{};
+            pc.transform = batch.transform;
+            pc.clipPlane = batch.clipPlane;
+            pc.boneBaseIndex = skinned ? batch.boneBaseIndex : 0;
+            pc.baseColorFactor = material < aMaterials.size() ? aMaterials[material].baseColorFactor : glm::vec4(1.0f);
+            pc.emissiveFactor.a = batch.ditherFade;
+            pc.alphaCutoff = material < aMaterials.size() ? aMaterials[material].alphaCutoff : 0.5f;
+            vkCmdPushConstants(aCmdBuff, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+            vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 1, &aMaterialDescriptors[material], 0, nullptr);
+            vkCmdBindVertexBuffers(aCmdBuff, 0, 1, &aMeshPositions[mesh].buffer, &offset);
+            vkCmdBindVertexBuffers(aCmdBuff, 1, 1, &aMeshTexCoords[mesh].buffer, &offset);
+            vkCmdBindVertexBuffers(aCmdBuff, 2, 1, &aMeshNormals[mesh].buffer, &offset);
+            vkCmdBindIndexBuffer(aCmdBuff, aMeshIndices[mesh].buffer, 0, VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexed(aCmdBuff, static_cast<uint32_t>(aMeshInfos[mesh].indices.size()), 1, 0, 0, 0);
+        }
+    };
+
     // Diagnostic data must never pass through scene lighting, skybox, SSAO,
     // bloom, tone mapping or camera effects. Geometry modes share one target.
     // Shared images discard old contents, but still wait for prior frames to finish reading/writing.
@@ -488,44 +528,9 @@ void record_commands(
         vkCmdSetViewport(aCmdBuff, 0, 1, &viewport);
         vkCmdSetScissor(aCmdBuff, 0, 1, &scissor);
 
-        auto drawBatches = [&](const std::vector<RenderBatch>& batches, bool skinned) {
-            const VkPipeline pipeline = skinned ? aSkinnedPipe : aGraphicsPipe;
-            const VkPipelineLayout layout = skinned ? aSkinnedPipeLayout : aGraphicsLayout;
-            if (pipeline == VK_NULL_HANDLE) return;
-            if (skinned && (!aMeshJoints || !aMeshWeights || aBoneDescriptorSet == VK_NULL_HANDLE)) return;
-            vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-            vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &aSceneDescriptors, 0, nullptr);
-            if (skinned) vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 2, 1, &aBoneDescriptorSet, 0, nullptr);
-            const VkDeviceSize offset = 0;
-            for (const auto& batch : batches) {
-                const uint32_t mesh = batch.meshIndex, material = batch.materialIndex;
-                if (mesh >= aMeshInfos.size() || mesh >= aMeshPositions.size() || mesh >= aMeshTexCoords.size() ||
-                    mesh >= aMeshNormals.size() || mesh >= aMeshIndices.size() || material >= aMaterialDescriptors.size()) continue;
-                if (skinned) {
-                    const auto joints = aMeshJoints->find(mesh), weights = aMeshWeights->find(mesh);
-                    if (joints == aMeshJoints->end() || weights == aMeshWeights->end()) continue;
-                    vkCmdBindVertexBuffers(aCmdBuff, 3, 1, &joints->second.buffer, &offset);
-                    vkCmdBindVertexBuffers(aCmdBuff, 4, 1, &weights->second.buffer, &offset);
-                }
-                ObjectPC pc{};
-                pc.transform = batch.transform;
-                pc.clipPlane = batch.clipPlane;
-                pc.boneBaseIndex = skinned ? batch.boneBaseIndex : 0;
-                pc.baseColorFactor = material < aMaterials.size() ? aMaterials[material].baseColorFactor : glm::vec4(1.0f);
-				pc.emissiveFactor.a = batch.ditherFade;
-				pc.alphaCutoff = material < aMaterials.size() ? aMaterials[material].alphaCutoff : 0.5f;
-                vkCmdPushConstants(aCmdBuff, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
-                vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 1, &aMaterialDescriptors[material], 0, nullptr);
-                vkCmdBindVertexBuffers(aCmdBuff, 0, 1, &aMeshPositions[mesh].buffer, &offset);
-                vkCmdBindVertexBuffers(aCmdBuff, 1, 1, &aMeshTexCoords[mesh].buffer, &offset);
-                vkCmdBindVertexBuffers(aCmdBuff, 2, 1, &aMeshNormals[mesh].buffer, &offset);
-                vkCmdBindIndexBuffer(aCmdBuff, aMeshIndices[mesh].buffer, 0, VK_INDEX_TYPE_UINT32);
-                vkCmdDrawIndexed(aCmdBuff, static_cast<uint32_t>(aMeshInfos[mesh].indices.size()), 1, 0, 0, 0);
-            }
-        };
         // Each mesh contributes once, including alpha-tested and animated geometry.
-        drawBatches(aBatches, false);
-        if (aSkinnedBatches) drawBatches(*aSkinnedBatches, true);
+        drawGeometryBatches(aBatches, false, aGraphicsPipe, false);
+        if (aSkinnedBatches) drawGeometryBatches(*aSkinnedBatches, true, aSkinnedPipe, false);
         vkCmdEndRendering(aCmdBuff);
         lut::image_barrier(aCmdBuff, aOffscreenColor.image,
             VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
@@ -556,10 +561,23 @@ void record_commands(
     };
     if (engine::view_mode::IsGeometry(aSceneUniform.renderMode) &&
         aSceneUniform.renderMode != engine::view_mode::Shadow) {
+        uploadSceneUniform(aSceneUniform);
         renderGeometryView();
         finishFrame();
         return;
     }
+    if (aSceneScan && aSceneScan->captureRequested) {
+        auto probe = aSceneUniform;
+        probe.projection = aSceneScan->projection;
+        probe.projCam = probe.projection * probe.camera;
+        uploadSceneUniform(probe);
+        aSceneScan->capture.Record(aCmdBuff, glm::inverse(probe.projCam), glm::vec3(probe.cameraPos),
+            aFrameGraph, [&](VkPipeline rigid, VkPipeline skinned) {
+                drawGeometryBatches(aBatches, false, rigid, true);
+                if (aSkinnedBatches) drawGeometryBatches(*aSkinnedBatches, true, skinned, true);
+            });
+    }
+    uploadSceneUniform(aSceneUniform);
 	VkImageLayout directionalShadowLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 	std::string_view graphView = "Main";
 
@@ -1959,7 +1977,7 @@ void record_commands(
 
 	const auto backfaces = aPortalShards ? FindPortalBackfaces(*aPortalShards, aSceneUniform, aPortalEffectTime)
 		: std::vector<PortalBackfacePC>{};
-	const bool drawSsao = aSsao.enabled || aSceneUniform.renderMode == engine::view_mode::SSAO;
+	const bool drawSsao = aSsao.enabled || aSsao.restrictedOutput.image || aSceneUniform.renderMode == engine::view_mode::SSAO;
 	const bool backfaceAo = drawSsao && !backfaces.empty();
 	if (backfaceAo) {
 		// Use separate occluder depth so the refractive surface still reads the scene behind it.
@@ -2014,7 +2032,8 @@ void record_commands(
 
 	// The resolve uses receiver depth, while the trace can use Portal-only occluder depth.
 	const bool halfSsao = drawSsao && aSsao.halfOutput.image;
-	const auto& traceTarget = halfSsao ? aSsao.halfOutput : aSsao.output;
+	const auto& aoOutput = aSsao.RestrictedInput();
+	const auto& traceTarget = halfSsao ? aSsao.halfOutput : aoOutput;
 	const auto traceExtent = halfSsao ? aSsao.halfExtent : aImageExtent;
 	if (halfSsao) {
 		graph.Image(traceTarget.image, "SSAO half-resolution occlusion", traceExtent, VK_FORMAT_R8_UNORM);
@@ -2051,6 +2070,15 @@ void record_commands(
 			VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
 			VK_ACCESS_2_SHADER_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, range);
 	};
+	if (aSsao.restrictedOutput.image) {
+		// Keep the standard lighting neutral when AO is only needed by the restricted band.
+		graph.Image(aoOutput.image, "Restricted view SSAO", aImageExtent, VK_FORMAT_R8_UNORM);
+		graph.Pass("SSAO clear (disabled for scene lighting)", "Post process");
+		graph.Viewport(aImageExtent);
+		graph.Use(aSsao.output.image, GraphAccess::Color);
+		beginAoTarget(aSsao.output, aImageExtent);
+		endAoTarget(aSsao.output.image);
+	}
 
 	graph.Pass(!drawSsao ? "SSAO clear (disabled)" : halfSsao ? "SSAO (half resolution)" : "SSAO", "Post process");
 	graph.Viewport(traceExtent);
@@ -2077,13 +2105,13 @@ void record_commands(
 		graph.Use(traceTarget.image, GraphAccess::Sample);
 		graph.Use(aDepthAttach.image, GraphAccess::Sample);
 		graph.Use(aNormalImage.image, GraphAccess::Sample);
-		graph.Use(aSsao.output.image, GraphAccess::Color);
-		beginAoTarget(aSsao.output, aImageExtent);
+		graph.Use(aoOutput.image, GraphAccess::Color);
+		beginAoTarget(aoOutput, aImageExtent);
 		vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSsao.upsamplePipeline);
 		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSsao.layout,
 			0, 1, &aSsao.upsampleDescriptor, 0, nullptr);
 		vkCmdDraw(aCmdBuff, 3, 1, 0, 0);
-		endAoTarget(aSsao.output.image);
+		endAoTarget(aoOutput.image);
 	}
     if (aSceneUniform.renderMode == engine::view_mode::SSAO) {
         renderBufferView();
@@ -2103,9 +2131,9 @@ void record_commands(
             motion.RecordMotion(aCmdBuff, aAntiAliasing->slot, *aAntiAliasing->geometry, aDepthAttach.image, aFrameGraph);
         }
         aComposition->ApplyHdrEffects(aCmdBuff, aEditorBackdrop, aFrameGraph, aGi);
-        if (aVolumetric)
+        if (aVolumetric && !aRestrictedView)
             aVolumetric->renderer.Record(aCmdBuff, aSceneDescriptors, aSceneUniform, aVolumetric->settings,
-                aComposition->HdrScratch(), aShadowMap.image, depthLayout, aEditorBackdrop, aFrameGraph);
+                aComposition->HdrScratch(), aShadowMap.image, depthLayout, aEditorBackdrop, aFrameGraph, aVolumetric->lights);
         drawTransparency(aSceneUniform, 0, aBatches, aDepthAttach, depthLayout);
         if (temporalActive)
             aAntiAliasing->temporal->Resolve(aCmdBuff, aAntiAliasing->slot, aOffscreenColor.image,
@@ -2284,35 +2312,102 @@ void record_commands(
 	speedInfo.colorAttachmentCount = 1;
 	speedInfo.pColorAttachments = &speedAtt;
 
-	graph.Pass("Camera effects / viewport output", "Post process");
+	const glm::mat4& depthProjection = aDlss ? overlayViewProjection : aSceneUniform.projCam;
+	if (aRestrictedView) {
+		// Use the same projection as the depth sampled by the restricted composite.
+		if (!aDlss && overlayTemporal) uploadSceneUniform(aSceneUniform);
+		aRestrictedView->depth->Record(aCmdBuff, aFrameGraph, [&](VkPipeline rigid, VkPipeline skinned) {
+			drawGeometryBatches(aRestrictedView->rigid, false, rigid, true);
+			drawGeometryBatches(aRestrictedView->skinned, true, skinned, true);
+		}, !deferred && aAntiAliasing ? aAntiAliasing->msaa : nullptr);
+	}
+
+	const bool headlightVolume = aRestrictedView && aVolumetric;
+	if (headlightVolume) {
+		// Integrate at native depth resolution, then add the light to the restricted image.
+		aVolumetric->renderer.RecordRestricted(aCmdBuff, aSceneDescriptors, aSceneUniform, aVolumetric->settings,
+			aShadowMap.image, aDlss ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+			aVolumetric->lights, aRestrictedView->playerPosition, aFrameGraph);
+	}
+	graph.Pass(aRestrictedView ? "Restricted player view" : "Camera effects / viewport output", "Post process");
 	graph.Viewport(outputExtent);
 	graph.Use(aCompositeOutput.image, GraphAccess::Sample);
 	graph.Use(aFinalSceneColor.image, GraphAccess::Color);
 	auto cameraEffects = aCameraEffects;
 	cameraEffects.srgbOutput = compositeParams.srgbOutput;
-	if (cameraEffects.portalStrength > 0.0f && cameraEffects.highSpeedPortalGrade == 0.0f &&
-		(portalReady || portal2Ready)) {
-		cameraEffects.portalSurfaceGrade = 1.0f;
-		graph.Use(aBrightColor.image, GraphAccess::Sample);
-	}
-	const auto& wave = aPortalWave.wave;
-	if (wave.strength > 0.0f) {
-		graph.Use(aPortalWave.maskImage, GraphAccess::Sample);
+	if (aRestrictedView) {
 		graph.Use(overlayDepth.image, GraphAccess::Sample);
-		cameraEffects.waveWorldFromClip = glm::inverse(aDlss ? overlayViewProjection : aSceneUniform.projCam);
-		cameraEffects.waveOriginRadius = {wave.origin, wave.radius};
-		cameraEffects.waveShape = {wave.width, wave.strength, wave.textureScale, 0.0f};
+		graph.Use(aRestrictedView->depth->Depth().image, GraphAccess::Sample);
+		graph.Use(aoOutput.image, GraphAccess::Sample);
+		if (headlightVolume) graph.Use(aVolumetric->renderer.Scattering().image, GraphAccess::Sample);
+	} else {
+		if (cameraEffects.portalStrength > 0.0f && cameraEffects.highSpeedPortalGrade == 0.0f &&
+			(portalReady || portal2Ready)) {
+			cameraEffects.portalSurfaceGrade = 1.0f;
+			graph.Use(aBrightColor.image, GraphAccess::Sample);
+		}
+		const auto& wave = aPortalWave.wave;
+		if (wave.strength > 0.0f) {
+			graph.Use(aPortalWave.maskImage, GraphAccess::Sample);
+			graph.Use(overlayDepth.image, GraphAccess::Sample);
+			cameraEffects.waveWorldFromClip = glm::inverse(depthProjection);
+			cameraEffects.waveOriginRadius = {wave.origin, wave.radius};
+			cameraEffects.waveShape = {wave.width, wave.strength, wave.textureScale, 0.0f};
+		}
 	}
 	vkCmdBeginRendering(aCmdBuff, &speedInfo);
-	vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSpeedPipe);
-	const VkDescriptorSet cameraSets[] = {aSpeedDesc, aPortalWave.descriptor};
-	vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSpeedLayout, 0, 2, cameraSets, 0, nullptr);
-	vkCmdPushConstants(aCmdBuff, aSpeedLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-		sizeof(cameraEffects), &cameraEffects);
+	vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aRestrictedView ? aRestrictedView->pipeline : aSpeedPipe);
+	if (aRestrictedView) {
+		const VkDescriptorSet sets[]{aSpeedDesc, aPortalWave.descriptor, aRestrictedView->inputs};
+		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aRestrictedView->layout, 0, std::size(sets), sets, 0, nullptr);
+		const glm::vec2 sourceJitter = aDlss && overlayTemporal
+			? overlayTemporal->Jitter() / glm::vec2(aImageExtent.width, aImageExtent.height) : glm::vec2(0.0f);
+		const glsl::RestrictedVisionParameters params{glm::inverse(depthProjection),
+			glm::vec4(aRestrictedView->playerPosition, compositeParams.srgbOutput),
+			glm::vec4(compositeParams.exposure, headlightVolume ? 1.0f : 0.0f, sourceJitter.x, sourceJitter.y),
+			compositeParams.acesCurve, compositeParams.acesOptions};
+		vkCmdPushConstants(aCmdBuff, aRestrictedView->layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(params), &params);
+	} else {
+		const VkDescriptorSet sets[]{aSpeedDesc, aPortalWave.descriptor};
+		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSpeedLayout, 0, 2, sets, 0, nullptr);
+		vkCmdPushConstants(aCmdBuff, aSpeedLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(cameraEffects), &cameraEffects);
+	}
 	vkCmdSetViewport(aCmdBuff, 0, 1, &outputViewport);
 	vkCmdSetScissor(aCmdBuff, 0, 1, &outputScissor);
 	vkCmdDraw(aCmdBuff, 3, 1, 0, 0);
 	vkCmdEndRendering(aCmdBuff);
+
+    if (aSceneScan) {
+        const auto cloudDepth = aRestrictedView ? aRestrictedView->depth->Depth() : overlayDepth;
+        auto cloudDepthAtt = compDepthAtt;
+        cloudDepthAtt.imageView = cloudDepth.view;
+        graph.Pass("Laser scanner / point cloud", "Scene scanner");
+        graph.Viewport(outputExtent);
+        graph.Use(aFinalSceneColor.image, GraphAccess::LoadColor);
+        graph.Use(cloudDepth.image, GraphAccess::DepthRead);
+        lut::image_barrier(aCmdBuff, aFinalSceneColor.image,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, range);
+        speedAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        speedInfo.pDepthAttachment = &cloudDepthAtt;
+        engine::ScanPointCloudBeam beam;
+        if (aSceneScan->emitting) {
+            const glm::mat4 cameraWorld = glm::inverse(aSceneUniform.camera);
+            const auto& projection = aSceneScan->projection;
+            const float nearPlane = projection[3][2] / projection[2][2];
+            const float muzzleDistance = std::max(0.42f, 1.15f * nearPlane);
+            const glm::vec3 muzzle = glm::vec3(0.48f, -0.36f, -1.0f) * muzzleDistance;
+            beam = {glm::vec3(cameraWorld * glm::vec4(muzzle, 1.0f)),
+                aSceneScan->capture.LatestFirst(), aSceneScan->capture.LatestCount()};
+        }
+        vkCmdBeginRendering(aCmdBuff, &speedInfo);
+        // Match the depth attachment projection, including DLSS output reconstruction.
+        aSceneScan->draw.Draw(aCmdBuff, aSceneScan->capture.Points(), aSceneScan->capture.Count(),
+            depthProjection, outputExtent, compositeParams.srgbOutput != 0u, beam, !aRestrictedView);
+        vkCmdEndRendering(aCmdBuff);
+    }
 
 	// ==========================================================
 	// 3. UI Render Pass: Render everything onto the actual Swapchain

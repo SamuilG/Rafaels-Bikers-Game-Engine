@@ -6,10 +6,12 @@ layout(push_constant) uniform VolumetricParameters {
     mat4 inverseViewProjection;
     vec4 cameraPosition;
     vec4 medium;   // Extinction density, scattering strength, anisotropy, maximum ray distance.
-    vec4 controls; // Step count, editor backdrop flag, spotlight bitmask, optional ray stride.
+    vec4 controls; // Step count, editor backdrop flag, volume light bitmask, optional ray stride.
+    vec4 restrictionCenterAndRadius;
 } fog;
 
 const float kHalfFloatMax = 65504.0;
+const uint kDirectionalBit = 1u << 23u;
 
 int volumeStride() {
     return max(2, int(fog.controls.w));
@@ -40,6 +42,16 @@ VolumeRay volumeRay(ivec2 pixel, ivec2 fullSize, vec4 clipPlane) {
     if (rate > 1.0e-6) start = max(start, -signedOrigin / rate);
     else if (rate < -1.0e-6) end = min(end, -signedOrigin / rate);
     else if (signedOrigin < 0.0) end = 0.0;
+    float radius = fog.restrictionCenterAndRadius.w;
+    if (radius > 0.0) {
+        vec3 offset = fog.cameraPosition.xyz - fog.restrictionCenterAndRadius.xyz;
+        float alongRay = dot(offset, direction);
+        float discriminant = alongRay * alongRay + radius * radius - dot(offset, offset);
+        if (discriminant <= 0.0) return VolumeRay(direction, 0.0, 0.0);
+        float span = sqrt(discriminant);
+        start = max(start, -alongRay - span);
+        end = min(end, -alongRay + span);
+    }
     return VolumeRay(direction, start, max(start, min(end, start + fog.medium.w)));
 }
 
