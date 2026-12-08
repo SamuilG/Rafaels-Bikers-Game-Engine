@@ -1801,6 +1801,7 @@ namespace engine {
 	}
 
 	void level::Update(float dt) {
+		const bool acceptDriveInput = !mState->camera.FreeFlightOwnsDriveInput();
 		if (mState->player.CanControl() && m_input) {
 			const bool addFuel = m_input->IsGameplayActionPressed("DebugAddFuel");
 			const bool removeFuel = m_input->IsGameplayActionPressed("DebugRemoveFuel");
@@ -2032,7 +2033,7 @@ namespace engine {
 		}
 
 		// Spring squeeze animation on jump (Space)
-		if (mState->player.CanControl() && mState->player.State().jumpEnabled && m_input && m_input->IsGameplayActionPressed("Jump"))
+		if (acceptDriveInput && mState->player.CanControl() && mState->player.State().jumpEnabled && m_input && m_input->IsGameplayActionPressed("Jump"))
 			m_springAnimTimer = 0.0f;
 
 		// Horn squeeze animation: scale up then back to original
@@ -2450,7 +2451,7 @@ namespace engine {
 		// =========================================================
 		// ���µ�������
 		if (m_bikeController) {
-			m_bikeController->Update(dt);
+			m_bikeController->Update(dt, acceptDriveInput);
 		}
 
 		// ���Ʋ��� Debug ���� (ֻ��������ؿ�����Ҫ����Щ)

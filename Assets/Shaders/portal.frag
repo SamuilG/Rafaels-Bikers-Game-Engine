@@ -12,6 +12,7 @@ layout(location = 1) out vec4 oSceneMask;
 layout(location = 2) out vec4 oNormal;
 
 layout(set = 1, binding = 0) uniform sampler2D uPortalViewTexture;
+layout(set = 1, binding = 1) uniform sampler2D uPortalViewMask;
 
 layout(push_constant) uniform PushConstants {
     mat4 transform;
@@ -41,7 +42,7 @@ void main() {
     color = mix(color, color * vec3(0.82, 0.96, 1.08), edgeTint * 0.18);
 
     oColor = vec4(color, 1.0);
-    // Exclude the remote view from Bloom extraction and preserve portal grading coverage.
-    oSceneMask = vec4(0.0, 0.0, 0.0, 2.0);
+    // Pass the remote surface's Bloom eligibility to the main viewport.
+    oSceneMask = vec4(texture(uPortalViewMask, projectedUv).r, 0.0, 0.0, 2.0);
     oNormal = vec4(normalize(vWorldNormal), 1.0);
 }

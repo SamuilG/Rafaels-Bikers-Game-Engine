@@ -680,6 +680,25 @@ void TestVolumetricLighting(Gpu& gpu) {
 
     depths.fill(.5f);
     gpu.Upload(depth.image, size, 1, depths.data(), sizeof(depths), VK_IMAGE_ASPECT_DEPTH_BIT);
+    parameters.controls = {8, 0, 0, 4};
+    scene.clip = {0, 0, -1, -2};
+    updateScene();
+    // The first quarter-resolution sample lands at full pixel (2,2).
+    // The opaque hit is at z=-4 and only the part beyond z=-2 belongs to this view.
+    const float portalDistance = .5f * glm::length(glm::vec3(2.0f / float(size), 2.0f / float(size), 4));
+    const float portalScatter = (1.0f - std::exp(-parameters.medium.x * portalDistance)) * redLight;
+    checkPixel(integrate().front(), {portalScatter, portalScatter * .5f, portalScatter * .25f, portalDistance},
+        "Portal fog integrated through the virtual camera-to-exit segment");
+    scene.clip.w = -5;
+    updateScene();
+    checkPixel(integrate().front(), {0, 0, 0, 0}, "Portal fog leaked through depth on the clipped side of the plane");
+    scene.clip = {};
+    parameters.controls = {16, 0, 0, 0};
+    updateScene();
+    std::cout << "PASS quarter-resolution portal volume starts at the exit plane and respects opaque depth\n";
+
+    depths.fill(.5f);
+    gpu.Upload(depth.image, size, 1, depths.data(), sizeof(depths), VK_IMAGE_ASPECT_DEPTH_BIT);
     const auto sunDirection = scene.lightPos, sunColor = scene.lightColor;
     scene.lightPos = scene.lightColor = glm::vec4(0);
     scene.lightCount = 2;
@@ -797,6 +816,9 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
         emission[pixel] = emitter ? Pixel{6,.2f,0,1} : Pixel{0,0,0,1};
         if (emitter) portal[pixel][3] = 2.f;
     }
+    const auto flatDepths = depths;
+    const auto flatNormals = normals;
+    const auto flatEmission = emission;
     gpu.Upload(depth.image, size, 1, depths.data(), depths.size() * sizeof(float), VK_IMAGE_ASPECT_DEPTH_BIT);
     gpu.Upload(normal.image, size, 1, normals.data(), normals.size() * sizeof(Pixel));
     gpu.Upload(source.image, size, 1, emission.data(), emission.size() * sizeof(Pixel));
@@ -943,31 +965,34 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
     parameters.radius = 4.7f;
     const glm::vec3 eye(-2.2f, 1.4f, 4.5f);
     const auto view = glm::lookAt(eye, glm::vec3(-.7f, .45f, 0), glm::vec3(0,1,0));
-    const auto viewProjection = parameters.projection * view;
-    const auto inverse = glm::inverse(viewProjection);
     for (int i = 0; i < 3; ++i) parameters.axes[i] = view[i];
     std::vector<Pixel> clearMask(size * size, Pixel{0,0,0,1});
     std::vector<Pixel> surfaceMetal(size * size, Pixel{0,0,0,0});
     std::vector<Pixel> reflectance(size * size, Pixel{.125f,.0625f,.03125f,.25f});
     std::vector<float> wallDistance(size * size, -1.f);
-    for (uint32_t y = 0; y < size; ++y) for (uint32_t x = 0; x < size; ++x) {
-        const uint32_t pixel = y * size + x;
-        const glm::vec2 uv = (glm::vec2(x, y) + .5f) / float(size);
-        const glm::vec4 far = inverse * glm::vec4(uv * 2.f - 1.f, 1, 1);
-        const glm::vec3 direction = glm::vec3(far) / far.w - eye;
-        const float toFloor = direction.y < 0 ? -eye.y / direction.y : 100.f;
-        const float toWall = direction.x > 0 ? -eye.x / direction.x : 100.f;
-        const bool wall = toWall < toFloor;
-        const float hit = std::min(toWall, toFloor);
-        const glm::vec3 world = eye + hit * direction;
-        const auto clip = viewProjection * glm::vec4(world, 1);
-        depths[pixel] = hit < 1.f ? clip.z / clip.w : 1.f;
-        normals[pixel] = wall ? Pixel{-1,0,0,1} : Pixel{0,1,0,1};
-        emission[pixel] = wall ? skyLitWall : Pixel{0,0,0,1};
-        if (!wall && hit < 1.f) wallDistance[pixel] = -world.x;
-    }
-    gpu.Upload(depth.image, size, 1, depths.data(), depths.size() * sizeof(float), VK_IMAGE_ASPECT_DEPTH_BIT);
-    gpu.Upload(normal.image, size, 1, normals.data(), normals.size() * sizeof(Pixel));
+    auto uploadWallAndFloor = [&](float roughness) {
+        const auto viewProjection = parameters.projection * view;
+        const auto inverse = glm::inverse(viewProjection);
+        for (uint32_t y = 0; y < size; ++y) for (uint32_t x = 0; x < size; ++x) {
+            const uint32_t pixel = y * size + x;
+            const glm::vec2 uv = (glm::vec2(x, y) + .5f) / float(size);
+            const glm::vec4 far = inverse * glm::vec4(uv * 2.f - 1.f, 1, 1);
+            const glm::vec3 direction = glm::vec3(far) / far.w - eye;
+            const float toFloor = direction.y < 0 ? -eye.y / direction.y : 100.f;
+            const float toWall = direction.x > 0 ? -eye.x / direction.x : 100.f;
+            const bool wall = toWall < toFloor;
+            const float hit = std::min(toWall, toFloor);
+            const glm::vec3 world = eye + hit * direction;
+            const auto clip = viewProjection * glm::vec4(world, 1);
+            depths[pixel] = hit < 1.f ? clip.z / clip.w : 1.f;
+            normals[pixel] = wall ? Pixel{-1,0,0,roughness} : Pixel{0,1,0,roughness};
+            emission[pixel] = wall ? skyLitWall : Pixel{0,0,0,1};
+            wallDistance[pixel] = !wall && hit < 1.f ? -world.x : -1.f;
+        }
+        gpu.Upload(depth.image, size, 1, depths.data(), depths.size() * sizeof(float), VK_IMAGE_ASPECT_DEPTH_BIT);
+        gpu.Upload(normal.image, size, 1, normals.data(), normals.size() * sizeof(Pixel));
+    };
+    uploadWallAndFloor(1.f);
     gpu.Upload(bright.image, size, 1, clearMask.data(), clearMask.size() * sizeof(Pixel));
     gpu.Upload(metal.image, size, 1, surfaceMetal.data(), surfaceMetal.size() * sizeof(Pixel));
     gpu.Upload(ssr.image, size, 1, reflectance.data(), reflectance.size() * sizeof(Pixel));
@@ -1064,6 +1089,102 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
     std::cout << "PASS SSGI visibility slices, long-range red=" << longSliceRadius
               << ", backfaces and portals rejected" << '\n';
 
+    // Use the orthographic floor and a sloping emitter. At fixture resolution
+    // the perspective floor changes by several percent even across one texel.
+    // A flat guide isolates the adaptive history gate from that depth slope.
+    constexpr uint32_t adaptiveFlag = 16u;
+    const auto perspective = parameters.projection;
+    parameters.projection = projection;
+    for (int i = 0; i < 3; ++i) parameters.axes[i] = glm::mat4(1)[i];
+    parameters.radius = 3.f;
+    const auto flatInverse = glm::inverse(projection);
+    gpu.Upload(depth.image, size, 1, flatDepths.data(), flatDepths.size() * sizeof(float), VK_IMAGE_ASPECT_DEPTH_BIT);
+    gpu.Upload(normal.image, size, 1, flatNormals.data(), flatNormals.size() * sizeof(Pixel));
+    gpu.Upload(source.image, size, 1, flatEmission.data(), flatEmission.size() * sizeof(Pixel));
+    bind(6, previousSignal);
+    bind(7, previousGuide);
+    parameters.flags = sliceFlags;
+    auto tracePixels = [&]() {
+        draw(trace.handle, half, {raw});
+        return gpu.Read(raw.image, half);
+    };
+    const auto fullBudget = tracePixels();
+    std::vector<Pixel> motionPixels(size * size);
+    for (uint32_t y = 0; y < size; ++y) for (uint32_t x = 0; x < size; ++x) {
+        const uint32_t index = y * size + x;
+        const auto viewPoint = flatInverse * glm::vec4(0, 0, flatDepths[index], 1);
+        motionPixels[index] = {0, 0, std::abs(viewPoint.z / viewPoint.w), 1};
+    }
+    for (uint32_t y = 0; y < half; ++y) for (uint32_t x = 0; x < half; ++x) {
+        const uint32_t fullIndex = (2 * y + 1) * size + 2 * x + 1;
+        auto& geometry = priorGeometry[y * half + x];
+        geometry = flatNormals[fullIndex];
+        geometry[3] = motionPixels[fullIndex][2];
+    }
+    gpu.Upload(motion.image, size, 1, motionPixels.data(), motionPixels.size() * sizeof(Pixel));
+    gpu.Upload(previousGuide.image, half, 1, priorGeometry.data(), priorGeometry.size() * sizeof(Pixel));
+    auto confident = fullBudget;
+    for (auto& pixel : confident) pixel[3] = 1.f;
+    gpu.Upload(previousSignal.image, half, 1, confident.data(), confident.size() * sizeof(Pixel));
+    parameters.flags = sliceFlags | adaptiveFlag;
+    Require(tracePixels() == fullBudget, "SSGI reduced samples with no valid history");
+    parameters.flags |= 1u;
+    const auto adaptiveBudget = tracePixels();
+    std::vector<size_t> adaptiveReceivers;
+    double fullEnergy = 0, adaptiveEnergy = 0;
+    for (size_t i = 0; i < fullBudget.size(); ++i) {
+        if (i % half < half - 1 && adaptiveBudget[i] != fullBudget[i])
+            adaptiveReceivers.push_back(i);
+        fullEnergy += fullBudget[i][0];
+        adaptiveEnergy += adaptiveBudget[i][0];
+    }
+    std::cout << "Adaptive SSGI receivers " << adaptiveReceivers.size() << ", diffuse energy "
+              << fullEnergy << " to " << adaptiveEnergy << '\n';
+    Require(!adaptiveReceivers.empty(), "SSGI kept all samples on the flat surface with trusted history");
+    Require(fullEnergy > 0 && adaptiveEnergy > fullEnergy * .70 && adaptiveEnergy < fullEnergy * 1.30,
+        "SSGI adaptive sampling changed too much of the diffuse contribution");
+
+    auto lowConfidence = confident;
+    for (auto& pixel : lowConfidence) pixel[3] = .5f;
+    gpu.Upload(previousSignal.image, half, 1, lowConfidence.data(), lowConfidence.size() * sizeof(Pixel));
+    Require(tracePixels() == fullBudget, "SSGI reduced samples before its history became confident");
+    draw(temporal.handle, half, {history, guide});
+    const auto converged = gpu.Read(history.image, half);
+    Require(std::any_of(converged.begin(), converged.end(), [](const auto& pixel) { return pixel[3] == .75f; }),
+        "SSGI did not accumulate confidence for reprojected lighting");
+    gpu.Upload(previousSignal.image, half, 1, confident.data(), confident.size() * sizeof(Pixel));
+    for (auto& pixel : motionPixels) pixel[0] = 2.0f / size;
+    gpu.Upload(motion.image, size, 1, motionPixels.data(), motionPixels.size() * sizeof(Pixel));
+    Require(tracePixels() == fullBudget, "SSGI reduced samples on moving geometry");
+    for (auto& pixel : motionPixels) { pixel[0] = 0; pixel[2] *= 2; }
+    gpu.Upload(motion.image, size, 1, motionPixels.data(), motionPixels.size() * sizeof(Pixel));
+    Require(tracePixels() == fullBudget, "SSGI reduced samples on a disocclusion");
+    draw(temporal.handle, half, {history, guide});
+    const auto disoccluded = gpu.Read(history.image, half);
+    Require(std::all_of(disoccluded.begin(), disoccluded.end(), [](const auto& pixel) { return pixel[3] == 0.f; }),
+        "SSGI retained confidence after a disocclusion");
+    for (auto& pixel : motionPixels) pixel[2] *= .5f;
+    gpu.Upload(motion.image, size, 1, motionPixels.data(), motionPixels.size() * sizeof(Pixel));
+
+    // Punch out an adjacent depth texel between half-resolution receivers.
+    // The local edge guard must detect it even when quad derivatives cannot.
+    auto edgeDepths = flatDepths;
+    for (const auto receiver : adaptiveReceivers) {
+        const size_t x = receiver % half, y = receiver / half;
+        edgeDepths[(2 * y + 1) * size + 2 * x + 2] = 1.f;
+    }
+    gpu.Upload(depth.image, size, 1, edgeDepths.data(), edgeDepths.size() * sizeof(float), VK_IMAGE_ASPECT_DEPTH_BIT);
+    const auto adaptiveEdges = tracePixels();
+    parameters.flags = sliceFlags;
+    const auto fullEdges = tracePixels();
+    for (const auto receiver : adaptiveReceivers)
+        Require(adaptiveEdges[receiver] == fullEdges[receiver], "SSGI reduced samples at a depth edge");
+    parameters.projection = perspective;
+    for (int i = 0; i < 3; ++i) parameters.axes[i] = view[i];
+    gpu.Upload(depth.image, size, 1, depths.data(), depths.size() * sizeof(float), VK_IMAGE_ASPECT_DEPTH_BIT);
+    gpu.Upload(source.image, size, 1, emission.data(), emission.size() * sizeof(Pixel));
+    std::cout << "PASS adaptive SSGI slice steps on trusted history, full steps on reset, motion, disocclusion and edges\n";
+
     // Trace the same floor/wall geometry with the production Deferred SSR
     // shader. A bright, constant hit and a known environment make the specular
     // correction predictable independently of which wall pixel is hit.
@@ -1079,9 +1200,53 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
     environmentPixels.fill(Pixel{.5f,.5f,.5f,1});
     gpu.Upload(environment.image, 1, 6, environmentPixels.data(), sizeof(environmentPixels));
 
+    const auto makeHierarchy = [&](std::span<const float> sceneDepths, uint32_t extent) {
+        constexpr uint32_t levels = 4;
+        const uint32_t baseSize = ((extent + 31) / 32) * 8;
+        constexpr auto boundsFormat = VK_FORMAT_R32G32_SFLOAT;
+        auto image = labut2::create_image_texture2d(gpu.allocator, baseSize, baseSize, boundsFormat);
+        VkImageViewCreateInfo viewInfo{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        viewInfo.image = image.image;
+        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        viewInfo.format = boundsFormat;
+        viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1};
+        VkImageView view{};
+        VK_CHECK(vkCreateImageView(device, &viewInfo, nullptr, &view));
+        labut2::ImageWithView hierarchy(std::move(image), view);
+
+        // Build a CPU reference for the padded 4, 8, 16 and 32 pixel tiles.
+        using Range = std::array<float, 2>;
+        std::vector<Range> packed;
+        std::array<VkBufferImageCopy, levels> copies{};
+        for (uint32_t lod = 0; lod < levels; ++lod) {
+            const uint32_t tile = 4u << lod;
+            const uint32_t mipSize = baseSize >> lod;
+            copies[lod].bufferOffset = packed.size() * sizeof(Range);
+            copies[lod].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lod, 0, 1};
+            copies[lod].imageExtent = {mipSize, mipSize, 1};
+            for (uint32_t y = 0; y < mipSize; ++y) for (uint32_t x = 0; x < mipSize; ++x) {
+                Range range{1, 0};
+                for (uint32_t py = 0; py < tile; ++py) for (uint32_t px = 0; px < tile; ++px) {
+                    float sample = sceneDepths[std::min(y * tile + py, extent - 1) * extent +
+                        std::min(x * tile + px, extent - 1)];
+                    range = {std::min(sample, range[0]), std::max(sample, range[1])};
+                }
+                packed.push_back(range);
+            }
+        }
+        const auto staging = gpu.Buffer(packed.size() * sizeof(Range),
+            VK_BUFFER_USAGE_TRANSFER_SRC_BIT, packed.data()).buffer;
+        gpu.Begin();
+        gpu.Barrier(hierarchy.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels);
+        vkCmdCopyBufferToImage(gpu.command, staging, hierarchy.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            uint32_t(copies.size()), copies.data());
+        gpu.Barrier(hierarchy.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, levels);
+        gpu.Submit();
+        return hierarchy;
+    };
     auto sceneLayout = TestSetLayout(device, {2, 4}, true);
     auto materialLayout = TestSetLayout(device, {0, 2, 3});
-    auto traceLayout = TestSetLayout(device, {0, 1, 2});
+    auto traceLayout = TestSetLayout(device, {0, 1, 2, 4});
     const VkDescriptorSetLayout traceLayouts[]{sceneLayout.handle, materialLayout.handle, traceLayout.handle};
     const VkPushConstantRange reflectionPush{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4 * sizeof(float)};
     VkPipelineLayoutCreateInfo reflectionLayoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -1093,7 +1258,7 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
     VK_CHECK(vkCreatePipelineLayout(device, &reflectionLayoutInfo, nullptr, &reflectionLayout));
     labut2::PipelineLayout reflectionLayoutOwner(device, reflectionLayout);
     const VkDescriptorPoolSize reflectionPoolSizes[]{{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,1},
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,8}};
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,9}};
     VkDescriptorPoolCreateInfo reflectionPoolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     reflectionPoolInfo.maxSets = 3;
     reflectionPoolInfo.poolSizeCount = 2;
@@ -1118,11 +1283,12 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
     auto reflections = gpu.Pipeline(reflectionLayout, false, false, false, false, false, false, false,
         "ssr_deferred.frag.spv");
     const std::array<float, 4> traceParameters{.05f, 128.f, .3f, 100.f};
-    auto renderReflections = [&](bool useIbl) {
+    const auto renderReflectionsAt = [&](bool useIbl, const Image& hierarchy, uint32_t extent, const Image& output) {
+        bindImage(reflectionSets[2], 4, hierarchy);
         Scene uniform;
         uniform.camera = view;
         uniform.projection = parameters.projection;
-        uniform.projCam = viewProjection;
+        uniform.projCam = uniform.projection * view;
         uniform.cameraPos = glm::vec4(eye, 1);
         uniform.iblEnabled = useIbl;
         uniform.environment.scalesRotation = {1, 1, 1, 0};
@@ -1135,20 +1301,31 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
         write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         write.pBufferInfo = &info;
         vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
-        draw(reflections.handle, size, {reflectionTarget}, reflectionLayout, reflectionSets,
+        draw(reflections.handle, extent, {output}, reflectionLayout, reflectionSets,
             traceParameters.data(), sizeof(traceParameters));
-        return gpu.Read(reflectionTarget.image, size);
+        return gpu.Read(output.image, extent);
+    };
+    const auto renderReflections = [&](bool useIbl) {
+        return renderReflectionsAt(useIbl, depth, size, reflectionTarget);
+    };
+    const float response = (.04f * .92f + .02f) * (1.f + .04f * (1.f / .94f - 1.f));
+    const auto checkDielectric = [&](const std::vector<Pixel>& reflection) {
+        size_t hit = reflection.size();
+        for (size_t i = 0; i < reflection.size(); ++i)
+            if (wallDistance[i] > 0.0f && (hit == reflection.size() || reflection[i][3] > reflection[hit][3])) hit = i;
+        Require(hit != reflection.size() && reflection[hit][3] > .25f, "Deferred SSR fixture needs a visible reflection hit on the floor");
+        const float confidence = reflection[hit][3];
+        Require(std::abs(reflection[hit][0] - confidence * .75f * response * 6.f) < .001f,
+            "Deferred SSR did not apply the receiver specular response");
+        return hit;
     };
     const auto dielectric = renderReflections(false);
+    const auto hierarchy = makeHierarchy(depths, size);
+    Require(dielectric == renderReflectionsAt(false, {hierarchy.image, hierarchy.view}, size, reflectionTarget),
+        "Hierarchical SSR changed a fine trace hit or miss");
     const auto withEnvironment = renderReflections(true);
-    size_t hitPixel = 0;
-    for (size_t i = 0; i < dielectric.size(); ++i)
-        if (wallDistance[i] > 0.0f && dielectric[i][3] > dielectric[hitPixel][3]) hitPixel = i;
+    const auto hitPixel = checkDielectric(dielectric);
     const float confidence = dielectric[hitPixel][3];
-    Require(confidence > .25f && wallDistance[hitPixel] > 0.0f, "Deferred SSR fixture needs a visible reflection hit on the floor");
-    const float response = (.04f * .92f + .02f) * (1.f + .04f * (1.f / .94f - 1.f));
-    Require(std::abs(dielectric[hitPixel][0] - confidence * .75f * response * 6.f) < .001f,
-        "Deferred SSR did not apply the receiver specular response");
     Require(std::abs(dielectric[hitPixel][0] - withEnvironment[hitPixel][0] - confidence * .75f * response * .5f) < .001f,
         "Deferred SSR applied a second specular environment instead of replacing the existing one");
     Require(std::any_of(withEnvironment.begin(), withEnvironment.end(), [](const auto& pixel) {
@@ -1160,6 +1337,57 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
 
     std::cout << "PASS actual Deferred SSR hit, Fresnel/DFG response, IBL replacement, no-hit fallback and metallic reflection; dielectric red correction="
               << withEnvironment[hitPixel][0] << ", metal=" << metallic[hitPixel][0] << '\n';
+
+    parameters.projection = glm::perspectiveRH_ZO(glm::radians(65.f), 1.f, .25f, 800.f);
+    parameters.projection[1][1] *= -1;
+    glm::mat4 jitter(1.f);
+    jitter[3].x = .55f / float(size);
+    jitter[3].y = -.35f / float(size);
+    parameters.projection = jitter * parameters.projection;
+    uploadWallAndFloor(.10f);
+    gpu.Upload(metal.image, size, 1, surfaceMetal.data(), surfaceMetal.size() * sizeof(Pixel));
+    checkDielectric(renderReflections(false));
+    std::cout << "PASS Deferred SSR reflection with subpixel projection jitter and 0.25/800 clip planes\n";
+
+    constexpr uint32_t oddSize = size - 1;
+    std::vector<float> oddDepths(oddSize * oddSize);
+    std::vector<Pixel> oddNormals(oddSize * oddSize), oddColor(oddSize * oddSize, Pixel{6,4,2,1});
+    for (uint32_t y = 0; y < oddSize; ++y) {
+        std::copy_n(depths.data() + y * size, oddSize, oddDepths.data() + y * oddSize);
+        std::copy_n(normals.data() + y * size, oddSize, oddNormals.data() + y * oddSize);
+    }
+    const auto oddDepth = image(oddSize, VK_FORMAT_R32_SFLOAT);
+    const auto oddNormal = image(oddSize, VK_FORMAT_R32G32B32A32_SFLOAT);
+    const auto oddSource = image(oddSize, VK_FORMAT_R32G32B32A32_SFLOAT);
+    const auto oddOutput = image(oddSize, format);
+    gpu.Upload(oddDepth.image, oddSize, 1, oddDepths.data(), oddDepths.size() * sizeof(float));
+    gpu.Upload(oddNormal.image, oddSize, 1, oddNormals.data(), oddNormals.size() * sizeof(Pixel));
+    gpu.Upload(oddSource.image, oddSize, 1, oddColor.data(), oddColor.size() * sizeof(Pixel));
+    bindImage(reflectionSets[2], 0, oddSource);
+    bindImage(reflectionSets[2], 2, oddNormal);
+    VkFormatProperties depthFeatures{};
+    vkGetPhysicalDeviceFormatProperties(gpu.context.physicalDevice, VK_FORMAT_R32_SFLOAT, &depthFeatures);
+    VkSamplerCreateInfo depthSamplerInfo = samplerInfo;
+    if (depthFeatures.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)
+        depthSamplerInfo.magFilter = depthSamplerInfo.minFilter = VK_FILTER_LINEAR;
+    VkSampler depthSampler{};
+    VK_CHECK(vkCreateSampler(device, &depthSamplerInfo, nullptr, &depthSampler));
+    labut2::Sampler depthSamplerOwner(device, depthSampler);
+    const VkDescriptorImageInfo oddDepthInfo{depthSampler, oddDepth.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet depthWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    depthWrite.dstSet = reflectionSets[2];
+    depthWrite.dstBinding = 1;
+    depthWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    depthWrite.descriptorCount = 1;
+    depthWrite.pImageInfo = &oddDepthInfo;
+    vkUpdateDescriptorSets(device, 1, &depthWrite, 0, nullptr);
+    const auto oddFine = renderReflectionsAt(false, oddDepth, oddSize, oddOutput);
+    Require(std::any_of(oddFine.begin(), oddFine.end(), [](const auto& pixel) { return pixel[3] > .25f; }),
+        "Odd-sized SSR fixture has no visible reflection to compare");
+    const auto oddHierarchy = makeHierarchy(oddDepths, oddSize);
+    Require(oddFine == renderReflectionsAt(false, {oddHierarchy.image, oddHierarchy.view}, oddSize, oddOutput),
+        "Hierarchical SSR changed a hit or miss on an odd, jittered depth extent");
+    std::cout << "PASS Deferred SSR min/max hierarchy matches all fine hits on even and odd jittered extents\n";
 }
 int main(int argc,char** argv)try{
     Require(argc==3,"Usage: DeferredGpuTests shaders project-skybox");

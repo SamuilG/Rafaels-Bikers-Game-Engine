@@ -16,17 +16,13 @@ void main() {
     guide = surfaceGuide(pixel);
     vec4 current = texelFetch(rawIndirect, halfPixel, 0);
     resolved = current;
-    if (guide.w <= 0.0 || (ssgi.flags & 1u) == 0u) return;
+    bool adaptive = (ssgi.flags & ssgiAdaptiveSteps) != 0u;
+    if (adaptive) resolved.a = 0.0;
+    if (guide.w <= 0.0 || (ssgi.flags & ssgiHistoryValid) == 0u) return;
 
     vec4 motion = texelFetch(motionVectors, pixel, 0);
-    vec2 previousUv = ssgiUv(pixel) + motion.xy;
-    if (motion.w < 0.5 || any(lessThan(previousUv, vec2(0.0))) ||
-        any(greaterThanEqual(previousUv, vec2(1.0)))) return;
-    // Map through the full-resolution grid to handle odd target sizes.
-    ivec2 previous = ivec2(previousUv * vec2(ssgiSize())) / 2;
-    vec4 previousGuide = texelFetch(historyGuide, previous, 0);
-    if (previousGuide.w <= 0.0 || dot(guide.xyz, previousGuide.xyz) < 0.85 ||
-        abs(motion.z - previousGuide.w) > max(0.035, motion.z * 0.025)) return;
+    ivec2 previous;
+    if (!reprojectGuide(historyGuide, pixel, guide, motion, 0.85, 0.025, previous)) return;
 
     vec4 low = current;
     vec4 high = current;
@@ -38,8 +34,18 @@ void main() {
         low = min(low, sampleValue);
         high = max(high, sampleValue);
     }
-    vec4 previousValue = clamp(texelFetch(history, previous, 0), low, high);
-    float speed = length(motion.xy * vec2(ssgiSize()));
-    float weight = mix(0.85, 0.50, clamp(speed / 20.0, 0.0, 1.0));
+    vec4 previousSignal = texelFetch(history, previous, 0);
+    vec4 previousValue = clamp(previousSignal, low, high);
+    float speedSquared = motionPixelsSquared(motion);
+    float weight = mix(0.85, 0.50, clamp(sqrt(speedSquared) / 20.0, 0.0, 1.0));
     resolved = mix(current, previousValue, weight);
+    if (adaptive) {
+        // Accumulate confidence over multiple stable, reprojected frames.
+        // A large neighborhood clamp indicates changing illumination or newly
+        // visible geometry and quickly restores the full trace budget.
+        vec3 correction = abs(previousSignal.rgb - previousValue.rgb);
+        bool agrees = all(lessThanEqual(correction, vec3(0.005) + high.rgb * 0.15));
+        resolved.a = speedSquared <= ssgiStableSpeedSquared
+            ? clamp(previousSignal.a + (agrees ? 0.25 : -0.5), 0.0, 1.0) : 0.0;
+    }
 }

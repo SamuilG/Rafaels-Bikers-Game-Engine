@@ -162,6 +162,36 @@ namespace {
             std::string(label) + " actual=" + std::to_string(actual) + " expected=" + std::to_string(expected));
     }
 
+    void TestCanvasPixelsAndPicking() {
+        namespace viewport = engine::editor_viewport;
+        Require(viewport::CanvasPixelSize({641.4f, 347.2f}, {1.25f, 1.5f}) == glm::uvec2(802, 521),
+            "canvas pixels follow per-axis framebuffer scale and round to the nearest pixel");
+        Require(viewport::CanvasPixelSize({641, 0}, {1, 1}) == glm::uvec2{},
+            "a collapsed canvas does not publish a pixel extent");
+
+        engine::CameraState camera;
+        camera.camera2world = glm::translate(glm::mat4(1), glm::vec3(3, 2, 1)) *
+            glm::rotate(glm::mat4(1), glm::radians(17.0f), glm::vec3(0, 1, 0));
+        const ImVec2 canvasOrigin(120, 77);
+        const ImVec2 framebufferScale(1.25f, 1.5f);
+        for (const ImVec2 size : {ImVec2(641.4f, 347.2f), ImVec2(477, 259)}) {
+            const auto pixels = viewport::CanvasPixelSize(size, framebufferScale);
+            const auto projection = viewport::CanvasProjection(camera, pixels);
+            Near(projection[1][1] / projection[0][0], float(pixels.x) / float(pixels.y), 1e-6f,
+                "picking lens uses the current canvas aspect");
+            for (const glm::vec3 eyePosition : {glm::vec3(0, 0, -6), glm::vec3(2, -1, -6)}) {
+                const auto clip = projection * glm::vec4(eyePosition, 1.0f);
+                const ImVec2 mouse(canvasOrigin.x + (0.5f + 0.5f * clip.x / clip.w) * size.x,
+                    canvasOrigin.y + (0.5f - 0.5f * clip.y / clip.w) * size.y);
+                const auto ndc = viewport::CanvasNdc({mouse.x - canvasOrigin.x, mouse.y - canvasOrigin.y}, size);
+                const auto ray = viewport::CanvasRayDirection(ndc, projection, camera.camera2world);
+                const auto expected = glm::normalize(glm::mat3(camera.camera2world) * eyePosition);
+                Require(glm::length(ray - expected) < 1e-5f, "center and off-axis clicks follow the visible scene after canvas resize");
+            }
+        }
+        std::puts("PASS canvas pixel measurements and picking across DPI and resize");
+    }
+
     void CheckDefault(bool optional = true, bool checkActiveTabs = true) {
         auto& hierarchy = Window(layout::kSceneHierarchy);
         auto& inspector = Window(layout::kEntityInspector);
@@ -620,6 +650,7 @@ namespace {
 }
 
 int main() {
+    TestCanvasPixelsAndPicking();
     TestDefault(1280, 720);
     TestDefault(1920, 1080);
     TestClosedOptionalPanels();

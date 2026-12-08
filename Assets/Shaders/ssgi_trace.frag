@@ -3,6 +3,9 @@
 #include "ssgi_common.glsl"
 
 layout(set = 0, binding = 3) uniform sampler2D radianceSource;
+layout(set = 0, binding = 5) uniform sampler2D motionVectors;
+layout(set = 0, binding = 6) uniform sampler2D previousSignal;
+layout(set = 0, binding = 7) uniform sampler2D historyGuide;
 layout(location = 0) out vec4 indirect;
 
 const int nearSteps = 12;
@@ -91,9 +94,38 @@ uint sliceCoverage(float front, float back) {
     return belowEnd & ~belowFirst;
 }
 
+int sliceStepCount(ivec2 halfPixel, ivec2 pixel, vec4 guide, float depthSlope, int limit) {
+    const uint adaptiveHistory = ssgiHistoryValid | ssgiAdaptiveSteps;
+    if ((ssgi.flags & adaptiveHistory) != adaptiveHistory) return limit;
+    // Refresh at full detail on a staggered tile schedule even if the previous
+    // signal converged. A missed thin emitter must not keep itself low budget.
+    ivec2 tile = halfPixel / 8;
+    if (((ssgi.frame + uint(tile.x * 3 + tile.y)) & 7u) == 0u) return limit;
+    float depthGap = max(0.045, guide.w * 0.025);
+    if (depthSlope > depthGap) return limit;
+
+    ivec2 previous;
+    vec4 motion = texelFetch(motionVectors, pixel, 0);
+    if (motionPixelsSquared(motion) > ssgiStableSpeedSquared ||
+        !reprojectGuide(historyGuide, pixel, guide, motion, 0.94, 0.015, previous) ||
+        texelFetch(previousSignal, previous, 0).a < 0.75) return limit;
+
+    // Derivatives cover the surrounding quad. Also test the direct neighbors
+    // so the narrow edge of a surface can be seen on either side of that quad.
+    vec2 texel = 1.0 / vec2(ssgiSize());
+    vec4 forward = textureGather(ssgiDepth, (vec2(pixel) + 1.0) * texel, 0);
+    vec4 backward = textureGather(ssgiDepth, vec2(pixel) * texel, 0);
+    vec4 lo = min(forward, backward), hi = max(forward, backward);
+    float nearest = min(min(lo.x, lo.y), min(lo.z, lo.w));
+    float farthest = max(max(hi.x, hi.y), max(hi.z, hi.w));
+    if (farthest >= 1.0 || linearDepth(farthest) - linearDepth(nearest) > depthGap) return limit;
+
+    return max(4, (limit * 2 + 2) / 3);
+}
+
 vec4 gatherSliceSide(vec3 position, vec3 normal, vec3 toEye, vec3 tangent,
     vec2 centerUv, vec2 stepUv, float maxPixels, mat4 inverseProjection, mat3 viewRotation,
-    float stepJitter, int steps, float thickness) {
+    float stepJitter, int steps, int fullSteps, float thickness) {
     // Keep the sample budget inside the visible depth buffer.
     vec2 edgeDistance = mix(centerUv, 1.0 - centerUv, greaterThan(stepUv, vec2(0.0)));
     vec2 edgePixels = edgeDistance / max(abs(stepUv), vec2(1e-7));
@@ -103,8 +135,13 @@ vec4 gatherSliceSide(vec3 position, vec3 normal, vec3 toEye, vec3 tangent,
     uint occupied = 0u;
     vec4 incident = vec4(0.0);
     ivec2 previousPixel = ivec2(centerUv * vec2(ssgiSize()));
+    // Preserve the full-budget samples nearest the receiver, where a missed
+    // surface most visibly changes contact lighting and fills visibility bins.
+    const float nearTaps = 2.0;
+    float farStrideDelta = float(fullSteps - steps) / (float(steps) - nearTaps);
     for (int i = 0; i < steps; ++i) {
-        float fraction = (float(i) + stepJitter) / float(steps);
+        float tap = float(i) + stepJitter;
+        float fraction = (tap + max(0.0, tap - nearTaps) * farStrideDelta) / float(fullSteps);
         vec2 sampleUv = centerUv + stepUv * mix(1.5, extent, fraction * fraction);
         ivec2 pixel = clamp(ivec2(sampleUv * vec2(ssgiSize())), ivec2(0), ssgiSize() - 1);
         if (all(equal(pixel, previousPixel))) continue;
@@ -148,7 +185,7 @@ vec4 gatherSliceSide(vec3 position, vec3 normal, vec3 toEye, vec3 tangent,
 
 vec4 gatherSlices(vec3 position, vec3 normal, vec2 centerUv, mat4 inverseProjection,
     mat3 viewRotation, float rotationAngle, float stepJitter, int slices,
-    int steps, float thickness) {
+    int steps, int fullSteps, float thickness) {
     bool perspective = ssgi.projection[2][3] != 0.0;
     vec3 toEye = perspective ? normalize(-position) : vec3(0.0, 0.0, 1.0);
     vec2 texelSize = 1.0 / vec2(ssgiSize());
@@ -161,9 +198,9 @@ vec4 gatherSlices(vec3 position, vec3 normal, vec2 centerUv, mat4 inverseProject
         vec3 axis = (inverseProjection * vec4(2.0 * stepUv, 0.0, 0.0)).xyz;
         vec3 tangent = normalize(axis - toEye * dot(axis, toEye));
         incident += gatherSliceSide(position, normal, toEye, tangent, centerUv, stepUv,
-            maxPixels, inverseProjection, viewRotation, stepJitter, steps, thickness);
+            maxPixels, inverseProjection, viewRotation, stepJitter, steps, fullSteps, thickness);
         incident += gatherSliceSide(position, normal, toEye, -tangent, centerUv, -stepUv,
-            maxPixels, inverseProjection, viewRotation, stepJitter, steps, thickness);
+            maxPixels, inverseProjection, viewRotation, stepJitter, steps, fullSteps, thickness);
     }
     incident /= float(slices);
     return vec4(incident.rgb, clamp(incident.a, 0.0, 1.0));
@@ -174,6 +211,8 @@ void main() {
     ivec2 halfPixel = ivec2(gl_FragCoord.xy);
     ivec2 pixel = ssgiFullPixel(halfPixel);
     vec4 guide = surfaceGuide(pixel);
+    // Evaluate derivatives uniformly before discarding uncovered/Portal lanes.
+    float depthSlope = (ssgi.flags & ssgiAdaptiveSteps) != 0u ? fwidth(guide.w) : 0.0;
     if (guide.w <= 0.0) return;
 
     mat4 inverseProjection = inverse(ssgi.projection);
@@ -186,10 +225,11 @@ void main() {
     float rotationNoise = noise(uvec3(halfPixel.yx, ssgi.frame ^ 0x409u));
     int directions = int((ssgi.flags >> 8u) & 0xffu);
     if ((ssgi.flags & 8u) != 0u) {
-        int steps = int((ssgi.flags >> 16u) & 0xffu);
+        int fullSteps = max(4, int((ssgi.flags >> 16u) & 0xffu));
+        int steps = sliceStepCount(halfPixel, pixel, guide, depthSlope, fullSteps);
         float thickness = float(ssgi.flags >> 24u) * 0.1;
         indirect = gatherSlices(position.xyz / position.w, normal, uv, inverseProjection,
-            rotation, pi * rotationNoise, xi, directions, steps, thickness);
+            rotation, pi * rotationNoise, xi, directions, steps, fullSteps, thickness);
         return;
     }
 

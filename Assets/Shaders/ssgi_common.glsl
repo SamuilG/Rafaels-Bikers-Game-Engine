@@ -8,10 +8,13 @@ layout(push_constant) uniform SsgiParameters {
     float radius;
     float strength;
     uint frame;
-    // Bits 0–3: history, backdrop, indirect only, visibility slices.
+    // Bits 0–4: history, backdrop, indirect only, visibility slices, adaptive steps.
     // Bits 8–15: ray or slice count, 16–23: slice steps, 24–31: slice thickness in tenths.
     uint flags;
 } ssgi;
+
+const uint ssgiHistoryValid = 1u;
+const uint ssgiAdaptiveSteps = 16u;
 
 ivec2 ssgiSize() { return textureSize(ssgiDepth, 0); }
 ivec2 ssgiFullPixel(ivec2 halfPixel) { return min(halfPixel * 2 + 1, ssgiSize() - 1); }
@@ -37,3 +40,23 @@ float guideWeight(vec4 center, vec4 neighbor) {
     return (1.0 - smoothstep(0.0, depthLimit, difference)) *
         smoothstep(0.75, 0.98, dot(center.xyz, neighbor.xyz));
 }
+
+bool reprojectGuide(sampler2D historyGuide, ivec2 pixel, vec4 guide, vec4 motion,
+    float normalThreshold, float relativeDepthThreshold, out ivec2 previous) {
+    vec2 previousUv = ssgiUv(pixel) + motion.xy;
+    if (!(motion.w >= 0.5 && motion.z > 0.0) ||
+        !all(greaterThanEqual(previousUv, vec2(0.0))) || !all(lessThan(previousUv, vec2(1.0)))) return false;
+    // Map through the full-resolution grid to handle odd target sizes.
+    previous = ivec2(previousUv * vec2(ssgiSize())) / 2;
+    vec4 oldGuide = texelFetch(historyGuide, previous, 0);
+    return oldGuide.w > 0.0 && dot(guide.xyz, oldGuide.xyz) >= normalThreshold &&
+        abs(motion.z - oldGuide.w) <= max(0.035, motion.z * relativeDepthThreshold);
+}
+
+float motionPixelsSquared(vec4 motion) {
+    vec2 pixels = motion.xy * vec2(ssgiSize());
+    return dot(pixels, pixels);
+}
+
+// Allow subpixel motion from TAA jitter on otherwise stable geometry.
+const float ssgiStableSpeedSquared = 1.25 * 1.25;

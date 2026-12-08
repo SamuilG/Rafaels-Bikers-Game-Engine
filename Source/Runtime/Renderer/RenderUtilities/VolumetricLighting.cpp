@@ -25,12 +25,14 @@ constexpr auto kColorAttachment = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 constexpr auto kSampled = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 constexpr auto kCopySource = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
 constexpr auto kCopyDestination = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+constexpr uint32_t kPortalStride = 4;
+constexpr int kPortalSteps = 8;
 
 struct alignas(16) Parameters {
     glm::mat4 inverseViewProjection;
     glm::vec4 cameraPosition;
     glm::vec4 medium;   // Density, scattering strength, anisotropy, maximum distance.
-    glm::vec4 controls; // Steps, editor backdrop, spot light mask, padding.
+    glm::vec4 controls; // Steps, editor backdrop, spot light mask, optional ray stride.
 };
 static_assert(sizeof(Parameters) == 112);
 static_assert(engine::MAX_LIGHTS <= 24); // All mask bits must survive conversion to float.
@@ -57,6 +59,17 @@ ActiveSpots FindActiveSpots(const glsl::SceneUniform& scene) {
 bool HasDirectionalLight(const glsl::SceneUniform& scene) {
     const glm::vec3 towardSun(scene.lightPos);
     return scene.lightColor.w > 0.0f && glm::dot(towardSun, towardSun) > 0.001f;
+}
+
+Parameters VolumeParameters(const glsl::SceneUniform& uniform, const engine::VolumetricLightingSettings& settings,
+    uint32_t spotMask, bool editorBackdrop, float portalWeight = 1.0f, uint32_t stride = 0) {
+    const int steps = stride ? kPortalSteps : std::clamp(settings.stepCount, settings.kMinSteps, settings.kMaxSteps);
+    return {glm::inverse(uniform.projCam), uniform.cameraPos,
+        {std::clamp(settings.density, 0.0f, settings.kMaxDensity) * portalWeight,
+            std::clamp(settings.scatteringStrength, 0.0f, settings.kMaxScatteringStrength),
+            std::clamp(settings.anisotropy, settings.kMinAnisotropy, settings.kMaxAnisotropy),
+            std::clamp(settings.maxDistance, settings.kMinDistance, settings.kMaxDistance)},
+        {float(steps), editorBackdrop ? 1.0f : 0.0f, float(spotMask), float(stride)}};
 }
 
 void Check(VkResult result, const char* what) {
@@ -88,11 +101,12 @@ void Sync(VkCommandBuffer cmd, std::span<const VkImageMemoryBarrier2> barriers) 
 }
 
 void Draw(VkCommandBuffer cmd, VkPipelineLayout layout, VkPipeline pipeline, VkDescriptorSet scene,
-    VkDescriptorSet volume, VkImageView target, VkExtent2D extent, const Parameters& parameters) {
+    VkDescriptorSet volume, VkImageView target, VkExtent2D extent, const Parameters& parameters,
+    VkAttachmentLoadOp load = VK_ATTACHMENT_LOAD_OP_DONT_CARE) {
     VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     attachment.imageView = target;
     attachment.imageLayout = kColorAttachment;
-    attachment.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    attachment.loadOp = load;
     attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     const VkViewport viewport{0, 0, float(extent.width), float(extent.height), 0, 1};
     const VkRect2D scissor{{}, extent};
@@ -109,6 +123,56 @@ void Draw(VkCommandBuffer cmd, VkPipelineLayout layout, VkPipeline pipeline, VkD
     vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(parameters), &parameters);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRendering(cmd);
+}
+
+void WriteVolumeSet(VkDevice device, VkDescriptorSet set, VkSampler sampler,
+    VkImageView depth, VkImageView color, VkImageView scattering) {
+    const VkImageView views[]{depth, color, scattering};
+    std::array<VkDescriptorImageInfo, 3> images{};
+    std::array<VkWriteDescriptorSet, 3> writes{};
+    for (uint32_t i = 0; i < writes.size(); ++i) {
+        images[i] = {sampler, views[i], kSampled};
+        writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        writes[i].dstSet = set;
+        writes[i].dstBinding = i;
+        writes[i].descriptorCount = 1;
+        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        writes[i].pImageInfo = &images[i];
+    }
+    vkUpdateDescriptorSets(device, uint32_t(writes.size()), writes.data(), 0, nullptr);
+}
+
+void RecordIntegration(VkCommandBuffer cmd, VkPipelineLayout layout, VkPipeline pipeline, VkDescriptorSet sceneSet,
+    VkDescriptorSet volumeSet, const glsl::SceneUniform& uniform, const Parameters& pc, const ActiveSpots& spots,
+    const ImageAndView& depth, VkImageLayout depthLayout, const ImageAndView& scattering, VkExtent2D extent,
+    VkImage shadowMap, engine::FrameGraphCapture& graph, std::string_view name) {
+    using Access = engine::FrameGraph::Access;
+    graph.Pass(name, "HDR composition");
+    graph.Viewport(extent);
+    graph.Use(depth.image, Access::Sample);
+    graph.Use(scattering.image, Access::Color);
+    std::array<VkImageMemoryBarrier2, 4> barriers{
+        ImageBarrier(depth.image, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
+            depthLayout, kFragment, kSampleRead, kSampled, kDepthRange),
+        ImageBarrier(scattering.image, kFragment, kSampleRead, VK_IMAGE_LAYOUT_UNDEFINED,
+            kColorOutput, kColorWrite, kColorAttachment)
+    };
+    std::size_t barrierCount = 2;
+    if (uniform.directionalShadow.raster.z >= 0.5f) {
+        for (uint32_t layer = 0; layer < kDirectionalCascades.layerCount; ++layer)
+            graph.Use(shadowMap, Access::Sample, layer);
+        barriers[barrierCount++] = ImageBarrier(shadowMap, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+            VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, kFragment, kSampleRead,
+            VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, kDirectionalCascades);
+    }
+    if (spots.samplesShadow) {
+        graph.Use(shadowMap, Access::Sample, kSpotLayer);
+        barriers[barrierCount++] = ImageBarrier(shadowMap, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+            VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, kFragment, kSampleRead,
+            VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, kSpotDepth);
+    }
+    Sync(cmd, {barriers.data(), barrierCount});
+    Draw(cmd, layout, pipeline, sceneSet, volumeSet, scattering.view, extent, pc);
 }
 }
 
@@ -147,6 +211,17 @@ void VolumetricLighting::Configure(const lut::VulkanWindow& window, const lut::A
         mLayout = lut::PipelineLayout(window.device, layout);
         mIntegrate = CreateFullscreenEffectPipeline(window, layout, "Assets/Shaders/spirv/volumetric_integrate.frag.spv", kHdrFormat);
         mComposite = CreateFullscreenEffectPipeline(window, layout, "Assets/Shaders/spirv/volumetric_composite.frag.spv", kHdrFormat);
+        VkPipelineColorBlendAttachmentState portalBlend{};
+        portalBlend.blendEnable = VK_TRUE;
+        portalBlend.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        portalBlend.dstColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+        portalBlend.colorBlendOp = VK_BLEND_OP_ADD;
+        portalBlend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+        portalBlend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        portalBlend.alphaBlendOp = VK_BLEND_OP_ADD;
+        constexpr auto rgb = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT;
+        mPortalComposite = CreateFullscreenEffectPipeline(window, layout,
+            "Assets/Shaders/spirv/volumetric_portal_composite.frag.spv", kHdrFormat, rgb, 1, VK_FORMAT_UNDEFINED, &portalBlend);
 
         // No hardware interpolation is needed for depth-aware reconstruction.
         VkSamplerCreateInfo samplerInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
@@ -176,19 +251,7 @@ void VolumetricLighting::Configure(const lut::VulkanWindow& window, const lut::A
     mExtent = extent;
     mHalfExtent = {(mExtent.width + 1) / 2, (mExtent.height + 1) / 2};
     mScattering = create_offscreen_buffer(window, allocator, mHalfExtent);
-    const VkImageView views[]{sceneDepth.view, sceneColor.view, mScattering.view};
-    std::array<VkDescriptorImageInfo, 3> images{};
-    std::array<VkWriteDescriptorSet, 3> writes{};
-    for (uint32_t i = 0; i < writes.size(); ++i) {
-        images[i] = {mSampler.handle, views[i], kSampled};
-        writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        writes[i].dstSet = mSet;
-        writes[i].dstBinding = i;
-        writes[i].descriptorCount = 1;
-        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        writes[i].pImageInfo = &images[i];
-    }
-    vkUpdateDescriptorSets(window.device, uint32_t(writes.size()), writes.data(), 0, nullptr);
+    WriteVolumeSet(window.device, mSet, mSampler.handle, sceneDepth.view, sceneColor.view, mScattering.view);
 }
 
 void VolumetricLighting::Record(VkCommandBuffer cmd, VkDescriptorSet sceneSet, const glsl::SceneUniform& uniform,
@@ -200,38 +263,9 @@ void VolumetricLighting::Record(VkCommandBuffer cmd, VkDescriptorSet sceneSet, c
     graph.Image(mScattering.image, "Volumetric scattering and ray depth", mHalfExtent);
 
     const auto spots = FindActiveSpots(uniform);
-    const Parameters pc{glm::inverse(uniform.projCam), uniform.cameraPos,
-        {std::clamp(settings.density, 0.0f, settings.kMaxDensity),
-            std::clamp(settings.scatteringStrength, 0.0f, settings.kMaxScatteringStrength),
-            std::clamp(settings.anisotropy, settings.kMinAnisotropy, settings.kMaxAnisotropy),
-            std::clamp(settings.maxDistance, settings.kMinDistance, settings.kMaxDistance)},
-        {float(std::clamp(settings.stepCount, settings.kMinSteps, settings.kMaxSteps)), editorBackdrop ? 1.0f : 0.0f, float(spots.mask), 0.0f}};
-
-    graph.Pass("Volumetric lighting integration", "HDR composition");
-    graph.Use(mSceneDepth.image, Access::Sample);
-    graph.Use(mScattering.image, Access::Color);
-    std::array<VkImageMemoryBarrier2, 4> integrationBarriers{
-        ImageBarrier(mSceneDepth.image, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
-            depthLayout, kFragment, kSampleRead, kSampled, kDepthRange),
-        ImageBarrier(mScattering.image, kFragment, kSampleRead, VK_IMAGE_LAYOUT_UNDEFINED,
-            kColorOutput, kColorWrite, kColorAttachment)
-    };
-    std::size_t barrierCount = 2;
-    if (uniform.directionalShadow.raster.z >= 0.5f) {
-        for (uint32_t layer = 0; layer < kDirectionalCascades.layerCount; ++layer)
-            graph.Use(shadowMap, Access::Sample, layer);
-        integrationBarriers[barrierCount++] = ImageBarrier(shadowMap, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-            VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, kFragment, kSampleRead,
-            VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, kDirectionalCascades);
-    }
-    if (spots.samplesShadow) {
-        graph.Use(shadowMap, Access::Sample, kSpotLayer);
-        integrationBarriers[barrierCount++] = ImageBarrier(shadowMap, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-            VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, kFragment, kSampleRead,
-            VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, kSpotDepth);
-    }
-    Sync(cmd, {integrationBarriers.data(), barrierCount});
-    Draw(cmd, mLayout.handle, mIntegrate.handle, sceneSet, mSet, mScattering.view, mHalfExtent, pc);
+    const auto pc = VolumeParameters(uniform, settings, spots.mask, editorBackdrop);
+    RecordIntegration(cmd, mLayout.handle, mIntegrate.handle, sceneSet, mSet, uniform, pc, spots,
+        mSceneDepth, depthLayout, {mScattering.image, mScattering.view}, mHalfExtent, shadowMap, graph, "Volumetric lighting integration");
 
     graph.Pass("Volumetric lighting composite", "HDR composition");
     graph.Use(mSceneColor.image, Access::Sample);
@@ -277,11 +311,63 @@ void VolumetricLighting::Shutdown() {
     mSampler = {};
     mIntegrate = {};
     mComposite = {};
+    mPortalComposite = {};
     mLayout = {};
     mSetLayout = {};
     mSceneColor = {};
     mSceneDepth = {};
     mExtent = {};
     mHalfExtent = {};
+}
+
+VolumetricLighting::PortalTarget VolumetricLighting::CreatePortalTarget(const lut::VulkanWindow& window,
+    const lut::Allocator& allocator, VkDescriptorPool pool, VkExtent2D viewport, VkImageView depth) {
+    assert(mSetLayout.handle && mPortalComposite.handle && viewport.width && viewport.height && depth);
+
+    PortalTarget target;
+    target.extent = {(viewport.width + kPortalStride - 1) / kPortalStride, (viewport.height + kPortalStride - 1) / kPortalStride};
+    target.scattering = create_offscreen_buffer(window, allocator, target.extent);
+    VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    allocation.descriptorPool = pool;
+    allocation.descriptorSetCount = 1;
+    allocation.pSetLayouts = &mSetLayout.handle;
+    Check(vkAllocateDescriptorSets(window.device, &allocation, &target.set), "Portal volumetric lighting descriptor set");
+    // The portal blend shader never samples its HDR attachment.
+    WriteVolumeSet(window.device, target.set, mSampler.handle, depth, target.scattering.view, target.scattering.view);
+    return target;
+}
+
+void VolumetricLighting::RecordPortal(VkCommandBuffer cmd, VkDescriptorSet sceneSet, const glsl::SceneUniform& uniform,
+    const VolumetricLightingSettings& settings, const PortalTarget& target, const ImageAndView& color,
+    const ImageAndView& depth, VkExtent2D viewport, VkImage shadowMap, float weight, FrameGraph* frameGraph,
+    const char* viewName) const {
+    assert(target.set && mPortalComposite.handle);
+    using Access = FrameGraph::Access;
+    FrameGraphCapture graph(frameGraph);
+    const std::string prefix = std::string(viewName) + " / ";
+    graph.Image(target.scattering.image, prefix + "Volumetric scattering and ray depth", target.extent);
+
+    constexpr auto depthLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    const auto spots = FindActiveSpots(uniform);
+    const auto pc = VolumeParameters(uniform, settings, spots.mask, false, weight, kPortalStride);
+    RecordIntegration(cmd, mLayout.handle, mIntegrate.handle, sceneSet, target.set, uniform, pc, spots,
+        depth, depthLayout, {target.scattering.image, target.scattering.view}, target.extent, shadowMap, graph,
+        prefix + "Volumetric lighting integration");
+    graph.Pass(prefix + "Volumetric lighting blend", "HDR composition");
+    graph.Viewport(viewport);
+    graph.Use(depth.image, Access::Sample);
+    graph.Use(target.scattering.image, Access::Sample);
+    graph.Use(color.image, Access::LoadColor);
+    const VkImageMemoryBarrier2 blendBarriers[]{
+        ImageBarrier(target.scattering.image, kColorOutput, kColorWrite, kColorAttachment, kFragment, kSampleRead, kSampled),
+        ImageBarrier(color.image, kColorOutput, kColorWrite, kColorAttachment, kColorOutput,
+            VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | kColorWrite, kColorAttachment)
+    };
+    Sync(cmd, blendBarriers);
+    Draw(cmd, mLayout.handle, mPortalComposite.handle, sceneSet, target.set, color.view, viewport, pc, VK_ATTACHMENT_LOAD_OP_LOAD);
+    const auto restore = ImageBarrier(depth.image, kFragment, kSampleRead, kSampled,
+        VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT, depthLayout, kDepthRange);
+    Sync(cmd, std::span(&restore, 1));
 }
 }

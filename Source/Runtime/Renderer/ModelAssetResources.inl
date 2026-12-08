@@ -110,13 +110,14 @@ private:
             static_cast<uint32_t>(std::max<std::size_t>(2, materials * 2)));
         auto [position, inserted] = mSharedModelAssets.emplace(key, std::move(entry));
         try {
+            lut::UploadBatch uploads(mWindow, mCmdPool.handle, mAllocator);
             for (std::size_t i = 0; i < textures; ++i) {
                 auto& texture = asset->model.textures[i];
                 const auto slot = asset->firstTexture + i;
                 const auto format = texture.space == ETextureSpace::srgb
                     ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
-                mModelTextures[slot] = lut::load_image_texture2d_from_memory(texture.pixels.data(),
-                    texture.width, texture.height, mWindow, mCmdPool.handle, mAllocator, format);
+                mModelTextures[slot] = uploads.UploadImageRgba8(texture.pixels.data(),
+                    texture.width, texture.height, format);
                 asset->gpuBytes += ModelAllocationBytes(mModelTextures[slot].allocation);
                 mModelTextureViews[slot] = lut::create_image_view_texture2d(mWindow, mModelTextures[slot].image, format);
                 std::vector<uint8_t>().swap(texture.pixels);
@@ -140,21 +141,23 @@ private:
                 mesh.materialIndex += asset->firstMaterial;
                 const auto slot = asset->firstMesh + static_cast<uint32_t>(i);
                 mModel.meshes[slot] = mesh;
-                UploadSingleMesh(mesh, slot);
-                if (mesh.isSkinned) UploadSkinningBuffers(mesh, slot);
+                UploadSingleMesh(uploads, mesh, slot);
+                if (mesh.isSkinned) UploadSkinningBuffers(uploads, mesh, slot);
                 for (auto* buffer : {&mMeshPositions[slot], &mMeshTexCoords[slot], &mMeshNormals[slot], &mMeshIndices[slot]})
                     asset->gpuBytes += ModelAllocationBytes(buffer->allocation);
                 if (mesh.isSkinned) {
                     asset->gpuBytes += ModelAllocationBytes(mMeshJointIndices.at(slot).allocation);
                     asset->gpuBytes += ModelAllocationBytes(mMeshJointWeights.at(slot).allocation);
                 }
+                if (i % 32 == 0) glfwPollEvents();
             }
+            uploads.Finish();
             ++mModelUploads;
             ResetPerformanceHistory();
             return asset;
         } catch (...) {
-            // Upload helpers wait for their own submissions. Also complete any
-            // partial submission before releasing a failed asset's allocations.
+            // The upload batch has finished or released its command buffer.
+            // Drain earlier scene submissions before releasing retired assets.
             WaitForGpuIdle();
             RetireModelAsset(position->second);
             mSharedModelAssets.erase(position);
@@ -185,7 +188,7 @@ public:
                 changed = true;
             } else ++it;
         }
-        if (waitForGpu) {
+        if (waitForGpu && !mRetiredModelAssets.empty()) {
             WaitForGpuIdle();
             mCompletedModelSubmission = mLastModelSubmission;
         }

@@ -8,6 +8,7 @@
 #include <cctype>
 #include <cstdint>
 #include <fstream>
+#include <memory>
 #include <sstream>
 #include <string_view>
 #include <vector>
@@ -229,25 +230,6 @@ namespace engine {
         VkImageView rawDepthView = VK_NULL_HANDLE;
         vkCreateImageView(mWindow.device, &dviewInfo, nullptr, &rawDepthView);
         mThumbnailDepthView = lut::ImageView(mWindow.device, rawDepthView);
-
-        VkCommandBuffer cmd = lut::alloc_command_buffer(mWindow, mCmdPool.handle);
-        VkCommandBufferBeginInfo beginInfo{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
-        beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        vkBeginCommandBuffer(cmd, &beginInfo);
-
-        VkImageSubresourceRange depthRange{ VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 };
-        lut::image_barrier(cmd, mThumbnailDepthImg.image,
-            VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, VK_ACCESS_2_NONE, VK_IMAGE_LAYOUT_UNDEFINED,
-            VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-            VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-            VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, depthRange);
-
-        vkEndCommandBuffer(cmd);
-
-        VkCommandBufferSubmitInfo csi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, nullptr, cmd };
-        VkSubmitInfo2 submit{ VK_STRUCTURE_TYPE_SUBMIT_INFO_2, nullptr, 0, 0, nullptr, 1, &csi, 0, nullptr };
-        vkQueueSubmit2(mWindow.graphicsQueue, 1, &submit, VK_NULL_HANDLE);
-        vkQueueWaitIdle(mWindow.graphicsQueue);
     }
 
     // 尝试从磁盘缓存恢复模型缩略图：
@@ -277,19 +259,19 @@ namespace engine {
             int height = 0;
             int channels = 0;
             stbi_set_flip_vertically_on_load(0);
-            stbi_uc* pixels = stbi_load(imagePath.string().c_str(), &width, &height, &channels, 4);
+            std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels(
+                stbi_load(imagePath.string().c_str(), &width, &height, &channels, 4), stbi_image_free);
             stbi_set_flip_vertically_on_load(0);
             if (!pixels) return false;
 
             lut::Image image = lut::load_image_texture2d_from_memory(
-                pixels,
+                pixels.get(),
                 static_cast<std::uint32_t>(width),
                 static_cast<std::uint32_t>(height),
                 mWindow,
                 mCmdPool.handle,
                 mAllocator,
                 kThumbnailFormat);
-            stbi_image_free(pixels);
 
             ThumbnailAsset asset{};
             asset.image = std::move(image);
@@ -325,9 +307,6 @@ namespace engine {
     // 2. 渲染后读回 CPU，保存成 PNG + meta
     // 3. 最终保留一张给 ImGui 用的小图资源
     void RenderSystem::GenerateModelThumbnail(const std::string& modelPath) {
-        if (mThumbnailAssets.count(modelPath)) return;
-        if (TryLoadModelThumbnailFromCache(modelPath)) return;
-
         ThumbnailSourceStamp sourceStamp{};
         if (!TryBuildSourceStamp(modelPath, sourceStamp)) return;
 
@@ -359,31 +338,24 @@ namespace engine {
         std::vector<lut::Image> previewTextures;
         std::vector<lut::ImageView> previewTextureViews;
         std::vector<VkDescriptorSet> previewMaterialDescriptors;
-        std::vector<lut::Buffer> previewMeshPositions;
-        std::vector<lut::Buffer> previewMeshTexCoords;
-        std::vector<lut::Buffer> previewMeshNormals;
-        std::vector<lut::Buffer> previewMeshIndices;
+        struct PreviewMeshBuffers {
+            lut::Buffer positions, texcoords, normals, indices;
+        };
+        std::vector<PreviewMeshBuffers> previewMeshes(previewModel.meshes.size());
+        ThumbnailAsset asset{};
+        lut::Buffer readbackBuffer;
+        lut::UploadBatch upload(mWindow, mCmdPool.handle, mAllocator);
 
         previewTextures.reserve(previewModel.textures.size());
         previewTextureViews.reserve(previewModel.textures.size());
         previewMaterialDescriptors.reserve(previewModel.materials.size());
-        previewMeshPositions.reserve(previewModel.meshes.size());
-        previewMeshTexCoords.reserve(previewModel.meshes.size());
-        previewMeshNormals.reserve(previewModel.meshes.size());
-        previewMeshIndices.reserve(previewModel.meshes.size());
 
         // 先把预览模型自己的贴图上传成临时 GPU 纹理
-        for (const auto& tex : previewModel.textures) {
+        for (auto& tex : previewModel.textures) {
             const VkFormat fmt = tex.space == ETextureSpace::srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
-            previewTextures.emplace_back(
-                lut::load_image_texture2d_from_memory(
-                    tex.pixels.data(),
-                    static_cast<std::uint32_t>(tex.width),
-                    static_cast<std::uint32_t>(tex.height),
-                    mWindow,
-                    mCmdPool.handle,
-                    mAllocator,
-                    fmt));
+            const auto pixels = std::move(tex.pixels);
+            previewTextures.push_back(upload.UploadImageRgba8(pixels.data(),
+                static_cast<std::uint32_t>(tex.width), static_cast<std::uint32_t>(tex.height), fmt));
             previewTextureViews.emplace_back(lut::create_image_view_texture2d(mWindow, previewTextures.back().image, fmt));
         }
 
@@ -443,93 +415,19 @@ namespace engine {
             previewMaterialDescriptors.push_back(createPreviewMaterialDescriptor(material));
         }
 
-        // 预览 mesh 也走临时 GPU buffer，渲染完后由局部 RAII 自动释放
-        auto uploadPreviewMesh = [&](const EngineMesh& mesh) {
-            VkCommandBuffer uploadCmd = lut::alloc_command_buffer(mWindow, mCmdPool.handle);
-            VkCommandBufferBeginInfo beginInfo{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
-            beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-            vkBeginCommandBuffer(uploadCmd, &beginInfo);
-
-            const VkDeviceSize posSz = mesh.positions.size() * sizeof(glm::vec3);
-            const VkDeviceSize texSz = mesh.texcoords.size() * sizeof(glm::vec2);
-            const VkDeviceSize normSz = mesh.normals.size() * sizeof(glm::vec3);
-            const VkDeviceSize idxSz = mesh.indices.size() * sizeof(std::uint32_t);
-
-            auto makeGpuBuffer = [&](VkDeviceSize size, VkBufferUsageFlags usage) {
-                return lut::create_buffer(
-                    mAllocator,
-                    size,
-                    usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                    VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
-                };
-
-            previewMeshPositions.emplace_back(makeGpuBuffer(posSz, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT));
-            previewMeshTexCoords.emplace_back(makeGpuBuffer(texSz, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT));
-            previewMeshNormals.emplace_back(makeGpuBuffer(normSz, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT));
-            previewMeshIndices.emplace_back(makeGpuBuffer(idxSz, VK_BUFFER_USAGE_INDEX_BUFFER_BIT));
-
-            auto makeStagingBuffer = [&](VkDeviceSize size) {
-                return lut::create_buffer(
-                    mAllocator,
-                    size,
-                    VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                    VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
-                };
-
-            lut::Buffer posStaging = makeStagingBuffer(posSz);
-            lut::Buffer texStaging = makeStagingBuffer(texSz);
-            lut::Buffer normStaging = makeStagingBuffer(normSz);
-            lut::Buffer idxStaging = makeStagingBuffer(idxSz);
-
-            auto copyToStaging = [&](lut::Buffer& buffer, const void* src, VkDeviceSize size) {
-                void* ptr = nullptr;
-                vmaMapMemory(mAllocator.allocator, buffer.allocation, &ptr);
-                std::memcpy(ptr, src, static_cast<std::size_t>(size));
-                vmaUnmapMemory(mAllocator.allocator, buffer.allocation);
-                };
-
-            copyToStaging(posStaging, mesh.positions.data(), posSz);
-            copyToStaging(texStaging, mesh.texcoords.data(), texSz);
-            copyToStaging(normStaging, mesh.normals.data(), normSz);
-            copyToStaging(idxStaging, mesh.indices.data(), idxSz);
-
-            auto copyBuffer = [&](lut::Buffer& src, lut::Buffer& dst, VkDeviceSize size) {
-                VkBufferCopy region{ 0, 0, size };
-                vkCmdCopyBuffer(uploadCmd, src.buffer, dst.buffer, 1, &region);
-                };
-
-            copyBuffer(posStaging, previewMeshPositions.back(), posSz);
-            copyBuffer(texStaging, previewMeshTexCoords.back(), texSz);
-            copyBuffer(normStaging, previewMeshNormals.back(), normSz);
-            copyBuffer(idxStaging, previewMeshIndices.back(), idxSz);
-
-            lut::buffer_barrier(uploadCmd, previewMeshPositions.back().buffer,
-                VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT, VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT);
-            lut::buffer_barrier(uploadCmd, previewMeshTexCoords.back().buffer,
-                VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT, VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT);
-            lut::buffer_barrier(uploadCmd, previewMeshNormals.back().buffer,
-                VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT, VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT);
-            lut::buffer_barrier(uploadCmd, previewMeshIndices.back().buffer,
-                VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT, VK_ACCESS_2_INDEX_READ_BIT);
-
-            vkEndCommandBuffer(uploadCmd);
-
-            VkCommandBufferSubmitInfo csi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO };
-            csi.commandBuffer = uploadCmd;
-            VkSubmitInfo2 submit{ VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
-            submit.commandBufferInfoCount = 1;
-            submit.pCommandBufferInfos = &csi;
-            vkQueueSubmit2(mWindow.graphicsQueue, 1, &submit, VK_NULL_HANDLE);
-            vkQueueWaitIdle(mWindow.graphicsQueue);
-            };
-
-        // 上传当前模型所有 mesh
-        for (const auto& mesh : previewModel.meshes) {
-            uploadPreviewMesh(mesh);
+        // Only instantiate GPU buffers for meshes drawn in the thumbnail.
+        const auto uploadVertexBuffer = [&](const auto& data) {
+            return upload.UploadBuffer(data.data(), data.size() * sizeof(data.front()), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+        };
+        for (const auto& batch : batches) {
+            auto& buffers = previewMeshes[batch.meshIndex];
+            if (buffers.indices.buffer) continue;
+            const auto& mesh = previewModel.meshes[batch.meshIndex];
+            buffers.positions = uploadVertexBuffer(mesh.positions);
+            buffers.texcoords = uploadVertexBuffer(mesh.texcoords);
+            buffers.normals = uploadVertexBuffer(mesh.normals);
+            buffers.indices = upload.UploadBuffer(mesh.indices.data(), mesh.indices.size() * sizeof(std::uint32_t),
+                VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
         }
 
         // 根据包围盒自动摆放缩略图相机
@@ -582,7 +480,6 @@ namespace engine {
         VmaAllocation rawAlloc = VK_NULL_HANDLE;
         vmaCreateImage(mAllocator.allocator, &imageInfo, &allocInfo, &rawImage, &rawAlloc, nullptr);
 
-        ThumbnailAsset asset{};
         asset.image = lut::Image(mAllocator.allocator, rawImage, rawAlloc);
 
         VkImageViewCreateInfo viewInfo{};
@@ -601,16 +498,14 @@ namespace engine {
         asset.view = lut::ImageView(mWindow.device, rawView);
 
         // 用于把 GPU 缩略图读回 CPU，再写成 PNG 缓存
-        lut::Buffer readbackBuffer = lut::create_buffer(
+        readbackBuffer = lut::create_buffer(
             mAllocator,
             static_cast<VkDeviceSize>(kThumbnailSize) * static_cast<VkDeviceSize>(kThumbnailSize) * 4u,
             VK_BUFFER_USAGE_TRANSFER_DST_BIT,
             VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT,
             VMA_MEMORY_USAGE_AUTO_PREFER_HOST);
 
-        VkCommandBuffer cmd = lut::alloc_command_buffer(mWindow, mCmdPool.handle);
-        VkCommandBufferBeginInfo beginInfo{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
-        vkBeginCommandBuffer(cmd, &beginInfo);
+        const VkCommandBuffer cmd = upload.Commands();
 
         lut::buffer_barrier(cmd, mSceneUBO.buffer,
             VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_UNIFORM_READ_BIT,
@@ -629,9 +524,7 @@ namespace engine {
             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, colorRange);
 
         lut::image_barrier(cmd, mThumbnailDepthImg.image,
-            VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-            VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-            VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+            VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, VK_ACCESS_2_NONE, VK_IMAGE_LAYOUT_UNDEFINED,
             VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
             VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
             VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, depthRange);
@@ -673,15 +566,11 @@ namespace engine {
         const VkDeviceSize offset = 0;
         // 真正绘制缩略图：push 完整材质常量，保证颜色/粗糙度等和主渲染保持一致
         for (const auto& batch : batches) {
-            if (batch.meshIndex >= previewModel.meshes.size()
-                || batch.meshIndex >= previewMeshPositions.size()
-                || batch.meshIndex >= previewMeshTexCoords.size()
-                || batch.meshIndex >= previewMeshNormals.size()
-                || batch.meshIndex >= previewMeshIndices.size()
-                || batch.materialIndex >= previewMaterialDescriptors.size()) {
+            if (batch.materialIndex >= previewMaterialDescriptors.size()) {
                 continue;
             }
 
+            const auto& buffers = previewMeshes[batch.meshIndex];
             PushConstants pc{};
             pc.transform = batch.transform;
 
@@ -706,10 +595,10 @@ namespace engine {
 
             vkCmdPushConstants(cmd, mPipeLayout.handle, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PushConstants), &pc);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mPipeLayout.handle, 1, 1, &previewMaterialDescriptors[batch.materialIndex], 0, nullptr);
-            vkCmdBindVertexBuffers(cmd, 0, 1, &previewMeshPositions[batch.meshIndex].buffer, &offset);
-            vkCmdBindVertexBuffers(cmd, 1, 1, &previewMeshTexCoords[batch.meshIndex].buffer, &offset);
-            vkCmdBindVertexBuffers(cmd, 2, 1, &previewMeshNormals[batch.meshIndex].buffer, &offset);
-            vkCmdBindIndexBuffer(cmd, previewMeshIndices[batch.meshIndex].buffer, 0, VK_INDEX_TYPE_UINT32);
+            vkCmdBindVertexBuffers(cmd, 0, 1, &buffers.positions.buffer, &offset);
+            vkCmdBindVertexBuffers(cmd, 1, 1, &buffers.texcoords.buffer, &offset);
+            vkCmdBindVertexBuffers(cmd, 2, 1, &buffers.normals.buffer, &offset);
+            vkCmdBindIndexBuffer(cmd, buffers.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
             vkCmdDrawIndexed(cmd, static_cast<uint32_t>(previewModel.meshes[batch.meshIndex].indices.size()), 1, 0, 0, 0);
         }
 
@@ -739,20 +628,19 @@ namespace engine {
             VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, colorRange);
 
-        vkEndCommandBuffer(cmd);
-
-        VkCommandBufferSubmitInfo csi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, nullptr, cmd };
-        VkSubmitInfo2 submit{ VK_STRUCTURE_TYPE_SUBMIT_INFO_2, nullptr, 0, 0, nullptr, 1, &csi, 0, nullptr };
-        vkQueueSubmit2(mWindow.graphicsQueue, 1, &submit, VK_NULL_HANDLE);
-        vkQueueWaitIdle(mWindow.graphicsQueue);
+        upload.Finish();
 
         // 读回 RGBA8 像素并写盘为 PNG，同时写 meta
         std::vector<std::uint8_t> pngPixels(static_cast<std::size_t>(kThumbnailSize) * static_cast<std::size_t>(kThumbnailSize) * 4u);
         void* mapped = nullptr;
+        bool readbackReady = false;
         if (VK_SUCCESS == vmaMapMemory(mAllocator.allocator, readbackBuffer.allocation, &mapped)) {
-            std::memcpy(pngPixels.data(), mapped, pngPixels.size());
+            readbackReady = VK_SUCCESS == vmaInvalidateAllocation(mAllocator.allocator, readbackBuffer.allocation,
+                0, VK_WHOLE_SIZE);
+            if (readbackReady) std::memcpy(pngPixels.data(), mapped, pngPixels.size());
             vmaUnmapMemory(mAllocator.allocator, readbackBuffer.allocation);
-
+        }
+        if (readbackReady) {
             const std::string cacheKey = MakeThumbnailCacheKey(sourceStamp.normalizedPath);
             const fs::path imagePath = GetThumbnailCacheImagePath(cacheKey);
             const fs::path metaPath = GetThumbnailCacheMetaPath(cacheKey);

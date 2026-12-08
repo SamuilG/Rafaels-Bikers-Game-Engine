@@ -9,19 +9,88 @@
 namespace engine {
 namespace {
 using Graph = FrameGraph;
+constexpr double kRefreshSeconds = 1.0;
+constexpr ImGuiTableFlags kTableFlags = ImGuiTableFlags_Resizable | ImGuiTableFlags_RowBg |
+    ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY;
 struct PanelState {
     ImGuiTextFilter filter;
+    Graph displayed;
+    double nextRefresh = 0;
+    bool frozen = false;
     float zoom = 0.7f;
     ImVec2 pan{24, 24};
     int pass = -1, texture = -1;
     std::string selectionName;
     bool fit = false, focus = false, ordering = false, unused = false;
+    bool sortByAverage = false;
 } state;
 const ImU32 passColor = IM_COL32(72, 145, 241, 255);
 const ImU32 rtColor = IM_COL32(235, 166, 65, 255);
 const ImU32 rwColor = IM_COL32(174, 113, 227, 255);
 bool Inside(ImVec2 p, ImVec2 min, ImVec2 max) { return p.x >= min.x && p.y >= min.y && p.x < max.x && p.y < max.y; }
 ImVec2 Add(ImVec2 a, ImVec2 b) { return {a.x + b.x, a.y + b.y}; }
+
+const Graph& DisplaySnapshot(const Graph& source, bool frozen) {
+    const auto& shown = state.displayed;
+    const double now = ImGui::GetTime();
+    const bool captureChanged = source.passes.empty() != shown.passes.empty();
+    const bool completedShownFrame = source.frame == shown.frame &&
+        shown.timingState == Graph::TimingState::Pending && source.timingState != shown.timingState;
+    if (captureChanged || frozen != state.frozen || completedShownFrame || (!frozen && now >= state.nextRefresh)) {
+        state.displayed = source;
+        state.nextRefresh = now + kRefreshSeconds;
+    }
+    state.frozen = frozen;
+    return state.displayed;
+}
+
+// Each surface owns its ImGui size and scroll state. Clamp the grip to the
+// panel's width so it remains reachable after the editor is docked or narrowed.
+bool BeginResizableArea(const char* id, float height, ImGuiWindowFlags flags = 0) {
+    const float width = std::max(1.f, ImGui::GetContentRegionAvail().x);
+    const float minHeight = 3.f * ImGui::GetTextLineHeightWithSpacing();
+    const float maxHeight = std::max(minHeight, ImGui::GetWindowHeight() - minHeight);
+    ImGui::SetNextWindowSizeConstraints({std::min(width, 240.f), minHeight}, {width, maxHeight});
+    return ImGui::BeginChild(id, {width, std::clamp(height, minHeight, maxHeight)},
+        ImGuiChildFlags_ResizeX | ImGuiChildFlags_ResizeY, flags);
+}
+
+float ResizeGripSpace() { return ImGui::GetTextLineHeight(); }
+
+void EndResizableArea() {
+    const auto corner = Add(ImGui::GetWindowPos(), ImGui::GetWindowSize());
+    const float size = ResizeGripSpace();
+    auto* draw = ImGui::GetWindowDrawList();
+    const ImU32 color = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+    for (float fraction : {0.4f, 0.7f, 1.0f}) {
+        const float length = size * fraction;
+        draw->AddLine(Add(corner, {-length - 2.f, -2.f}), Add(corner, {-2.f, -length - 2.f}), color);
+    }
+    ImGui::EndChild();
+}
+
+bool BeginResizableTable(const char* id, int columns, float height) {
+    if (BeginResizableArea(id, height + ResizeGripSpace(), ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+        auto size = ImGui::GetContentRegionAvail();
+        size.y = std::max(1.f, size.y - ResizeGripSpace());
+        if (ImGui::BeginTable(id, columns, kTableFlags, size)) return true;
+    }
+    ImGui::EndChild();
+    return false;
+}
+
+void EndResizableTable() {
+    ImGui::EndTable();
+    EndResizableArea();
+}
+
+template<class Item>
+void ResolveSelection(const std::vector<Item>& items, int& index) {
+    if (index < 0 || (index < int(items.size()) && items[index].name == state.selectionName)) return;
+    const auto matches = [](const Item& item) { return item.name == state.selectionName; };
+    const auto found = std::find_if(items.begin(), items.end(), matches);
+    index = found != items.end() && std::none_of(found + 1, items.end(), matches) ? int(found - items.begin()) : -1;
+}
 void SelectPass(const Graph& graph, int index) {
     state.pass = index; state.texture = -1; state.selectionName = graph.passes[index].name;
 }
@@ -41,10 +110,11 @@ void Details(const Graph& graph) {
         ImGui::Text("#%d  %s", state.pass, pass.name.c_str());
         ImGui::TextDisabled("%s | %zu RT accesses", pass.category.c_str(), pass.uses.size());
         if (pass.gpu.milliseconds)
-            ImGui::Text("GPU %.3f ms | avg %.3f | peak %.3f | %u samples", *pass.gpu.milliseconds, pass.gpu.averageMs, pass.gpu.peakMs, pass.gpu.samples);
+            ImGui::Text("GPU avg %.2f ms | captured %.2f | peak %.2f | %u samples", pass.gpu.averageMs, *pass.gpu.milliseconds, pass.gpu.peakMs, pass.gpu.samples);
         else ImGui::TextDisabled(pass.category == "Present" ? "GPU N/A: presentation is a host operation" : "GPU N/A: no completed timestamp for this Pass");
-        if (ImGui::BeginTable("accesses", 3, ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY, {0, 112})) {
-            ImGui::TableSetupColumn("RT"); ImGui::TableSetupColumn("Access"); ImGui::TableSetupColumn("Content versions"); ImGui::TableHeadersRow();
+        if (BeginResizableTable("accesses", 3, 112.f)) {
+            ImGui::TableSetupColumn("RT"); ImGui::TableSetupColumn("Access"); ImGui::TableSetupColumn("Content versions");
+            ImGui::TableSetupScrollFreeze(0, 1); ImGui::TableHeadersRow();
             for (const auto& use : pass.uses) {
                 ImGui::PushID(int(use.texture)); ImGui::TableNextRow(); ImGui::TableNextColumn();
                 if (ImGui::Selectable(graph.textures[use.texture].name.c_str())) SelectTexture(graph, int(use.texture));
@@ -54,7 +124,7 @@ void Details(const Graph& graph) {
                 if (use.output != Graph::Invalid) ImGui::Text("Write v%u", graph.versions[use.output].number);
                 ImGui::PopID();
             }
-            ImGui::EndTable();
+            EndResizableTable();
         }
     } else if (state.texture >= 0) {
         const auto& texture = graph.textures[state.texture]; const auto& desc = texture.desc;
@@ -65,15 +135,17 @@ void Details(const Graph& graph) {
             desc.external ? "External image" : desc.importedContents ? "Persistent / previous-frame contents" : "Persistent engine RT");
         if (texture.firstUse != Graph::Invalid) ImGui::Text("Frame use interval: Pass #%u to #%u", texture.firstUse, texture.lastUse);
         else ImGui::TextDisabled("Registered, unused in this captured frame");
-        ImGui::BeginChild("rt-users", {0, 75});
-        for (size_t i = 0; i < graph.passes.size(); ++i) for (const auto& use : graph.passes[i].uses)
-            if (use.texture == uint32_t(state.texture)) {
-                ImGui::PushID(int(i));
-                const auto label = "#" + std::to_string(i) + " " + graph.passes[i].name + " - " + Graph::AccessName(use.access);
-                if (ImGui::Selectable(label.c_str())) SelectPass(graph, int(i));
-                ImGui::PopID(); break;
-            }
-        ImGui::EndChild();
+        const auto selectedTexture = uint32_t(state.texture);
+        if (BeginResizableArea("rt-users", 80.f, ImGuiWindowFlags_HorizontalScrollbar)) {
+            for (size_t i = 0; i < graph.passes.size(); ++i) for (const auto& use : graph.passes[i].uses)
+                if (use.texture == selectedTexture) {
+                    ImGui::PushID(int(i));
+                    const auto label = "#" + std::to_string(i) + " " + graph.passes[i].name + " - " + Graph::AccessName(use.access);
+                    if (ImGui::Selectable(label.c_str())) SelectPass(graph, int(i));
+                    ImGui::PopID(); break;
+                }
+            EndResizableArea();
+        } else ImGui::EndChild();
     } else {
         ImGui::TextDisabled("Select a Pass or RT to inspect accesses, versions and lifetime.");
     }
@@ -165,7 +237,7 @@ void DrawNodes(const Graph& graph) {
         draw->AddText(ImGui::GetFont(), font, Add(p, {8 * state.zoom, 10 * state.zoom}), match ? IM_COL32_WHITE : IM_COL32(100, 100, 110, 255), title.c_str(), nullptr, 200 * state.zoom, &clip);
         draw->AddText(ImGui::GetFont(), font, Add(p, {8 * state.zoom, 38 * state.zoom}), color, secondary.c_str(), nullptr, 0, &clip);
         if (node.pass && graph.passes[node.index].gpu.milliseconds) {
-            char timing[64]; std::snprintf(timing, sizeof(timing), "GPU %.3f ms", *graph.passes[node.index].gpu.milliseconds);
+            char timing[64]; std::snprintf(timing, sizeof(timing), "Avg %.2f ms", graph.passes[node.index].gpu.averageMs);
             draw->AddText(ImGui::GetFont(), font, Add(p, {8 * state.zoom, 53 * state.zoom}), IM_COL32(139, 221, 170, 255), timing, nullptr, 0, &clip);
         }
         if (hovered && Inside(io.MousePos, p, end)) {
@@ -182,7 +254,10 @@ void DrawNodes(const Graph& graph) {
     ImGui::TextDisabled("Wheel: zoom at cursor | Middle drag: pan | Click: inspect | RT vN: contents after each write");
 }
 void DrawLifetime(const Graph& graph) {
-    ImGui::BeginChild("lifetime", {0, std::max(180.f, ImGui::GetContentRegionAvail().y - 175.f)}, true, ImGuiWindowFlags_HorizontalScrollbar);
+    if (!BeginResizableArea("lifetime", std::max(180.f, ImGui::GetContentRegionAvail().y - 125.f), ImGuiWindowFlags_HorizontalScrollbar)) {
+        ImGui::EndChild();
+        return;
+    }
     const auto origin = ImGui::GetCursorScreenPos(); auto* draw = ImGui::GetWindowDrawList();
     const auto mouse = ImGui::GetMousePos(); const bool hover = ImGui::IsWindowHovered();
     constexpr float labelWidth = 235, cell = 38, row = 28;
@@ -213,13 +288,12 @@ void DrawLifetime(const Graph& graph) {
             }
         }
     }
-    ImGui::Dummy({labelWidth + float(graph.passes.size()) * cell, float(r) * row}); ImGui::EndChild();
+    ImGui::Dummy({labelWidth + float(graph.passes.size()) * cell, float(r) * row}); EndResizableArea();
 }
 void DrawResources(const Graph& graph) {
-    if (!ImGui::BeginTable("render-targets", 6, ImGuiTableFlags_Resizable | ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY,
-        {0, std::max(180.f, ImGui::GetContentRegionAvail().y - 175.f)})) return;
+    if (!BeginResizableTable("render-targets", 6, std::max(180.f, ImGui::GetContentRegionAvail().y - 125.f))) return;
     for (const char* column : {"Render target", "Format", "Size", "Samples", "MiB*", "First / last Pass"}) ImGui::TableSetupColumn(column);
-    ImGui::TableHeadersRow();
+    ImGui::TableSetupScrollFreeze(0, 1); ImGui::TableHeadersRow();
     for (uint32_t i = 0; i < graph.textures.size(); ++i) {
         const auto& texture = graph.textures[i]; const auto& desc = texture.desc;
         if ((!state.unused && texture.firstUse == Graph::Invalid) || !ResourceMatches(texture)) continue;
@@ -234,43 +308,47 @@ void DrawResources(const Graph& graph) {
         else ImGui::Text("#%u - #%u", texture.firstUse, texture.lastUse);
         ImGui::PopID();
     }
-    ImGui::EndTable();
+    EndResizableTable();
 }
 void DrawGpuTimings(const Graph& graph) {
     const auto& context = graph.profileContext;
     ImGui::TextWrapped("%s | %s | %u x %u | %ux MSAA | TAA %s | %u lights",
         context.device.c_str(), context.renderer.c_str(), context.width, context.height, context.samples, context.taa ? "On" : "Off", context.lights);
-    if (ImGui::BeginTable("path-comparison", 5, ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg)) {
+    const float comparisonHeight = 3.f * (ImGui::GetTextLineHeight() + 2.f * ImGui::GetStyle().CellPadding.y) + 2.f;
+    if (BeginResizableTable("path-comparison", 5, comparisonHeight)) {
         for (const char* column : {"Last path capture", "Target / AA", "GPU avg (ms)", "P95 (ms)", "Samples"}) ImGui::TableSetupColumn(column);
-        ImGui::TableHeadersRow();
+        ImGui::TableSetupScrollFreeze(0, 1); ImGui::TableHeadersRow();
         for (size_t i = 0; i < graph.comparison.size(); ++i) {
             const auto& profile = graph.comparison[i];
             ImGui::TableNextRow(); ImGui::TableNextColumn(); ImGui::TextUnformatted(i ? "Deferred" : "Forward");
             ImGui::TableNextColumn();
             if (profile.samples) {
                 ImGui::Text("%ux%u | %ux / %s", profile.context.width, profile.context.height, profile.context.samples, profile.context.taa ? "TAA" : "Off");
-                ImGui::TableNextColumn(); ImGui::Text("%.3f", profile.averageMs);
-                ImGui::TableNextColumn(); ImGui::Text("%.3f", profile.p95Ms);
+                ImGui::TableNextColumn(); ImGui::Text("%.2f", profile.averageMs);
+                ImGui::TableNextColumn(); ImGui::Text("%.2f", profile.p95Ms);
                 ImGui::TableNextColumn(); ImGui::Text("%u", profile.samples);
             } else { ImGui::TextDisabled("Awaiting capture"); }
         }
-        ImGui::EndTable();
+        EndResizableTable();
     }
     const auto& forward = graph.comparison[0]; const auto& deferred = graph.comparison[1];
     if (ComparableProfiles(forward, deferred) && forward.averageMs > 0)
         ImGui::Text("Matched captures: Deferred GPU time %+.1f%% vs Forward", (deferred.averageMs / forward.averageMs - 1.0) * 100.0);
-    else ImGui::TextWrapped("Compare requires 30+ samples per path, matching resolution/AA/effects and an unchanged scene/camera. Pause simulation and keep the same camera while switching paths.");
-    ImGui::TextDisabled("Last 120 completed samples per matching Pass layout. Click a row to inspect its RTs.");
+    else {
+        ImGui::TextDisabled("No matched Forward / Deferred comparison");
+        ImGui::SetItemTooltip("Collect 30+ samples per path with matching resolution, AA and effects. Pause simulation and keep the same camera while switching paths.");
+    }
+    ImGui::Checkbox("Sort by GPU average", &state.sortByAverage);
     std::vector<uint32_t> order(graph.passes.size());
     for (uint32_t i = 0; i < order.size(); ++i) order[i] = i;
-    std::stable_sort(order.begin(), order.end(), [&](auto a, auto b) {
-        return graph.passes[a].gpu.milliseconds.value_or(-1) > graph.passes[b].gpu.milliseconds.value_or(-1);
+    if (state.sortByAverage) std::stable_sort(order.begin(), order.end(), [&](auto a, auto b) {
+        const auto mean = [&](auto id) { return graph.passes[id].gpu.samples ? graph.passes[id].gpu.averageMs : -1.0; };
+        return mean(a) > mean(b);
     });
-    if (!ImGui::BeginTable("pass-gpu-timings", 7, ImGuiTableFlags_Resizable | ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY,
-        {0, std::max(120.f, ImGui::GetContentRegionAvail().y - 195.f)})) return;
+    if (!BeginResizableTable("pass-gpu-timings", 7, std::max(160.f, ImGui::GetContentRegionAvail().y - 125.f))) return;
     ImGui::TableSetupColumn("Pass", ImGuiTableColumnFlags_WidthStretch, 3.5f);
     ImGui::TableSetupColumn("Category", ImGuiTableColumnFlags_WidthStretch, 1.5f);
-    for (const char* column : {"GPU ms", "Avg ms", "Peak ms", "% frame", "Samples"})
+    for (const char* column : {"Avg ms", "Frame ms", "Peak ms", "% frame", "Samples"})
         ImGui::TableSetupColumn(column, ImGuiTableColumnFlags_WidthStretch, .8f);
     ImGui::TableSetupScrollFreeze(0, 1); ImGui::TableHeadersRow();
     for (auto id : order) {
@@ -281,9 +359,9 @@ void DrawGpuTimings(const Graph& graph) {
         ImGui::TableNextColumn(); ImGui::TextUnformatted(pass.category.c_str());
         ImGui::TableNextColumn();
         if (pass.gpu.milliseconds) {
-            ImGui::Text("%.3f", *pass.gpu.milliseconds);
-            ImGui::TableNextColumn(); ImGui::Text("%.3f", pass.gpu.averageMs);
-            ImGui::TableNextColumn(); ImGui::Text("%.3f", pass.gpu.peakMs);
+            ImGui::Text("%.2f", pass.gpu.averageMs);
+            ImGui::TableNextColumn(); ImGui::Text("%.2f", *pass.gpu.milliseconds);
+            ImGui::TableNextColumn(); ImGui::Text("%.2f", pass.gpu.peakMs);
             ImGui::TableNextColumn();
             if (graph.gpu.milliseconds && *graph.gpu.milliseconds > 0) ImGui::Text("%.1f", *pass.gpu.milliseconds / *graph.gpu.milliseconds * 100.0);
             else ImGui::TextDisabled("--");
@@ -291,18 +369,23 @@ void DrawGpuTimings(const Graph& graph) {
         } else ImGui::TextDisabled("N/A");
         ImGui::PopID();
     }
-    ImGui::EndTable();
+    EndResizableTable();
 }
 } // namespace
 
 void EngineUi::ResetFrameGraphPanel() { state = PanelState{}; }
-void EngineUi::DrawFrameGraph(EditorState& editor, const FrameGraph& graph) {
+void EngineUi::DrawFrameGraph(EditorState& editor, const FrameGraph& capture) {
     if (!editor.showFrameGraph) return;
     ImGui::SetNextWindowSize({1100, 720}, ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Frame Graph###FrameGraph", &editor.showFrameGraph)) { ImGui::End(); return; }
-    if (state.pass >= int(graph.passes.size()) || (state.pass >= 0 && graph.passes[state.pass].name != state.selectionName)) state.pass = -1;
-    if (state.texture >= int(graph.textures.size()) || (state.texture >= 0 && graph.textures[state.texture].name != state.selectionName)) state.texture = -1;
-    ImGui::Checkbox("Freeze capture", &editor.freezeFrameGraph); ImGui::SameLine();
+    ImGui::Checkbox("Freeze capture", &editor.freezeFrameGraph);
+    ImGui::SameLine();
+    ImGui::TextDisabled(editor.freezeFrameGraph ? "Frozen" : "Display refresh: 1 s");
+    ImGui::SetItemTooltip("GPU sampling continues every frame in live mode. Drag a table's lower-right corner to resize it, or drag a header divider to resize a column.");
+    const auto& graph = DisplaySnapshot(capture, editor.freezeFrameGraph);
+    ResolveSelection(graph.passes, state.pass);
+    ResolveSelection(graph.textures, state.texture);
+    if (ImGui::GetContentRegionAvail().x >= 620.f) ImGui::SameLine();
     if (ImGui::Button("Fit graph")) state.fit = true;
     ImGui::SameLine();
     ImGui::BeginDisabled(state.pass < 0 && state.texture < 0);
@@ -315,7 +398,7 @@ void EngineUi::DrawFrameGraph(EditorState& editor, const FrameGraph& graph) {
     ImGui::TextWrapped("%s | frame %llu | %zu passes | %zu RT versions | %.2f MiB used RT estimate*",
         graph.view.c_str(), static_cast<unsigned long long>(graph.frame), graph.passes.size(), graph.versions.size(), double(graph.EstimatedBytes()) / 1048576.0);
     if (graph.gpu.milliseconds)
-        ImGui::Text("GPU %.3f ms | avg %.3f ms (%u completed samples)", *graph.gpu.milliseconds, graph.gpu.averageMs, graph.gpu.samples);
+        ImGui::Text("GPU avg %.2f ms | captured %.2f ms | %u samples", graph.gpu.averageMs, *graph.gpu.milliseconds, graph.gpu.samples);
     else ImGui::TextDisabled(graph.timingState == Graph::TimingState::Unsupported ? "GPU timestamps unavailable on this device" :
         graph.timingState == Graph::TimingState::Pending ? "Awaiting this frame's GPU timestamps" : "GPU timing N/A for this snapshot");
     if (graph.timingState == Graph::TimingState::Overflow) ImGui::TextWrapped("Pass query capacity reached. Unprofiled rows show N/A; frame total includes the tail.");
@@ -340,9 +423,8 @@ void EngineUi::DrawFrameGraph(EditorState& editor, const FrameGraph& graph) {
         ImGui::TextColored({1, 0.5f, 0.3f, 1}, "%zu graph validation warnings", graph.warnings.size());
         if (ImGui::IsItemHovered()) { ImGui::BeginTooltip(); for (const auto& warning : graph.warnings) ImGui::TextUnformatted(warning.c_str()); ImGui::EndTooltip(); }
     }
-    ImGui::PushTextWrapPos(0);
-    ImGui::TextDisabled("*Logical image bytes exclude swapchain/padding. GPU values belong to the captured frame; completion intervals include barriers and stalls, and exclude host presentation waits.");
-    ImGui::PopTextWrapPos();
+    ImGui::TextDisabled("Capture notes");
+    ImGui::SetItemTooltip("*RT estimates exclude the swapchain and allocation padding. GPU intervals include barriers and stalls. Host presentation waits are excluded.");
     ImGui::End();
 }
 } // namespace engine

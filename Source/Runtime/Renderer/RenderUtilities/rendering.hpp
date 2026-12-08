@@ -11,6 +11,8 @@
 
 #include "setup.hpp"
 #include "AntiAliasing.hpp"
+#include "VolumetricLighting.hpp"
+#include "PortalShadowCache.hpp"
 #include "../../Scene/PortalShardEmitter.hpp"
 #include "camera.hpp"
 #include "../../Rhi/vkobject.hpp"
@@ -24,7 +26,7 @@
 
 namespace lut = labut2;
 namespace engine { class FrameGraph; class DeferredRendering; class SceneComposition; class Bloom; struct BloomSettings; struct ScreenSpaceGiFrame; class DlssPass; class EyeAdaptationMeter; }
-namespace engine { class VolumetricLighting; struct VolumetricLightingSettings; }
+namespace engine { class SsrDepthHierarchy; }
 
 struct PortalShardPass {
 	std::span<const engine::PortalShardVisual> shards;
@@ -63,10 +65,27 @@ struct CheckpointSurfacePass {
 struct VolumetricLightingFrame {
 	const engine::VolumetricLighting& renderer;
 	const engine::VolumetricLightingSettings& settings;
+	std::array<const engine::VolumetricLighting::PortalTarget*, 2> portals{};
+	std::array<float, 2> portalWeights{};
 };
 
 struct PortalRenderResolution {
     VkExtent2D primary[2], nested[2];
+};
+
+inline constexpr uint32_t kPortalCachedShadowResolution = kShadowMapResolution / 2;
+
+struct PortalFarShadowTarget {
+    VkImage image = VK_NULL_HANDLE;
+    engine::PortalFarShadowHistory* history = nullptr;
+    bool* initialized = nullptr;
+};
+
+struct PortalDirectionalShadowPass {
+    std::array<PortalFarShadowTarget, 2> roots{};
+    uint64_t resourceRevision = 0;
+    uint64_t skinFingerprint = 0;
+    uint64_t lightEntityId = 0;
 };
 
 struct PortalGroundDraw {
@@ -106,6 +125,7 @@ void record_commands(
 	ImageAndView const& aSwapchainAttach,
 	ImageAndView const& aDepthAttach,
 	VkExtent2D const& aImageExtent,
+	VkExtent2D const& aSwapchainExtent,
 	VkBuffer aSceneUBO,
 	glsl::SceneUniform const& aSceneUniform,
 	VkPipelineLayout aGraphicsLayout,
@@ -231,7 +251,9 @@ void record_commands(
 	engine::TemporalAntiAliasing* aDlssTemporal = nullptr,
 	engine::EyeAdaptationMeter* aEyeMeter = nullptr,
 	const VolumetricLightingFrame* aVolumetric = nullptr,
-	const PortalRenderResolution* aPortalResolution = nullptr
+	const PortalRenderResolution* aPortalResolution = nullptr,
+	const PortalDirectionalShadowPass* aPortalShadows = nullptr,
+	const engine::SsrDepthHierarchy* aSsrDepthHierarchy = nullptr
 );
 
 

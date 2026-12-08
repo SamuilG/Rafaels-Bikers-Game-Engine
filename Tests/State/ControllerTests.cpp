@@ -147,11 +147,16 @@ namespace {
             const auto revision = player.State().motionResetRevision;
             for (int repeat = 0; repeat < 4; ++repeat) {
                 camera.RequestFree(); camera.Update(kDt, CameraInput{}, player.State());
-                Require(camera.State().mode == CameraMode::Free, "request switches to Free");
-                camera.RequestFollow(); camera.Update(kDt, CameraInput{}, player.State());
-                Require(camera.State().mode == CameraMode::Follow, "request switches to Follow");
+                Require(camera.State().mode == CameraMode::Free && !camera.FreeFlightOwnsDriveInput(),
+                    "ordinary Free camera preserves drive input routing");
+                Require(camera.ToggleGameplayCamera() && camera.State().mode == CameraMode::Follow &&
+                    !camera.FreeFlightOwnsDriveInput(), "gameplay toggle restores Follow and releases drive input");
+                Require(camera.ToggleGameplayCamera() && camera.State().mode == CameraMode::Free &&
+                    camera.FreeFlightOwnsDriveInput(), "gameplay toggle gives the free camera drive input");
                 Require(player.State().isAlive == alive && player.CanControl() == alive &&
                     player.State().motionResetRevision == revision, "camera mode never revives or suppresses player control");
+                Require(camera.ToggleGameplayCamera() && camera.State().mode == CameraMode::Follow &&
+                    !camera.FreeFlightOwnsDriveInput(), "returning to Follow restores drive input");
             }
         }
         std::puts("PASS camera switching cannot revive the player or disable riding permission");

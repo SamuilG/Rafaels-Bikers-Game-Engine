@@ -89,8 +89,8 @@ remote world.
 Main TAA resolves HDR after transparency and before Bloom/exposure/ACES. RGB-only
 history writeback preserves scene coverage alpha; history alpha remains linear
 depth. Bloom is extracted from resolved HDR using a scene mask that includes
-transparent coverage and excludes the sky and Portal interiors. The mask also
-retains the Portal marker for camera effects. Refraction shards,
+transparent and remote Portal coverage. Sky pixels keep their source Bloom
+eligibility. The same mask retains the Portal marker for camera effects. Refraction shards,
 ground waves, particles, debug overlays and camera effects retain their existing
 display-stage ordering; overlays use the unjittered camera. Diagnostic view
 modes keep their existing pipelines.
@@ -135,10 +135,13 @@ composites linear HDR
 scattering and Beer–Lambert attenuation at full native resolution. Frame Graph
 reports integration, composition and the copy to scene color separately.
 
-The pass runs after SSR, SSAO and optional SSGI, before HDR transparency, TAA
-or DLSS, and the final exposure and Bloom chain. The main view integrates to
-the Portal surface using its depth. Remote Portal views and transparent materials
-keep their current shading path. Forward and diagnostic views bypass the effect.
+The main pass runs after SSR, SSAO and optional SSGI, before HDR transparency,
+TAA or DLSS, exposure and Bloom. The main view integrates to the Portal surface
+using its depth. A visible primary linked Portal integrates from its exit plane
+at quarter viewport width and height with eight ray steps, then blends the
+reconstructed scattering and transmittance into the Portal's HDR color. The
+contribution fades in as the aperture grows or the camera approaches. Forward
+and diagnostic views bypass the effect.
 
 ## Screen-space global illumination
 

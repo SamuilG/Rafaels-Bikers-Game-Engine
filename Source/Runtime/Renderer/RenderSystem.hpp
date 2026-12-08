@@ -14,6 +14,7 @@
 #include "RenderUtilities/CheckpointWave.hpp"
 #include "RenderUtilities/DeferredRendering.hpp"
 #include "RenderUtilities/ScreenSpaceGi.hpp"
+#include "RenderUtilities/SsrDepthHierarchy.hpp"
 #include "RenderUtilities/DlssPass.hpp"
 #include "RenderUtilities/SceneComposition.hpp"
 #include "RenderUtilities/Bloom.hpp"
@@ -327,19 +328,19 @@ namespace engine {
             mCheckpointSurfaceDirty = false;
             ResetTemporalHistory();
         }
-        void ResetPerformanceHistory() {
+        void ResetPerformanceHistory(bool resetTemporal = true) {
             if (mState) mState->renderStats.performance.Reset();
             mGpuTimer.DiscardPending();
             mPassTimer.DiscardPending();
             for (auto& snapshot : mPassGraphs) snapshot.reset();
             if (mFrameGraph.timingState == FrameGraph::TimingState::Pending) mFrameGraph.timingState = FrameGraph::TimingState::Unavailable;
-            ResetTemporalHistory();
+            if (resetTemporal) ResetTemporalHistory();
         }
         void ResetTemporalHistory() {
             mTemporalAa.ResetHistory();
             for (auto& temporal : mPortalTemporal) temporal.ResetHistory();
         }
-        void ConfigureAntiAliasing() {
+        void ConfigureAntiAliasing(bool& sceneResourcesIdle) {
             const uint32_t count = SelectMsaaSamples(RequestedSceneSamples(mState->render), mMsaaSupport.sampleCounts);
             mState->capabilities.activeMsaaSamples = count;
             const bool resized = mAaExtent.width != mSceneExtent.width || mAaExtent.height != mSceneExtent.height;
@@ -348,7 +349,7 @@ namespace engine {
             if (!resized && !samplesChanged && !allocateTemporal) return;
             // Only settings/size changes wait; normal frames retain the existing
             // fence schedule and never wait for a temporal history readback.
-            vkDeviceWaitIdle(mWindow.device);
+            WaitForSceneResources(sceneResourcesIdle);
             if (resized || samplesChanged)
                 mMsaa.Configure(mWindow, mAllocator, mSceneExtent, count, mMsaaSupport.depthResolve);
             if (samplesChanged) {
@@ -743,7 +744,8 @@ namespace engine {
             mDlss.Initialize(mWindow);
             mState->capabilities.dlssAvailable = mDlss.Available();
             mState->capabilities.dlssStatus = mDlss.Status();
-            mSceneExtent = mDlssConfiguredOutput = mWindow.swapchainExtent;
+            mSceneExtent = mSceneOutputExtent = mDlssConfiguredOutput = mWindow.swapchainExtent;
+            mDockViewportSizes = {};
             mMsaaSupport = QueryMsaaSupport(mWindow.physicalDevice);
             mState->capabilities.msaaSampleCounts = mMsaaSupport.sampleCounts;
             mTemporalAa.Initialize(mWindow);
@@ -875,10 +877,6 @@ namespace engine {
             }
 
             AllocateSceneTargets();
-            mPortalSurfaceDesc = BuildPortalSurfaceDesc(mPortalColorImage.view);
-            mPortalRecursiveSurfaceDesc = BuildPortalSurfaceDesc(mPortalRecursiveColorImage.view);
-            mPortal2SurfaceDesc = BuildPortalSurfaceDesc(mPortal2ColorImage.view);
-            mPortal2RecursiveSurfaceDesc = BuildPortalSurfaceDesc(mPortal2RecursiveColorImage.view);
             CreatePortalSurfaceMesh();
 
             // 【清理修复】：SSR 只初始化这一次！
@@ -886,9 +884,7 @@ namespace engine {
             mSsrPipeLayout = create_ssr_pipeline_layout(mWindow, mSsrDescLayout.handle);
             mSsrPipe = create_ssr_pipeline(mWindow, mSsrPipeLayout.handle);
 
-            mVisImage = create_vis_image(mWindow, mAllocator);
-            mCompositeOutputImage = create_offscreen_buffer(mWindow, mAllocator, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-            mPortalShardSceneCopy = create_offscreen_buffer(mWindow, mAllocator);
+            AllocateSceneOutputTargets();
             mPortalShardSceneCopyDesc = BuildPortalSurfaceDesc(mPortalShardSceneCopy.view);
             mPortalViewShardCopyDesc = BuildPortalSurfaceDesc(mPortalViewSceneCopy.view ?
                 mPortalViewSceneCopy.view : mPortalShardSceneCopy.view);
@@ -935,8 +931,6 @@ namespace engine {
                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
             }
             mPortalWaveDesc = lut::alloc_desc_set(mWindow, mDescPool.handle, mPortalWaveDescLayout.handle);
-            for (auto& descriptor : mPortalViewWaveDescs)
-                descriptor = lut::alloc_desc_set(mWindow, mDescPool.handle, mPortalWaveDescLayout.handle);
             WritePortalWaveDescriptors();
             mPortalGroundLayout = create_portal_ground_pipeline_layout(mWindow, mPortalWaveDescLayout.handle,
                 mObjectLayout.handle, mSceneLayout.handle);
@@ -955,7 +949,6 @@ namespace engine {
                 mMosaicUBOs.emplace_back(lut::create_buffer(mAllocator, sizeof(glsl::MosaicUniform), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT));
 
                 mPostDescriptors.push_back(BuildPostDesc(mOffscreenImage.view, mMosaicUBOs.back().buffer));
-                mVisDescriptors.push_back(BuildPostDesc(mVisImage.view, mMosaicUBOs[i].buffer));
                 for (auto& descriptors : mCompositeDescriptors)
                     descriptors.push_back(lut::alloc_desc_set(mWindow, mDescPool.handle, mCompDescLayout.handle));
                 UpdateCompositeDescriptors(i, mOffscreenImage.view);
@@ -988,25 +981,7 @@ namespace engine {
             uiInfo.colorFormat = mWindow.swapchainFormat; uiInfo.depthFormat = cfg::kDepthFormat; uiInfo.imageCount = (uint32_t)mWindow.swapImages.size();
             imguiRenderer.Init(uiInfo);
 
-            VkImageCreateInfo imageInfo{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
-            imageInfo.imageType = VK_IMAGE_TYPE_2D; imageInfo.format = mWindow.swapchainFormat;
-            imageInfo.extent = { mWindow.swapchainExtent.width, mWindow.swapchainExtent.height, 1 };
-            imageInfo.mipLevels = 1; imageInfo.arrayLayers = 1; imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-            imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL; imageInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-            imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE; imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            VmaAllocationCreateInfo allocInfo{ .usage = VMA_MEMORY_USAGE_GPU_ONLY };
-            VkImage rawImage; VmaAllocation rawAlloc;
-            vmaCreateImage(mAllocator.allocator, &imageInfo, &allocInfo, &rawImage, &rawAlloc, nullptr);
-            mFinalSceneImg = lut::Image(mAllocator.allocator, rawImage, rawAlloc);
-
-            VkImageViewCreateInfo viewInfo{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
-            viewInfo.image = mFinalSceneImg.image; viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D; viewInfo.format = mWindow.swapchainFormat;
-            viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; viewInfo.subresourceRange.baseMipLevel = 0; viewInfo.subresourceRange.levelCount = 1;
-            viewInfo.subresourceRange.baseArrayLayer = 0; viewInfo.subresourceRange.layerCount = 1;
-            VkImageView rawView; vkCreateImageView(mWindow.device, &viewInfo, nullptr, &rawView);
-            mFinalSceneView = lut::ImageView(mWindow.device, rawView);
-
-            m_sceneViewportTexId = ImGui_ImplVulkan_AddTexture(mDefaultSampler.handle, mFinalSceneView.handle, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            AllocateViewportTexture();
 
             ImGuiIO& io = ImGui::GetIO();
             io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
@@ -1112,20 +1087,24 @@ namespace engine {
         }
         // 【新增】：只更新，不分配！
         void UpdateSsrDesc(VkDescriptorSet ds, VkImageView colorView, VkImageView depthView, VkImageView normalView, VkBuffer uboBuffer) {
-            VkDescriptorImageInfo imgs[3]{};
+            VkDescriptorImageInfo imgs[4]{};
             imgs[0] = { mPostSampler.handle, colorView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
             imgs[1] = { mPostSampler.handle, depthView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
             imgs[2] = { mPostSampler.handle, normalView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+            const auto hierarchy = mSsrDepthHierarchy.View();
+            imgs[3] = {hierarchy ? mSsrDepthHierarchy.Sampler() : mPostSampler.handle,
+                hierarchy ? hierarchy : depthView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
 
             VkDescriptorBufferInfo ubo{ uboBuffer, 0, VK_WHOLE_SIZE };
 
-            VkWriteDescriptorSet w[4]{};
+            VkWriteDescriptorSet w[5]{};
             w[0] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgs[0], nullptr, nullptr };
             w[1] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgs[1], nullptr, nullptr };
             w[2] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 2, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgs[2], nullptr, nullptr };
             w[3] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 3, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &ubo, nullptr };
+            w[4] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 4, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgs[3], nullptr, nullptr };
 
-            vkUpdateDescriptorSets(mWindow.device, 4, w, 0, nullptr);
+            vkUpdateDescriptorSets(mWindow.device, static_cast<uint32_t>(std::size(w)), w, 0, nullptr);
         }
         void UpdateSsaoDesc(VkDescriptorSet ds, VkImageView secondaryView) {
             const VkDescriptorImageInfo images[]{
@@ -1157,6 +1136,13 @@ namespace engine {
             if (!mEditorAvailable) mState->editor.showEngineUi = false;
             if (mRuntimeUiEnabled && mRuntimeUiController) mRuntimeUiController->SyncGameFlowUi();
 
+            if (mEditorAvailable && mInputSystem && !mEditorProjectActions.openProject &&
+                mInputSystem->IsActionPressed("ToggleEngineUi") &&
+                !mInputSystem->IsActionHeld("ReleaseMouseModifier")) {
+                mState->editor.showEngineUi = !mState->editor.showEngineUi;
+                EngineUi::ShowToast(mState->editor.showEngineUi ? "[ Engine UI Visible ]" : "[ Engine UI Hidden ]");
+            }
+
             UpdateMouseCaptureContext();
             imguiRenderer.BeginFrame(mState->editor.showEngineUi, mInputSystem && mInputSystem->IsMouseCaptured());
             mState->editor.inputCapturesKeyboard =
@@ -1187,35 +1173,11 @@ namespace engine {
 
             // The viewport and UI are presented in every flow state.
             {
-                // Prepare data for this frame
-                glsl::SceneUniform sceneUniforms{};
-                // 1. 获取真实的 UI 视口大小
-                ImVec2 vpSize = EngineUi::GetSceneViewportSize();
-                float width = std::abs(vpSize.x);
-                float height = std::abs(vpSize.y);
-
-                // 确保高度不为 0
-                if (height < 0.1f) height = 0.1f;
-                // 2. 替换掉原来的 mWindow.swapchainExtent
-
-
-                //View 矩阵
                 const auto& sceneCamera = mState->editor.showEngineUi
                     ? mState->editor.sceneCamera.State() : mState->camera.State();
-                glm::mat4 view = glm::inverse(sceneCamera.camera2world);
-                //Aspect Ratio
-                //float aspect = (float)mWindow.swapchainExtent.width / (float)mWindow.swapchainExtent.height;
-                float aspect = width / height;
-
-                //FOV: use the live camera FOV so picking and drag placement match the rendered scene.
-                float fovRadians = glm::radians(std::clamp(sceneCamera.cameraFov, 10.0f, 120.0f));
-
-                glm::mat4 gizmoProj = glm::perspective(
-                    fovRadians,
-                    aspect, // 用算好的 aspect 替换原来的计算
-                    sceneCamera.nearPlane,
-                    sceneCamera.farPlane
-                );
+                const glm::mat4 view = glm::inverse(sceneCamera.camera2world);
+                const auto canvas = ViewportPixelExtent(false);
+                auto gizmoProj = editor_viewport::CanvasProjection(sceneCamera, {canvas.width, canvas.height});
                 //3D 场景拖放接收器绘制视口上的拖放目标
                 //EngineUi::DrawViewportDropTarget(this, mSceneManager, view, gizmoProj);
 
@@ -1269,7 +1231,7 @@ namespace engine {
                         EngineUi::GetSceneViewportSize(),
                         EngineUi::GetSceneViewportDrawList());
                 }
-                vpSize = EngineUi::GetSceneViewportSize();
+                const ImVec2 vpSize = EngineUi::GetSceneViewportSize();
                 UpdateMouseCaptureContext();
                 if (mInputSystem && mState->frame.runGameplay && GameViewportAcceptsInput() &&
                     ImGui::IsMouseClicked(ImGuiMouseButton_Left))
@@ -1483,66 +1445,8 @@ namespace engine {
                     mVisResolvePipe = create_vis_resolve_pipeline(mWindow, mPostPipeLayout.handle, mPostLayout.handle);
                 }
 
-                if (changes.changedSize || changes.changedFormat) {
-                    // 1. 重建所有与屏幕尺寸绑定的画板 (Image)
-                    mVisImage = create_vis_image(mWindow, mAllocator);
-                    mCompositeOutputImage = create_offscreen_buffer(mWindow, mAllocator, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-                    mPortalShardSceneCopy = create_offscreen_buffer(mWindow, mAllocator);
-                    WritePortalSurfaceDesc(mPortalShardSceneCopyDesc, mPortalShardSceneCopy.view);
-
-                    // 2. 重建相纸 (最终 UI 贴图)
-                    VkImageCreateInfo imageInfo{};
-                    imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-                    imageInfo.imageType = VK_IMAGE_TYPE_2D;
-                    imageInfo.format = mWindow.swapchainFormat;
-                    imageInfo.extent = { mWindow.swapchainExtent.width, mWindow.swapchainExtent.height, 1 };
-                    imageInfo.mipLevels = 1;
-                    imageInfo.arrayLayers = 1;
-                    imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-                    imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-                    imageInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-                    imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-                    imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-
-                    VmaAllocationCreateInfo allocInfo{};
-                    allocInfo.usage = VMA_MEMORY_USAGE_GPU_ONLY;
-
-                    VkImage rawImage = VK_NULL_HANDLE;
-                    VmaAllocation rawAlloc = VK_NULL_HANDLE;
-                    vmaCreateImage(mAllocator.allocator, &imageInfo, &allocInfo, &rawImage, &rawAlloc, nullptr);
-                    mFinalSceneImg = lut::Image(mAllocator.allocator, rawImage, rawAlloc);
-
-                    VkImageViewCreateInfo viewInfo{};
-                    viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-                    viewInfo.image = mFinalSceneImg.image;
-                    viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-                    viewInfo.format = mWindow.swapchainFormat;
-                    viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-                    viewInfo.subresourceRange.baseMipLevel = 0;
-                    viewInfo.subresourceRange.levelCount = 1;
-                    viewInfo.subresourceRange.baseArrayLayer = 0;
-                    viewInfo.subresourceRange.layerCount = 1;
-
-                    VkImageView rawView = VK_NULL_HANDLE;
-                    vkCreateImageView(mWindow.device, &viewInfo, nullptr, &rawView);
-                    mFinalSceneView = lut::ImageView(mWindow.device, rawView);
-
-                    if (m_sceneViewportTexId) ImGui_ImplVulkan_RemoveTexture(m_sceneViewportTexId);
-                    m_sceneViewportTexId = ImGui_ImplVulkan_AddTexture(mDefaultSampler.handle, mFinalSceneView.handle, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-
-                    // =====================================================================
-                    // 3. 极其关键！更新旧的描述符，绝不分配新内存！
-                    // =====================================================================
-
-                    // 更新所有简单的单图后处理描述符
-                    UpdatePostDescImage(mVisDescriptors, mVisImage.view);
-                    UpdatePostDescImage(mSpeedPostDescriptors, mCompositeOutputImage.view);
-                    ConfigureSceneResolution(true);
-                    UpdateSceneDescriptorSkybox();
-                }
-
                 PublishPresentationMode();
-                ResetPerformanceHistory();
+                ResetPerformanceHistory(changes.changedFormat);
                 mRecreateSwapchain = false;
                 //===========================UI System================================
                 ImGui::EndFrame(); // 结束 ImGui 帧
@@ -1551,8 +1455,10 @@ namespace engine {
             }
 
             // Advance to next frame
-            ConfigureSceneResolution();
-            ConfigureAntiAliasing();
+            bool sceneResourcesIdle = false;
+            UpdateViewportOutput(sceneResourcesIdle);
+            ConfigureSceneResolution(sceneResourcesIdle);
+            ConfigureAntiAliasing(sceneResourcesIdle);
             if (mSceneTargetsDirty && mState->capabilities.dlssActive)
                 mDlss.BindInputs(mWindow, mDepthBuffer.view, mTemporalAa.Motion().view);
             if (mLastRenderPath != mState->render.path) {
@@ -1560,27 +1466,23 @@ namespace engine {
             }
             if (mState->render.path == RenderPath::Deferred &&
                 (mSceneTargetsDirty || mDeferred.NeedsConfigure(mSceneExtent, mNormalImage.view, mDepthBuffer.view))) {
-                vkDeviceWaitIdle(mWindow.device);
+                WaitForSceneResources(sceneResourcesIdle);
                 mDeferred.Configure(mWindow, mAllocator, mPipeLayout.handle, mSkinnedPipeLayout.handle,
                     mSceneLayout.handle, mSsrDescLayout.handle, mNormalImage.view, mDepthBuffer.view, mSceneExtent);
             }
             if (mSceneTargetsDirty || mComposition.NeedsConfigure(mSceneExtent, mOffscreenImage.view, mState->render.path == RenderPath::Deferred)) {
-                vkDeviceWaitIdle(mWindow.device);
+                WaitForSceneResources(sceneResourcesIdle);
                 const SceneComposition::Views colors{{
-                    {mOffscreenImage.image, mOffscreenImage.view}, {mPortalColorImage.image, mPortalColorImage.view},
-                    {mPortalRecursiveColorImage.image, mPortalRecursiveColorImage.view}, {mPortal2ColorImage.image, mPortal2ColorImage.view},
-                    {mPortal2RecursiveColorImage.image, mPortal2RecursiveColorImage.view}}};
+                    {mOffscreenImage.image, mOffscreenImage.view}}};
                 const SceneComposition::Views bright{{
-                    {mBrightImage.image, mBrightImage.view}, {mPortalBrightImage.image, mPortalBrightImage.view},
-                    {mPortalRecursiveBrightImage.image, mPortalRecursiveBrightImage.view}, {mPortal2BrightImage.image, mPortal2BrightImage.view},
-                    {mPortal2RecursiveBrightImage.image, mPortal2RecursiveBrightImage.view}}};
+                    {mBrightImage.image, mBrightImage.view}}};
                 mComposition.Configure(mWindow, mAllocator, mPipeLayout.handle, mSkinnedPipeLayout.handle, colors, bright,
                     {mSsrOutputImage.image, mSsrOutputImage.view}, {mSsaoRawImage.image, mSsaoRawImage.view}, mState->render.path == RenderPath::Deferred,
                     mSceneExtent);
             }
             if (mState->render.path == RenderPath::Deferred && mState->render.volumetricLighting.enabled &&
                 mVolumetricLighting.NeedsConfigure(mDepthBuffer.view)) {
-                vkDeviceWaitIdle(mWindow.device);
+                WaitForSceneResources(sceneResourcesIdle);
                 mVolumetricLighting.Configure(mWindow, mAllocator, mSceneLayout.handle, mSceneExtent,
                     {mOffscreenImage.image, mOffscreenImage.view}, {mDepthBuffer.image, mDepthBuffer.view});
             }
@@ -1592,7 +1494,7 @@ namespace engine {
                     {motion.image, motion.view}, {mOffscreenImage.image, mOffscreenImage.view},
                     {mSsrOutputImage.image, mSsrOutputImage.view}, {mSsaoRawImage.image, mSsaoRawImage.view}};
                 if (mSceneTargetsDirty || mScreenSpaceGi.NeedsConfigure(mSceneExtent, inputs)) {
-                    vkDeviceWaitIdle(mWindow.device);
+                    WaitForSceneResources(sceneResourcesIdle);
                     mDeferred.EnableGi(mWindow);
                     mScreenSpaceGi.Configure(mWindow, mAllocator, inputs, mSceneExtent);
                     mTemporalAa.ResetHistory();
@@ -1659,20 +1561,10 @@ namespace engine {
                     mState->render.particlesEnabled = !mState->render.particlesEnabled;
                     std::printf("Particles: %s\n", mState->render.particlesEnabled ? "ON" : "OFF");
                 }
-                if (mState->frame.runSimulationSystems && GameViewportAcceptsGameplayInput() && !editorCapturesKeyboard && mInputSystem->IsActionPressed("CameraThirdPersonToggle")) {
-                    // T
-                    if (mState->camera.State().thirdPersonMode) mState->camera.RequestFree();
-                    else mState->camera.RequestFollow();
+                if (mState->frame.runSimulationSystems && GameViewportAcceptsGameplayInput() && !editorCapturesKeyboard &&
+                    mInputSystem->IsActionPressed("CameraThirdPersonToggle") && mState->camera.ToggleGameplayCamera()) {
                     std::printf("Camera: %s\n", mState->camera.State().thirdPersonMode ? "Third Person" : "Free Fly");
-
                 }
-              
-                if (mEditorAvailable && !mEditorProjectActions.openProject && mInputSystem->IsActionPressed("ToggleEngineUi") &&
-                    !mInputSystem->IsActionHeld("ReleaseMouseModifier")) {
-                    mState->editor.showEngineUi = !mState->editor.showEngineUi;
-                    EngineUi::ShowToast(mState->editor.showEngineUi ? "[ Engine UI Visible ]" : "[ Engine UI Hidden ]");
-                }
-
                 if (mRuntimeUiEnabled && mInputSystem->IsActionPressed("MenuBack") &&
                     GameViewportAcceptsInput() && !editorCapturesKeyboard && mRuntimeUiManager) {
                     mRuntimeUiManager->TriggerEvent("MenuBack");
@@ -1733,10 +1625,9 @@ namespace engine {
 
 			//重新获取一次 UI 视口尺寸//re-fetch UI viewport size
          
-            ImVec2 finalVpSize = mState->editor.showEngineUi && mRenderingGameViewport
-                ? EngineUi::GetGameViewportSize() : EngineUi::GetSceneViewportSize();
-            float finalWidth = std::max(1.0f, std::abs(finalVpSize.x));
-            float finalHeight = std::max(1.0f, std::abs(finalVpSize.y));
+            const auto projectionExtent = ViewportPixelExtent(mRenderingGameViewport);
+            const uint32_t finalWidth = projectionExtent.width;
+            const uint32_t finalHeight = projectionExtent.height;
             const int frameRenderMode = ActiveRenderMode();
             if (mLastFrameRenderMode != frameRenderMode || mLastFrameRenderedGame != mRenderingGameViewport) {
                 // Do not average the diagnostic camera/pass and Game rendering together.
@@ -1749,8 +1640,8 @@ namespace engine {
             const CameraState& renderCamera = RenderCameraState();
             update_scene_uniforms(
                 sceneUniforms,
-                static_cast<uint32_t>(finalWidth),
-                static_cast<uint32_t>(finalHeight),
+                finalWidth,
+                finalHeight,
                 renderCamera, frameRenderMode
             );
             const bool renderingGameCamera = !mState->editor.showEngineUi || mRenderingGameViewport;
@@ -1763,12 +1654,10 @@ namespace engine {
 
             if (mState->editor.showEngineUi && !mRenderingGameViewport && mSceneManager) {
                 const auto& playerCamera = mState->camera.State();
-                const ImVec2 gameSize = EngineUi::GetGameViewportSize();
-                const auto gameWidth = static_cast<uint32_t>(std::max(1.0f, std::abs(gameSize.x)));
-                const auto gameHeight = static_cast<uint32_t>(std::max(1.0f, std::abs(gameSize.y)));
+                const auto gameExtent = ViewportPixelExtent(true);
                 const editor_camera_gizmo::CameraView cameraView{
                     playerCamera.camera2world, playerCamera.cameraFov,
-                    float(gameWidth) / float(gameHeight), playerCamera.nearPlane, playerCamera.farPlane
+                    float(gameExtent.width) / float(gameExtent.height), playerCamera.nearPlane, playerCamera.farPlane
                 };
                 // ImGui has top-down pixels; the overlay projects with an unflipped
                 // RH_ZO lens and converts NDC Y to screen Y exactly once.
@@ -1836,7 +1725,7 @@ namespace engine {
             ImageAndView depthTarget = { mDepthBuffer.image, mDepthBuffer.view };
             ImageAndView shadowTarget = { mShadowMap.image,   mShadowMap.view };
 
-            ImageAndView finalSceneTarget = { mFinalSceneImg.image, mFinalSceneView.handle };
+            ImageAndView finalSceneTarget = { mFinalScene.image, mFinalScene.view };
             // =========================================================
             //UI system 拖拽
             // =========================================================
@@ -1898,7 +1787,8 @@ namespace engine {
                 }
             }
             // Draw scene-provided debug geometry without evaluating gameplay.
-            update_directional_shadows(sceneUniforms, mSceneRenderer.GetDirectionalLight(),
+            const auto directionalLight = mSceneRenderer.GetDirectionalLight();
+            update_directional_shadows(sceneUniforms, directionalLight,
                 RenderCameraState().nearPlane, RenderCameraState().farPlane);
             if (mState->editor.showEngineUi && !mRenderingGameViewport && mSceneDebugDraw) mSceneDebugDraw(mDebugRenderer);
             const bool editorBackdrop = mState->editor.showEngineUi && !mRenderingGameViewport &&
@@ -1929,9 +1819,11 @@ namespace engine {
 
             std::vector<RenderBatch> skinnedBatches;
             std::vector<glm::mat4> temporalBones;
+            uint64_t portalShadowSkinFingerprint = 0;
             if (mSceneManager && mBoneSSBO.buffer != VK_NULL_HANDLE) {
                 void* ptr;
-                vmaMapMemory(mAllocator.allocator, mBoneSSBO.allocation, &ptr);
+                if (const auto result = vmaMapMemory(mAllocator.allocator, mBoneSSBO.allocation, &ptr); result != VK_SUCCESS)
+                    throw lut::Error("Unable to map the bone buffer: {}", lut::to_string(result));
                 size_t boneCount = 0;
                 skinnedBatches = mSceneRenderer.BuildSkinned(
                     static_cast<glm::mat4*>(ptr), kMaxBoneMatrices, boneCount);
@@ -1944,6 +1836,11 @@ namespace engine {
                         skinnedBatches.push_back(batch);
                     }
                     boneCount += mCheckpointReplica.bones.size();
+                }
+                if ((mPortalEnabled || mPortal2Enabled) && !skinnedBatches.empty()) {
+                    ProfileHash pose;
+                    pose.Bytes(ptr, std::min(boneCount, kMaxBoneMatrices) * sizeof(glm::mat4));
+                    portalShadowSkinFingerprint = pose.value;
                 }
                 if ((mState->render.taaEnabled || UsesScreenSpaceGi(mState->render) ||
                     mForceFrameGraphCapture || mState->editor.showFrameGraph) && ActiveRenderMode() == view_mode::Default) {
@@ -1974,6 +1871,34 @@ namespace engine {
                 ? BuildPortalSceneUniform(sceneUniforms, finalWidth, finalHeight) : sceneUniforms;
             glsl::SceneUniform portal2SceneUniform = portal2VisibleForFrame
                 ? BuildPortal2SceneUniform(sceneUniforms, finalWidth, finalHeight) : sceneUniforms;
+            const bool crossingForShadows = portalTransition.active || RenderCameraState().portalCameraActive;
+            const auto fitPortalShadows = [&](glsl::SceneUniform& uniform, uint32_t resolution) {
+                update_directional_shadows(uniform, directionalLight, RenderCameraState().nearPlane,
+                    RenderCameraState().farPlane, resolution);
+            };
+            PortalDirectionalShadowPass portalShadowPass{};
+            portalShadowPass.resourceRevision = mModelUploads;
+            portalShadowPass.skinFingerprint = portalShadowSkinFingerprint;
+            portalShadowPass.lightEntityId = directionalLight.entityId;
+            const auto preparePortalShadows = [&](size_t slot, const std::optional<glm::vec4>& aperture,
+                glsl::SceneUniform& camera) {
+                auto& resolution = mPortalShadowResolutions[slot];
+                if (!aperture) {
+                    resolution = 0;
+                    return;
+                }
+                const auto span = glm::vec2(aperture->z, aperture->w) - glm::vec2(*aperture);
+                resolution = ChoosePortalShadowResolution(std::max(span.x, span.y), resolution, crossingForShadows);
+                fitPortalShadows(camera, resolution);
+                constexpr VkExtent2D cacheExtent{kPortalCachedShadowResolution, kPortalCachedShadowResolution};
+                if (resolution > cacheExtent.width || camera.directionalShadow.raster.z < 0.5f) return;
+                auto& cache = mPortalFarShadowImages[slot];
+                if (!cache.image) cache = create_depth_buffer(mWindow, mAllocator, cacheExtent,
+                    VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+                portalShadowPass.roots[slot] = {cache.image, &mPortalFarShadowHistories[slot], &mPortalFarShadowInitialized[slot]};
+            };
+            preparePortalShadows(0, portalAperture, portalSceneUniform);
+            preparePortalShadows(1, portal2Aperture, portal2SceneUniform);
             const auto buildPortalBatches = [&](const glsl::SceneUniform& camera) {
                 if (!mSceneManager) return finalBatches;
                 const auto frustum = cullingEnabled
@@ -2017,7 +1942,8 @@ namespace engine {
                     auto camera = BuildPortalSceneUniformForCameraTransform(
                         sceneUniforms, finalWidth, finalHeight, cameraWorld, LivePortalFovDegrees(fovs[i]));
                     camera.portalClipPlane = BuildPortalClipPlane(destination);
-                    camera.directionalShadow.raster.w = 0.5f;
+                    fitPortalShadows(camera, std::min(kPortalCachedShadowResolution,
+                        ChoosePortalShadowResolution(std::max(span.x, span.y), 0, crossingForShadows)));
                     views[i] = PortalNestedView{camera, buildPortalBatches(camera)};
                 }
                 return views;
@@ -2057,7 +1983,7 @@ namespace engine {
                 mTemporalAa.ResetHistory();
                 mLastVolumeSettings = activeVolumeSettings;
             }
-            const VolumetricLightingFrame volumeFrame{mVolumetricLighting, volumeSettings};
+            VolumetricLightingFrame volumeFrame{mVolumetricLighting, volumeSettings};
             const bool bloomActive = defaultMode && mState->render.bloomEnabled && mState->render.bloomStrength > 0.0f &&
                 !indirectOnly;
             const auto& eyeSettings = mState->render.eyeAdaptation;
@@ -2071,8 +1997,9 @@ namespace engine {
             // The frame-slot fence above already covers the meter's image-to-buffer copy.
             eyeStatus = eyeActive ? mEyeExposure.Update(eyeSettings, manualExposure, dt, mEyeMeter.Read(mFrameIndex))
                 : EyeAdaptationStatus{false, manualExposure, manualExposure, 0.0f};
+            const glm::vec2 scenePixelSize(mSceneExtent.width, mSceneExtent.height);
             const bool motionEnabled = mTemporalAa.BeginFrame(mState->render, sceneUniforms.camera,
-                sceneUniforms.projection, glm::vec2(finalWidth, finalHeight), mSceneRenderer.Source(),
+                sceneUniforms.projection, scenePixelSize, mSceneRenderer.Source(),
                 temporalEnabled || giEnabled || dlssActive, temporalEnabled || dlssActive, dlssActive ? mDlss.JitterPhases() : 16);
             const VkExtent2D halfPortalExtent{(mSceneExtent.width + 1) / 2, (mSceneExtent.height + 1) / 2};
             const bool crossingPortal = portalTransition.active || RenderCameraState().portalCameraActive;
@@ -2094,16 +2021,48 @@ namespace engine {
                 {choosePortalExtent(0, portalAperture, mPortalSurfaceTransform),
                  choosePortalExtent(1, portal2Aperture, mPortal2SurfaceTransform)},
                 {halfPortalExtent, halfPortalExtent}};
+            const auto needsScratch = [&](std::size_t i) {
+                return (portalVisibleForFrame && portalNestedViews[i].has_value()) ||
+                    (portal2VisibleForFrame && portal2NestedViews[i].has_value());
+            };
+            PreparePortalTargets({
+                portalVisibleForFrame ? portalResolution.primary[0] : VkExtent2D{},
+                needsScratch(0) ? portalResolution.nested[0] : VkExtent2D{},
+                portal2VisibleForFrame ? portalResolution.primary[1] : VkExtent2D{},
+                needsScratch(1) ? portalResolution.nested[1] : VkExtent2D{}});
+            if (volumeActive && mPortalPreviewPairLinked) {
+                const std::optional<glm::vec4>* apertures[]{&portalAperture, &portal2Aperture};
+                const glm::mat4* surfaces[]{&mPortalSurfaceTransform, &mPortal2SurfaceTransform};
+                for (std::size_t i = 0; i < volumeFrame.portals.size(); ++i) {
+                    const auto& aperture = *apertures[i];
+                    if (!aperture) continue;
+                    const auto& surface = *surfaces[i];
+                    const glm::vec2 span = glm::vec2(aperture->z, aperture->w) - glm::vec2(*aperture);
+                    const float coverage = std::sqrt(std::max(0.0f, span.x * span.y));
+                    const float size = std::max(glm::length(glm::vec3(surface[0])), glm::length(glm::vec3(surface[1])));
+                    const float distance = glm::distance(glm::vec3(sceneUniforms.cameraPos), glm::vec3(surface[3]));
+                    const float widthsAway = distance / std::max(size, 0.001f);
+                    const float weight = crossingPortal && widthsAway < 3.0f ? 1.0f :
+                        std::max(glm::smoothstep(0.15f, 0.30f, coverage),
+                            1.0f - glm::smoothstep(1.5f, 2.75f, widthsAway));
+                    if (weight <= 0.0f) continue;
+                    auto& target = mPortalTargets[i * 2];
+                    if (!target.volume.set)
+                        target.volume = mVolumetricLighting.CreatePortalTarget(mWindow, mAllocator,
+                            target.descriptors.handle, target.extent, target.depth.view);
+                    volumeFrame.portals[i] = &target.volume;
+                    volumeFrame.portalWeights[i] = weight;
+                }
+            }
             std::array<bool, 2> portalTemporalEnabled{};
             const glsl::SceneUniform* portalCameras[]{&portalSceneUniform, &portal2SceneUniform};
             const bool portalEnabled[]{portalVisibleForFrame, portal2VisibleForFrame};
             for (size_t i = 0; i < mPortalTemporal.size(); ++i) {
                 const auto& camera = *portalCameras[i];
                 portalTemporalEnabled[i] = mPortalTemporal[i].BeginFrame(mState->render, camera.camera, camera.projection,
-                    glm::vec2(finalWidth, finalHeight), mSceneRenderer.Source(), temporalEnabled &&
+                    scenePixelSize, mSceneRenderer.Source(), temporalEnabled &&
                     mState->render.path == RenderPath::Deferred && portalEnabled[i], true, 16, portalResolution.primary[i]);
                 if (portalTemporalEnabled[i] && !mPortalTemporalAllocated[i]) {
-                    vkDeviceWaitIdle(mWindow.device);
                     mPortalTemporal[i].Resize(mWindow, mAllocator, mSceneExtent, mCmdBuffers.size());
                     mPortalTemporalAllocated[i] = true;
                 }
@@ -2133,14 +2092,13 @@ namespace engine {
                     temporalBatches(finalBatches, false), temporalBatches(skinnedBatches, false), temporalBones,
                     deferred ? mOffscreenImage.view : mCompositeOutputImage.view, mDepthBuffer.view,
                     sceneUniforms.checkpointWave, mComposition.Reactive(0).view);
-                const VkImageView portalColors[]{mPortalColorImage.view, mPortal2ColorImage.view};
-                const VkImageView portalDepths[]{mPortalDepthImage.view, mPortal2DepthImage.view};
                 const std::vector<RenderBatch>* portalDraws[]{&portalBatches, &portal2Batches};
                 for (size_t i = 0; i < mPortalTemporal.size(); ++i) if (portalTemporalEnabled[i]) {
                     const auto& camera = *portalCameras[i];
+                    const auto& portal = mPortalTargets[i * 2];
                     mPortalTemporal[i].Prepare(mWindow, mAllocator, mFrameIndex, camera.projCam, camera.projection,
                         temporalBatches(*portalDraws[i], true), temporalBatches(skinnedBatches, true), temporalBones,
-                        portalColors[i], portalDepths[i], {}, mComposition.Reactive(i == 0 ? 1 : 3).view);
+                        portal.color.view, portal.depth.view, {}, mComposition.Reactive(uint32_t(i * 2 + 1)).view);
                 }
                 temporalIndexCounts.reserve(mModel.meshes.size());
                 for (const auto& mesh : mModel.meshes) temporalIndexCounts.push_back(uint32_t(mesh.indices.size()));
@@ -2150,22 +2108,13 @@ namespace engine {
                 {portalTemporalEnabled[0] ? &mPortalTemporal[0] : nullptr, portalTemporalEnabled[1] ? &mPortalTemporal[1] : nullptr}};
             const ScreenSpaceGiFrame giFrame{mScreenSpaceGi, mTemporalAa, sceneUniforms, mState->render.ssgi,
                 mTemporalAa.FrameNumber(), mTemporalAa.HistoryValid()};
-            ImageAndView portalColorTarget{ mPortalColorImage.image, mPortalColorImage.view };
-            ImageAndView portalBrightTarget{ mPortalBrightImage.image, mPortalBrightImage.view };
-            ImageAndView portalNormalTarget{ mPortalNormalImage.image, mPortalNormalImage.view };
-            ImageAndView portalDepthTarget{ mPortalDepthImage.image, mPortalDepthImage.view };
-            ImageAndView portalRecursiveColorTarget{ mPortalRecursiveColorImage.image, mPortalRecursiveColorImage.view };
-            ImageAndView portalRecursiveBrightTarget{ mPortalRecursiveBrightImage.image, mPortalRecursiveBrightImage.view };
-            ImageAndView portalRecursiveNormalTarget{ mPortalRecursiveNormalImage.image, mPortalRecursiveNormalImage.view };
-            ImageAndView portalRecursiveDepthTarget{ mPortalRecursiveDepthImage.image, mPortalRecursiveDepthImage.view };
-            ImageAndView portal2ColorTarget{ mPortal2ColorImage.image, mPortal2ColorImage.view };
-            ImageAndView portal2BrightTarget{ mPortal2BrightImage.image, mPortal2BrightImage.view };
-            ImageAndView portal2NormalTarget{ mPortal2NormalImage.image, mPortal2NormalImage.view };
-            ImageAndView portal2DepthTarget{ mPortal2DepthImage.image, mPortal2DepthImage.view };
-            ImageAndView portal2RecursiveColorTarget{ mPortal2RecursiveColorImage.image, mPortal2RecursiveColorImage.view };
-            ImageAndView portal2RecursiveBrightTarget{ mPortal2RecursiveBrightImage.image, mPortal2RecursiveBrightImage.view };
-            ImageAndView portal2RecursiveNormalTarget{ mPortal2RecursiveNormalImage.image, mPortal2RecursiveNormalImage.view };
-            ImageAndView portal2RecursiveDepthTarget{ mPortal2RecursiveDepthImage.image, mPortal2RecursiveDepthImage.view };
+            struct PortalTargetViews { ImageAndView color, bright, normal, depth; };
+            std::array<PortalTargetViews, 4> portalTargets{};
+            for (std::size_t i = 0; i < portalTargets.size(); ++i) {
+                const auto& target = mPortalTargets[i];
+                portalTargets[i] = {{target.color.image, target.color.view}, {target.bright.image, target.bright.view},
+                    {target.normal.image, target.normal.view}, {target.depth.image, target.depth.view}};
+            }
             // =========================================================
             // Record and submit commands for this frame
             // 在 Update 函数末尾找到 record_commands 调用，修改如下：
@@ -2179,7 +2128,7 @@ namespace engine {
                 auto& context = frameGraph->profileContext;
                 context.renderer = mState->render.path == RenderPath::Deferred ? "Deferred" : "Forward";
                 context.device = mProfileDeviceName;
-                context.width = mWindow.swapchainExtent.width; context.height = mWindow.swapchainExtent.height;
+                context.width = mSceneOutputExtent.width; context.height = mSceneOutputExtent.height;
                 context.samples = mState->capabilities.activeMsaaSamples; context.taa = temporalEnabled;
                 if (dlssActive)
                     frameGraph->view += std::format(" | DLSS Quality {}x{} to {}x{}", mSceneExtent.width,
@@ -2265,7 +2214,7 @@ namespace engine {
                 portalBranch("Portal B", mPortal2Enabled, portal2EnabledForFrame, portal2VisibleForFrame);
                 FrameGraphCapture capture(frameGraph);
                 capture.Image(colorTarget.image, "Swapchain", mWindow.swapchainExtent, mWindow.swapchainFormat, 1, false, true);
-                capture.Image(finalSceneTarget.image, "Viewport output", mWindow.swapchainExtent, mWindow.swapchainFormat);
+                capture.Image(finalSceneTarget.image, "Viewport output", mSceneOutputExtent, mWindow.swapchainFormat);
             }
             const auto portalEffects = CollectPortalEffects(dt, frameRenderMode, portalShardClipFromWorld);
             const auto portalWavePass = PreparePortalWavePass(portalEffects.wave);
@@ -2293,6 +2242,7 @@ namespace engine {
                 colorTarget,           // 现在的 Swapchain 目标
                 depthTarget,
                 mSceneExtent,
+                mWindow.swapchainExtent,
                 mSceneUBO.buffer,
                 sceneUniforms,
                 mPipeLayout.handle,
@@ -2379,33 +2329,33 @@ namespace engine {
                 &portalSceneUniform,
                 &portalNestedViews,
                 &portalBatches,
-                &portalColorTarget,
-                &portalBrightTarget,
-                &portalNormalTarget,
-                &portalDepthTarget,
-                &portalRecursiveColorTarget,
-                &portalRecursiveBrightTarget,
-                &portalRecursiveNormalTarget,
-                &portalRecursiveDepthTarget,
+                &portalTargets[0].color,
+                &portalTargets[0].bright,
+                &portalTargets[0].normal,
+                &portalTargets[0].depth,
+                &portalTargets[1].color,
+                &portalTargets[1].bright,
+                &portalTargets[1].normal,
+                &portalTargets[1].depth,
                 mPortalSurfacePipe.handle,
-                mPortalSurfaceDesc,
-                mPortalRecursiveSurfaceDesc,
+                mPortalTargets[0].surfaceSet,
+                mPortalTargets[1].surfaceSet,
                 mPortalMeshIndex,
                 &mPortalSurfaceTransform,
                 portal2VisibleForFrame,
                 &portal2SceneUniform,
                 &portal2NestedViews,
                 &portal2Batches,
-                &portal2ColorTarget,
-                &portal2BrightTarget,
-                &portal2NormalTarget,
-                &portal2DepthTarget,
-                &portal2RecursiveColorTarget,
-                &portal2RecursiveBrightTarget,
-                &portal2RecursiveNormalTarget,
-                &portal2RecursiveDepthTarget,
-                mPortal2SurfaceDesc,
-                mPortal2RecursiveSurfaceDesc,
+                &portalTargets[2].color,
+                &portalTargets[2].bright,
+                &portalTargets[2].normal,
+                &portalTargets[2].depth,
+                &portalTargets[3].color,
+                &portalTargets[3].bright,
+                &portalTargets[3].normal,
+                &portalTargets[3].depth,
+                mPortalTargets[2].surfaceSet,
+                mPortalTargets[3].surfaceSet,
                 &mPortal2SurfaceTransform,
                 mState->effects.portalEffectTime,
                 &mGpuTimer, static_cast<uint32_t>(mFrameIndex), &antiAliasing, frameGraph,
@@ -2413,7 +2363,8 @@ namespace engine {
                 drawCheckpointSurface ? &checkpointSurface : nullptr,
                 mState->render.path == RenderPath::Deferred ? &mDeferred : nullptr, &mComposition, frameGraph ? &mPassTimer : nullptr,
                 giEnabled ? &giFrame : nullptr, dlssActive ? &mDlss : nullptr, dlssActive ? &mTemporalAa : nullptr,
-                eyeActive ? &mEyeMeter : nullptr, volumeActive ? &volumeFrame : nullptr, &portalResolution
+                eyeActive ? &mEyeMeter : nullptr, volumeActive ? &volumeFrame : nullptr, &portalResolution, &portalShadowPass,
+                &mSsrDepthHierarchy
             );
             if (frameGraph) {
                 frameGraph->comparison = mProfileHistory.Summaries();
@@ -2452,9 +2403,16 @@ namespace engine {
             mGpuTimer.Shutdown();
             mPassTimer.Shutdown(); mPassGraphs.clear();
             mScreenSpaceGi = {};
+            mSsrDepthHierarchy = {};
             mTemporalAa.Shutdown();
             for (auto& temporal : mPortalTemporal) temporal.Shutdown();
             mPortalTemporalAllocated = {};
+            mPortalTargets = {};
+            mCachedPortalTargets.clear();
+            mPortalFarShadowImages = {};
+            mPortalFarShadowHistories = {};
+            mPortalFarShadowInitialized = {};
+            mPortalShadowResolutions = {};
             mComposition.Shutdown();
             mBloom.Shutdown();
             mVolumetricLighting.Shutdown();
@@ -2487,6 +2445,9 @@ namespace engine {
             if (mGameHudReset) mGameHudReset();
             mGameHudDraw = {};
             mGameHudReset = {};
+            if (m_sceneViewportTexId) ImGui_ImplVulkan_RemoveTexture(m_sceneViewportTexId);
+            m_sceneViewportTexId = VK_NULL_HANDLE;
+            mFinalScene = {};
             ::imguiRenderer.Shutdown();
 
         }
@@ -2665,27 +2626,81 @@ namespace engine {
             return pass;
         }
 
+        struct PortalRenderTarget {
+            VkExtent2D extent{};
+            lut::ImageWithView color, bright, normal, depth;
+            VolumetricLighting::PortalTarget volume;
+            lut::DescriptorPool descriptors;
+            VkDescriptorSet surfaceSet = VK_NULL_HANDLE;
+            VkDescriptorSet waveSet = VK_NULL_HANDLE;
+            VkDescriptorSet compositionSet = VK_NULL_HANDLE;
+        };
+
+        struct CachedPortalTarget {
+            PortalRenderTarget target;
+            uint64_t lastSubmission;
+        };
+
+        PortalRenderTarget CreatePortalTarget(VkExtent2D extent) {
+            PortalRenderTarget target;
+            target.extent = extent;
+            target.color = create_offscreen_buffer(mWindow, mAllocator, extent, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+            target.bright = create_offscreen_buffer(mWindow, mAllocator, extent);
+            target.normal = create_normal_buffer(mWindow, mAllocator, extent);
+            target.depth = create_depth_buffer(mWindow, mAllocator, extent);
+            target.descriptors = lut::create_descriptor_pool(mWindow, 20, 4);
+            target.surfaceSet = lut::alloc_desc_set(mWindow, target.descriptors.handle, mObjectLayout.handle);
+            WritePortalSurfaceDesc(target.surfaceSet, target.color.view, target.bright.view);
+            target.waveSet = lut::alloc_desc_set(mWindow, target.descriptors.handle, mPortalWaveDescLayout.handle);
+            WritePortalWaveDescriptor(target.waveSet, target.depth.view,
+                mPortalViewSceneCopy.view ? mPortalViewSceneCopy.view : mPortalShardSceneCopy.view);
+            target.compositionSet = mComposition.CreatePortalViewSet(mWindow, target.descriptors.handle,
+                {target.color.image, target.color.view}, {target.bright.image, target.bright.view});
+            return target;
+        }
+
+        void PreparePortalTargets(const std::array<VkExtent2D, 4>& extents) {
+            const auto matches = [](VkExtent2D a, VkExtent2D b) { return a.width == b.width && a.height == b.height; };
+            for (std::size_t i = 0; i < extents.size(); ++i) {
+                auto& target = mPortalTargets[i];
+                if (target.color.image && !matches(target.extent, extents[i]))
+                    mCachedPortalTargets.push_back({std::exchange(target, PortalRenderTarget{}), mLastModelSubmission});
+            }
+            for (std::size_t i = 0; i < extents.size(); ++i) {
+                auto& target = mPortalTargets[i];
+                const auto extent = extents[i];
+                if (extent.width && extent.height && !target.color.image) {
+                    const auto cached = std::find_if(mCachedPortalTargets.begin(), mCachedPortalTargets.end(),
+                        [&](const auto& entry) { return matches(entry.target.extent, extent); });
+                    if (cached == mCachedPortalTargets.end()) target = CreatePortalTarget(extent);
+                    else {
+                        // These descriptor sets are immutable. The graphics queue and image
+                        // barriers order reuse even when the previous use has not retired yet.
+                        target = std::move(cached->target);
+                        mCachedPortalTargets.erase(cached);
+                    }
+                }
+                mComposition.SetPortalView(uint32_t(i + 1), {target.color.image, target.color.view},
+                    {target.bright.image, target.bright.view}, target.compositionSet);
+            }
+            // Keep a short, bounded cache for tier changes and quick reopen. In-flight
+            // targets stay alive through their last graphics submission regardless of age.
+            constexpr uint64_t cacheFrames = 48;
+            std::size_t reusable = 0;
+            std::erase_if(mCachedPortalTargets, [&](const auto& entry) {
+                return entry.lastSubmission <= mCompletedModelSubmission &&
+                    (mLastModelSubmission - entry.lastSubmission >= cacheFrames || ++reusable > extents.size());
+            });
+        }
+
         void AllocateSceneTargets() {
             mDepthBuffer = create_depth_buffer(mWindow, mAllocator, mSceneExtent, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+            mSsrDepthHierarchy.Configure(mWindow, mAllocator, {mDepthBuffer.image, mDepthBuffer.view}, mSceneExtent);
             mSsaoPortalDepth = create_depth_buffer(mWindow, mAllocator, mSceneExtent, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
             mOffscreenImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent,
                 mState->capabilities.dlssActive ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0);
-            mPortalColorImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-            mPortalBrightImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent);
-            mPortalNormalImage = create_normal_buffer(mWindow, mAllocator, mSceneExtent);
-            mPortalDepthImage = create_depth_buffer(mWindow, mAllocator, mSceneExtent);
-            mPortalRecursiveColorImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-            mPortalRecursiveBrightImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent);
-            mPortalRecursiveNormalImage = create_normal_buffer(mWindow, mAllocator, mSceneExtent);
-            mPortalRecursiveDepthImage = create_depth_buffer(mWindow, mAllocator, mSceneExtent);
-            mPortal2ColorImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-            mPortal2BrightImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent);
-            mPortal2NormalImage = create_normal_buffer(mWindow, mAllocator, mSceneExtent);
-            mPortal2DepthImage = create_depth_buffer(mWindow, mAllocator, mSceneExtent);
-            mPortal2RecursiveColorImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-            mPortal2RecursiveBrightImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent);
-            mPortal2RecursiveNormalImage = create_normal_buffer(mWindow, mAllocator, mSceneExtent);
-            mPortal2RecursiveDepthImage = create_depth_buffer(mWindow, mAllocator, mSceneExtent);
+            mPortalTargets = {};
+            mCachedPortalTargets.clear();
             mNormalImage = create_normal_buffer(mWindow, mAllocator, mSceneExtent);
             mSsrOutputImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent);
             mBrightImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent);
@@ -2704,16 +2719,107 @@ namespace engine {
             else mPortalViewSceneCopy = {};
         }
 
-        void ConfigureSceneResolution(bool outputChanged = false) {
+        void WaitForSceneResources(bool& sceneResourcesIdle) {
+            if (sceneResourcesIdle) return;
+            vkDeviceWaitIdle(mWindow.device);
+            sceneResourcesIdle = true;
+        }
+
+        static bool SameExtent(VkExtent2D a, VkExtent2D b) {
+            return a.width == b.width && a.height == b.height;
+        }
+
+        VkExtent2D ViewportPixelExtent(bool game) const {
+            if (!mState->editor.showEngineUi) return mWindow.swapchainExtent;
+            const auto extent = game ? EngineUi::GetGameViewportPixelExtent() : EngineUi::GetSceneViewportPixelExtent();
+            if (extent.width && extent.height) return extent;
+            const auto scene = EngineUi::GetSceneViewportPixelExtent();
+            return scene.width && scene.height ? scene : mSceneOutputExtent;
+        }
+
+        VkExtent2D ChooseViewportOutput() {
+            const auto framebuffer = mWindow.swapchainExtent;
+            if (!mState->editor.showEngineUi) return framebuffer;
+
+            auto& size = mDockViewportSizes[mRenderingGameViewport ? 1 : 0];
+            const bool visible = mRenderingGameViewport ? mState->editor.isGameViewportVisible :
+                mState->editor.isSceneViewportVisible;
+            if (!visible) {
+                size.stableFrames = 0;
+                const auto previous = size.current.width ? size.current : mSceneOutputExtent;
+                return {std::min(previous.width, framebuffer.width), std::min(previous.height, framebuffer.height)};
+            }
+
+            const auto measured = ViewportPixelExtent(mRenderingGameViewport);
+            constexpr uint32_t step = 32;
+            const auto bucket = [](uint32_t pixels, uint32_t limit) {
+                return std::min(((std::min(pixels, limit) + step - 1) / step) * step, limit);
+            };
+            const VkExtent2D candidate{bucket(measured.width, framebuffer.width), bucket(measured.height, framebuffer.height)};
+            if (!size.current.width || !size.current.height || size.current.width > framebuffer.width ||
+                size.current.height > framebuffer.height) {
+                size.current = candidate;
+                size.stableFrames = 0;
+            } else if (SameExtent(size.current, candidate)) {
+                size.stableFrames = 0;
+            } else {
+                if (!SameExtent(size.pending, candidate)) {
+                    size.pending = candidate;
+                    size.stableFrames = 0;
+                }
+                // Ignore transient tiers passed through while dragging a splitter.
+                if (++size.stableFrames >= 3) size.current = candidate;
+            }
+            return size.current;
+        }
+
+        void AllocateSceneOutputTargets() {
+            mCompositeOutputImage = create_offscreen_buffer(mWindow, mAllocator, mSceneOutputExtent,
+                VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+            mPortalShardSceneCopy = create_offscreen_buffer(mWindow, mAllocator, mSceneOutputExtent);
+        }
+
+        void AllocateViewportTexture() {
+            mFinalScene = create_offscreen_buffer(mWindow, mAllocator, mSceneOutputExtent, 0, mWindow.swapchainFormat);
+            mViewportTextureFormat = mWindow.swapchainFormat;
+            if (!m_sceneViewportTexId) {
+                m_sceneViewportTexId = ImGui_ImplVulkan_AddTexture(mDefaultSampler.handle, mFinalScene.view,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                return;
+            }
+            // Keep the ImGui Vulkan texture descriptor at binding 0 stable. The
+            // current draw list already refers to it, and previous frames have retired.
+            const VkDescriptorImageInfo image{mDefaultSampler.handle, mFinalScene.view,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            const VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+                m_sceneViewportTexId, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &image};
+            vkUpdateDescriptorSets(mWindow.device, 1, &write, 0, nullptr);
+        }
+
+        void UpdateViewportOutput(bool& sceneResourcesIdle) {
+            const auto extent = ChooseViewportOutput();
+            const bool resized = !SameExtent(mSceneOutputExtent, extent);
+            if (!resized && mViewportTextureFormat == mWindow.swapchainFormat) return;
+            WaitForSceneResources(sceneResourcesIdle);
+            mSceneOutputExtent = extent;
+            if (resized) {
+                AllocateSceneOutputTargets();
+                UpdatePostDescImage(mSpeedPostDescriptors, mCompositeOutputImage.view);
+                WritePortalSurfaceDesc(mPortalShardSceneCopyDesc, mPortalShardSceneCopy.view);
+            }
+            AllocateViewportTexture();
+        }
+
+        void ConfigureSceneResolution(bool& sceneResourcesIdle) {
             auto& capabilities = mState->capabilities;
-            const auto output = mWindow.swapchainExtent;
+            const auto output = mSceneOutputExtent;
             const bool requested = capabilities.dlssAvailable && mState->render.superResolution == SuperResolution::DlssQuality &&
                 mState->render.path == RenderPath::Deferred && (mRenderingGameViewport || !mState->editor.showEngineUi);
-            const bool reconfigure = requested != mDlssRequested || outputChanged ||
-                output.width != mDlssConfiguredOutput.width || output.height != mDlssConfiguredOutput.height;
+            const bool outputChanged = !SameExtent(mDlssConfiguredOutput, output);
+            const bool reconfigure = requested != mDlssRequested || outputChanged;
             if (!reconfigure && !(capabilities.dlssActive && mDlss.Failed())) return;
 
-            vkDeviceWaitIdle(mWindow.device);
+            WaitForSceneResources(sceneResourcesIdle);
             const bool wasActive = capabilities.dlssActive;
             mDlss.Reset();
             mDlssRequested = requested;
@@ -2725,10 +2831,6 @@ namespace engine {
             mSceneExtent = capabilities.dlssActive ? mDlss.InputExtent() : output;
             mSceneTargetsDirty = true;
             AllocateSceneTargets();
-            WritePortalSurfaceDesc(mPortalSurfaceDesc, mPortalColorImage.view);
-            WritePortalSurfaceDesc(mPortalRecursiveSurfaceDesc, mPortalRecursiveColorImage.view);
-            WritePortalSurfaceDesc(mPortal2SurfaceDesc, mPortal2ColorImage.view);
-            WritePortalSurfaceDesc(mPortal2RecursiveSurfaceDesc, mPortal2RecursiveColorImage.view);
             WritePortalSurfaceDesc(mPortalViewShardCopyDesc, mPortalViewSceneCopy.view ?
                 mPortalViewSceneCopy.view : mPortalShardSceneCopy.view);
             WritePortalWaveDescriptors();
@@ -2759,11 +2861,6 @@ namespace engine {
         void WritePortalWaveDescriptors() {
             WritePortalWaveDescriptor(mPortalWaveDesc,
                 mState->capabilities.dlssActive ? mDlss.Depth().view : mDepthBuffer.view, mPortalShardSceneCopy.view);
-            const VkImageView depths[] = {mPortalDepthImage.view, mPortalRecursiveDepthImage.view,
-                mPortal2DepthImage.view, mPortal2RecursiveDepthImage.view};
-            for (size_t i = 0; i < mPortalViewWaveDescs.size(); ++i)
-                WritePortalWaveDescriptor(mPortalViewWaveDescs[i], depths[i],
-                    mPortalViewSceneCopy.view ? mPortalViewSceneCopy.view : mPortalShardSceneCopy.view);
         }
 
         void WritePortalWaveDescriptor(VkDescriptorSet descriptor, VkImageView depth, VkImageView sceneCopy) {
@@ -2798,7 +2895,9 @@ namespace engine {
         PortalWavePass PreparePortalWavePass(const PortalWaveVisual& wave) {
             PortalWavePass pass{wave, mPortalWaveDesc, mPortalWaveMask.image, mPortalShardSceneCopy.image,
                 mPortalGroundPipe.handle, mPortalGroundLayout.handle, mPortalGroundBuffer.buffer,
-                mPortalGroundMaterialBuffer.buffer, mPortalViewWaveDescs, mPortalWaveSurfacePipe.handle};
+                mPortalGroundMaterialBuffer.buffer,
+                {mPortalTargets[0].waveSet, mPortalTargets[1].waveSet, mPortalTargets[2].waveSet, mPortalTargets[3].waveSet},
+                mPortalWaveSurfacePipe.handle};
             pass.portalSceneCopy = mPortalViewSceneCopy.image ? mPortalViewSceneCopy.image : pass.sceneCopy;
             if (wave.strength <= 0.0f || wave.groundLift <= 0.0f) {
                 mPortalGroundScene = nullptr;
@@ -3089,7 +3188,7 @@ namespace engine {
             return ds;
         }
 
-        void WritePortalSurfaceDesc(VkDescriptorSet ds, VkImageView portalView)
+        void WritePortalSurfaceDesc(VkDescriptorSet ds, VkImageView portalView, VkImageView sceneMask = VK_NULL_HANDLE)
         {
             if (ds == VK_NULL_HANDLE || portalView == VK_NULL_HANDLE) {
                 return;
@@ -3097,7 +3196,7 @@ namespace engine {
 
             VkDescriptorImageInfo imgs[6]{};
             imgs[0] = { mDefaultSampler.handle, portalView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-            imgs[1] = { mDefaultSampler.handle, mDefaultGrayView.handle, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+            imgs[1] = { mDefaultSampler.handle, sceneMask ? sceneMask : mDefaultBlackView.handle, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
             imgs[2] = { mDefaultSampler.handle, mDefaultGrayView.handle, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
             imgs[3] = { mDefaultSampler.handle, mDefaultBlackView.handle, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
             imgs[4] = { mDefaultSampler.handle, mDefaultNormalView.handle, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
@@ -3189,11 +3288,6 @@ namespace engine {
             portalUniform.renderMode = 0;
             portalUniform.portalClipPlane = glm::vec4(0.0f);
             portalUniform.occlusionTargetAndRadius = glm::vec4(0.0f);
-
-            const glm::mat4 spotlightLightVP = portalUniform.lightVP[3];
-            update_directional_shadows(portalUniform, mSceneRenderer.GetDirectionalLight(),
-                RenderCameraState().nearPlane, RenderCameraState().farPlane);
-            portalUniform.lightVP[3] = spotlightLightVP;
 
             return portalUniform;
         }
@@ -3588,149 +3682,23 @@ void InitSkybox()
 }
 
 
-        // upload a single mesh to GPU, appending to the mesh buffer vectors
-        void UploadSingleMesh(const EngineMesh& mesh, uint32_t meshIdx = UINT32_MAX)
-        {
-            VkCommandBuffer uploadCmd = lut::alloc_command_buffer(mWindow, mCmdPool.handle);
-            VkCommandBufferBeginInfo bi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
-            bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-            vkBeginCommandBuffer(uploadCmd, &bi);
+        void UploadSingleMesh(lut::UploadBatch& batch, const EngineMesh& mesh, uint32_t meshIdx) {
+            mMeshPositions[meshIdx] = batch.UploadBuffer(mesh.positions.data(),
+                mesh.positions.size() * sizeof(glm::vec3), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+            mMeshTexCoords[meshIdx] = batch.UploadBuffer(mesh.texcoords.data(),
+                mesh.texcoords.size() * sizeof(glm::vec2), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+            mMeshNormals[meshIdx] = batch.UploadBuffer(mesh.normals.data(),
+                mesh.normals.size() * sizeof(glm::vec3), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+            mMeshIndices[meshIdx] = batch.UploadBuffer(mesh.indices.data(),
+                mesh.indices.size() * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+        }
 
-            VkDeviceSize posSz  = mesh.positions.size() * sizeof(glm::vec3);
-            VkDeviceSize texSz  = mesh.texcoords.size() * sizeof(glm::vec2);
-            VkDeviceSize normSz = mesh.normals.size()   * sizeof(glm::vec3);
-            VkDeviceSize idxSz  = mesh.indices.size()   * sizeof(std::uint32_t);
-
-            auto mkGpu = [&](VkDeviceSize sz, VkBufferUsageFlags usage) {
-                return lut::create_buffer(mAllocator, sz,
-                    usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                    VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
-            };
-            if (meshIdx == UINT32_MAX) meshIdx = static_cast<uint32_t>(mMeshPositions.size());
-            const auto count = std::max(mMeshPositions.size(), std::size_t(meshIdx) + 1);
-            mMeshPositions.resize(count); mMeshTexCoords.resize(count);
-            mMeshNormals.resize(count); mMeshIndices.resize(count);
-            mMeshPositions[meshIdx] = mkGpu(posSz, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
-            mMeshTexCoords[meshIdx] = mkGpu(texSz, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
-            mMeshNormals[meshIdx] = mkGpu(normSz, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
-            mMeshIndices[meshIdx] = mkGpu(idxSz, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
-
-            auto mkStg = [&](VkDeviceSize sz) {
-                return lut::create_buffer(mAllocator, sz,
-                    VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                    VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
-            };
-            lut::Buffer ps = mkStg(posSz), ts = mkStg(texSz),
-                        ns = mkStg(normSz), is = mkStg(idxSz);
-
-            auto up = [&](lut::Buffer& b, const void* src, VkDeviceSize sz) {
-                void* ptr;
-                vmaMapMemory(mAllocator.allocator, b.allocation, &ptr);
-                std::memcpy(ptr, src, static_cast<std::size_t>(sz));
-                vmaUnmapMemory(mAllocator.allocator, b.allocation);
-            };
-            up(ps, mesh.positions.data(), posSz);
-            up(ts, mesh.texcoords.data(), texSz);
-            up(ns, mesh.normals.data(),   normSz);
-            up(is, mesh.indices.data(),   idxSz);
-
-            auto cpy = [&](lut::Buffer& src, lut::Buffer& dst, VkDeviceSize sz) {
-                VkBufferCopy c{ 0, 0, sz };
-                vkCmdCopyBuffer(uploadCmd, src.buffer, dst.buffer, 1, &c);
-            };
-            cpy(ps, mMeshPositions[meshIdx], posSz);
-            cpy(ts, mMeshTexCoords[meshIdx], texSz);
-            cpy(ns, mMeshNormals[meshIdx],   normSz);
-            cpy(is, mMeshIndices[meshIdx],   idxSz);
-
-            lut::buffer_barrier(uploadCmd, mMeshPositions[meshIdx].buffer,
-                VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT, VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT);
-            lut::buffer_barrier(uploadCmd, mMeshTexCoords[meshIdx].buffer,
-                VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT, VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT);
-            lut::buffer_barrier(uploadCmd, mMeshNormals[meshIdx].buffer,
-                VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT, VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT);
-            lut::buffer_barrier(uploadCmd, mMeshIndices[meshIdx].buffer,
-                VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT, VK_ACCESS_2_INDEX_READ_BIT);
-
-            vkEndCommandBuffer(uploadCmd);
-
-            VkCommandBufferSubmitInfo ci{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO };
-            ci.commandBuffer = uploadCmd;
-            VkSubmitInfo2 si{ VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
-            si.commandBufferInfoCount = 1; si.pCommandBufferInfos = &ci;
-            vkQueueSubmit2(mWindow.graphicsQueue, 1, &si, VK_NULL_HANDLE);
-
-            vkQueueWaitIdle(mWindow.graphicsQueue);
-            vkFreeCommandBuffers(mWindow.device, mCmdPool.handle, 1, &uploadCmd);
-
-            glfwPollEvents(); // 保持窗口心跳
-        } // 函数结束，旧的 ps, ts 等变成空壳被安全销毁，真正的显存已经归 vector 管了
-
-        void UploadSkinningBuffers(const EngineMesh& mesh, uint32_t meshIdx)
-        {
+        void UploadSkinningBuffers(lut::UploadBatch& batch, const EngineMesh& mesh, uint32_t meshIdx) {
             if (mesh.jointIndices.empty() || mesh.jointWeights.empty()) return;
-
-            VkCommandBuffer uploadCmd = lut::alloc_command_buffer(mWindow, mCmdPool.handle);
-            VkCommandBufferBeginInfo bi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
-            bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-            vkBeginCommandBuffer(uploadCmd, &bi);
-
-            VkDeviceSize jSz = mesh.jointIndices.size() * sizeof(glm::uvec4);
-            VkDeviceSize wSz = mesh.jointWeights.size() * sizeof(glm::vec4);
-
-            auto mkGpu = [&](VkDeviceSize sz, VkBufferUsageFlags usage) {
-                return lut::create_buffer(mAllocator, sz,
-                    usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                    VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
-                };
-            auto mkStg = [&](VkDeviceSize sz) {
-                return lut::create_buffer(mAllocator, sz,
-                    VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                    VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
-                };
-
-            lut::Buffer jGpu = mkGpu(jSz, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
-            lut::Buffer wGpu = mkGpu(wSz, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
-            lut::Buffer jStg = mkStg(jSz);
-            lut::Buffer wStg = mkStg(wSz);
-
-            auto up = [&](lut::Buffer& b, const void* src, VkDeviceSize sz) {
-                void* ptr;
-                vmaMapMemory(mAllocator.allocator, b.allocation, &ptr);
-                std::memcpy(ptr, src, static_cast<std::size_t>(sz));
-                vmaUnmapMemory(mAllocator.allocator, b.allocation);
-                };
-            up(jStg, mesh.jointIndices.data(), jSz);
-            up(wStg, mesh.jointWeights.data(), wSz);
-
-            VkBufferCopy cj{ 0, 0, jSz }, cw{ 0, 0, wSz };
-            vkCmdCopyBuffer(uploadCmd, jStg.buffer, jGpu.buffer, 1, &cj);
-            vkCmdCopyBuffer(uploadCmd, wStg.buffer, wGpu.buffer, 1, &cw);
-
-            lut::buffer_barrier(uploadCmd, jGpu.buffer,
-                VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT, VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT);
-            lut::buffer_barrier(uploadCmd, wGpu.buffer,
-                VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT, VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT);
-
-            vkEndCommandBuffer(uploadCmd);
-
-            VkCommandBufferSubmitInfo ci{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO };
-            ci.commandBuffer = uploadCmd;
-            VkSubmitInfo2 si{ VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
-            si.commandBufferInfoCount = 1; si.pCommandBufferInfos = &ci;
-            vkQueueSubmit2(mWindow.graphicsQueue, 1, &si, VK_NULL_HANDLE);
-            vkQueueWaitIdle(mWindow.graphicsQueue);
-            vkFreeCommandBuffers(mWindow.device, mCmdPool.handle, 1, &uploadCmd);
-
-            mMeshJointIndices.emplace(meshIdx, std::move(jGpu));
-            mMeshJointWeights.emplace(meshIdx, std::move(wGpu));
-            glfwPollEvents();
+            mMeshJointIndices.emplace(meshIdx, batch.UploadBuffer(mesh.jointIndices.data(),
+                mesh.jointIndices.size() * sizeof(glm::uvec4), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT));
+            mMeshJointWeights.emplace(meshIdx, batch.UploadBuffer(mesh.jointWeights.data(),
+                mesh.jointWeights.size() * sizeof(glm::vec4), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT));
         }
 
         VkDescriptorSet BuildPostDesc(VkImageView imageView, VkBuffer mosaicBuf)
@@ -3792,7 +3760,13 @@ void InitSkybox()
         ScreenSpaceGi mScreenSpaceGi;
         SceneComposition mComposition;
         DlssPass mDlss;
-        VkExtent2D mSceneExtent{}, mDlssConfiguredOutput{};
+        VkExtent2D mSceneExtent{}, mSceneOutputExtent{}, mDlssConfiguredOutput{};
+        VkFormat mViewportTextureFormat = VK_FORMAT_UNDEFINED;
+        struct DockViewportSize {
+            VkExtent2D current{}, pending{};
+            unsigned stableFrames = 0;
+        };
+        std::array<DockViewportSize, 2> mDockViewportSizes{};
         bool mDlssRequested = false, mSceneTargetsDirty = false;
         CameraMode mDlssCameraMode{};
         uint32_t mDlssCrossingSequence = 0;
@@ -3886,31 +3860,12 @@ void InitSkybox()
         std::vector<VkDescriptorSet>   mMaterialDescriptors;
         std::vector<VkDescriptorSet>   mDebugMaterialDescriptors;
         std::vector<VkDescriptorSet>   mPostDescriptors;
-        std::vector<VkDescriptorSet>   mVisDescriptors;
 
         // Render targets
         lut::ImageWithView mDepthBuffer;
         lut::ImageWithView mOffscreenImage;
-        lut::ImageWithView mPortalColorImage;
-        lut::ImageWithView mPortalBrightImage;
-        lut::ImageWithView mPortalNormalImage;
-        lut::ImageWithView mPortalDepthImage;
-        VkDescriptorSet    mPortalSurfaceDesc = VK_NULL_HANDLE;
-        lut::ImageWithView mPortalRecursiveColorImage;
-        lut::ImageWithView mPortalRecursiveBrightImage;
-        lut::ImageWithView mPortalRecursiveNormalImage;
-        lut::ImageWithView mPortalRecursiveDepthImage;
-        VkDescriptorSet    mPortalRecursiveSurfaceDesc = VK_NULL_HANDLE;
-        lut::ImageWithView mPortal2ColorImage;
-        lut::ImageWithView mPortal2BrightImage;
-        lut::ImageWithView mPortal2NormalImage;
-        lut::ImageWithView mPortal2DepthImage;
-        VkDescriptorSet    mPortal2SurfaceDesc = VK_NULL_HANDLE;
-        lut::ImageWithView mPortal2RecursiveColorImage;
-        lut::ImageWithView mPortal2RecursiveBrightImage;
-        lut::ImageWithView mPortal2RecursiveNormalImage;
-        lut::ImageWithView mPortal2RecursiveDepthImage;
-        VkDescriptorSet    mPortal2RecursiveSurfaceDesc = VK_NULL_HANDLE;
+        std::array<PortalRenderTarget, 4> mPortalTargets;
+        std::vector<CachedPortalTarget> mCachedPortalTargets;
         uint32_t           mPortalMeshIndex = UINT32_MAX;
         bool               mPortalEnabled = false;
         bool               mPortalPreviewPairLinked = false;
@@ -3925,8 +3880,11 @@ void InitSkybox()
         glm::vec3          mPortal2CameraTarget = glm::vec3(0.0f, 10.0f, -1.0f);
         glm::vec3          mPortal2CameraUp = glm::vec3(0.0f, 1.0f, 0.0f);
         float              mPortal2CameraFovDegrees = 75.0f;
-        lut::ImageWithView mVisImage;
         lut::ImageWithView mShadowMap;
+        std::array<lut::ImageWithView, 2> mPortalFarShadowImages;
+        std::array<PortalFarShadowHistory, 2> mPortalFarShadowHistories;
+        std::array<bool, 2> mPortalFarShadowInitialized{};
+        std::array<uint32_t, 2> mPortalShadowResolutions{};
         std::vector<VkImageView> mShadowCascadeViews;
 
         // Particles
@@ -3969,8 +3927,7 @@ void InitSkybox()
         //===========================UI System================================
 
         // 最终 3D 画面相纸
-        lut::Image mFinalSceneImg;
-        lut::ImageView mFinalSceneView;
+        lut::ImageWithView mFinalScene;
         // 给 ImGui 用的 UI 贴纸 ID
         VkDescriptorSet m_sceneViewportTexId = VK_NULL_HANDLE;
 
@@ -4037,7 +3994,6 @@ void InitSkybox()
         lut::ImageView mPortalWaveMaskView;
         lut::DescriptorSetLayout mPortalWaveDescLayout;
         VkDescriptorSet mPortalWaveDesc = VK_NULL_HANDLE;
-        std::array<VkDescriptorSet, 4> mPortalViewWaveDescs{};
         PortalGroundSurface mPortalGroundSurface;
         PortalWaveVisual mPortalGroundSample;
         const SceneRenderSource* mPortalGroundScene = nullptr;
@@ -4068,6 +4024,7 @@ void InitSkybox()
         lut::PipelineLayout mSsrPipeLayout;
         lut::Pipeline mSsrPipe;
         std::vector<VkDescriptorSet> mSsrDescriptors;
+        SsrDepthHierarchy mSsrDepthHierarchy;
 
         // =========================================================
         // 【新增】SSAO (Screen Space Ambient Occlusion) 资源
@@ -4087,25 +4044,7 @@ void InitSkybox()
         // 【新增】：构建 SSR 的描述符
         VkDescriptorSet BuildSsrDesc(VkImageView colorView, VkImageView depthView, VkImageView normalView, VkBuffer uboBuffer) {
             VkDescriptorSet ds = lut::alloc_desc_set(mWindow, mDescPool.handle, mSsrDescLayout.handle);
-
-            VkDescriptorImageInfo imgs[3]{};
-            imgs[0] = { mPostSampler.handle, colorView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-            imgs[1] = { mPostSampler.handle, depthView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-            imgs[2] = { mPostSampler.handle, normalView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-
-            VkDescriptorBufferInfo ubo{ uboBuffer, 0, VK_WHOLE_SIZE };
-
-            VkWriteDescriptorSet w[4]{};
-            // 0: Scene Color
-            w[0] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgs[0], nullptr, nullptr };
-            // 1: Depth
-            w[1] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgs[1], nullptr, nullptr };
-            // 2: Normal
-            w[2] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 2, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgs[2], nullptr, nullptr };
-            // 3: Scene UBO (为了拿到相机的投影和反投影矩阵)
-            w[3] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 3, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &ubo, nullptr };
-
-            vkUpdateDescriptorSets(mWindow.device, 4, w, 0, nullptr);
+            UpdateSsrDesc(ds, colorView, depthView, normalView, uboBuffer);
             return ds;
         }
         VkDescriptorSet BuildSsaoDesc(VkImageView secondaryView) {

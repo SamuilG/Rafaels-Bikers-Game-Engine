@@ -33,7 +33,7 @@ namespace engine {
         ~BikeController() = default;
 
         void Init(uint32_t chassisBodyID);
-        void Update(float dt);
+        void Update(float dt, bool acceptDriveInput = true);
         void SampleMotion();
         void SetAudioSystem(AudioSystem* audio) { m_audio = audio; }
 

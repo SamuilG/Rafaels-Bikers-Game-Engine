@@ -7,6 +7,8 @@
 #include "Runtime/Project/ProjectDescriptor.hpp"
 #include "Projects/Bikers/BikersProject.hpp"
 #include "Runtime/AudioSystem/AudioSystem.hpp"
+#include "Runtime/Input/InputSystem.hpp"
+#include "Runtime/Physics/PhysicsSystem.hpp"
 #include "Runtime/UserState/GameplayState.hpp"
 
 #include <algorithm>
@@ -543,12 +545,48 @@ public:
         InputSystem* input, EventSystem* events, GameplayState* state,
         AnimationSystem* animation, AudioSystem* audio) override {
         mScene->Init(renderer, scene, physics, input, events, state, animation, audio);
+        mPhysics = physics;
+        mInput = input;
         if (!mContext.authoring) mContext.authoring = scene;
         else mContext.runtime = scene;
         mContext.gameplay = state;
         ++mContext.initialized;
     }
-    void Update(float dt) override { ++mContext.updates; mScene->Update(dt); }
+    void Update(float dt) override {
+        if (++mContext.updates != 1) {
+            mScene->Update(dt);
+            return;
+        }
+
+        auto& state = *mContext.gameplay;
+        const auto initialCamera = state.camera;
+        Require(state.player.CanControl() && state.camera.RequestFollow(),
+            "Bikers could not start the stability check with a live rider and follow camera");
+        Require(state.camera.ToggleGameplayCamera() && state.camera.FreeFlightOwnsDriveInput(),
+            "Bikers could not enter manual free camera");
+
+        const auto bike = mContext.runtime->find_entity("Bike_0");
+        Require(IsEntityAlive(bike) && bike.has<CompoundParent>(), "Bikers has no live chassis");
+        const JPH::BodyID chassis(bike.get<CompoundParent>().bodyID);
+        auto& bodies = mPhysics->GetJoltSystem()->GetBodyInterface();
+        Require(bodies.IsAdded(chassis), "Bikers chassis is missing from physics");
+        // Perturb roll immediately before the native update, so only the bike
+        // controller can correct it before the next physics step.
+        const auto rolled = bodies.GetRotation(chassis) * JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), 0.2f);
+        bodies.SetRotation(chassis, rolled, JPH::EActivation::Activate);
+        Require(std::abs(bodies.GetRotation(chassis).RotateAxisX().GetY()) > 0.1f,
+            "Bikers chassis roll perturbation was not applied");
+        const bool previousInputEnabled = mInput->IsGameplayInputEnabled();
+        mInput->SetGameplayInputEnabled(false);
+        mScene->Update(dt);
+        mInput->SetGameplayInputEnabled(previousInputEnabled);
+        Require(std::abs(bodies.GetRotation(chassis).RotateAxisX().GetY()) < 0.02f && state.player.CanControl(),
+            "Bikers chassis lost balance when gameplay input was suppressed in free camera");
+        Require(state.camera.ToggleGameplayCamera() && state.camera.State().mode == CameraMode::Follow,
+            "Bikers could not exit manual free camera");
+        state.camera = initialCamera;
+        std::cout << "[PASS] Bikers chassis balances in manual free camera with gameplay input suppressed\n";
+    }
     void RefreshPlayerMotion(float dt) override { mScene->RefreshPlayerMotion(dt); }
     void RefreshEditorCameraPreview() override { mScene->RefreshEditorCameraPreview(); }
     void UpdatePresentation(float dt) override { mScene->UpdatePresentation(dt); }
@@ -556,6 +594,8 @@ public:
 private:
     NativeContext& mContext;
     std::unique_ptr<GameScene> mScene;
+    PhysicsSystem* mPhysics = nullptr;
+    InputSystem* mInput = nullptr;
 };
 
 void TestNativeBikersCompatibility(const fs::path& outputDirectory) {

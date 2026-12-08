@@ -12,7 +12,7 @@
 #include <string>
 
 namespace lut = labut2;
-constexpr std::uint32_t kShadowMapResolution = 4096; // 2048 for high quality; also tested with lower values
+constexpr std::uint32_t kShadowMapResolution = engine::kDirectionalShadowMapResolution;
 constexpr std::uint32_t kCascadeCount = 4;
 
 namespace engine {

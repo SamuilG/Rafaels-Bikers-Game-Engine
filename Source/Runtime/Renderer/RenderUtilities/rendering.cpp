@@ -5,6 +5,7 @@
 #include "EyeAdaptationMeter.hpp"
 #include "VolumetricLighting.hpp"
 #include "ScreenSpaceGi.hpp"
+#include "SsrDepthHierarchy.hpp"
 #include "DlssPass.hpp"
 #include "Transparency.hpp"
 
@@ -17,6 +18,7 @@
 #include "PortalGroundSlabs.hpp"
 #include "frustum.hpp"
 #include "../FrameGraphCapture.hpp"
+#include "../FrameGraphProfiling.hpp"
 
 #include <glm/glm.hpp>
 #include <glm/gtx/transform.hpp>
@@ -118,6 +120,7 @@ void record_commands(
 	ImageAndView const& aSwapchainAttach,
 	ImageAndView const& aDepthAttach,
 	VkExtent2D const& aImageExtent,
+	VkExtent2D const& aSwapchainExtent,
 	VkBuffer aSceneUBO,
 	glsl::SceneUniform const& aSceneUniform,
 	VkPipelineLayout aGraphicsLayout,
@@ -240,7 +243,9 @@ void record_commands(
     engine::TemporalAntiAliasing* aDlssTemporal,
     engine::EyeAdaptationMeter* aEyeMeter,
     const VolumetricLightingFrame* aVolumetric,
-    const PortalRenderResolution* aPortalResolution
+    const PortalRenderResolution* aPortalResolution,
+	const PortalDirectionalShadowPass* aPortalShadows,
+	const engine::SsrDepthHierarchy* aSsrDepthHierarchy
 )
 {
 	// Begin command buffer
@@ -291,16 +296,20 @@ void record_commands(
 			graph.Image(aShadowMap.image, "Shadow layer " + std::to_string(layer),
 				{kShadowMapResolution, kShadowMapResolution}, VK_FORMAT_D32_SFLOAT, 1, false, false, layer);
 		auto portalImages = [&](std::string prefix, const ImageAndView* color, const ImageAndView* bright,
-			const ImageAndView* normal, const ImageAndView* depth) {
-			if (color) graph.Image(color->image, prefix + " color", aImageExtent);
-			if (bright) graph.Image(bright->image, prefix + " bright", aImageExtent);
-			if (normal) graph.Image(normal->image, prefix + " normals", aImageExtent);
-			if (depth) graph.Image(depth->image, prefix + " depth", aImageExtent, VK_FORMAT_D32_SFLOAT);
+			const ImageAndView* normal, const ImageAndView* depth, VkExtent2D extent) {
+			if (color && color->image) graph.Image(color->image, prefix + " color", extent);
+			if (bright && bright->image) graph.Image(bright->image, prefix + " bright", extent);
+			if (normal && normal->image) graph.Image(normal->image, prefix + " normals", extent);
+			if (depth && depth->image) graph.Image(depth->image, prefix + " depth", extent, VK_FORMAT_D32_SFLOAT);
 		};
-		portalImages("Portal A", aPortalColor, aPortalBright, aPortalNormal, aPortalDepth);
-		portalImages("Portal A scratch", aPortalRecursiveColor, aPortalRecursiveBright, aPortalRecursiveNormal, aPortalRecursiveDepth);
-		portalImages("Portal B", aPortal2Color, aPortal2Bright, aPortal2Normal, aPortal2Depth);
-		portalImages("Portal B scratch", aPortal2RecursiveColor, aPortal2RecursiveBright, aPortal2RecursiveNormal, aPortal2RecursiveDepth);
+		portalImages("Portal A", aPortalColor, aPortalBright, aPortalNormal, aPortalDepth,
+			aPortalResolution ? aPortalResolution->primary[0] : aImageExtent);
+		portalImages("Portal A scratch", aPortalRecursiveColor, aPortalRecursiveBright, aPortalRecursiveNormal, aPortalRecursiveDepth,
+			aPortalResolution ? aPortalResolution->nested[0] : aImageExtent);
+		portalImages("Portal B", aPortal2Color, aPortal2Bright, aPortal2Normal, aPortal2Depth,
+			aPortalResolution ? aPortalResolution->primary[1] : aImageExtent);
+		portalImages("Portal B scratch", aPortal2RecursiveColor, aPortal2RecursiveBright, aPortal2RecursiveNormal, aPortal2RecursiveDepth,
+			aPortalResolution ? aPortalResolution->nested[1] : aImageExtent);
 		if (aAntiAliasing && aAntiAliasing->msaa && aAntiAliasing->msaa->samples > 1) {
 			const auto& msaa = *aAntiAliasing->msaa;
 			for (uint32_t i = 0; i < 3; ++i)
@@ -317,7 +326,7 @@ void record_commands(
 		if (spotlightShadowEnabled)
 			graph.Use(aShadowMap.image, GraphAccess::Sample, kSpotShadowLayer);
 	};
-	auto graphMrt = [&](const char* name, VkImage color, VkImage bright, VkImage normal, VkImage depth, VkExtent2D extent = {}) {
+	auto graphMrt = [&](const char* name, VkImage color, VkImage bright, VkImage normal, VkImage depth, VkExtent2D extent) {
 		if (!graph) return;
 		const auto* msaa = aAntiAliasing ? aAntiAliasing->msaa : nullptr;
 		const bool multisampled = msaa && msaa->samples > 1;
@@ -342,6 +351,7 @@ void record_commands(
 	uploadSceneUniform(aSceneUniform);
 	auto finishFrame = [&]() {
 		graph.Pass("Editor / runtime UI", "UI");
+		graph.Viewport(aSwapchainExtent);
 		graph.Use(aFinalSceneColor.image, GraphAccess::Sample);
 		graph.Use(aSwapchainAttach.image, GraphAccess::Color);
 		const VkImageSubresourceRange range{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
@@ -363,7 +373,7 @@ void record_commands(
 
 		VkRenderingInfo uiRenderInfo{ VK_STRUCTURE_TYPE_RENDERING_INFO };
 		uiRenderInfo.renderArea.offset = { 0, 0 };
-		uiRenderInfo.renderArea.extent = outputExtent;
+		uiRenderInfo.renderArea.extent = aSwapchainExtent;
 		uiRenderInfo.layerCount = 1;
 		uiRenderInfo.colorAttachmentCount = 1;
 		uiRenderInfo.pColorAttachments = &uiColorAttach;
@@ -397,6 +407,7 @@ void record_commands(
     // Display the actual intermediate buffer before scene post-processing.
     auto renderBufferView = [&]() {
         graph.Pass("Buffer diagnostic display", "Diagnostics");
+        graph.Viewport(outputExtent);
         if (aSceneUniform.renderMode == engine::view_mode::Normals) graph.Use(aNormalImage.image, GraphAccess::Sample);
         if (aSceneUniform.renderMode == engine::view_mode::SSR) graph.Use(aSsrOutput.image, GraphAccess::Sample);
         if (aSceneUniform.renderMode == engine::view_mode::SSAO) graph.Use(aSsao.output.image, GraphAccess::Sample);
@@ -413,13 +424,13 @@ void record_commands(
         color.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         VkRenderingInfo pass{ VK_STRUCTURE_TYPE_RENDERING_INFO };
-        pass.renderArea.extent = aImageExtent;
+        pass.renderArea.extent = outputExtent;
         pass.layerCount = 1;
         pass.colorAttachmentCount = 1;
         pass.pColorAttachments = &color;
         vkCmdBeginRendering(aCmdBuff, &pass);
-        const VkViewport viewport{ 0.0f, 0.0f, float(aImageExtent.width), float(aImageExtent.height), 0.0f, 1.0f };
-        const VkRect2D scissor{ {0, 0}, aImageExtent };
+        const VkViewport viewport{ 0.0f, 0.0f, float(outputExtent.width), float(outputExtent.height), 0.0f, 1.0f };
+        const VkRect2D scissor{ {0, 0}, outputExtent };
         vkCmdSetViewport(aCmdBuff, 0, 1, &viewport);
         vkCmdSetScissor(aCmdBuff, 0, 1, &scissor);
         vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aBufferViewPipe);
@@ -437,6 +448,7 @@ void record_commands(
     // Shared images discard old contents, but still wait for prior frames to finish reading/writing.
     auto renderGeometryView = [&]() {
         graph.Pass("Geometry diagnostics", "Diagnostics");
+        graph.Viewport(aImageExtent);
         graph.Use(aOffscreenColor.image, GraphAccess::Color);
         graph.Use(aDepthAttach.image, GraphAccess::Depth);
         if (aSceneUniform.renderMode == engine::view_mode::Shadow) graphShadows(aSceneUniform);
@@ -526,11 +538,17 @@ void record_commands(
             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, colorRange);
         color.imageView = aFinalSceneColor.view;
         graph.Pass("Diagnostic viewport output", "Diagnostics");
+        graph.Viewport(outputExtent);
         graph.Use(aOffscreenColor.image, GraphAccess::Sample);
         graph.Use(aFinalSceneColor.image, GraphAccess::Color);
         color.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         pass.pDepthAttachment = nullptr;
+        pass.renderArea.extent = outputExtent;
         vkCmdBeginRendering(aCmdBuff, &pass);
+        const VkViewport diagnosticViewport{0, 0, float(outputExtent.width), float(outputExtent.height), 0, 1};
+        const VkRect2D diagnosticScissor{{}, outputExtent};
+        vkCmdSetViewport(aCmdBuff, 0, 1, &diagnosticViewport);
+        vkCmdSetScissor(aCmdBuff, 0, 1, &diagnosticScissor);
         vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aPostProcPipe);
         vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aPostProcLayout, 0, 1, &aPostProcDescriptors, 0, nullptr);
         vkCmdDraw(aCmdBuff, 3, 1, 0, 0);
@@ -547,7 +565,9 @@ void record_commands(
 
 	const auto copyWaveBackground = [&](VkImage source, VkImage sceneCopy, const std::string& name, VkExtent2D extent) {
 		const VkImageSubresourceRange colorRange{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-		graph.Image(sceneCopy, "Refraction background", extent);
+		const bool separatePortalCopy = sceneCopy == portalSceneCopy && sceneCopy != aPortalWave.sceneCopy;
+		graph.Image(sceneCopy, separatePortalCopy ? "Portal refraction background" : "Refraction background",
+			separatePortalCopy ? aImageExtent : outputExtent);
 		graph.Pass(name, "Transfer");
 		graph.Use(source, GraphAccess::CopySource);
 		graph.Use(sceneCopy, GraphAccess::CopyDestination);
@@ -675,10 +695,14 @@ void record_commands(
 
 	auto graphPortalRead = [&](VkDescriptorSet descriptor) {
 		if (!graph || !descriptor) return;
-		if (descriptor == aPortalSurfaceDesc && aPortalColor) graph.Use(aPortalColor->image, GraphAccess::Sample);
-		else if (descriptor == aPortalRecursiveSurfaceDesc && aPortalRecursiveColor) graph.Use(aPortalRecursiveColor->image, GraphAccess::Sample);
-		else if (descriptor == aPortal2SurfaceDesc && aPortal2Color) graph.Use(aPortal2Color->image, GraphAccess::Sample);
-		else if (descriptor == aPortal2RecursiveSurfaceDesc && aPortal2RecursiveColor) graph.Use(aPortal2RecursiveColor->image, GraphAccess::Sample);
+		const auto readView = [&](const ImageAndView* color, const ImageAndView* mask) {
+			if (color) graph.Use(color->image, GraphAccess::Sample);
+			if (mask) graph.Use(mask->image, GraphAccess::Sample);
+		};
+		if (descriptor == aPortalSurfaceDesc) readView(aPortalColor, aPortalBright);
+		else if (descriptor == aPortalRecursiveSurfaceDesc) readView(aPortalRecursiveColor, aPortalRecursiveBright);
+		else if (descriptor == aPortal2SurfaceDesc) readView(aPortal2Color, aPortal2Bright);
+		else if (descriptor == aPortal2RecursiveSurfaceDesc) readView(aPortal2RecursiveColor, aPortal2RecursiveBright);
 	};
 
 	// ---------------------------
@@ -737,6 +761,26 @@ void record_commands(
 	const VkImageSubresourceRange spotlightShadowRange{ VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, kSpotShadowLayer, 1 };
 	constexpr VkPipelineStageFlags2 shadowAttachmentStages =
 		VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+	constexpr uint32_t kFarShadowLayer = kSpotShadowLayer - 1;
+	const auto shadowResolutionFor = [&](const glsl::SceneUniform& uniform, uint32_t layer) {
+		const float scale = uniform.directionalShadow.raster.w;
+		return layer < kSpotShadowLayer && scale > 0.0f
+			? static_cast<uint32_t>(float(kShadowMapResolution) * scale) : kShadowMapResolution;
+	};
+	const auto isShadowCaster = [&](const RenderBatch& batch) {
+		return batch.castShadow && !batch.isPortalClone && batch.meshIndex < aMeshInfos.size() &&
+			batch.materialIndex < aMaterialDescriptors.size() &&
+			(!aComposition || !engine::IsBlendMaterial(batch.materialIndex, aMaterials));
+	};
+	const auto rigidIntersectsShadow = [&](const RenderBatch& batch, const engine::Frustum& frustum) {
+		if (!isShadowCaster(batch)) return false;
+		const auto& mesh = aMeshInfos[batch.meshIndex];
+		const auto bounds = batch.bounds.Valid() ? batch.bounds :
+			engine::MakeRenderBounds(mesh.localAabbMin, mesh.localAabbMax, batch.transform);
+		return engine::IntersectsBounds(frustum, bounds, 0.05f);
+	};
+	const bool skinnedShadowAvailable = aSkinnedShadowPipe && aSkinnedBatches && !aSkinnedBatches->empty() &&
+		aSkinnedPipeLayout && aBoneDescriptorSet && aMeshJoints && aMeshWeights;
 	const auto initializeUnusedShadowLayers = [&](VkImageSubresourceRange range) {
 		// The descriptor spans the entire array, even when lighting skips some slots.
 		lut::image_barrier(aCmdBuff, aShadowMap.image,
@@ -768,9 +812,7 @@ void record_commands(
 		for (uint32_t i = range.baseArrayLayer; i < range.baseArrayLayer + range.layerCount; ++i)
 		{
 			const auto lightFrustum = engine::BuildFrustum(shadowSceneUniform.lightVP[i]);
-			const float mapScale = shadowSceneUniform.directionalShadow.raster.w;
-			const uint32_t shadowResolution = i < kSpotShadowLayer && mapScale > 0.0f
-				? static_cast<uint32_t>(float(kShadowMapResolution) * mapScale) : kShadowMapResolution;
+			const uint32_t shadowResolution = shadowResolutionFor(shadowSceneUniform, i);
 			const VkExtent2D shadowExtent{ shadowResolution, shadowResolution };
 			VkImageView currentLayerView = aShadowCascadeViews[i];
 			if (graph) {
@@ -812,18 +854,9 @@ void record_commands(
 			VkDeviceSize kZeroOffset = 0;
 			for (const auto& batch : aShadowBatches) {
 				// 銆愭柊澧炪€戯細濡傛灉杩欎釜鎵规琚爣璁颁负涓嶆姇灏勯槾褰憋紙姣斿瀹冩槸鍙戝厜浣擄級锛岀洿鎺ヨ烦杩囧畠鐨勯槾褰辩粯鍒讹紒
-				if (!batch.castShadow || batch.isPortalClone) {
-					continue;
-				}
+				if (!rigidIntersectsShadow(batch, lightFrustum)) continue;
 				uint32_t meshIdx = batch.meshIndex;
 				uint32_t matIdx = batch.materialIndex;
-				if (aComposition && engine::IsBlendMaterial(matIdx, aMaterials)) continue;
-				const auto& mesh = aMeshInfos[meshIdx];
-				// Only rigid meshes with known bounds can be culled here. The
-				// light volume keeps off-camera geometry that can cast a shadow.
-				const auto bounds = batch.bounds.Valid() ? batch.bounds :
-					engine::MakeRenderBounds(mesh.localAabbMin, mesh.localAabbMax, batch.transform);
-				if (!engine::IntersectsBounds(lightFrustum, bounds, 0.05f)) continue;
 				// 銆愬叧閿€戯細杩欓噷涓€瀹氳涔樹笂 lightVP锛岀畻鍑烘姇褰辩┖闂寸煩闃碉紒
 				glm::mat4 lightModel = shadowSceneUniform.lightVP[i] * batch.transform;
 
@@ -842,11 +875,7 @@ void record_commands(
 
 			// Skinned preparation is unculled and reuses the uploaded bone slices.
 			// Portal clones are visual duplicates and do not cast a second shadow.
-			if (aSkinnedShadowPipe != VK_NULL_HANDLE &&
-				aSkinnedBatches && !aSkinnedBatches->empty() &&
-				aSkinnedPipeLayout != VK_NULL_HANDLE &&
-				aBoneDescriptorSet != VK_NULL_HANDLE &&
-				aMeshJoints && aMeshWeights)
+			if (skinnedShadowAvailable)
 			{
 				struct ShadowSkinnedPC {
 					glm::mat4 lightModel;    // = lightVP[cascade] * model (64 bytes)
@@ -861,12 +890,9 @@ void record_commands(
 
 				for (const auto& batch : *aSkinnedBatches)
 				{
-					if (!batch.castShadow || batch.isPortalClone) {
-						continue;
-					}
+					if (!isShadowCaster(batch)) continue;
 					uint32_t meshIdx = batch.meshIndex;
 					uint32_t matIdx = batch.materialIndex;
-					if (aComposition && engine::IsBlendMaterial(matIdx, aMaterials)) continue;
 
 					auto jIt = aMeshJoints->find(meshIdx);
 					auto wIt = aMeshWeights->find(meshIdx);
@@ -906,11 +932,89 @@ void record_commands(
 			range
 		);
 	};
-	auto renderDirectionalShadows = [&](const glsl::SceneUniform& shadowSceneUniform) {
-		if (shadowSceneUniform.directionalShadow.raster.z >= 0.5f)
-			renderShadowLayers(shadowSceneUniform, directionalShadowRange, directionalShadowLayout);
-		else if (directionalShadowLayout == VK_IMAGE_LAYOUT_UNDEFINED)
-			initializeUnusedShadowLayers(directionalShadowRange);
+	const auto farCasterFingerprint = [&](const glm::mat4& lightVP) {
+		engine::ProfileHash hash;
+		const auto addCaster = [&](const RenderBatch& batch) {
+			const auto mesh = batch.meshIndex;
+			hash.Add(mesh);
+			hash.Add(aMeshPositions[mesh].buffer);
+			hash.Add(aMeshTexCoords[mesh].buffer);
+			hash.Add(aMeshIndices[mesh].buffer);
+			hash.Add(aMeshInfos[mesh].indices.size());
+			hash.Add(aMaterialDescriptors[batch.materialIndex]);
+			hash.Add(batch.transform);
+		};
+		const auto farFrustum = engine::BuildFrustum(lightVP);
+		for (const auto& batch : aShadowBatches)
+			if (rigidIntersectsShadow(batch, farFrustum)) addCaster(batch);
+		hash.Add(skinnedShadowAvailable);
+		if (skinnedShadowAvailable) for (const auto& batch : *aSkinnedBatches) {
+			if (!isShadowCaster(batch) || !aMeshJoints->contains(batch.meshIndex) || !aMeshWeights->contains(batch.meshIndex)) continue;
+			addCaster(batch);
+			hash.Add(batch.boneBaseIndex);
+			hash.Add(aMeshJoints->at(batch.meshIndex).buffer);
+			hash.Add(aMeshWeights->at(batch.meshIndex).buffer);
+		}
+		return hash.value;
+	};
+	const auto copyFarShadow = [&](const PortalFarShadowTarget& cache, uint32_t resolution, bool store) {
+		constexpr VkImageSubresourceRange farLayer{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, kFarShadowLayer, 1};
+		constexpr VkImageSubresourceRange cacheLayer{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+		constexpr auto allAccess = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+		constexpr auto copyStage = VK_PIPELINE_STAGE_2_COPY_BIT;
+		const auto sharedCopyLayout = store ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+		const auto sharedCopyAccess = store ? VK_ACCESS_2_TRANSFER_READ_BIT : VK_ACCESS_2_TRANSFER_WRITE_BIT;
+		if (graph) {
+			graph.Image(cache.image, std::string(graphView) + " far shadow cache",
+				{kPortalCachedShadowResolution, kPortalCachedShadowResolution}, cfg::kShadowMapFormat, 1, !store);
+			graph.Pass(std::string(graphView) + (store ? " store far shadow" : " restore far shadow"), "Shadow");
+			graph.Viewport({resolution, resolution});
+			graph.Use(aShadowMap.image, store ? GraphAccess::CopySource : GraphAccess::CopyDestination, kFarShadowLayer);
+			graph.Use(cache.image, store ? GraphAccess::CopyDestination : GraphAccess::CopySource);
+		}
+		lut::image_barrier(aCmdBuff, aShadowMap.image, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, allAccess,
+			store ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL : directionalShadowLayout,
+			copyStage, sharedCopyAccess, sharedCopyLayout, farLayer);
+		if (store)
+			lut::image_barrier(aCmdBuff, cache.image, copyStage, VK_ACCESS_2_TRANSFER_READ_BIT,
+				*cache.initialized ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+				copyStage, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, cacheLayer);
+		const VkImageSubresourceLayers mainSubresource{VK_IMAGE_ASPECT_DEPTH_BIT, 0, kFarShadowLayer, 1};
+		const VkImageSubresourceLayers cachedSubresource{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
+		VkImageCopy copy{};
+		copy.srcSubresource = store ? mainSubresource : cachedSubresource;
+		copy.dstSubresource = store ? cachedSubresource : mainSubresource;
+		copy.extent = {resolution, resolution, 1};
+		vkCmdCopyImage(aCmdBuff, store ? aShadowMap.image : cache.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+			store ? cache.image : aShadowMap.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+		if (store) {
+			lut::image_barrier(aCmdBuff, cache.image, copyStage, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+				VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copyStage, VK_ACCESS_2_TRANSFER_READ_BIT,
+				VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, cacheLayer);
+			*cache.initialized = true;
+		}
+		lut::image_barrier(aCmdBuff, aShadowMap.image, copyStage, sharedCopyAccess, sharedCopyLayout,
+			VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+			VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, farLayer);
+	};
+	auto renderDirectionalShadows = [&](const glsl::SceneUniform& uniform, const PortalFarShadowTarget* cache = nullptr) {
+		if (uniform.directionalShadow.raster.z < 0.5f) {
+			if (directionalShadowLayout == VK_IMAGE_LAYOUT_UNDEFINED) initializeUnusedShadowLayers(directionalShadowRange);
+		} else {
+			using ShadowAction = engine::PortalFarShadowAction;
+			const auto resolution = shadowResolutionFor(uniform, kFarShadowLayer);
+			auto action = ShadowAction::Render;
+			if (cache && cache->image && resolution <= kPortalCachedShadowResolution) {
+				const engine::PortalShadowKey key{uniform.camera, uniform.lightVP[kFarShadowLayer], resolution,
+					glm::vec2(uniform.directionalShadow.raster), farCasterFingerprint(uniform.lightVP[kFarShadowLayer]),
+					aPortalShadows->resourceRevision, aPortalShadows->skinFingerprint, aPortalShadows->lightEntityId};
+				action = cache->history->Update(key);
+			}
+			auto layers = directionalShadowRange;
+			if (action == ShadowAction::Restore) layers.layerCount = kFarShadowLayer;
+			renderShadowLayers(uniform, layers, directionalShadowLayout);
+			if (action != ShadowAction::Render) copyFarShadow(*cache, resolution, action == ShadowAction::Store);
+		}
 		directionalShadowLayout = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
 	};
 
@@ -1066,7 +1170,8 @@ void record_commands(
 		VkDescriptorSet waveDescriptor,
 		VkExtent2D portalExtent,
 		NestedPortalSurface const& nestedPortalA,
-		NestedPortalSurface const& nestedPortalB) {
+		NestedPortalSurface const& nestedPortalB, const engine::VolumetricLighting::PortalTarget* volumeTarget,
+		float volumeWeight) {
 		portalSceneUniform.portalViewport = {float(portalExtent.width), float(portalExtent.height), 0.0f, 0.0f};
 		uploadSceneUniform(portalSceneUniform);
 		graphMrt(graphView == "Portal A" ? "Portal A forward MRT" : "Portal B forward MRT",
@@ -1118,8 +1223,7 @@ void record_commands(
 		portalColorAtts[2].clearValue.color = { 0.f, 0.f, 0.f, 0.f };
 
 		VkRenderingInfo portalInfo{ VK_STRUCTURE_TYPE_RENDERING_INFO };
-		// Clear the backing image to initialize pixels outside the active viewport.
-		portalInfo.renderArea.extent = aImageExtent;
+		portalInfo.renderArea.extent = portalExtent;
 		portalInfo.layerCount = 1;
 		portalInfo.colorAttachmentCount = 3;
 		portalInfo.pColorAttachments = portalColorAtts;
@@ -1293,6 +1397,10 @@ void record_commands(
 		const uint32_t compositionView = portalColor.image == (aPortalColor ? aPortalColor->image : VK_NULL_HANDLE) ? 1u :
             portalColor.image == (aPortalRecursiveColor ? aPortalRecursiveColor->image : VK_NULL_HANDLE) ? 2u :
             portalColor.image == (aPortal2Color ? aPortal2Color->image : VK_NULL_HANDLE) ? 3u : 4u;
+        if (volumeTarget)
+            aVolumetric->renderer.RecordPortal(aCmdBuff, aSceneDescriptors, portalSceneUniform, aVolumetric->settings,
+                *volumeTarget, portalColor, portalDepth, portalExtent, aShadowMap.image, volumeWeight,
+                aFrameGraph, graphView == "Portal A" ? "Portal A" : "Portal B");
         drawTransparency(portalSceneUniform, compositionView, batchesForPortal, portalDepth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, portalExtent);
         if (!aComposition) depthRead(portalDepth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
         renderPortalWave(portalSceneUniform, portalColor, portalDepth, waveDescriptor, portalExtent);
@@ -1325,11 +1433,13 @@ void record_commands(
 				vkCmdEndRendering(aCmdBuff);
 			}
 		}
-		lut::image_barrier(aCmdBuff, portalColor.image,
-			VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-			VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-			VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT,
-			VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, portalColorRange);
+		for (const auto image : {portalColor.image, portalBright.image}) {
+			lut::image_barrier(aCmdBuff, image,
+				VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+				VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+				VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT,
+				VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, portalColorRange);
+		}
 	};
 
 	const PortalTargetSet portalFinalTarget{
@@ -1372,11 +1482,12 @@ void record_commands(
 	auto renderPortalTarget = [&](uint32_t endpoint, PortalTargetSet const& target,
 		glsl::SceneUniform const& sceneUniform,
 		const std::vector<RenderBatch>* batches,
-		const std::array<NestedPortalSurface, 2>& nested) {
+		const std::array<NestedPortalSurface, 2>& nested, const PortalFarShadowTarget* cache = nullptr,
+		const engine::VolumetricLighting::PortalTarget* volumeTarget = nullptr, float volumeWeight = 0.0f) {
 		graphView = endpoint == 0 ? "Portal A" : "Portal B";
-		renderDirectionalShadows(sceneUniform);
+		renderDirectionalShadows(sceneUniform, cache);
 		renderPortalView(sceneUniform, batches, *target.color, *target.bright, *target.normal, *target.depth,
-			target.waveDesc, target.extent, nested[0], nested[1]);
+			target.waveDesc, target.extent, nested[0], nested[1], volumeTarget, volumeWeight);
 	};
 
 	const PortalTargetSet scratchTargets[]{portalScratchTarget, portal2ScratchTarget};
@@ -1393,7 +1504,10 @@ void record_commands(
 			renderPortalTarget(i, scratch, child->camera, &child->batches, {});
 			nested[i] = {true, scratch.surfaceDesc, surfaces[i], phases[i], scratch.extent};
 		}
-		renderPortalTarget(endpoint, target, camera, batches, nested);
+		renderPortalTarget(endpoint, target, camera, batches, nested,
+			aPortalShadows ? &aPortalShadows->roots[endpoint] : nullptr,
+			aVolumetric ? aVolumetric->portals[endpoint] : nullptr,
+			aVolumetric ? aVolumetric->portalWeights[endpoint] : 0.0f);
 	};
 	if (portalReady)
 		renderPortalRoot(0, portalFinalTarget, *aPortalSceneUniform, aPortalBatches, aPortalNestedViews);
@@ -1508,7 +1622,7 @@ void record_commands(
 		if (aAntiAliasing && aAntiAliasing->msaa)
 			aAntiAliasing->msaa->Attach(aCmdBuff, colorAtts, depthAttachmentInfo);
 		graphMrt("Forward MRT (opaque / skinned / skybox)", aOffscreenColor.image,
-			aBrightColor.image, aNormalImage.image, aDepthAttach.image);
+			aBrightColor.image, aNormalImage.image, aDepthAttach.image, aImageExtent);
 		graphShadows(aSceneUniform);
 		vkCmdBeginRendering(aCmdBuff, &mrtInfo);
 	}
@@ -1795,12 +1909,15 @@ void record_commands(
 
 	const bool graphSsrDraw = aSceneUniform.renderMode == engine::view_mode::SSR ||
 		(aSceneUniform.renderMode == engine::view_mode::Default && aSsrEnabled);
+	if (graphSsrDraw && aSsrDepthHierarchy) aSsrDepthHierarchy->Record(aCmdBuff, graph);
 	graph.Pass(graphSsrDraw ? "SSR" : "SSR clear (disabled)", "Post process");
+	graph.Viewport(aImageExtent);
 	graph.Use(aSsrOutput.image, GraphAccess::Color);
 	if (graphSsrDraw) {
 		graph.Use(aOffscreenColor.image, GraphAccess::Sample);
 		graph.Use(aNormalImage.image, GraphAccess::Sample);
 		graph.Use(aDepthAttach.image, GraphAccess::Sample);
+		if (aSsrDepthHierarchy) aSsrDepthHierarchy->MarkSampled(graph);
 	}
 	vkCmdBeginRendering(aCmdBuff, &ssrRenderInfo);
 	// 銆愭牳蹇冧慨鏀广€戯細鍙湁寮€鍚簡 SSR锛屾墠缁?GPU 涓嬪彂缁樺埗鎸囦护锛?
@@ -1936,6 +2053,7 @@ void record_commands(
 	};
 
 	graph.Pass(!drawSsao ? "SSAO clear (disabled)" : halfSsao ? "SSAO (half resolution)" : "SSAO", "Post process");
+	graph.Viewport(traceExtent);
 	graph.Use(traceTarget.image, GraphAccess::Color);
 	if (drawSsao) {
 		graph.Use(aNormalImage.image, GraphAccess::Sample);
@@ -1955,6 +2073,7 @@ void record_commands(
 
 	if (halfSsao) {
 		graph.Pass("SSAO depth-aware upsample", "Post process");
+		graph.Viewport(aImageExtent);
 		graph.Use(traceTarget.image, GraphAccess::Sample);
 		graph.Use(aDepthAttach.image, GraphAccess::Sample);
 		graph.Use(aNormalImage.image, GraphAccess::Sample);
@@ -2056,6 +2175,7 @@ void record_commands(
     const VkViewport outputViewport{0, 0, float(outputExtent.width), float(outputExtent.height), 0, 1};
     const VkRect2D outputScissor{{}, outputExtent};
 	graph.Pass("Composite / tone mapping", "Post process");
+	graph.Viewport(outputExtent);
 	for (const auto image : {resolvedScene.image, aSsrOutput.image, aSsao.output.image})
 		graph.Use(image, GraphAccess::Sample);
 	if (aBloomStrength > 0.0f) graph.Use(aBloom.Output().image, GraphAccess::Sample);
@@ -2165,6 +2285,7 @@ void record_commands(
 	speedInfo.pColorAttachments = &speedAtt;
 
 	graph.Pass("Camera effects / viewport output", "Post process");
+	graph.Viewport(outputExtent);
 	graph.Use(aCompositeOutput.image, GraphAccess::Sample);
 	graph.Use(aFinalSceneColor.image, GraphAccess::Color);
 	auto cameraEffects = aCameraEffects;

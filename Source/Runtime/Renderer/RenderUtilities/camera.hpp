@@ -44,7 +44,7 @@ void update_camera(engine::CameraController& controller, const engine::PlayerSta
 
 void update_scene_uniforms(glsl::SceneUniform& aSceneUniforms, std::uint32_t aFramebufferWidth, std::uint32_t aFramebufferHeight, const engine::CameraState& camera, int renderMode);
 void update_directional_shadows(glsl::SceneUniform& uniforms, const engine::DirectionalLightState& light,
-    float nearPlane, float farPlane);
+    float nearPlane, float farPlane, uint32_t resolution = engine::kDirectionalShadowMapResolution);
 
 
 

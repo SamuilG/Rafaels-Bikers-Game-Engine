@@ -6,18 +6,17 @@
 
 namespace engine {
 
-    ShadowData compute_csm_matrices(const glm::vec3& lightDir, const glm::mat4& cameraView, float fov, float aspect, float nearP, float farP, const DirectionalShadowSettings& settings)
+    ShadowData compute_csm_matrices(const glm::vec3& lightDir, const glm::mat4& cameraView, float fov, float aspect,
+        float nearP, float farP, const DirectionalShadowSettings& settings, uint32_t resolution)
     {
         ShadowData data;
         uint32_t count = 3;
         float cascadeSplits[3];
 
-        const float SHADOW_MAP_RESOLUTION = 4096.0f;
-
         // 【坚守甜点距离】：不要轻易改动，这是保证包围球清晰度的核心！
         if (!settings.IsValid() || !std::isfinite(nearP) || !std::isfinite(farP) ||
             !std::isfinite(fov) || !std::isfinite(aspect) || aspect <= 0 || nearP <= 0 ||
-            fov <= 0 || fov >= glm::pi<float>()) return data;
+            fov <= 0 || fov >= glm::pi<float>() || resolution == 0) return data;
         const float lastDistance = std::min(farP, settings.distance);
         if (lastDistance <= nearP) return data;
         const float span = lastDistance - nearP;
@@ -76,7 +75,7 @@ namespace engine {
             // 锁定半径后，还要防止相机位移导致的“阴影边缘微小蠕动”
             // =========================================================
             glm::vec3 centerLightSpace = glm::vec3(lightView * glm::vec4(center, 1.0f));
-            float unitsPerTexel = (radius * 2.0f) / SHADOW_MAP_RESOLUTION;
+            float unitsPerTexel = (radius * 2.0f) / float(resolution);
 
             centerLightSpace.x = std::floor(centerLightSpace.x / unitsPerTexel) * unitsPerTexel;
             centerLightSpace.y = std::floor(centerLightSpace.y / unitsPerTexel) * unitsPerTexel;

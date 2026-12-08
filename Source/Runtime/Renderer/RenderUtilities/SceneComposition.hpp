@@ -14,6 +14,9 @@ public:
     void Configure(const labut2::VulkanWindow&, const labut2::Allocator&, VkPipelineLayout rigid,
         VkPipelineLayout skinned, const Views& colors, const Views& sceneMasks,
         const ImageAndView& ssr, const ImageAndView& ssao, bool hdr, VkExtent2D extent = {});
+    VkDescriptorSet CreatePortalViewSet(const labut2::VulkanWindow&, VkDescriptorPool,
+        const ImageAndView& color, const ImageAndView& sceneMask) const;
+    void SetPortalView(uint32_t view, const ImageAndView& color, const ImageAndView& sceneMask, VkDescriptorSet set);
     void Shutdown();
     void ApplyHdrEffects(VkCommandBuffer, bool editorBackdrop, FrameGraph*, const ScreenSpaceGiFrame* gi = nullptr);
     void SeedReactive(VkCommandBuffer, uint32_t view, bool forceReactive, FrameGraph*, VkExtent2D viewport = {});
@@ -24,6 +27,7 @@ public:
     const labut2::ImageWithView& Reactive(uint32_t view) const { return mReactive[MaskIndex(view)]; }
     static uint32_t MaskIndex(uint32_t view) { return (view + 1) / 2; }
 private:
+    void WriteViewSet(VkDevice, VkDescriptorSet, const ImageAndView& color, const ImageAndView& sceneMask) const;
     void Fullscreen(VkCommandBuffer, uint32_t view, VkPipeline, const ImageAndView& output,
         VkAttachmentLoadOp load, float parameter, VkExtent2D viewport = {});
     Views mColors{}, mSceneMasks{};

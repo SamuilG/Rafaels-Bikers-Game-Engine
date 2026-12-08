@@ -4,6 +4,7 @@
 #include "../FrameGraphCapture.hpp"
 #include "../../Rhi/load.hpp"
 #include "../../Rhi/error.hpp"
+#include "../../Rhi/descriptors.hpp"
 
 namespace {
 namespace lut = labut2;
@@ -41,7 +42,6 @@ void SceneComposition::Configure(const lut::VulkanWindow& window, const lut::All
     VkPipelineLayout rigid, VkPipelineLayout skinned, const Views& colors, const Views& sceneMasks,
     const ImageAndView& ssr, const ImageAndView& ssao, bool hdr, VkExtent2D extent) {
     constexpr uint32_t textureCount = 4;
-    constexpr uint32_t viewCount = std::tuple_size_v<Views>;
     if (!mLayout.handle) {
         VkDescriptorSetLayoutBinding bindings[textureCount]{};
         for (uint32_t i = 0; i < textureCount; ++i) bindings[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
@@ -61,22 +61,35 @@ void SceneComposition::Configure(const lut::VulkanWindow& window, const lut::All
     mPool = {}; mSets = {}; mExtent = extent.width && extent.height ? extent : window.swapchainExtent; mColors = colors; mSceneMasks = sceneMasks; mSsr = ssr; mSsao = ssao;
     if (hdr || mHdrScratch.image) mHdrScratch = create_offscreen_buffer(window, allocator, mExtent, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     for (auto& mask : mReactive) mask = Mask(window, allocator, mExtent);
-    VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, viewCount * textureCount};
-    VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO}; poolInfo.maxSets = viewCount; poolInfo.poolSizeCount = 1; poolInfo.pPoolSizes = &size;
+    VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, textureCount};
+    VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO}; poolInfo.maxSets = 1; poolInfo.poolSizeCount = 1; poolInfo.pPoolSizes = &size;
     VkDescriptorPool pool{}; Check(vkCreateDescriptorPool(window.device, &poolInfo, nullptr, &pool), "Composition pool"); mPool = lut::DescriptorPool(window.device, pool);
-    std::array<VkDescriptorSetLayout, viewCount> layouts; layouts.fill(mSetLayout.handle);
-    VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO}; allocation.descriptorPool = pool; allocation.descriptorSetCount = viewCount; allocation.pSetLayouts = layouts.data();
-    Check(vkAllocateDescriptorSets(window.device, &allocation, mSets.data()), "Composition sets");
-    for (uint32_t view = 0; view < viewCount; ++view) {
-        const VkImageView views[]{colors[view].view, ssr.view, ssao.view, sceneMasks[view].view};
-        VkDescriptorImageInfo images[textureCount]{}; VkWriteDescriptorSet writes[textureCount]{};
-        for (uint32_t i = 0; i < textureCount; ++i) {
-            images[i] = {mSampler.handle, views[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-            writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; writes[i].dstSet = mSets[view]; writes[i].dstBinding = i;
-            writes[i].descriptorCount = 1; writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; writes[i].pImageInfo = &images[i];
-        }
-        vkUpdateDescriptorSets(window.device, textureCount, writes, 0, nullptr);
+    mSets[0] = lut::alloc_desc_set(window, pool, mSetLayout.handle);
+    WriteViewSet(window.device, mSets[0], colors[0], sceneMasks[0]);
+}
+void SceneComposition::WriteViewSet(VkDevice device, VkDescriptorSet set,
+    const ImageAndView& color, const ImageAndView& sceneMask) const {
+    const VkImageView views[]{color.view, mSsr.view, mSsao.view, sceneMask.view};
+    VkDescriptorImageInfo images[std::size(views)]{};
+    VkWriteDescriptorSet writes[std::size(views)]{};
+    for (uint32_t i = 0; i < std::size(views); ++i) {
+        images[i] = {mSampler.handle, views[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; writes[i].dstSet = set; writes[i].dstBinding = i;
+        writes[i].descriptorCount = 1; writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; writes[i].pImageInfo = &images[i];
     }
+    vkUpdateDescriptorSets(device, uint32_t(std::size(writes)), writes, 0, nullptr);
+}
+VkDescriptorSet SceneComposition::CreatePortalViewSet(const lut::VulkanWindow& window, VkDescriptorPool pool,
+    const ImageAndView& color, const ImageAndView& sceneMask) const {
+    const auto set = lut::alloc_desc_set(window, pool, mSetLayout.handle);
+    WriteViewSet(window.device, set, color, sceneMask);
+    return set;
+}
+void SceneComposition::SetPortalView(uint32_t view, const ImageAndView& color,
+    const ImageAndView& sceneMask, VkDescriptorSet set) {
+    mColors[view] = color;
+    mSceneMasks[view] = sceneMask;
+    mSets[view] = set;
 }
 void SceneComposition::Shutdown() {
     mPool = {}; mSets = {}; mHdrScratch = {}; for (auto& mask : mReactive) mask = {};

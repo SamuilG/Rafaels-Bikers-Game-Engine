@@ -78,6 +78,15 @@ public:
     }
     bool RequestFollow() { return RequestMode(CameraMode::Follow); }
     bool RequestFree() { return RequestMode(CameraMode::Free); }
+    bool ToggleGameplayCamera() {
+        if (mState.mode == CameraMode::Free) return RequestFollow();
+        if (!RequestFree()) return false;
+        mFreeFlightOwnsDriveInput = true;
+        return true;
+    }
+    bool FreeFlightOwnsDriveInput() const {
+        return mState.mode == CameraMode::Free && mFreeFlightOwnsDriveInput;
+    }
     void SetFollowTarget(const glm::vec3& target) { mState.followTargetPos = target; }
     void HoldAutoAlign() { mState.cameraIdleTimer = 0.0f; }
     float FollowScrollDelta(float steps) const {
@@ -182,6 +191,7 @@ public:
         mState.camera2world = glm::inverse(glm::lookAt(target + glm::vec3(0.0f,1.6f,5.0f),
             target + glm::vec3(0.0f,1.6f,0.0f), glm::vec3(0.0f,1.0f,0.0f)));
         mBaseMode = CameraMode::Follow;
+        mFreeFlightOwnsDriveInput = false;
     }
     bool ApplyTeleportPose(const glm::mat4& pose, const glm::vec3& target, float distance) {
         if (mState.mode == CameraMode::Cinematic) return false;
@@ -450,6 +460,7 @@ private:
         if (mode == CameraMode::Follow && mBaseMode != CameraMode::Follow) RestoreFollowLens();
         mBaseMode = mState.mode = mode;
         mState.thirdPersonMode = mode == CameraMode::Follow;
+        mFreeFlightOwnsDriveInput = false;
         HoldAutoAlign();
         return true;
     }
@@ -496,5 +507,6 @@ private:
     CameraState mCinematicReturn;
     std::optional<float> mFollowManualFov;
     CameraMode mBaseMode = CameraMode::Follow;
+    bool mFreeFlightOwnsDriveInput = false;
 };
 } // namespace engine

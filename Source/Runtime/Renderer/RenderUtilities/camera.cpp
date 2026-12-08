@@ -62,10 +62,10 @@ void update_scene_uniforms(glsl::SceneUniform& aSceneUniforms, std::uint32_t aFr
 }
 
 void update_directional_shadows(glsl::SceneUniform& uniforms, const engine::DirectionalLightState& light,
-    float nearPlane, float farPlane) {
+    float nearPlane, float farPlane, uint32_t resolution) {
     const float fov = 2.0f * std::atan(1.0f / std::abs(uniforms.projection[1][1]));
     const float aspect = std::abs(uniforms.projection[1][1] / uniforms.projection[0][0]);
-    const auto frame = engine::BuildDirectionalShadowFrame(light, uniforms.camera, fov, aspect, nearPlane, farPlane);
+    const auto frame = engine::BuildDirectionalShadowFrame(light, uniforms.camera, fov, aspect, nearPlane, farPlane, resolution);
     uniforms.lightPos = frame.source.position;
     uniforms.lightColor = frame.source.color;
     uniforms.directionalShadow = frame.parameters;

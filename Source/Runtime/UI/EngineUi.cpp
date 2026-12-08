@@ -212,12 +212,11 @@ namespace engine {
 
 			const float localX = mousePos.x - viewportPos.x;
 			const float localY = mousePos.y - viewportPos.y;
-			const float ndcX = (2.0f * localX) / viewportSize.x - 1.0f;
-			const float ndcY = 1.0f - (2.0f * localY) / viewportSize.y;
+			const auto ndc = editor_viewport::CanvasNdc({localX, localY}, viewportSize);
 
 			const glm::mat4 invProjView = glm::inverse(proj * view);
-			glm::vec4 nearP = invProjView * glm::vec4(ndcX, ndcY, 0.0f, 1.0f);
-			glm::vec4 farP = invProjView * glm::vec4(ndcX, ndcY, 1.0f, 1.0f);
+			glm::vec4 nearP = invProjView * glm::vec4(ndc, 0.0f, 1.0f);
+			glm::vec4 farP = invProjView * glm::vec4(ndc, 1.0f, 1.0f);
 			if (std::abs(nearP.w) <= 0.0001f || std::abs(farP.w) <= 0.0001f) {
 				return false;
 			}
@@ -832,12 +831,15 @@ namespace engine {
 	// ========== Scene Viewport 场景视口==========
 	static ImVec2 s_SceneViewportSize = ImVec2(1280.0f, 720.0f); // 默认尺寸
 	static ImVec2 s_SceneViewportPos = ImVec2(0.0f, 0.0f);//默认位置
+	static VkExtent2D s_SceneViewportPixelExtent{};
 	static ImDrawList* s_SceneViewportDrawList = nullptr;
     static ImVec2 s_GameViewportSize = ImVec2(1280.0f, 720.0f);
     static ImVec2 s_GameViewportPos = ImVec2(0.0f, 0.0f);
+    static VkExtent2D s_GameViewportPixelExtent{};
     static ImDrawList* s_GameViewportDrawList = nullptr;
     static bool s_GameViewportVisible = false;
     ImVec2 EngineUi::GetGameViewportSize() { return s_GameViewportSize; }
+    VkExtent2D EngineUi::GetGameViewportPixelExtent() { return s_GameViewportPixelExtent; }
     ImVec2 EngineUi::GetGameViewportPos() { return s_GameViewportPos; }
     ImDrawList* EngineUi::GetGameViewportDrawList() { return s_GameViewportDrawList; }
     bool EngineUi::IsGameViewportVisible() { return s_GameViewportVisible; }
@@ -856,9 +858,11 @@ namespace engine {
         }
         if (ImGui::Begin(editor_layout::kGameViewport)) {
             const ImVec2 size = ImGui::GetContentRegionAvail();
-            s_GameViewportPos = ImGui::GetCursorScreenPos();
-            if (size.x > 1.0f && size.y > 1.0f) {
+            const auto pixels = editor_viewport::CanvasPixelSize(size, ImGui::GetIO().DisplayFramebufferScale);
+            if (pixels.x && pixels.y) {
+                s_GameViewportPos = ImGui::GetCursorScreenPos();
                 s_GameViewportSize = size;
+                s_GameViewportPixelExtent = {pixels.x, pixels.y};
                 s_GameViewportVisible = true;
                 editor.isGameViewportVisible = true;
                 s_GameViewportDrawList = ImGui::GetWindowDrawList();
@@ -889,6 +893,7 @@ namespace engine {
 	ImVec2 EngineUi::GetSceneViewportSize() {
 		return s_SceneViewportSize;
 	}
+	VkExtent2D EngineUi::GetSceneViewportPixelExtent() { return s_SceneViewportPixelExtent; }
 	ImVec2 EngineUi::GetSceneViewportPos() {
 		return s_SceneViewportPos;
 	}
@@ -898,7 +903,7 @@ namespace engine {
 	}
 
 
-	void EngineUi::DrawSceneViewport(VkDescriptorSet sceneTexId, RenderSystem* renderSys, SceneManager* sceneManager, EditorSceneAdapter& editorScene, const glm::mat4& view, const glm::mat4& proj, flecs::entity_t& selected_id, EditorState& editor, const RenderSettings& render) {
+	void EngineUi::DrawSceneViewport(VkDescriptorSet sceneTexId, RenderSystem* renderSys, SceneManager* sceneManager, EditorSceneAdapter& editorScene, const glm::mat4& view, glm::mat4& proj, flecs::entity_t& selected_id, EditorState& editor, const RenderSettings& render) {
 		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
 		ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, editor.showEngineUi ? 1.0f : 0.0f);
 		ImGui::PushStyleColor(ImGuiCol_WindowBg, editor.showEngineUi
@@ -973,23 +978,25 @@ namespace engine {
             }
         }
 
-		// 1. 获取视口绝大坐标和尺寸// Get the absolute position and size of the viewport
+		const ImVec2 viewportSize = ImGui::GetContentRegionAvail();
+		const auto pixels = editor_viewport::CanvasPixelSize(viewportSize, ImGui::GetIO().DisplayFramebufferScale);
+		if (!pixels.x || !pixels.y) {
+			editor.isSceneViewportVisible = false;
+			editor.isSceneViewportFocused = false;
+			editor.isSceneViewportHovered = false;
+			s_SceneViewportDrawList = nullptr;
+			ImGui::End();
+			ImGui::PopStyleColor();
+			ImGui::PopStyleVar(2);
+			return;
+		}
 		s_SceneViewportPos = ImGui::GetCursorScreenPos();
-
-		ImVec2 viewportSize = ImGui::GetContentRegionAvail();
-		if (viewportSize.x > 10.0f && viewportSize.y > 10.0f) {
-			s_SceneViewportSize = viewportSize;
-			// Scene/Game are peer tabs in one dock: resize the hidden Game lens too.
-			if (editor.showEngineUi) s_GameViewportSize = viewportSize;
+		s_SceneViewportSize = viewportSize;
+		if (editor.showEngineUi) {
+			s_SceneViewportPixelExtent = {pixels.x, pixels.y};
+			proj = editor_viewport::CanvasProjection(editor.sceneCamera.State(), pixels);
 		}
-
-		// 2. 绘制 3D 画面//	Draw the 3D scene (as an ImGui image)
-		if (sceneTexId != VK_NULL_HANDLE) {
-			ImGui::Image((ImTextureID)sceneTexId, viewportSize);
-		}
-		else {
-			ImGui::Dummy(viewportSize);
-		}
+		editor_viewport::DrawViewportImage((ImTextureID)sceneTexId, viewportSize);
         const bool imageHovered = ImGui::IsItemHovered();
         editor.isSceneViewportHovered = imageHovered && !toolbarHovered;
 
@@ -1206,7 +1213,7 @@ namespace engine {
             const auto& camera = editor.sceneCamera.State();
             if (valid) {
                 const auto framed = editor_gizmo::FrameBounds(camera.camera2world, target, minimum, maximum,
-                    camera.cameraFov, s_SceneViewportSize.x / std::max(1.0f, s_SceneViewportSize.y), camera.nearPlane, camera.farPlane);
+                    camera.cameraFov, float(pixels.x) / float(pixels.y), camera.nearPlane, camera.farPlane);
                 if (framed) { editor.sceneCamera.RequestFree(); editor.sceneCamera.SetFreeTransform(*framed); }
                 else ShowToast("Selection exceeds the scene camera clip range");
             }
@@ -1337,13 +1344,20 @@ namespace engine {
 							const std::string normalizedPath = NormalizeAssetBrowserPath(entryPath);
 							const std::string filename = entryPath.filename().string();
 							const std::string tileLabel = GetAssetTileLabel(entryPath);
+							const ImVec2 thumbnailSize(100.0f, 100.0f);
 							VkDescriptorSet previewDescriptor = VK_NULL_HANDLE;
 
 							if (isDirectoryEntry && renderSys) {
 								previewDescriptor = renderSys->GetContentBrowserThumbnail(folderIconPath); // Every folder reuses Folder.png instead of the old custom icon.
 							}
 							else if (!isDirectoryEntry && renderSys) {
-								previewDescriptor = renderSys->GetContentBrowserThumbnail(normalizedPath); // Files still use the unified thumbnail pipeline.
+								const ImVec2 padding = ImGui::GetStyle().FramePadding;
+								const ImVec2 buttonSize(thumbnailSize.x + 2.0f * padding.x, thumbnailSize.y + 2.0f * padding.y);
+								const bool clippedModel = ToLowerCopy(entryPath.extension().string()) == ".glb" &&
+									!ImGui::IsRectVisible(buttonSize);
+								// Preserve the tile's footprint and ID until the model scrolls into view.
+								previewDescriptor = clippedModel ? renderSys->GetImGuiTextureDescriptor(cfg::ParticleTextures[0])
+									: renderSys->GetContentBrowserThumbnail(normalizedPath);
 							}
 
 							ImGui::PushID(normalizedPath.c_str());
@@ -1368,7 +1382,7 @@ namespace engine {
 								ImGui::ImageButton(
 									filename.c_str(),
 									(ImTextureID)previewDescriptor,
-									ImVec2(100.0f, 100.0f),
+									thumbnailSize,
 									uv0,
 									uv1
 								);
@@ -1378,7 +1392,7 @@ namespace engine {
 								tilePressed = ImGui::IsItemClicked();
 							}
 							else {
-								ImGui::Button(tileLabel.c_str(), ImVec2(100.0f, 100.0f));
+								ImGui::Button(tileLabel.c_str(), thumbnailSize);
 								tilePressed = ImGui::IsItemClicked();
 							}
 
@@ -3000,9 +3014,11 @@ namespace engine {
         s_GameViewportVisible = false;
         s_GameViewportPos = ImVec2(0.0f, 0.0f);
         s_GameViewportSize = ImVec2(1280.0f, 720.0f);
+        s_GameViewportPixelExtent = {};
         s_SceneViewportDrawList = nullptr;
         s_SceneViewportPos = ImVec2(0.0f, 0.0f);
         s_SceneViewportSize = ImVec2(1280.0f, 720.0f);
+        s_SceneViewportPixelExtent = {};
         m_current_inspected_id = 0;
         m_selected_light_id = 0;
         s_ParticleIconTexId = VK_NULL_HANDLE;

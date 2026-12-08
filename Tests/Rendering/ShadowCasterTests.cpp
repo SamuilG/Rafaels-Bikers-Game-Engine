@@ -1,4 +1,5 @@
 // Regression against the real Flecs scene extraction and production CSM math.
+#include "Runtime/Renderer/RenderUtilities/PortalShadowCache.hpp"
 #include "Runtime/Scene/SceneRenderer.hpp"
 #include "Runtime/Scene/SceneManager.hpp"
 #include "Runtime/Scene/SceneHierarchy.hpp"
@@ -56,10 +57,55 @@ static void TestFrustumPlanes() {
         "missing or malformed bounds must fail open");
 }
 
+static void TestPortalShadowCache() {
+    Require(ChoosePortalShadowResolution(0.18f, 1024) == 1024 &&
+        ChoosePortalShadowResolution(0.18f, 2048) == 2048 &&
+        ChoosePortalShadowResolution(0.21f, 1024) == 2048 &&
+        ChoosePortalShadowResolution(0.13f, 2048) == 1024,
+        "small portal shadows need separate promotion and demotion thresholds");
+    Require(ChoosePortalShadowResolution(0.40f, 2048) == 2048 &&
+        ChoosePortalShadowResolution(0.40f, 4096) == 4096 &&
+        ChoosePortalShadowResolution(0.45f, 2048) == 4096 &&
+        ChoosePortalShadowResolution(0.35f, 4096) == 2048 &&
+        ChoosePortalShadowResolution(0.05f, 1024, true) == 4096,
+        "large or crossing portals must keep the appropriate shadow resolution");
+
+    using Action = PortalFarShadowAction;
+    const PortalShadowKey base{.resolution = 1024};
+    const auto verifyChange = [&](auto change, const char* message) {
+        PortalFarShadowHistory history;
+        Require(history.Update(base) == Action::Render && history.Update(base) == Action::Store &&
+            history.Update(base) == Action::Restore, "a stationary portal must populate then reuse its far shadow");
+        auto changed = base;
+        change(changed);
+        Require(history.Update(changed) == Action::Render && history.Update(changed) == Action::Store &&
+            history.Update(changed) == Action::Restore, message);
+        history.Reset();
+        Require(history.Update(changed) == Action::Render, "a recreated shadow cache must never restore old depth");
+    };
+    verifyChange([](auto& key) { key.camera[3][0] = 1.0f; }, "camera movement must refresh the cached shadow");
+    verifyChange([](auto& key) { key.lightVP[3][0] = 1.0f; }, "a changed light projection must refresh the cached shadow");
+    verifyChange([](auto& key) { ++key.lightEntityId; }, "a different primary light must refresh the cached shadow");
+    verifyChange([](auto& key) { key.resolution = 2048; }, "a different raster resolution must refresh the cached shadow");
+    verifyChange([](auto& key) { key.bias.x = 1.0f; }, "a changed raster bias must refresh the cached shadow");
+    verifyChange([](auto& key) { ++key.casterFingerprint; }, "different rigid casters must refresh the cached shadow");
+    verifyChange([](auto& key) { ++key.skinFingerprint; }, "a different skinned pose must refresh the cached shadow");
+    verifyChange([](auto& key) { ++key.resourceRevision; }, "changed shadow resources must refresh the cached shadow");
+
+    PortalFarShadowHistory moving;
+    for (int i = 0; i < 8; ++i) {
+        auto key = base;
+        key.camera[3][0] = float(i);
+        Require(moving.Update(key) == Action::Render, "moving views must avoid repeatedly writing the cache");
+    }
+}
+
 int main() {
     try {
         TestFrustumPlanes();
         std::puts("PASS Vulkan near/far planes, padding, jitter, portal clip, and conservative bounds");
+        TestPortalShadowCache();
+        std::puts("PASS portal shadow coverage hysteresis and far cascade cache invalidation");
         UserState state;
         auto sceneState = state.Scene();
         SceneManager scene;

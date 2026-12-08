@@ -7,6 +7,7 @@
 namespace engine {
 inline constexpr uint32_t count = 4;
 inline constexpr uint32_t MAX_LIGHTS = 16;
+inline constexpr uint32_t kDirectionalShadowMapResolution = 4096;
 enum class LightType : uint32_t { Directional = 0, Point = 1, Spot = 2 };
 
 struct DirectionalShadowSettings {
@@ -89,7 +90,8 @@ struct ShadowData {
     glm::mat4 lightVP[count]{glm::mat4(1), glm::mat4(1), glm::mat4(1), glm::mat4(1)};
 };
 ShadowData compute_csm_matrices(const glm::vec3& directionTowardLight, const glm::mat4& cameraView,
-    float fov, float aspect, float nearP, float farP, const DirectionalShadowSettings& settings = {});
+    float fov, float aspect, float nearP, float farP, const DirectionalShadowSettings& settings = {},
+    uint32_t resolution = kDirectionalShadowMapResolution);
 glm::mat4 compute_spotlight_matrix(const glm::vec3& pos, const glm::vec3& dir, float outerCutOff, float range);
 
 struct DirectionalShadowFrame {
@@ -98,11 +100,14 @@ struct DirectionalShadowFrame {
     ShadowData cascades;
 };
 inline DirectionalShadowFrame BuildDirectionalShadowFrame(const DirectionalLightState& light,
-    const glm::mat4& cameraView, float fov, float aspect, float nearPlane, float farPlane) {
+    const glm::mat4& cameraView, float fov, float aspect, float nearPlane, float farPlane,
+    uint32_t resolution = kDirectionalShadowMapResolution) {
     DirectionalShadowFrame frame{light.light, MakeDirectionalShadowGpu(light), {}};
     if (light.castsShadows)
         frame.cascades = compute_csm_matrices(glm::vec3(frame.source.position), cameraView,
-            fov, aspect, nearPlane, farPlane, light.shadow);
+            fov, aspect, nearPlane, farPlane, light.shadow, resolution);
+    if (resolution < kDirectionalShadowMapResolution)
+        frame.parameters.raster.w = float(resolution) / float(kDirectionalShadowMapResolution);
     if (frame.cascades.cascadeSplits.z <= 0) frame.parameters.raster.z = 0;
     return frame;
 }

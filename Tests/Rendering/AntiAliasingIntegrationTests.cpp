@@ -15,7 +15,9 @@ void RunEditorRegression() {
         bool running=true;
         UserState state;
         auto renderState=state.Renderer(); auto sceneState=state.Scene();
-        SceneManager scene; scene.SetState(&sceneState); scene.Init();
+        PhysicsSystem physics;
+        physics.Init();
+        SceneManager scene(&physics); scene.SetState(&sceneState); scene.Init();
         RenderSystem renderer(running,&scene);
         renderer.SetState(&renderState); renderer.ConfigureHost(true,true,false);
         renderer.Init();
@@ -106,13 +108,17 @@ void RunEditorRegression() {
                 return texture.name == "Portal A color";
             });
             Require(pass != graph.passes.end() && color != graph.textures.end(), "Visible portal did not render");
-            const auto expectedWidth = reduced ? (color->desc.width + 1) / 2 : color->desc.width;
-            const auto expectedHeight = reduced ? (color->desc.height + 1) / 2 : color->desc.height;
-            Require(pass->viewportWidth == expectedWidth && pass->viewportHeight == expectedHeight,
-                "Portal viewport did not match its aperture size");
+            const auto expectedWidth = reduced ? (graph.profileContext.width + 1) / 2 : graph.profileContext.width;
+            const auto expectedHeight = reduced ? (graph.profileContext.height + 1) / 2 : graph.profileContext.height;
+            Require(pass->viewportWidth == expectedWidth && pass->viewportHeight == expectedHeight &&
+                color->desc.width == expectedWidth && color->desc.height == expectedHeight,
+                "Portal viewport and color allocation must both match the aperture size");
+            return color->image;
         };
-        checkPortalExtent(-16.0f, true);
-        checkPortalExtent(3.55f, false);
+        const auto reducedPortalColor = checkPortalExtent(-16.0f, true);
+        Require(checkPortalExtent(3.55f, false) != reducedPortalColor &&
+            checkPortalExtent(-16.0f, true) == reducedPortalColor,
+            "Portal resolution switches must reuse the previous matching target allocation");
         const auto nestedPortal = glm::translate(glm::mat4(1), glm::vec3(0, 0, 1)) *
             glm::rotate(glm::mat4(1), glm::pi<float>(), glm::vec3(0, 1, 0));
         const auto visiblePortal = glm::translate(glm::mat4(1), glm::vec3(0, 0, -1));
@@ -132,14 +138,61 @@ void RunEditorRegression() {
             10.0f, {0, 0, -1});
         auto portalSun = scene.create_light_entity("Portal shadow resolution test sun", LightType::Directional,
             {1.0f, 1.0f, 1.0f}, 2.0f, glm::mat4(1), 40.0f, {-0.4f, -1.0f, -0.2f});
+        const auto farCasterTransform = glm::translate(glm::mat4(1), glm::vec3(0, 0, -120));
+        auto farCaster = scene.get_world().entity("Portal far shadow cache caster")
+            .set<LocalTransform>({farCasterTransform})
+            .set<WorldTransform>({farCasterTransform})
+            .set<MeshComponent>({index})
+            .set<MaterialComponent>(object.get<MaterialComponent>())
+            .set<EntityStatus>({true,false});
+        const auto farPortal = glm::translate(glm::mat4(1), glm::vec3(0, 0, -16));
+        renderer.SetPortalPreview(farPortal, {0,0,4}, {0,0,0});
+        const auto expectFarShadowRefresh = [&](const char* message) {
+            bool rendered = false;
+            bool stored = false;
+            for (int i = 0; i < 10; ++i) {
+                frame();
+                const auto& graph = renderer.GetFrameGraph();
+                const auto hasPass = [&](const char* name) {
+                    return std::any_of(graph.passes.begin(), graph.passes.end(), [&](const auto& pass) {
+                        return pass.name == name;
+                    });
+                };
+                for (const auto& pass : graph.passes) {
+                    if (pass.name != "Portal A shadow layer 2") continue;
+                    Require(pass.viewportWidth == kShadowMapResolution / 4 &&
+                        pass.viewportHeight == kShadowMapResolution / 4,
+                        "A small root portal must use the lowest directional shadow tier");
+                    rendered = true;
+                }
+                if (rendered && hasPass("Portal A store far shadow")) stored = true;
+                if (stored && hasPass("Portal A restore far shadow") && !hasPass("Portal A shadow layer 2")) return;
+            }
+            Require(false, message);
+        };
+        expectFarShadowRefresh("A stationary root portal did not store then restore its far cascade");
+        renderer.SetPortalPreview(farPortal, {2,0,4}, {0,0,0});
+        expectFarShadowRefresh("Changing the portal camera did not refresh its far cascade");
+        auto changedSun = portalSun.get<LightComponent>();
+        changedSun.direction = {0.2f, -1.0f, -0.6f};
+        portalSun.set<LightComponent>(changedSun);
+        expectFarShadowRefresh("Changing the directional light did not refresh the portal's far cascade");
+        farCaster.set<LocalTransform>({glm::translate(farCasterTransform, glm::vec3(1, 0, 0))});
+        expectFarShadowRefresh("Moving a caster inside the far cascade did not refresh the portal shadow");
+        farCaster.destruct();
+        std::cout << "PASS reduced root portal shadow tier, far cascade reuse and camera/light/caster invalidation\n";
         renderer.SetPortalPreviewPair(visiblePortal, {0,0,4}, {0,0,0}, nestedPortal, {0,0,-4}, {0,0,0});
         frame(); frame();
         const auto& portalGraph = renderer.GetFrameGraph();
         const auto portalPasses = portalViewCount(portalGraph);
         Require(portalPasses == 2, "A visible nested aperture should record exactly one additional view");
-        Require(std::any_of(portalGraph.textures.begin(), portalGraph.textures.end(), [](const auto& texture) {
+        const auto scratchColor = std::find_if(portalGraph.textures.begin(), portalGraph.textures.end(), [](const auto& texture) {
             return texture.name.find("scratch color") != std::string::npos && texture.firstUse != FrameGraph::Invalid;
-        }), "Portal scratch RT lifetime was not captured");
+        });
+        Require(scratchColor != portalGraph.textures.end() &&
+            scratchColor->desc.width == (portalGraph.profileContext.width + 1) / 2 &&
+            scratchColor->desc.height == (portalGraph.profileContext.height + 1) / 2,
+            "Recursive portal scratch color must be allocated at its active extent");
         Require(std::count_if(portalGraph.passes.begin(), portalGraph.passes.end(), [](const auto& pass) {
             return pass.name == "Shared spotlight shadow";
         }) == 1, "The recursive and main views must share a single spotlight shadow write");
@@ -156,10 +209,19 @@ void RunEditorRegression() {
         Require(std::count_if(portalGraph.passes.begin(), portalGraph.passes.end(), [&](const auto& pass) {
             return (pass.name == "Portal A forward MRT" || pass.name == "Portal B forward MRT") && samplesSpotlight(pass);
         }) == portalPasses, "A portal view did not sample the shared spotlight shadow");
-        Require(std::count_if(portalGraph.passes.begin(), portalGraph.passes.end(), [](const auto& pass) {
+        // The view rendered first is the recursive scratch view. Its endpoint can
+        // be the same as the root, so identify it by the capture order.
+        const auto firstPortalView = std::find_if(portalGraph.passes.begin(), portalGraph.passes.end(), [](const auto& pass) {
+            return pass.name == "Portal A forward MRT" || pass.name == "Portal B forward MRT";
+        });
+        Require(std::count_if(portalGraph.passes.begin(), firstPortalView, [](const auto& pass) {
             return pass.category == "Shadow" && pass.name.starts_with("Portal ") &&
-                pass.viewportWidth == kShadowMapResolution / 2 && pass.viewportHeight == kShadowMapResolution / 2;
+                pass.viewportWidth <= kShadowMapResolution / 2 && pass.viewportHeight <= kShadowMapResolution / 2;
         }) == 3, "The nested portal must use three lower-resolution directional cascades");
+        Require(std::any_of(firstPortalView, portalGraph.passes.end(), [](const auto& pass) {
+            return pass.name.starts_with("Portal ") &&
+                (pass.name.ends_with(" shadow layer 2") || pass.name.ends_with(" restore far shadow"));
+        }), "The primary portal must render or restore its far cascade");
         Require(std::count_if(portalGraph.passes.begin(), portalGraph.passes.end(), [](const auto& pass) {
             return pass.category == "Shadow" && pass.name.starts_with("Main ") &&
                 pass.viewportWidth == kShadowMapResolution && pass.viewportHeight == kShadowMapResolution;
@@ -168,8 +230,11 @@ void RunEditorRegression() {
         portalSun.destruct();
         state.camera.RequestFree();
         Require(state.camera.SetFreeTransform(glm::translate(glm::mat4(1),glm::vec3(0,0,4))), "Cannot position Game camera");
-        state.editor.focusGameViewport = true; frame(); frame();
+        state.editor.focusGameViewport = true;
+        for (int i = 0; i < 8; ++i) frame();
         Require(renderer.GetFrameGraph().view.starts_with("Game viewport"), "Game route was not captured before inspection");
+        const auto gameWidth = renderer.GetFrameGraph().profileContext.width;
+        const auto gameHeight = renderer.GetFrameGraph().profileContext.height;
         auto* gameWindow = ImGui::FindWindowByName(editor_layout::kGameViewport);
         Require(gameWindow && gameWindow->DockId, "Game viewport has no dock node");
         ImGui::DockBuilderDockWindow("Frame Graph###FrameGraph", gameWindow->DockId);
@@ -177,6 +242,9 @@ void RunEditorRegression() {
         Require(!state.editor.isSceneViewportVisible && !state.editor.isGameViewportVisible,
             "Graph inspection did not hide the viewport peer tabs");
         Require(renderer.GetFrameGraph().view.starts_with("Game viewport"), "Graph inspection switched the capture to Scene camera");
+        Require(renderer.GetFrameGraph().profileContext.width == gameWidth &&
+            renderer.GetFrameGraph().profileContext.height == gameHeight,
+            "Graph inspection discarded the hidden viewport's last valid size");
         Require(std::any_of(renderer.GetFrameGraph().passes.begin(), renderer.GetFrameGraph().passes.end(), [](const auto& pass) {
             return pass.name == "Portal A forward MRT" || pass.name == "Portal B forward MRT";
         }), "Game Portal passes disappeared while inspecting their graph");
@@ -230,6 +298,111 @@ void RunEditorRegression() {
             Require(found != passes.end(), name);
             return size_t(found-passes.begin());
         };
+        const auto graphTexture = [&](const char* name) {
+            const auto& textures = renderer.GetFrameGraph().textures;
+            const auto texture = std::find_if(textures.begin(), textures.end(), [&](const auto& item) { return item.name == name; });
+            Require(texture != textures.end(), name);
+            return *texture;
+        };
+        const auto checkDockedExtent = [&]() {
+            const auto viewport = graphTexture("Viewport output");
+            const auto swapchain = graphTexture("Swapchain");
+            const auto depth = graphTexture("Scene depth");
+            const auto history = graphTexture("TAA history A");
+            int framebufferWidth, framebufferHeight;
+            glfwGetFramebufferSize(renderer.GetGLFWWindow(), &framebufferWidth, &framebufferHeight);
+            Require(swapchain.desc.width == framebufferWidth && swapchain.desc.height == framebufferHeight,
+                "Editor swapchain must retain the full framebuffer extent");
+            Require(viewport.desc.width < swapchain.desc.width && viewport.desc.height < swapchain.desc.height,
+                "Docked viewport targets must be smaller than the swapchain");
+            const auto& profile = renderer.GetFrameGraph().profileContext;
+            Require(viewport.desc.width == profile.width && viewport.desc.height == profile.height &&
+                depth.desc.width == viewport.desc.width && depth.desc.height == viewport.desc.height &&
+                history.desc.width == viewport.desc.width && history.desc.height == viewport.desc.height,
+                "Docked output, depth, TAA history and profile must use the same native extent");
+            return viewport;
+        };
+        const auto samplesGiHistory = [&]() {
+            const auto& graph = renderer.GetFrameGraph();
+            const auto& gi = graph.passes[passIndex("SSGI temporal resolve")];
+            return std::any_of(gi.uses.begin(), gi.uses.end(), [&](const auto& use) {
+                return use.access == FrameGraph::Access::Sample && graph.textures[use.texture].name.starts_with("SSGI history guide");
+            });
+        };
+        const auto previousGi = state.render.ssgi;
+        state.render.ssgi.enabled = true;
+        const glm::vec3 pickCenter(-0.46f, 0.29f, 1.25f);
+        constexpr float pickRadius = 0.08f;
+        const auto pickBody = physics.create_sphere_body(pickCenter, pickRadius);
+        const auto pickTransform = glm::translate(glm::mat4(1), pickCenter) * glm::scale(glm::mat4(1), glm::vec3(pickRadius));
+        auto pickEntity = scene.create_dynamic_entity("Dock resize pick target", index, object.get<MaterialComponent>().materialIndex,
+            pickTransform, pickBody.GetIndexAndSequenceNumber());
+        EditorSceneAdapter picker(&scene);
+        const auto checkDockedPick = [&]() {
+            const auto& camera = state.editor.sceneCamera.State();
+            const auto logical = EngineUi::GetSceneViewportSize();
+            const auto pixels = editor_viewport::CanvasPixelSize(logical, ImGui::GetIO().DisplayFramebufferScale);
+            const auto projection = editor_viewport::CanvasProjection(camera, pixels);
+            const glm::vec4 clip = projection * glm::inverse(camera.camera2world) * glm::vec4(pickCenter, 1.0f);
+            const glm::vec2 ndc = glm::vec2(clip) / clip.w;
+            const glm::vec2 click((ndc.x + 1.0f) * 0.5f * logical.x, (1.0f - ndc.y) * 0.5f * logical.y);
+            Require(picker.Pick(click.x, click.y, logical.x, logical.y, camera.camera2world, projection).id() == pickEntity.id(),
+                "Docked projection and picking disagreed at the resized viewport's off-center object");
+        };
+        for (int i = 0; i < 8; ++i) frame();
+        const auto dockedBefore = checkDockedExtent();
+        checkDockedPick();
+        Require(samplesGiHistory(), "Steady docked view did not warm up SSGI history");
+        auto* sceneWindow = ImGui::FindWindowByName(editor_layout::kSceneViewport);
+        Require(sceneWindow && sceneWindow->DockNode, "The Scene viewport did not dock");
+        auto* center = sceneWindow->DockNode;
+        while (center->ParentNode && center->ParentNode->SplitAxis != ImGuiAxis_X) center = center->ParentNode;
+        Require(center->ParentNode, "The editor docking layout has no vertical divider");
+        auto* split = center->ParentNode;
+        auto* sibling = split->ChildNodes[split->ChildNodes[0] == center ? 1 : 0];
+        const float originalDivider = sibling->SizeRef.x;
+        const auto initializedMainHistory = [&]() {
+            const auto& passes = renderer.GetFrameGraph().passes;
+            return std::any_of(passes.begin(), passes.end(), [](const auto& pass) { return pass.name == "Initialize TAA history A"; });
+        };
+        sibling->SizeRef.x = originalDivider + 101.0f;
+        frame();
+        Require(checkDockedExtent().image == dockedBefore.image, "One divider sample caused a scene reallocation");
+        bool sawResizeHistoryReset = false;
+        for (int i = 0; i < 10; ++i) {
+            frame();
+            if (initializedMainHistory()) {
+                Require(!samplesGiHistory(), "SSGI reused history from the old dock extent");
+                sawResizeHistoryReset = true;
+            }
+        }
+        const auto dockedAfter = checkDockedExtent();
+        checkDockedPick();
+        Require(dockedAfter.desc.width < dockedBefore.desc.width && sawResizeHistoryReset,
+            "A settled divider resize must resize native scene targets and initialize TAA at the new extent");
+        // Widen a gutter by one logical pixel in the direction that stays in the active bucket.
+        const auto pane = EngineUi::GetSceneViewportSize();
+        int logicalWidth, pixelWidth;
+        glfwGetWindowSize(renderer.GetGLFWWindow(), &logicalWidth, nullptr);
+        glfwGetFramebufferSize(renderer.GetGLFWWindow(), &pixelWidth, nullptr);
+        const float paneWidthPixels = pane.x * float(pixelWidth) / float(logicalWidth);
+        sibling->SizeRef.x += dockedAfter.desc.width - paneWidthPixels >= 2.0f ? -1.0f : 1.0f;
+        for (int i = 0; i < 8; ++i) {
+            frame();
+            Require(checkDockedExtent().image == dockedAfter.image && !initializedMainHistory() && samplesGiHistory(),
+                "A divider movement within the active bucket must retain output and temporal history");
+        }
+        sibling->SizeRef.x = originalDivider;
+        for (int i = 0; i < 8; ++i) frame();
+        Require(checkDockedExtent().desc.width == dockedBefore.desc.width, "Returning the divider did not restore its native extent");
+        pickEntity.destruct();
+        physics.get_body_interface().RemoveBody(pickBody);
+        physics.get_body_interface().DestroyBody(pickBody);
+        state.render.ssgi = previousGi;
+        frame(); frame();
+        std::cout << "PASS docked Scene " << dockedBefore.desc.width << 'x' << dockedBefore.desc.height
+            << " to " << dockedAfter.desc.width << 'x' << dockedAfter.desc.height
+            << ", full-size UI swapchain and tiered TAA reallocation\n";
         auto checkSsaoHalf = [&]() {
             const auto& graph = renderer.GetFrameGraph();
             const auto trace = passIndex("SSAO (half resolution)");
@@ -383,6 +556,41 @@ void RunEditorRegression() {
         frame(); frame(); checkVolumetric(true);
         Require(passIndex("Copy volumetric lighting to scene") < passIndex("TAA history resolve"),
             "Volumetric lighting ran after HDR TAA");
+        Require(state.editor.sceneCamera.SetFreeTransform(glm::translate(glm::mat4(1), glm::vec3(0, 0, 4))),
+            "Cannot position the volume test camera");
+        const auto volumeExit = glm::translate(glm::mat4(1), glm::vec3(60, 0, 0)) *
+            glm::rotate(glm::mat4(1), glm::pi<float>(), glm::vec3(0, 1, 0));
+        const auto setVolumePortal = [&](float z) {
+            renderer.SetPortalPreviewPair(glm::translate(glm::mat4(1), glm::vec3(0, 0, z)),
+                {0,0,4}, {0,0,0}, volumeExit, {60,0,-4}, {60,0,0});
+            frame(); frame();
+        };
+        const auto countPortalVolumes = [&] {
+            const auto& graph = renderer.GetFrameGraph();
+            return std::count_if(graph.passes.begin(), graph.passes.end(), [](const auto& pass) {
+                return pass.name.starts_with("Portal ") && pass.name.ends_with("Volumetric lighting integration");
+            });
+        };
+        setVolumePortal(-16.0f);
+        passIndex("Portal A forward MRT");
+        Require(countPortalVolumes() == 0, "A small distant aperture spends no portal volume budget");
+        setVolumePortal(3.55f);
+        Require(countPortalVolumes() == 1, "Only the visible primary portal gets low-resolution volume");
+        const auto portalIntegration = passIndex("Portal A / Volumetric lighting integration");
+        Require(passIndex("Portal A forward MRT") < portalIntegration &&
+            portalIntegration < passIndex("Portal A / Volumetric lighting blend") &&
+            passIndex("Portal A / Volumetric lighting blend") < passIndex("Portal A / TAA history resolve") &&
+            passIndex("Portal A / TAA history resolve") < passIndex("Bloom prefilter"),
+            "Portal volume must compose in HDR before history and shared Bloom");
+        const auto& portalVolumeGraph = renderer.GetFrameGraph();
+        const auto& portalVolume = portalVolumeGraph.passes[portalIntegration];
+        const auto& portalRaster = portalVolumeGraph.passes[passIndex("Portal A forward MRT")];
+        Require(portalVolume.viewportWidth == (portalRaster.viewportWidth + 3) / 4 &&
+            portalVolume.viewportHeight == (portalRaster.viewportHeight + 3) / 4,
+            "Portal scattering must use the rounded-up quarter extent");
+        renderer.DisablePortalPreview();
+        frame(); frame();
+        Require(countPortalVolumes() == 0, "Closed portals must stop integrating volume");
         glfwSetWindowSize(renderer.GetGLFWWindow(),847,575); glfwPollEvents(); frame(); frame(); frame();
         checkVolumetric(true);
         state.render.ssgi.enabled = true;
@@ -398,6 +606,28 @@ void RunEditorRegression() {
         volumeSun.destruct();
         frame(); frame(); checkVolumetric(false);
         std::cout << "PASS main-view volumetric lighting, spotlight-only and mixed shadow layers, HDR/TAA order, odd resize and view gates\n";
+        const auto checkSsrHierarchy = [&]() {
+            const auto& graph = renderer.GetFrameGraph();
+            const auto trace = passIndex("SSR");
+            const auto depth = graphTexture("Scene depth");
+            constexpr auto count = SsrDepthHierarchy::kLevelCount;
+            const uint32_t coarsest = SsrDepthHierarchy::kBaseTileSize << (count - 1);
+            for (uint32_t level = 0; level < count; ++level) {
+                const auto tile = std::to_string(SsrDepthHierarchy::kBaseTileSize << level) + " px";
+                const auto reduce = passIndex(("SSR depth hierarchy / " + tile).c_str());
+                const auto rangeName = "SSR depth range " + tile;
+                const auto& pass = graph.passes[reduce];
+                const auto range = graphTexture(rangeName.c_str());
+                const auto binsPerCoarsest = 1u << (count - 1 - level);
+                const auto bins = [&](uint32_t extent) { return (extent + coarsest - 1) / coarsest * binsPerCoarsest; };
+                Require(reduce < trace && range.desc.width == bins(depth.desc.width) && range.desc.height == bins(depth.desc.height) &&
+                    range.desc.width == pass.viewportWidth && range.desc.height == pass.viewportHeight,
+                    "SSR range levels must cover the native viewport with aligned tiles");
+                Require(std::any_of(graph.passes[trace].uses.begin(), graph.passes[trace].uses.end(), [&](const auto& use) {
+                    return use.access == FrameGraph::Access::Sample && graph.textures[use.texture].name == rangeName;
+                }), "SSR trace did not consume a recorded hierarchy level");
+            }
+        };
         for (bool effects : {false, true}) {
             state.render.ssrEnabled=effects; state.render.ssaoEnabled=effects;
             state.render.bloomEnabled=effects; state.render.toneMapping.acesEnabled=effects;
@@ -405,6 +635,7 @@ void RunEditorRegression() {
             frame(); frame(); checkHdr(effects);
             passIndex(effects?"SSR":"SSR clear (disabled)");
             if (effects) {
+                checkSsrHierarchy();
                 checkSsaoHalf();
                 const auto& graph = renderer.GetFrameGraph();
                 const auto& pass = graph.passes[passIndex("SSR")];
@@ -418,6 +649,11 @@ void RunEditorRegression() {
                 Require(std::none_of(passes.begin(), passes.end(), [](const auto& pass) {
                     return pass.name == "SSAO (half resolution)" || pass.name == "SSAO depth-aware upsample";
                 }), "Disabled SSAO still recorded the half-resolution path");
+                Require(std::none_of(passes.begin(), passes.end(), [](const auto& pass) {
+                    return pass.name.starts_with("SSR depth hierarchy");
+                }), "Disabled SSR still built depth ranges");
+                editor_viewport::SelectSceneViewMode(state.editor, view_mode::SSR);
+                frame(); frame(); checkSsrHierarchy();
                 editor_viewport::SelectSceneViewMode(state.editor, view_mode::SSAO);
                 frame(); frame(); checkSsaoHalf();
                 editor_viewport::SelectSceneViewMode(state.editor, view_mode::Default);
@@ -475,12 +711,24 @@ void RunEditorRegression() {
         editor_viewport::SelectSceneViewMode(state.editor, view_mode::Default); frame(); frame();
         Require(hasDeferred(), "Returning from diagnostics lost Deferred path");
         state.render.ssgi.enabled = true;
+        state.render.ssgi.method = ScreenSpaceGiMethod::VisibilitySlices;
+        state.render.ssgi.sliceSteps = 8;
+        const auto traceSamplesHistory = [&]() {
+            const auto& graph = renderer.GetFrameGraph();
+            const auto& trace = graph.passes[passIndex("SSGI ray trace")];
+            return std::any_of(trace.uses.begin(), trace.uses.end(), [&](const auto& use) {
+                return use.access == FrameGraph::Access::Sample && graph.textures[use.texture].name.starts_with("SSGI history guide");
+            });
+        };
         const auto containsPass = [&](const char* name) {
             const auto& passes = renderer.GetFrameGraph().passes;
             return std::any_of(passes.begin(), passes.end(), [&](const auto& pass) { return pass.name == name; });
         };
         for (bool taa : {false, true}) {
             state.render.taaEnabled = taa;
+            renderer.ResetTemporalHistory();
+            frame();
+            Require(!traceSamplesHistory(), "SSGI adaptive trace sampled history immediately after a reset");
             for (int i = 0; i < 8; ++i) {
                 object.set<LocalTransform>({glm::translate(glm::mat4(1), glm::vec3(i * .02f, 0, 0))});
                 frame();
@@ -502,6 +750,7 @@ void RunEditorRegression() {
             Require(std::any_of(graph.passes[temporal].uses.begin(), graph.passes[temporal].uses.end(), [&](const auto& use) {
                 return use.access == FrameGraph::Access::Sample && graph.textures[use.texture].name.starts_with("SSGI history guide");
             }), "SSGI failed to sample previous geometry after warm-up");
+            Require(traceSamplesHistory(), "Visibility slices did not use previous geometry to adapt their steps");
             Require(std::isfinite(graph.passes[trace].gpu.milliseconds.value_or(-1.0)) &&
                 graph.passes[trace].gpu.milliseconds.value_or(-1.0) >= 0.0, "Missing SSGI GPU timestamp");
         }
@@ -528,6 +777,7 @@ void RunEditorRegression() {
         Require(!containsPass("SSGI ray trace"), "Forward path recorded SSGI");
         checkBloom(true);
         checkSsaoHalf();
+        checkSsrHierarchy();
         const auto upsampleAo = passIndex("SSAO depth-aware upsample");
         Require(passIndex("SSR") < passIndex("Bloom prefilter") && upsampleAo < passIndex("Bloom prefilter"),
             "Forward Bloom ran before screen-space lighting");
@@ -687,8 +937,27 @@ void RunEditorRegression() {
         } else {
             std::cout << "PASS native path with DLSS unavailable (" << state.capabilities.dlssStatus << ")\n";
         }
+        renderer.SetFrameGraphProfiling(true);
+        state.render.superResolution = SuperResolution::Off;
+        state.editor.focusGameViewport = false;
+        state.editor.focusSceneViewport = true;
+        for (int i = 0; i < 8; ++i) frame();
+        const auto beforeFullWindow = checkDockedExtent();
+        state.editor.showEngineUi = false;
+        for (int i = 0; i < 8; ++i) frame();
+        const auto nativeOutput = graphTexture("Viewport output");
+        const auto nativeSwapchain = graphTexture("Swapchain");
+        Require(nativeOutput.desc.width == nativeSwapchain.desc.width && nativeOutput.desc.height == nativeSwapchain.desc.height,
+            "Chrome-free native view must render at full framebuffer extent");
+        state.editor.showEngineUi = true;
+        state.editor.focusSceneViewport = true;
+        for (int i = 0; i < 8; ++i) frame();
+        const auto afterFullWindow = checkDockedExtent();
+        Require(afterFullWindow.desc.width == beforeFullWindow.desc.width && afterFullWindow.desc.height == beforeFullWindow.desc.height,
+            "Restoring editor chrome did not restore the docked scene extent");
+        std::cout << "PASS full-window native output with editor chrome hidden and restored docked output\n";
         Require(presented>=30,"Too few frames reached actual Vulkan presentation");
-        renderer.Shutdown(); scene.Shutdown();
+        renderer.Shutdown(); scene.Shutdown(); physics.Shutdown();
         std::cout<<"PASS diagnostics, portal, resize, camera cut and AA disable; presented="<<presented<<'\n';
 }
 

@@ -73,6 +73,7 @@ namespace engine {
         static void DrawViewportDropTarget(RenderSystem* renderSys, SceneManager* sceneManager, const glm::mat4& view, const glm::mat4& proj);
 		
         static ImVec2 GetSceneViewportSize();//获取视口在 UI 中的实时尺寸//Get the real-time size of the viewport in the UI
+        static VkExtent2D GetSceneViewportPixelExtent();
 		
         static ImVec2 GetSceneViewportPos();//获取视口在 UI 中的实时位置//Get the real-time position of the viewport in the UI
         
@@ -85,11 +86,12 @@ namespace engine {
             const glm::mat4& sceneViewProjection, EditorState& editor,
             flecs::entity_t cameraEntityId = 0, flecs::entity_t* selectedId = nullptr, bool allowSelection = true);
         static ImVec2 GetGameViewportSize();
+        static VkExtent2D GetGameViewportPixelExtent();
         static ImVec2 GetGameViewportPos();
         static ImDrawList* GetGameViewportDrawList();
         static bool IsGameViewportVisible();
         static void DrawGameViewport(VkDescriptorSet gameTexId, EditorState& editor, bool playing, bool paused, bool freeCameraPreview = false);
-        static void DrawSceneViewport(VkDescriptorSet sceneTexId, RenderSystem* renderSys, SceneManager* sceneManager, EditorSceneAdapter& editorScene, const glm::mat4& view, const glm::mat4& proj, flecs::entity_t& selected_id, EditorState& editor, const RenderSettings& render);
+        static void DrawSceneViewport(VkDescriptorSet sceneTexId, RenderSystem* renderSys, SceneManager* sceneManager, EditorSceneAdapter& editorScene, const glm::mat4& view, glm::mat4& proj, flecs::entity_t& selected_id, EditorState& editor, const RenderSettings& render);
 
 
         //================Editor Panels 编辑器面板=============================

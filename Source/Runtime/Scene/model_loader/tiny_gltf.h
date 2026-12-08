@@ -1472,6 +1472,12 @@ class TinyGLTF {
   ///
   void SetImageLoader(LoadImageDataFunction LoadImageData, void *user_data);
 
+  // Steer Engine: decide whether to read each image payload after parsing
+  // materials and textures. Image metadata and source indices stay intact.
+  void SetImageLoadFilter(std::function<bool(const Model &, int)> filter) {
+    image_load_filter_ = std::move(filter);
+  }
+
   ///
   /// Unset(remove) callback of loading image data
   ///
@@ -1620,6 +1626,7 @@ class TinyGLTF {
 #endif
   void *load_image_user_data_{nullptr};
   bool user_image_loader_{false};
+  std::function<bool(const Model &, int)> image_load_filter_;
 
   WriteImageDataFunction WriteImageData =
 #ifndef TINYGLTF_NO_STB_IMAGE_WRITE
@@ -4295,7 +4302,8 @@ static bool ParseImage(Image *image, const int image_idx, std::string *err,
                        const std::string &basedir, const size_t max_file_size,
                        FsCallbacks *fs, const URICallbacks *uri_cb,
                        const LoadImageDataFunction& LoadImageData = nullptr,
-                       void *load_image_user_data = nullptr) {
+                       void *load_image_user_data = nullptr,
+                       bool load_image_data = true) {
   // A glTF image must either reference a bufferView or an image uri
 
   // schema says oneOf [`bufferView`, `uri`]
@@ -4369,6 +4377,11 @@ static bool ParseImage(Image *image, const int image_idx, std::string *err,
                 "] name = \"" + image->name + "\".\n";
     }
     return false;
+  }
+
+  if (!load_image_data) {
+    if (!IsDataURI(uri)) image->uri = std::move(uri);
+    return true;
   }
 
   std::vector<unsigned char> img;
@@ -6388,7 +6401,32 @@ bool TinyGLTF::LoadFromString(Model *model, std::string *err, std::string *warn,
     }
   }
 
-  // 11. Parse Image
+  // 11. Parse textures before images so the image filter can resolve sources.
+  {
+    bool success = ForEachInArray(v, "textures", [&](const detail::json &o) {
+      if (!detail::IsObject(o)) {
+        if (err) {
+          (*err) += "`textures' does not contain an JSON object.";
+        }
+        return false;
+      }
+      Texture texture;
+      if (!ParseTexture(&texture, err, o,
+                        store_original_json_for_extras_and_extensions_,
+                        base_dir)) {
+        return false;
+      }
+
+      model->textures.emplace_back(std::move(texture));
+      return true;
+    });
+
+    if (!success) {
+      return false;
+    }
+  }
+
+  // 12. Parse images and load selected payloads.
   void *load_image_user_data{nullptr};
 
   LoadImageDataOption load_image_option;
@@ -6411,15 +6449,18 @@ bool TinyGLTF::LoadFromString(Model *model, std::string *err, std::string *warn,
         }
         return false;
       }
+      const bool load_image_data =
+          !image_load_filter_ || image_load_filter_(*model, idx);
       Image image;
       if (!ParseImage(&image, idx, err, warn, o,
                       store_original_json_for_extras_and_extensions_, base_dir,
                       max_external_file_size_, &fs, &uri_cb,
-                      this->LoadImageData, load_image_user_data)) {
+                      this->LoadImageData, load_image_user_data,
+                      load_image_data)) {
         return false;
       }
 
-      if (image.bufferView != -1) {
+      if (load_image_data && image.bufferView != -1) {
         // Load image from the buffer view.
         if (size_t(image.bufferView) >= model->bufferViews.size()) {
           if (err) {
@@ -6470,31 +6511,6 @@ bool TinyGLTF::LoadFromString(Model *model, std::string *err, std::string *warn,
 
       model->images.emplace_back(std::move(image));
       ++idx;
-      return true;
-    });
-
-    if (!success) {
-      return false;
-    }
-  }
-
-  // 12. Parse Texture
-  {
-    bool success = ForEachInArray(v, "textures", [&](const detail::json &o) {
-      if (!detail::IsObject(o)) {
-        if (err) {
-          (*err) += "`textures' does not contain an JSON object.";
-        }
-        return false;
-      }
-      Texture texture;
-      if (!ParseTexture(&texture, err, o,
-                        store_original_json_for_extras_and_extensions_,
-                        base_dir)) {
-        return false;
-      }
-
-      model->textures.emplace_back(std::move(texture));
       return true;
     });
 

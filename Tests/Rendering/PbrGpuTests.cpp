@@ -264,22 +264,28 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
     scene = beforeDirectional; object = beforeDirectionalObject; updateScene();
     bindImage(sceneSet, 1, shadowView, rawShadow);
     std::cout << "[PASS] Primary sun shadow ownership and live shadow strength/enable controls in production PBR.\n";
-    // The portal shaders share the scene UBO / material layout, but copy HDR
-    // radiance instead of shading it. Verify their surface survives near clipping.
+    // A portal carries the remote HDR radiance and Bloom eligibility into the main view.
     auto portalPipeline = gpu.Pipeline(pbrLayout.handle,true,false,true);
     bindImage(materialSet,0,hdr,rawSampler);
-    object = {}; object.base = glm::vec4(0);
+    bindImage(materialSet,1,texture({.625f, 0, 0, 1}),rawSampler);
+    const glm::vec4 viewExtents(8.0f, 8.0f, 1.0f, 1.0f);
+    struct PortalPush { glm::mat4 transform{1}; glm::vec4 params{0}; glm::vec4 extents; };
+    PortalPush portalPush{glm::mat4(1.0f), glm::vec4(0.0f), viewExtents};
+    static_assert(sizeof(PortalPush) == 96);
     Pixel portalMask{};
-    auto portal = draw(portalPipeline.handle,pbrLayout.handle,&object,80,true,false,false,1.0f,&portalMask);
+    auto portal = draw(portalPipeline.handle,pbrLayout.handle,&portalPush,sizeof(portalPush),true,false,false,1.0f,&portalMask);
     Near(portal[0],4.12f,.015f,"Portal surface copies HDR radiance without display conversion");
     Near(portal[3],1,.001f,"Portal surface remains opaque inside the mask");
-    Require(portalMask == Pixel{0.0f, 0.0f, 0.0f, 2.0f}, "Portal coverage remains available for grading without admitting the remote view to Bloom");
-    object.transform[3].z = -.51f;
-    portal = draw(portalPipeline.handle,pbrLayout.handle,&object,80,true,false,false,1.0f,&portalMask);
+    Require(portalMask == Pixel{.625f, 0.0f, 0.0f, 2.0f}, "The aperture carries remote Bloom coverage and its grading marker");
+    portalPush.transform[3].z = -.51f;
+    portal = draw(portalPipeline.handle,pbrLayout.handle,&portalPush,sizeof(portalPush),true,false,false,1.0f,&portalMask);
     Near(portal[0],4.12f,.015f,"Portal surface survives crossing the camera near plane");
     Near(portal[3],1,.001f,"Near-plane portal keeps its surface coverage");
-    Require(portalMask[0] == 0.0f && portalMask[3] == 2.0f, "Near-plane portal retains the same scene mask");
-    std::cout << "[PASS] Production portal shaders: HDR copy, opaque mask and near-plane coverage.\n";
+    Require(portalMask == Pixel{.625f, 0.0f, 0.0f, 2.0f}, "Near-plane portal retains the same scene mask");
+    bindImage(materialSet,1,black,rawSampler);
+    draw(portalPipeline.handle,pbrLayout.handle,&portalPush,sizeof(portalPush),true,false,false,1.0f,&portalMask);
+    Require(portalMask == Pixel{0.0f, 0.0f, 0.0f, 2.0f}, "A remote sky pixel keeps its Bloom exclusion and portal grading");
+    std::cout << "[PASS] Production portal shaders: HDR copy, remote Bloom eligibility, grading and near-plane coverage.\n";
     struct Mosaic { int enabled = 0; float size = 1; } mosaic;
     bindBuffer(compositeSet,2,gpu.Buffer(sizeof(mosaic),VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,&mosaic).buffer,sizeof(mosaic));
     bindImage(compositeSet,0,hdr,rawSampler); bindImage(compositeSet,1,black,rawSampler); bindImage(compositeSet,3,black,rawSampler); bindImage(compositeSet,4,white,rawSampler);
@@ -457,7 +463,9 @@ void TestBloomAndEyeMeter(Gpu& gpu) {
     parameters.peakLimit = 2.5f;
     checkRgb(extract({10000, 5000, 2500, 1}, white), {2.5f, 1.25f, .625f}, "Bloom peak clamp stays finite and preserves hue");
     parameters.peakLimit = 5;
-    checkRgb(extract({4, 1, .25f, 1}, texture(1, {{0, 0, 0, 2}})), {}, "Ineligible sky and Portal surfaces do not seed bloom");
+    checkRgb(extract({4, 1, .25f, 1}, texture(1, {{0, 0, 0, 2}})), {}, "An ineligible pixel through a portal does not seed Bloom");
+    checkRgb(extract({4, 1, .25f, 1}, texture(1, {{1, 0, 0, 2}})), {3, .75f, .1875f},
+        "An eligible pixel through a portal seeds the same Bloom as the main view");
     parameters.flags = 1;
     checkRgb(extract({2, 1, .5f, .5f}, texture(1, {{.5f, 0, 0, 1}})), {1.5f, .75f, .375f},
         "The editor thresholds covered radiance before applying edge eligibility");

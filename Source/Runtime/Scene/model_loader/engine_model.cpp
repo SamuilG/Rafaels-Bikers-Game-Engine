@@ -8,8 +8,12 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "tiny_gltf.h"
 #include "engine_model.hpp"
+#include <algorithm>
+#include <memory>
+#include <optional>
 #include <stdexcept>
 #include <cstring>
+#include <unordered_map>
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -37,62 +41,14 @@ static size_t accessorStride(const tinygltf::Model& m,
         * tinygltf::GetNumComponentsInType(acc.type);
 }
 
-// Texture Loading 
-static std::vector<EngineTexture> loadTextures(const tinygltf::Model& gltf)
-{
-    std::vector<EngineTexture> out;
-    out.reserve(gltf.images.size());
-
-    for (auto& img : gltf.images) {
-        EngineTexture tex;
-        tex.name = img.name;
-        tex.width = img.width;
-        tex.height = img.height;
-        tex.space = ETextureSpace::unorm; // default
-
-        int pixelCount = img.width * img.height;
-
-        if (img.component == 4) {
-            //Already RGBA
-            tex.pixels.assign(img.image.begin(), img.image.end());
-        }
-        else if (img.component == 3) {
-            //Transfer RGB to  RGBA
-            tex.pixels.resize(pixelCount * 4);
-            for (int p = 0; p < pixelCount; ++p) {
-                tex.pixels[p * 4 + 0] = img.image[p * 3 + 0];
-                tex.pixels[p * 4 + 1] = img.image[p * 3 + 1];
-                tex.pixels[p * 4 + 2] = img.image[p * 3 + 2];
-                tex.pixels[p * 4 + 3] = 255;
-            }
-        }
-        else if (img.component == 1) {
-            // Convert Grayscale (1 channel) to RGBA
-            // Duplicate the gray value to R, G, B and set Alpha to 255 (Opaque)
-            tex.pixels.resize(pixelCount * 4);
-            for (int p = 0; p < pixelCount; ++p) {
-                tex.pixels[p * 4 + 0] = img.image[p];
-                tex.pixels[p * 4 + 1] = img.image[p];
-                tex.pixels[p * 4 + 2] = img.image[p];
-                tex.pixels[p * 4 + 3] = 255;
-            }
-        }
-
-        out.push_back(std::move(tex));
-    }
-    return out;
-}
-
 // gltf.texture.index �� image index
 static int texIndex(const tinygltf::Model& gltf, int texIdx) {
-    if (texIdx < 0) return -1;
+    if (texIdx < 0 || static_cast<size_t>(texIdx) >= gltf.textures.size()) return -1;
     return gltf.textures[texIdx].source; // image index
 }
 
 // ---------- Material Parsing ----------
-static std::vector<EngineMaterial> loadMaterials(
-    const tinygltf::Model& gltf,
-    std::vector<EngineTexture>& textures) // sRGB
+static std::vector<EngineMaterial> loadMaterials(const tinygltf::Model& gltf)
 {
     std::vector<EngineMaterial> out;
     out.reserve(gltf.materials.size());
@@ -102,11 +58,7 @@ static std::vector<EngineMaterial> loadMaterials(
         auto& pbr = mat.pbrMetallicRoughness;
 
         // 1. Base Color Texture & Factor
-        int bcIdx = texIndex(gltf, pbr.baseColorTexture.index);
-        m.baseColorTexture = bcIdx;
-        if (bcIdx >= 0) {
-            textures[bcIdx].space = ETextureSpace::srgb;
-        }
+        m.baseColorTexture = texIndex(gltf, pbr.baseColorTexture.index);
 
         if (pbr.baseColorFactor.size() == 4) {
             m.baseColorFactor = glm::vec4(
@@ -132,11 +84,7 @@ static std::vector<EngineMaterial> loadMaterials(
         m.occlusionTexture = texIndex(gltf, mat.occlusionTexture.index);
 
         // 5. Emissive Texture & Factor
-        int emIdx = texIndex(gltf, mat.emissiveTexture.index);
-        m.emissiveTexture = emIdx;
-        if (emIdx >= 0) {
-            textures[emIdx].space = ETextureSpace::srgb;
-        }
+        m.emissiveTexture = texIndex(gltf, mat.emissiveTexture.index);
 
         if (mat.emissiveFactor.size() == 3) {
             m.emissiveFactor = glm::vec4(
@@ -160,12 +108,75 @@ static std::vector<EngineMaterial> loadMaterials(
             m.alphaCutoff = 0.0f;
         }
 
-        printf("[Material] BaseColor: %d, Normal: %d, metalRough: %d, AO: %d, metallicFactor: %.2f, roughnessFactor: %.2f\n",
-            m.baseColorTexture, m.normalTexture, m.metalRoughTexture, m.occlusionTexture, m.metallicFactor, m.roughnessFactor);
-
         out.push_back(m);
     }
     return out;
+}
+
+static constexpr int EngineMaterial::* kMaterialImages[] = {
+    &EngineMaterial::baseColorTexture, &EngineMaterial::normalTexture,
+    &EngineMaterial::metalRoughTexture, &EngineMaterial::occlusionTexture,
+    &EngineMaterial::emissiveTexture, &EngineMaterial::alphaMaskTexture};
+
+static bool loadsPrimitive(const tinygltf::Primitive& primitive) {
+    return primitive.mode == TINYGLTF_MODE_TRIANGLES && primitive.attributes.contains("POSITION");
+}
+
+static size_t primitiveMaterial(const tinygltf::Primitive& primitive) {
+    return primitive.material < 0 ? 0 : static_cast<size_t>(primitive.material);
+}
+
+using MaterialImageUsage = std::unordered_map<int, ETextureSpace>;
+
+static MaterialImageUsage collectImageUsage(
+    const tinygltf::Model& gltf, const std::vector<EngineMaterial>& materials)
+{
+    std::vector<bool> usedMaterials(materials.size());
+    for (const auto& mesh : gltf.meshes) {
+        for (const auto& primitive : mesh.primitives) {
+            const auto index = primitiveMaterial(primitive);
+            if (index < materials.size() && loadsPrimitive(primitive)) usedMaterials[index] = true;
+        }
+    }
+
+    MaterialImageUsage usage;
+    for (size_t i = 0; i < materials.size(); ++i) {
+        if (!usedMaterials[i]) continue;
+        for (const auto slot : kMaterialImages) {
+            const int source = materials[i].*slot;
+            if (source >= 0) usage.try_emplace(source, ETextureSpace::unorm);
+        }
+    }
+    // Preserve the existing color space choice when a decoded image is also
+    // referenced by a color slot, even if another texture aliases that source.
+    for (const auto& material : materials) {
+        for (const int source : {material.baseColorTexture, material.emissiveTexture}) {
+            if (auto entry = usage.find(source); entry != usage.end())
+                entry->second = ETextureSpace::srgb;
+        }
+    }
+    return usage;
+}
+
+static void loadTextures(tinygltf::Model& gltf, const MaterialImageUsage& usage, EngineModel& model)
+{
+    std::vector<int> remap(gltf.images.size(), -1);
+    model.textures.reserve(std::min(usage.size(), gltf.images.size()));
+    for (size_t source = 0; source < gltf.images.size(); ++source) {
+        auto& image = gltf.images[source];
+        const auto entry = usage.find(static_cast<int>(source));
+        if (entry == usage.end() || image.image.empty()) continue;
+
+        remap[source] = static_cast<int>(model.textures.size());
+        model.textures.push_back({std::move(image.image), image.width, image.height,
+            entry->second, std::move(image.name)});
+    }
+    for (auto& material : model.materials) {
+        for (const auto slot : kMaterialImages) {
+            int& source = material.*slot;
+            source = source >= 0 && static_cast<size_t>(source) < remap.size() ? remap[source] : -1;
+        }
+    }
 }
 
 static std::vector<EngineMesh> loadMeshes(
@@ -179,16 +190,14 @@ static std::vector<EngineMesh> loadMeshes(
         auto& gltfMesh = gltf.meshes[i];
 
         for (auto& prim : gltfMesh.primitives) {
-            if (prim.mode != TINYGLTF_MODE_TRIANGLES) continue;
+            if (!loadsPrimitive(prim)) continue;
 
             EngineMesh mesh;
 
-            mesh.materialIndex = prim.material >= 0
-                ? static_cast<uint32_t>(prim.material) : 0;
+            mesh.materialIndex = static_cast<uint32_t>(primitiveMaterial(prim));
 
             // POSITION
             auto posIt = prim.attributes.find("POSITION");
-            if (posIt == prim.attributes.end()) continue;
 
             {
                 auto& acc = gltf.accessors[posIt->second];
@@ -499,6 +508,18 @@ EngineModel load_engine_model_glb(const char* path)
     tinygltf::Model    gltf;
     tinygltf::TinyGLTF loader;
     std::string err, warn;
+    EngineModel model;
+    std::optional<MaterialImageUsage> usage;
+    const auto imageUsage = [&](const tinygltf::Model& source) -> const MaterialImageUsage& {
+        if (!usage) {
+            model.materials = loadMaterials(source);
+            usage = collectImageUsage(source, model.materials);
+        }
+        return *usage;
+    };
+    loader.SetImageLoadFilter([&](const tinygltf::Model& source, int imageIndex) {
+        return imageUsage(source).contains(imageIndex);
+    });
 
     // Custom image loader: tries STB first; falls back to a 1×1 white pixel
     // for unsupported formats (WebP, KTX2, …) so the engine never hard-crashes
@@ -510,15 +531,15 @@ EngineModel load_engine_model_glb(const char* path)
            const unsigned char* bytes, int size, void* /*user*/) -> bool
         {
             int w = 0, h = 0, comp = 0;
-            unsigned char* data = stbi_load_from_memory(bytes, size, &w, &h, &comp, 4);
+            const std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> data(
+                stbi_load_from_memory(bytes, size, &w, &h, &comp, 4), stbi_image_free);
             if (data) {
                 image->width      = w;
                 image->height     = h;
                 image->component  = 4;
                 image->bits       = 8;
                 image->pixel_type = TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE;
-                image->image.assign(data, data + w * h * 4);
-                stbi_image_free(data);
+                image->image.assign(data.get(), data.get() + static_cast<size_t>(w) * h * 4);
                 return true;
             }
             // Unsupported format (WebP, KTX2 …) – use 1×1 white placeholder
@@ -550,11 +571,8 @@ EngineModel load_engine_model_glb(const char* path)
 
     if (!warn.empty())
         fprintf(stderr, "[tinygltf warn] %s\n", warn.c_str());
-    EngineModel model;
-
-    // 1. Parse textures, materials, meshes
-    model.textures  = loadTextures(gltf);
-    model.materials = loadMaterials(gltf, model.textures);
+    // 1. Pack selected textures and remap material slots before renderer upload.
+    loadTextures(gltf, imageUsage(gltf), model);
 
     std::vector<std::vector<uint32_t>> meshMap;
     model.meshes = loadMeshes(gltf, meshMap);

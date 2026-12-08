@@ -19,6 +19,7 @@ layout(location = 0) out vec4 oSsrColor;
 layout(set = SSR_INPUT_SET, binding = 0) uniform sampler2D uSceneColor;
 layout(set = SSR_INPUT_SET, binding = 1) uniform sampler2D uDepthMap;
 layout(set = SSR_INPUT_SET, binding = 2) uniform sampler2D uNormalMap;
+layout(set = SSR_INPUT_SET, binding = 4) uniform sampler2D uDepthHierarchy;
 
 #ifndef DEFERRED_SSR
 layout(scalar, set = 0, binding = 3) uniform UScene {
@@ -42,11 +43,96 @@ vec3 GetViewPos(vec2 uv, float depth) {
     return viewPos.xyz / viewPos.w;
 }
 
-// =========================================================
-// 【补回缺失的函数】：伪随机哈希函数，用于生成抖动噪声
-// =========================================================
-float hash(vec2 p) {
-    return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+float GetViewZ(float depth) {
+    // Projection jitter only shifts clip X/Y. Solve clipZ / clipW = depth for view Z.
+    vec2 z = uScene.projection[2].zw;
+    vec2 w = uScene.projection[3].zw;
+    return (w.x - depth * w.y) / (depth * z.y - z.x);
+}
+
+bool InsideViewport(vec2 uv) {
+    return all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0)));
+}
+
+bool CanSkipRaySamples(vec4 firstClip, vec2 firstUV, vec4 lastClip, vec2 clipThickness,
+    ivec2 depthSize, int levels) {
+    if (lastClip.w <= 0.0) return false;
+    vec2 lastUV = (lastClip.xy / lastClip.w) * 0.5 + 0.5;
+    if (!InsideViewport(lastUV)) return false;
+
+    // Perspective-divided coordinates remain monotonic for positive clip W.
+    // Include both bilinear neighbors at either end of the projected segment.
+    ivec2 firstPixel = max(ivec2(floor(min(firstUV, lastUV) * vec2(depthSize) - 0.501)), ivec2(0));
+    ivec2 lastPixel = min(ivec2(floor(max(firstUV, lastUV) * vec2(depthSize) + 0.501)), depthSize - 1);
+    ivec2 differentBits = firstPixel ^ lastPixel;
+    int shift = max(2, findMSB(differentBits.x | differentBits.y) + 1);
+    int mip = shift - 2;
+    if (mip >= levels) return false;
+
+    vec2 bounds = texelFetch(uDepthHierarchy, firstPixel >> shift, mip).rg;
+    if (bounds.x >= 1.0) return true;
+    const float depthGuard = 0.00000024;
+    float minDepth = bounds.x - depthGuard;
+    if (max(firstClip.z - minDepth * firstClip.w, lastClip.z - minDepth * lastClip.w) < 0.0) return true;
+
+    // A valid hit is behind a surface by less than the view-space thickness.
+    vec2 nearFirst = firstClip.zw + clipThickness;
+    vec2 nearLast = lastClip.zw + clipThickness;
+    float maxDepth = bounds.y + depthGuard;
+    return min(nearFirst.y, nearLast.y) > 0.0 &&
+        min(nearFirst.x - maxDepth * nearFirst.y, nearLast.x - maxDepth * nearLast.y) > 0.0;
+}
+
+vec2 TraceRay(vec3 rayStart, vec3 rayStep, int maxSteps) {
+    const vec4 clipStart = uScene.projection * vec4(rayStart, 1.0);
+    const vec4 clipStep = uScene.projection * vec4(rayStep, 0.0);
+    const vec2 projectionZ = uScene.projection[2].zw;
+    const vec2 clipThickness = projectionZ * pc.thickness;
+    const ivec2 depthSize = textureSize(uDepthMap, 0);
+    const int levels = textureQueryLevels(uDepthHierarchy);
+
+    int first = 1;
+    if (levels > 1 && maxSteps >= 8) {
+        vec4 firstClip = clipStart + clipStep;
+        float firstZ = rayStart.z + rayStep.z;
+        if (firstClip.w <= 0.0 || firstZ > 0.0) return vec2(-1.0);
+        vec2 firstUV = (firstClip.xy / firstClip.w) * 0.5 + 0.5;
+        if (!InsideViewport(firstUV)) return vec2(-1.0);
+
+        const float end = float(min(16, maxSteps));
+        vec4 lastClip = clipStart + clipStep * end;
+        if (rayStart.z + rayStep.z * end <= 0.0 &&
+                CanSkipRaySamples(firstClip, firstUV, lastClip, clipThickness, depthSize, levels))
+            first = int(end) + 1;
+    }
+
+    for (int step = first; step <= maxSteps; ++step) {
+        vec4 clip = clipStart + clipStep * float(step);
+        float viewZ = rayStart.z + rayStep.z * float(step);
+        if (clip.w <= 0.0 || viewZ > 0.0) break;
+        vec2 uv = (clip.xy / clip.w) * 0.5 + 0.5;
+        if (!InsideViewport(uv)) break;
+
+        float sampleDepth = textureLod(uDepthMap, uv, 0.0).r;
+        if (sampleDepth >= 1.0) continue;
+        float depthDiff = viewZ - GetViewZ(sampleDepth);
+        if (depthDiff >= 0.0 || depthDiff <= -pc.thickness) continue;
+        vec3 p1 = rayStart + rayStep * float(step - 1);
+        vec3 p2 = rayStart + rayStep * float(step);
+        vec2 hitUV;
+        for (int j = 0; j < 5; ++j) {
+            vec3 midPoint = mix(p1, p2, 0.5);
+            vec4 midClip = uScene.projection * vec4(midPoint, 1.0);
+            hitUV = (midClip.xy / midClip.w) * 0.5 + 0.5;
+            float midDepth = textureLod(uDepthMap, hitUV, 0.0).r;
+            if (midPoint.z < GetViewZ(midDepth))
+                p2 = midPoint;
+            else
+                p1 = midPoint;
+        }
+        return hitUV;
+    }
+    return vec2(-1.0);
 }
 
 void main() {
@@ -79,9 +165,6 @@ void main() {
     // 脑后透视拦截
     if (viewPos.z + reflectDir.z * 0.1 > 0.0) { oSsrColor = vec4(0.0); return; }
 
-    vec2 hitUV = vec2(-1.0);
-    float hitResult = 0.0;
-
     // =========================================================
     // 2. 远距离步长缩放
     // =========================================================
@@ -89,80 +172,10 @@ void main() {
     float dynamicStepSize = mix(pc.stepSize, pc.stepSize * 1.5, distFactor);
     int dynamicMaxSteps = int(mix(pc.maxSteps, pc.maxSteps * 0.6, distFactor));
 
-    //  【核心修复 1】：彻底移除 0.5 的强制厚度！完全信任外部传入的严格厚度
-    float adaptiveThickness = pc.thickness;
+    vec3 rayStart = viewPos + normalView * 0.05 + reflectDir * 0.05;
+    vec2 hitUV = TraceRay(rayStart, reflectDir * dynamicStepSize, dynamicMaxSteps);
 
-   // =========================================================
-    // 3. 移除随机起点抖动 (Jittering)，还你一个纯净的镜面！
-    // =========================================================
-    // 注释掉这两行：
-    // float jitter = hash(gl_FragCoord.xy);
-    // vec3 currentPos = viewPos + normalView * 0.05 + reflectDir * (0.05 + jitter * dynamicStepSize);
-
-    // 替换为这行纯净平滑的起点：
-    vec3 currentPos = viewPos + normalView * 0.05 + reflectDir * 0.05;
-
-    vec3 lastPos = currentPos; // 记录上一步的位置，为二分查找做准备
-    // =========================================================
-    // 4. 开始 Ray Marching
-    // =========================================================
-    for (int i = 0; i < dynamicMaxSteps; ++i) {
-        lastPos = currentPos;
-        currentPos += reflectDir * dynamicStepSize;
-
-        if (currentPos.z > 0.0) break; // 跑出屏幕背面
-
-        vec4 projPos = uScene.projection * vec4(currentPos, 1.0);
-        if (projPos.w <= 0.0) break;
-
-        projPos /= projPos.w;
-        vec2 sampleUV = projPos.xy * 0.5 + 0.5;
-
-        if (sampleUV.x < 0.0 || sampleUV.x > 1.0 || sampleUV.y < 0.0 || sampleUV.y > 1.0) break;
-
-        float sampleDepth = texture(uDepthMap, sampleUV).r;
-        if(sampleDepth >= 1.0) continue; // 击中天空，继续飞
-
-        vec3 sampleViewPos = GetViewPos(sampleUV, sampleDepth);
-        float depthDiff = currentPos.z - sampleViewPos.z;
-
-        //  【核心修复 2】：严格厚度判定 + 触发二分查找
-        if (depthDiff < 0.0 && depthDiff > -adaptiveThickness) {
-
-            // ==========================================
-            // 触发【二分查找】精确贴合表面，彻底消除断层！
-            // ==========================================
-            vec3 p1 = lastPos;     // 在表面外的上一个点
-            vec3 p2 = currentPos;  // 钻进表面内的当前点
-            vec3 midPoint;
-            vec2 midUV;
-
-            for(int j = 0; j < 5; ++j) {
-                midPoint = mix(p1, p2, 0.5); // 取中点
-
-                vec4 midProj = uScene.projection * vec4(midPoint, 1.0);
-                midProj /= midProj.w;
-                midUV = midProj.xy * 0.5 + 0.5;
-
-                float d = texture(uDepthMap, midUV).r;
-                vec3 vPos = GetViewPos(midUV, d);
-                float dDiff = midPoint.z - vPos.z;
-
-                if (dDiff < 0.0) {
-                    p2 = midPoint; // 依然在物体内部，把内侧点往外拉
-                } else {
-                    p1 = midPoint; // 跑到物体外面了，把外侧点往内推
-                }
-            }
-
-            // 二分查找结束，确认最终的精准击中点！
-            hitUV = midUV;
-            hitResult = 1.0;
-            break;
-        }
-    }
-
-   if (hitResult > 0.5) {
+    if (hitUV.x >= 0.0) {
         // =========================================================
         // 1. 强力屏幕边缘淡出 (专治拉伸形变)
         // =========================================================

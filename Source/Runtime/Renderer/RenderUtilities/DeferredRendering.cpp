@@ -131,6 +131,7 @@ void DeferredRendering::BeginGeometry(VkCommandBuffer cmd, const ImageAndView& n
     graph.Image(mImages[1].image, "G-buffer emissive / metallic", mExtent);
     graph.Image(mImages[2].image, "G-buffer material AO", mExtent);
     graph.Pass("G-buffer (opaque / skinned)", "Deferred geometry");
+    graph.Viewport(mExtent);
     for (const auto& image : mImages) {
         Barrier(cmd, image.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         graph.Use(image.image, Access::Color);
@@ -153,6 +154,7 @@ void DeferredRendering::Light(VkCommandBuffer cmd, const glsl::SceneUniform& uni
     VkImage shadow, VkClearColorValue clearColor, FrameGraph* frameGraph, ImageAndView giSource) {
     FrameGraphCapture graph(frameGraph); using Access = FrameGraph::Access;
     graph.Pass("Deferred lighting (PBR / shadows / IBL)", "Deferred lighting");
+    graph.Viewport(mExtent);
     for (const auto& image : mImages) {
         Barrier(cmd, image.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         graph.Use(image.image, Access::Sample);

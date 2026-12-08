@@ -9,7 +9,7 @@ namespace engine {
 namespace lut = labut2;
 inline lut::Pipeline CreateFullscreenEffectPipeline(const lut::VulkanContext& context, VkPipelineLayout layout,
     const char* fragment, VkFormat format, VkColorComponentFlags writeMask = 15, uint32_t targetCount = 1,
-    VkFormat depthFormat = VK_FORMAT_UNDEFINED) {
+    VkFormat depthFormat = VK_FORMAT_UNDEFINED, const VkPipelineColorBlendAttachmentState* blendOverride = nullptr) {
     const auto check = [](VkResult result, const char* what) {
         if (result != VK_SUCCESS) throw lut::Error("{} failed ({})", what, int(result));
     };
@@ -32,7 +32,10 @@ inline lut::Pipeline CreateFullscreenEffectPipeline(const lut::VulkanContext& co
     VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO}; raster.polygonMode = VK_POLYGON_MODE_FILL; raster.lineWidth = 1;
     VkPipelineMultisampleStateCreateInfo samples{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO}; samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
     std::array<VkPipelineColorBlendAttachmentState, 2> attachments{};
-    for (auto& attachment : attachments) attachment.colorWriteMask = writeMask;
+    for (auto& attachment : attachments) {
+        if (blendOverride) attachment = *blendOverride;
+        attachment.colorWriteMask = writeMask;
+    }
     VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     blend.attachmentCount = targetCount;
     blend.pAttachments = attachments.data();

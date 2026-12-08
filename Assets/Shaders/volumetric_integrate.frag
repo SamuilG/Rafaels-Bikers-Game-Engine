@@ -49,22 +49,22 @@ vec2 clipToPositive(vec2 interval, float valueAtOrigin, float rate) {
     return interval;
 }
 
-vec2 spotlightInterval(vec4 ray, GpuLight light) {
+vec2 spotlightInterval(VolumeRay ray, GpuLight light) {
     vec3 offset = fog.cameraPosition.xyz - light.position.xyz;
     vec3 axis = light.direction.xyz;
-    float alongRay = dot(offset, ray.xyz);
+    float alongRay = dot(offset, ray.direction);
     float offsetSquared = dot(offset, offset);
     float range = light.direction.w;
     float sphereDiscriminant = alongRay * alongRay + range * range - offsetSquared;
     if (sphereDiscriminant <= 0.0) return vec2(0.0);
     float radiusAlongRay = sqrt(sphereDiscriminant);
-    vec2 interval = vec2(max(-alongRay - radiusAlongRay, 0.0), min(-alongRay + radiusAlongRay, ray.w));
+    vec2 interval = vec2(max(-alongRay - radiusAlongRay, ray.start), min(-alongRay + radiusAlongRay, ray.end));
     if (interval.y <= interval.x) return vec2(0.0);
 
     // Intersect the forward outer cone so a narrow beam has its own sample
     // budget even when the full camera ray extends much farther.
     float axialOffset = dot(offset, axis);
-    float axialRate = dot(ray.xyz, axis);
+    float axialRate = dot(ray.direction, axis);
     interval = clipToPositive(interval, axialOffset, axialRate);
     if (interval.y <= interval.x) return vec2(0.0);
 
@@ -90,7 +90,7 @@ vec2 spotlightInterval(vec4 ray, GpuLight light) {
     return interval;
 }
 
-vec3 integrateSun(vec4 ray, int stepCount, float sampleOffset) {
+vec3 integrateSun(VolumeRay ray, int stepCount, float sampleOffset) {
     vec3 lightRadiance = max(uScene.lightColor.rgb, vec3(0.0))
         * max(uScene.lightColor.a, 0.0) * max(fog.medium.y, 0.0);
     float lightDirectionLength = length(uScene.lightPos.xyz);
@@ -98,24 +98,24 @@ vec3 integrateSun(vec4 ray, int stepCount, float sampleOffset) {
         return vec3(0.0);
 
     vec3 towardLight = uScene.lightPos.xyz / lightDirectionLength;
-    float cosine = clamp(dot(ray.xyz, towardLight), -1.0, 1.0);
+    float cosine = clamp(dot(ray.direction, towardLight), -1.0, 1.0);
     float phase = phaseHenyeyGreenstein(cosine, fog.medium.z);
-    float stepLength = ray.w / float(stepCount);
+    float stepLength = volumeRayLength(ray) / float(stepCount);
     float stepTransmittance = volumeTransmittance(stepLength);
     float segmentWeight = 1.0 - stepTransmittance;
-    float rayViewDepth = -(uScene.camera * vec4(ray.xyz, 0.0)).z;
+    float rayViewDepth = -(uScene.camera * vec4(ray.direction, 0.0)).z;
     float transmittance = 1.0;
     float scattering = 0.0;
     for (int step = 0; step < stepCount; ++step) {
-        float distance = (float(step) + sampleOffset) * stepLength;
-        vec3 position = fog.cameraPosition.xyz + ray.xyz * distance;
+        float distance = ray.start + (float(step) + sampleOffset) * stepLength;
+        vec3 position = fog.cameraPosition.xyz + ray.direction * distance;
         scattering += transmittance * segmentWeight * sunVisibility(position, distance * rayViewDepth);
         transmittance *= stepTransmittance;
     }
     return lightRadiance * phase * scattering;
 }
 
-vec3 integrateSpot(vec4 ray, GpuLight light, int stepCount, float sampleOffset) {
+vec3 integrateSpot(VolumeRay ray, GpuLight light, int stepCount, float sampleOffset) {
     vec2 interval = spotlightInterval(ray, light);
     if (interval.y <= interval.x) return vec3(0.0);
 
@@ -123,11 +123,11 @@ vec3 integrateSpot(vec4 ray, GpuLight light, int stepCount, float sampleOffset) 
     float stepTransmittance = volumeTransmittance(stepLength);
     float segmentWeight = 1.0 - stepTransmittance;
     // Extinction still applies from the camera through unlit portions of fog.
-    float transmittance = volumeTransmittance(interval.x);
+    float transmittance = volumeTransmittance(interval.x - ray.start);
     float scattering = 0.0;
     for (int step = 0; step < stepCount; ++step) {
         float distance = interval.x + (float(step) + sampleOffset) * stepLength;
-        vec3 position = fog.cameraPosition.xyz + ray.xyz * distance;
+        vec3 position = fog.cameraPosition.xyz + ray.direction * distance;
         vec3 toLight = light.position.xyz - position;
         float distanceToLight = length(toLight);
         vec3 towardLight = distanceToLight > 1.0e-5 ? toLight / distanceToLight : -light.direction.xyz;
@@ -135,7 +135,7 @@ vec3 integrateSpot(vec4 ray, GpuLight light, int stepCount, float sampleOffset) 
         float coneWidth = max(light.params.x - light.params.y, 1.0e-5);
         float coneFade = clamp((dot(towardLight, -light.direction.xyz) - light.params.y) / coneWidth, 0.0, 1.0);
         float visible = light.params.w == 2.0 ? sampleShadow(position, 3, 0.002) : 1.0;
-        float cosine = clamp(dot(ray.xyz, towardLight), -1.0, 1.0);
+        float cosine = clamp(dot(ray.direction, towardLight), -1.0, 1.0);
         float phase = phaseHenyeyGreenstein(cosine, fog.medium.z);
         scattering += transmittance * segmentWeight * (rangeFade * rangeFade) * coneFade * visible * phase;
         transmittance *= stepTransmittance;
@@ -145,17 +145,19 @@ vec3 integrateSpot(vec4 ray, GpuLight light, int stepCount, float sampleOffset) 
 }
 
 void main() {
-    ivec2 halfPixel = ivec2(gl_FragCoord.xy);
+    ivec2 volumePixel = ivec2(gl_FragCoord.xy);
     ivec2 fullSize = textureSize(sceneDepth, 0);
-    vec4 ray = volumeRay(volumeSamplePixel(halfPixel, fullSize), fullSize);
+    vec4 clipPlane = fog.controls.w > 0.0 ? uScene.portalClipPlane : vec4(0.0);
+    VolumeRay ray = volumeRay(volumeSamplePixel(volumePixel, fullSize, volumeStride()), fullSize, clipPlane);
+    float length = volumeRayLength(ray);
     // Carry the ray's own depth guide alongside its scattering.
-    volume = vec4(0.0, 0.0, 0.0, min(ray.w, kHalfFloatMax));
-    if (ray.w <= 0.0 || fog.medium.x <= 0.0 || fog.medium.y <= 0.0) return;
+    volume = vec4(0.0, 0.0, 0.0, min(length, kHalfFloatMax));
+    if (length <= 0.0 || fog.medium.x <= 0.0 || fog.medium.y <= 0.0) return;
 
     int stepCount = clamp(int(fog.controls.x), 1, 64);
     // Stable screen-space dither reduces visible layers without changing over time.
     float sampleOffset = 0.25 + 0.5 * fract(52.9829189 *
-        fract(dot(vec2(halfPixel), vec2(0.06711056, 0.00583715))));
+        fract(dot(vec2(volumePixel), vec2(0.06711056, 0.00583715))));
     vec3 scattering = integrateSun(ray, stepCount, sampleOffset);
     uint activeSpots = uint(fog.controls.z);
     while (activeSpots != 0u) {

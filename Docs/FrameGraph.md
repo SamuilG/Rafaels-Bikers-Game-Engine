@@ -25,13 +25,18 @@ its original source caption and conditional-pass statuses.
 - **Render targets** lists metadata and nominal image sizes. **Unused RTs**
   includes registered targets skipped by the current path. Search filters this
   list and the lifetime rows, and dims nonmatching graph nodes.
-- **GPU timings** sorts Passes by their captured GPU duration and shows last,
-  average, peak, frame share and sample count. Selecting a row opens its RT
+- **GPU timings** keeps Passes in execution order. Enable **Sort by GPU average**
+  to rank them by average GPU time. The table also shows captured and peak times,
+  frame share and sample count. Selecting a row opens its RT
   details. Pass nodes and the detail pane also display GPU time. Histories keep
   up to 120 completed samples with the same path/settings/Pass layout.
   The comparison table retains the latest Forward and Deferred windows; a
   percentage is shown only after 30 samples each with matching rendering settings
   and an unchanged scene/camera. Target size, MSAA, TAA and light count are shown.
+- Live display updates once per second. GPU sampling continues on every captured
+  frame, and the tables, summary, graph nodes and details show one consistent
+  snapshot. Drag the lower-right corner of a table or RT list to resize that area.
+  Drag a divider in a table header to resize a column.
 - **Ordering edges** adds write-after-read and write-after-write constraints.
   Horizontal placement reflects dependency depth; Pass numbers retain actual
   command recording order. It does not indicate concurrent GPU execution.

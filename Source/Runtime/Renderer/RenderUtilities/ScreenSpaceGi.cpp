@@ -10,6 +10,7 @@
 namespace {
 constexpr VkFormat kFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr uint32_t kBindingCount = 14;
+constexpr uint32_t kAdaptiveSteps = 16u;
 constexpr VkImageLayout kSampled = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 constexpr VkImageLayout kDepthRead = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 constexpr VkImageLayout kColor = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -47,7 +48,7 @@ auto InputViews(const engine::ScreenSpaceGi::Inputs& in) {
 
 namespace engine {
 bool ScreenSpaceGi::NeedsConfigure(VkExtent2D extent, const Inputs& inputs) const {
-    return !mTraceSet || extent.width != mExtent.width || extent.height != mExtent.height ||
+    return !mPool.handle || extent.width != mExtent.width || extent.height != mExtent.height ||
         InputViews(inputs) != InputViews(mInputs);
 }
 
@@ -85,11 +86,10 @@ void ScreenSpaceGi::Configure(const lut::VulkanWindow& window, const lut::Alloca
         mSampler = lut::Sampler(window.device, sampler);
     }
     mPool = {};
-    mTraceSet = VK_NULL_HANDLE;
     mInputs = inputs;
     mExtent = extent.width && extent.height ? extent : window.swapchainExtent;
     mHalfExtent = {(mExtent.width + 1) / 2, (mExtent.height + 1) / 2};
-    mSource = create_offscreen_buffer(window, allocator);
+    mSource = create_offscreen_buffer(window, allocator, mExtent);
     auto halfTarget = [&] { return create_offscreen_buffer(window, allocator, mHalfExtent, 0); };
     mRaw = halfTarget();
     mFiltered = halfTarget();
@@ -98,7 +98,7 @@ void ScreenSpaceGi::Configure(const lut::VulkanWindow& window, const lut::Alloca
         history.guide = halfTarget();
     }
 
-    constexpr uint32_t setCount = 1 + 2 * 3;
+    constexpr uint32_t setCount = 2 * 4;
     const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, setCount * kBindingCount};
     VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     poolInfo.maxSets = setCount;
@@ -135,14 +135,15 @@ void ScreenSpaceGi::Configure(const lut::VulkanWindow& window, const lut::Alloca
         }
         vkUpdateDescriptorSets(window.device, i, writes.data(), 0, nullptr);
     };
-    mTraceSet = sets[0];
-    update(mTraceSet, {{0, inputs.depth.view}, {1, inputs.normal.view}, {2, inputs.bright.view}, {3, mSource.view}});
     for (uint32_t i = 0; i < 2; ++i) {
         auto& current = mHistory[i];
         const auto& previous = mHistory[1 - i];
-        current.temporal = sets[1 + 3 * i];
-        current.spatial = sets[2 + 3 * i];
-        current.composite = sets[3 + 3 * i];
+        current.trace = sets[4 * i];
+        current.temporal = sets[1 + 4 * i];
+        current.spatial = sets[2 + 4 * i];
+        current.composite = sets[3 + 4 * i];
+        update(current.trace, {{0, inputs.depth.view}, {1, inputs.normal.view}, {2, inputs.bright.view},
+            {3, mSource.view}, {5, inputs.motion.view}, {6, previous.signal.view}, {7, previous.guide.view}});
         update(current.temporal, {{0, inputs.depth.view}, {1, inputs.normal.view}, {2, inputs.bright.view},
             {4, mRaw.view}, {5, inputs.motion.view}, {6, previous.signal.view}, {7, previous.guide.view}});
         update(current.spatial, {{6, current.signal.view}, {7, current.guide.view}});
@@ -197,6 +198,7 @@ void ScreenSpaceGi::Record(VkCommandBuffer cmd, const ImageAndView& output, cons
         const auto thicknessTenths = uint32_t(std::round(10.0f * std::clamp(settings.thickness,
             ScreenSpaceGiSettings::kMinThickness, ScreenSpaceGiSettings::kMaxThickness)));
         samplingFlags = 8u | (slices << 8u) | (steps << 16u) | (thicknessTenths << 24u);
+        if (steps > ScreenSpaceGiSettings::kMinSliceSteps) samplingFlags |= kAdaptiveSteps;
     } else {
         const auto rays = uint32_t(std::clamp(settings.rayCount,
             ScreenSpaceGiSettings::kMinRayCount, ScreenSpaceGiSettings::kMaxRayCount));
@@ -216,22 +218,29 @@ void ScreenSpaceGi::Record(VkCommandBuffer cmd, const ImageAndView& output, cons
     const std::array guides{mInputs.depth.image, mInputs.normal.image, mInputs.bright.image};
 
     graph.Pass("SSGI ray trace", "Screen-space GI");
-    for (auto guide : guides) graph.Use(guide, Access::Sample);
-    graph.Use(mSource.image, Access::Sample);
-    graph.Use(mRaw.image, Access::Color);
-    Transition(cmd, mRaw.image, VK_IMAGE_LAYOUT_UNDEFINED, kColor);
-    Draw(cmd, mTrace.handle, mTraceSet, mHalfExtent, std::array{View(mRaw)}, &parameters);
-    Transition(cmd, mRaw.image, kColor, kSampled);
-
-    graph.Pass("SSGI temporal resolve", "Screen-space GI");
+    graph.Viewport(mHalfExtent);
     if (!mHistoryLayoutsReady) {
-        // History is skipped by the shader until a completed submission has
-        // written it. Set the descriptor layouts even on the first frame.
+        // Trace and resolve share these descriptors. Initialize read-only
+        // layouts before tracing even when the shader skips unwritten history.
         for (const auto& history : mHistory)
             for (VkImage image : {VkImage(history.signal.image), VkImage(history.guide.image)})
                 Transition(cmd, image, VK_IMAGE_LAYOUT_UNDEFINED, kSampled);
         mHistoryLayoutsReady = true;
     }
+    for (auto guide : guides) graph.Use(guide, Access::Sample);
+    graph.Use(mSource.image, Access::Sample);
+    if (historyValid && (samplingFlags & kAdaptiveSteps) != 0u) {
+        graph.Use(mInputs.motion.image, Access::Sample);
+        graph.Use(previous.signal.image, Access::Sample);
+        graph.Use(previous.guide.image, Access::Sample);
+    }
+    graph.Use(mRaw.image, Access::Color);
+    Transition(cmd, mRaw.image, VK_IMAGE_LAYOUT_UNDEFINED, kColor);
+    Draw(cmd, mTrace.handle, current.trace, mHalfExtent, std::array{View(mRaw)}, &parameters);
+    Transition(cmd, mRaw.image, kColor, kSampled);
+
+    graph.Pass("SSGI temporal resolve", "Screen-space GI");
+    graph.Viewport(mHalfExtent);
     for (auto guide : guides) graph.Use(guide, Access::Sample);
     graph.Use(mRaw.image, Access::Sample);
     graph.Use(mInputs.motion.image, Access::Sample);

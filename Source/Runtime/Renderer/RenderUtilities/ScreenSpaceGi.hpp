@@ -24,7 +24,7 @@ public:
 private:
     struct History {
         labut2::ImageWithView signal, guide;
-        VkDescriptorSet temporal{}, spatial{}, composite{};
+        VkDescriptorSet trace{}, temporal{}, spatial{}, composite{};
     };
     void Draw(VkCommandBuffer, VkPipeline, VkDescriptorSet, VkExtent2D, std::span<const ImageAndView>,
         const void* parameters) const;
@@ -39,7 +39,6 @@ private:
     labut2::Pipeline mTrace, mTemporal, mSpatial, mComposite;
     labut2::Sampler mSampler;
     labut2::DescriptorPool mPool;
-    VkDescriptorSet mTraceSet{};
     bool mHistoryLayoutsReady = false;
 };
 
