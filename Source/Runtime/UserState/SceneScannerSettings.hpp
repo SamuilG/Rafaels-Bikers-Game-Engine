@@ -1,6 +1,15 @@
 #pragma once
 
+#include <cstdint>
+
 namespace engine {
+
+enum class GaussianScanTemplate : std::uint32_t {
+    Horizontal = 0,
+    Vertical = 1,
+    Staggered = 2,
+    Spiral = 3
+};
 
 struct SceneScannerSettings {
     static constexpr int MinGaussianSampleCount = 20736;
@@ -12,6 +21,7 @@ struct SceneScannerSettings {
 
     int gaussianSampleCount = DefaultGaussianSampleCount;
     float restrictedMinRadiusPixels = DefaultRestrictedMinRadiusPixels;
+    GaussianScanTemplate gaussianScanTemplate = GaussianScanTemplate::Horizontal;
     bool operator==(const SceneScannerSettings&) const = default;
 };
 

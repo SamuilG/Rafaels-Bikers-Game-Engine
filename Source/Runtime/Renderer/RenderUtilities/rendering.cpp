@@ -2341,7 +2341,7 @@ void record_commands(
 			VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, depthReadOnly, depthRange);
 		aSceneScan->capture.RecordLit(aCmdBuff, glm::inverse(depthProjection), glm::vec3(aSceneUniform.cameraPos),
 			aFrameGraph, aSceneScan->frameSlot, aCompositeOutput, overlayDepth,
-			compositeParams.srgbOutput == 0u, aSceneScan->settings.gaussianSampleCount);
+			compositeParams.srgbOutput == 0u, aSceneScan->settings);
 	}
 
 	// 涓?aFinalSceneColor (缁堟瀬杞戒綋) 鍑嗗鍐欏叆鐘舵€?

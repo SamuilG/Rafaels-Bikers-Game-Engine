@@ -33,7 +33,7 @@ public:
     // Caller retires the descriptor slot and transitions the source images to shader-read layouts.
     void RecordLit(VkCommandBuffer, const glm::mat4& inverseViewProjection, const glm::vec3& origin,
         FrameGraph*, std::size_t frameSlot, const ImageAndView& color, const ImageAndView& depth,
-        bool colorSrgbEncoded, int gaussianSampleCount = SceneScannerSettings::DefaultGaussianSampleCount);
+        bool colorSrgbEncoded, const SceneScannerSettings& settings);
 
     // Two vec4s per return. Position.w is zero for misses and the world radius for surface splats.
     // Color.w is 1 for round points, 2 for camera-facing Gaussian points, or a packed normal for surface splats.
@@ -63,7 +63,7 @@ private:
 
     void Dispatch(VkCommandBuffer, const glm::mat4& inverseViewProjection, const glm::vec3& origin,
         FrameGraph*, VkDescriptorSet, VkImage color, VkImage depth, uint32_t tileSize, uint32_t sampleCount,
-        bool gaussian, bool colorSrgbEncoded);
+        bool gaussian, bool colorSrgbEncoded, GaussianScanTemplate scanTemplate = GaussianScanTemplate::Horizontal);
 
     labut2::ImageWithView mAlbedo, mDepth;
     labut2::Buffer mPoints;

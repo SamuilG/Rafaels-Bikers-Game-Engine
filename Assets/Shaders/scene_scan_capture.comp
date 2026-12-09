@@ -27,7 +27,36 @@ layout(push_constant) uniform Capture {
     uvec2 sampleExtent;
     uint colorSrgbEncoded;
     uint tileSize;
+    uint scanTemplate;
 } pc;
+
+// Keep these values aligned with GaussianScanTemplate.
+const uint VerticalScan = 1u;
+const uint StaggeredScan = 2u;
+const uint SpiralScan = 3u;
+
+vec2 gaussianSampleUv(uvec2 pixel) {
+    vec2 position = vec2(pixel) + 0.5;
+    if (pc.scanTemplate == VerticalScan) {
+        position.y += (float(pixel.x % 3u) - 1.0) / 3.0;
+    } else if (pc.scanTemplate == StaggeredScan) {
+        position.x += (float(pixel.y & 1u) - 0.5) * 0.5;
+    }
+
+    vec2 ndc = 2.0 * position / vec2(pc.sampleExtent) - 1.0;
+    // Compress intervals near the view center, while pinning both endpoints.
+    ndc *= 0.65 + 0.35 * ndc * ndc;
+    if (pc.scanTemplate == SpiralScan) {
+        // Rotate along concentric square rings so even the corners have rays.
+        float radius = max(abs(ndc.x), abs(ndc.y));
+        float angle = 5.2 * (1.0 - radius) * (1.0 - radius);
+        float c = cos(angle);
+        float s = sin(angle);
+        vec2 rotated = mat2(c, s, -s, c) * ndc;
+        ndc = rotated * (radius / max(max(abs(rotated.x), abs(rotated.y)), 1e-6));
+    }
+    return ndc * 0.5 + 0.5;
+}
 
 bool reconstructScanPosition(vec2 ndc, float depth, out vec3 position) {
     vec4 world = pc.inverseViewProjection * vec4(ndc, depth, 1.0);
@@ -151,11 +180,9 @@ void main() {
     ScanPoint result = ScanPoint(vec4(0.0), vec4(0.0));
     ivec2 depthExtent = textureSize(depthImage, 0);
     vec2 sampleUv = (vec2(samplePixel) + 0.5) / vec2(pc.sampleExtent);
+    if (gaussian) sampleUv = gaussianSampleUv(samplePixel);
     bool oversampled = any(greaterThan(pc.sampleExtent, uvec2(depthExtent)));
-    bool useSubpixels = gaussian && oversampled;
-    ivec2 depthPixel = useSubpixels
-        ? ivec2(((2u * samplePixel + 1u) * uvec2(depthExtent)) / (2u * pc.sampleExtent))
-        : min(ivec2(sampleUv * vec2(depthExtent)), depthExtent - 1);
+    ivec2 depthPixel = min(ivec2(sampleUv * vec2(depthExtent)), depthExtent - 1);
     bool repeatedPixel = false;
     if (oversampled && !gaussian) {
         // A very small viewport may be narrower than one sample per tile.
@@ -179,17 +206,13 @@ void main() {
                 ivec2 side;
                 bool fit = gaussian && estimateScanSurface(depthPixel, depthExtent, ndc, depth, position, normal, radius, slope, side);
                 bool keep = true;
-                if (useSubpixels) {
+                if (fit) {
                     vec3 subpixelPosition;
-                    if (fit && placeSubpixelSample(sampleUv, depthPixel, depthExtent, depth, slope, side, subpixelPosition)) {
+                    // Keep the sampled texel center at depth discontinuities.
+                    if (placeSubpixelSample(sampleUv, depthPixel, depthExtent, depth, slope, side, subpixelPosition)) {
                         position = subpixelPosition;
                         delta = position - pc.originAndRange.xyz;
                         keep = dot(delta, delta) <= range * range;
-                    } else {
-                        // Keep at most one source-center sample when its depth
-                        // neighborhood does not support this subpixel ray.
-                        uvec2 representative = ((2u * uvec2(depthPixel) + 1u) * pc.sampleExtent) / (2u * uvec2(depthExtent));
-                        keep = all(equal(samplePixel, representative));
                     }
                 }
                 if (keep) {

@@ -42,6 +42,15 @@ public:
         target = static_cast<Enum>(number);
     }
 
+    template<class Enum>
+    void ChoiceIfValid(const char* key, Enum& target, Enum last) const {
+        const auto it = mObject.find(key);
+        if (it == mObject.end() || !it->is_number_integer()) return;
+        const double number = it->get<double>();
+        if (number >= 0 && number <= static_cast<std::uint32_t>(last))
+            target = static_cast<Enum>(static_cast<std::uint32_t>(number));
+    }
+
     template<std::size_t N>
     void Array(const char* key, std::array<float, N>& target,
         const std::array<float, N>& mins, const std::array<float, N>& maxs) const {
@@ -172,6 +181,7 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
         }
         scanner->Number("restrictedMinRadiusPixels", settings.sceneScanner.restrictedMinRadiusPixels,
             SceneScannerSettings::MinRestrictedMinRadiusPixels, SceneScannerSettings::MaxRestrictedMinRadiusPixels);
+        scanner->ChoiceIfValid("gaussianScanTemplate", scan.gaussianScanTemplate, GaussianScanTemplate::Spiral);
     }
     return settings;
 }
@@ -203,7 +213,8 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
             {"anisotropy", fog.anisotropy}, {"maxDistance", fog.maxDistance}, {"stepCount", fog.stepCount}}},
         {"bloom", {{"threshold", bloom.threshold}, {"softKnee", bloom.softKnee}, {"spread", bloom.spread}, {"clamp", bloom.clamp}}},
         {"sceneScanner", {{"gaussianSampleCount", scanner.gaussianSampleCount},
-            {"restrictedMinRadiusPixels", scanner.restrictedMinRadiusPixels}}}
+            {"restrictedMinRadiusPixels", scanner.restrictedMinRadiusPixels},
+            {"gaussianScanTemplate", static_cast<std::uint32_t>(scanner.gaussianScanTemplate)}}}
     };
     (void)DeserializeRenderSettings(value);
     return value;

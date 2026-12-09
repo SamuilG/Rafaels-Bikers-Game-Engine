@@ -123,7 +123,8 @@ static void SaveRoundTrip() {
     settings.ssgi.enabled = true;
     settings.volumetricLighting = {.enabled = true, .density = 0.03f, .scatteringStrength = 1.75f,
         .anisotropy = -0.25f, .maxDistance = 75.0f, .stepCount = 24};
-    settings.sceneScanner = {.gaussianSampleCount = 1'000'000, .restrictedMinRadiusPixels = 5.0f};
+    settings.sceneScanner = {.gaussianSampleCount = 1'000'000, .restrictedMinRadiusPixels = 5.0f,
+        .gaussianScanTemplate = GaussianScanTemplate::Spiral};
     scene[kSceneRenderSettings] = SerializeRenderSettings(settings);
     auto legacySettings = scene[kSceneRenderSettings];
     legacySettings.erase("ssaoHalfResolution");
@@ -135,6 +136,9 @@ static void SaveRoundTrip() {
     legacySettings["sceneScanner"] = {{"gaussianDensity", 15}, {"restrictedMinRadiusPixels", 2.45f}};
     Require(DeserializeRenderSettings(legacySettings).sceneScanner == SceneScannerSettings{291600, 2.45f},
         "scenes saved with the old density setting must retain their requested sample count");
+    legacySettings["sceneScanner"]["gaussianScanTemplate"] = 99;
+    Require(DeserializeRenderSettings(legacySettings).sceneScanner.gaussianScanTemplate == GaussianScanTemplate::Horizontal,
+        "unknown scan templates must fall back to horizontal rows");
     const auto originalCwd = fs::current_path();
     const auto saved = project_storage::Save(requested, source, scene);
     Require(fs::current_path()==originalCwd, "save changed process resource root");

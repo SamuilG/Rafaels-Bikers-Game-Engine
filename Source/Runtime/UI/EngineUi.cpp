@@ -1563,6 +1563,13 @@ namespace engine {
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip(_SL("Samples per right-click scan (%d–%d). Only hits produce points."),
                         SceneScannerSettings::MinGaussianSampleCount, SceneScannerSettings::MaxGaussianSampleCount);
+                const char* scanTemplates[]{_SL("Horizontal rows"), _SL("Vertical columns"), _SL("Staggered"), _SL("Spiral")};
+                static_assert(IM_ARRAYSIZE(scanTemplates) == static_cast<int>(GaussianScanTemplate::Spiral) + 1);
+                int scanTemplate = static_cast<int>(scanner.gaussianScanTemplate);
+                if (ImGui::Combo(_SL("Gaussian scan template"), &scanTemplate, scanTemplates, IM_ARRAYSIZE(scanTemplates)))
+                    scanner.gaussianScanTemplate = static_cast<GaussianScanTemplate>(scanTemplate);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", _SL("Applies to the next right-click scan."));
                 ImGui::SliderFloat(_SL("Restricted point radius"), &scanner.restrictedMinRadiusPixels,
                     SceneScannerSettings::MinRestrictedMinRadiusPixels, SceneScannerSettings::MaxRestrictedMinRadiusPixels,
                     "%.2f px", ImGuiSliderFlags_AlwaysClamp);
