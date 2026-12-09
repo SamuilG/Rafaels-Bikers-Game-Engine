@@ -270,6 +270,7 @@ void SceneScanCapture::Dispatch(VkCommandBuffer cmd, const glm::mat4& inverseVie
 
     mLatestFirst = mNext;
     mLatestCount = sampleCount;
+    if (gaussian || (HasGaussian() && sampleCount > Capacity() - mCount)) ++mGaussianRevision;
     mNext = (mNext + sampleCount) % Capacity();
     mCount = std::min(Capacity(), mCount + sampleCount);
     mGaussianAge = gaussian ? 0 : std::min(Capacity(), mGaussianAge + sampleCount);

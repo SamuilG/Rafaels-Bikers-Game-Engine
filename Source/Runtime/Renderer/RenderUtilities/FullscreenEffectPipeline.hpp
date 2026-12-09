@@ -9,7 +9,8 @@ namespace engine {
 namespace lut = labut2;
 inline lut::Pipeline CreateFullscreenEffectPipeline(const lut::VulkanContext& context, VkPipelineLayout layout,
     const char* fragment, VkFormat format, VkColorComponentFlags writeMask = 15, uint32_t targetCount = 1,
-    VkFormat depthFormat = VK_FORMAT_UNDEFINED, const VkPipelineColorBlendAttachmentState* blendOverride = nullptr) {
+    VkFormat depthFormat = VK_FORMAT_UNDEFINED, const VkPipelineColorBlendAttachmentState* blendOverride = nullptr,
+    VkFormat secondFormat = VK_FORMAT_UNDEFINED) {
     const auto check = [](VkResult result, const char* what) {
         if (result != VK_SUCCESS) throw lut::Error("{} failed ({})", what, int(result));
     };
@@ -41,7 +42,7 @@ inline lut::Pipeline CreateFullscreenEffectPipeline(const lut::VulkanContext& co
     blend.pAttachments = attachments.data();
     const VkDynamicState states[]{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
     VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO}; dynamic.dynamicStateCount = 2; dynamic.pDynamicStates = states;
-    const VkFormat formats[]{format, format};
+    const VkFormat formats[]{format, secondFormat == VK_FORMAT_UNDEFINED ? format : secondFormat};
     VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
     rendering.colorAttachmentCount = targetCount;
     rendering.pColorAttachmentFormats = formats;

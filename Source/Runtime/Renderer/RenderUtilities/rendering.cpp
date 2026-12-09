@@ -2490,7 +2490,8 @@ void record_commands(
         aSceneScan->smoothing->Record(aCmdBuff, aFrameGraph, aSceneScan->frameSlot,
             aSceneScan->draw, aSceneScan->capture.Points(), aSceneScan->capture.Count(), depthProjection,
             aRestrictedView != nullptr, aSceneScan->settings.restrictedMinRadiusPixels,
-            cloudDepth, aFinalSceneColor, depthMapping, compositeParams.srgbOutput != 0u);
+            cloudDepth, aFinalSceneColor, depthMapping, compositeParams.srgbOutput != 0u,
+            aCompositeOutput, overlayDepth, aSceneScan->capture.GaussianRevision());
     }
 
     if (aSceneScan && (!smoothGaussian || aSceneScan->capture.HasRound() || aSceneScan->emitting)) {

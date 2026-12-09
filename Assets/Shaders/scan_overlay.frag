@@ -7,6 +7,7 @@ layout(location = 1) flat in vec3 pointColor;
 layout(location = 2) flat in uint pointShape;
 layout(location = 3) in vec2 surfaceCoord;
 layout(location = 4) flat in vec2 pointCenterPixels;
+layout(location = 5) noperspective in float affineInverseViewDistance;
 layout(location = 0) out vec4 outColor;
 
 layout(push_constant) uniform ScanOverlay {

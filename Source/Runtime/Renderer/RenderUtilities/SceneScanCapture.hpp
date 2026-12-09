@@ -7,6 +7,7 @@
 #include "../../Rhi/vulkan_window.hpp"
 #include "../../UserState/SceneScannerSettings.hpp"
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <glm/glm.hpp>
 #include <vector>
@@ -39,6 +40,7 @@ public:
     VkBuffer Points() const { return mPoints.buffer; }
     uint32_t Count() const { return mCount; }
     bool HasGaussian() const { return mGaussianAge < Capacity(); }
+    uint64_t GaussianRevision() const { return mGaussianRevision; }
     bool HasRound() const { return mRoundAge < Capacity(); }
     uint32_t LatestFirst() const { return mLatestFirst; }
     uint32_t LatestCount() const { return mLatestCount; }
@@ -47,6 +49,7 @@ public:
     void Clear() {
         mCount = mNext = mLatestFirst = mLatestCount = mPhase = 0;
         mGaussianAge = mRoundAge = Capacity();
+        ++mGaussianRevision;
     }
 
 private:
@@ -81,6 +84,7 @@ private:
     // Slots written after each style's latest capture, saturated once it has been overwritten.
     uint32_t mGaussianAge = kCapacity;
     uint32_t mRoundAge = kCapacity;
+    uint64_t mGaussianRevision = 0;
     bool mProbeInitialized = false;
     bool mUnsupported = false;
 };

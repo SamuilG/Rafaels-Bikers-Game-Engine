@@ -424,7 +424,10 @@ workspace "EngineWorkspace"
         filter "files:Assets/Shaders/scan_overlay.vert or files:Assets/Shaders/scene_scan_capture.comp"
             buildinputs { "Assets/Shaders/scan_surface.glsl" }
         filter "files:Assets/Shaders/scan_gaussian_resolve.frag"
-            buildinputs { "Assets/Shaders/tonemap.glsl", "Assets/Shaders/scan_gaussian_common.glsl" }
+            buildinputs { "Assets/Shaders/tonemap.glsl", "Assets/Shaders/scan_gaussian_common.glsl",
+                "Assets/Shaders/scan_gaussian_raster.glsl" }
+        filter "files:Assets/Shaders/scan_gaussian_closure.frag"
+            buildinputs { "Assets/Shaders/scan_gaussian_common.glsl", "Assets/Shaders/scan_gaussian_raster.glsl" }
         filter "files:Assets/Shaders/scan_gaussian_filter.frag or files:Assets/Shaders/scan_gaussian_accumulate.frag"
             buildinputs { "Assets/Shaders/scan_gaussian_common.glsl" }
         filter "files:Assets/Shaders/speed_postprocess.frag or files:Assets/Shaders/portal_ground_wave.frag"

@@ -21,7 +21,14 @@ frame and add soft Gaussian splats that follow the surface. The splats store
 the scene's lighting, shadows and tone-mapped colors at the moment of capture.
 Gaussian scans blend a sharp layer with a depth-aware softened layer. Sparse
 coverage softens over neighboring pixels on the same surface, while dense
-coverage keeps more of the captured detail.
+coverage keeps more of the captured detail. Dense points matching a visible
+scene surface also pick up local texture contrast from the rendered scene
+while retaining their recorded color. Nearby returns that surround a small
+gap on the same visible surface can fill it and even out coverage. The search
+uses the same local screen-space range at all distances.
+Recent gap coverage is reprojected onto the matching surface as the camera
+moves, and fades when current scan support is intermittent. Depth changes
+and actor occlusion reject old coverage.
 Round points use material base colors. Each burst starts a three-second
 cooldown. Both styles stay visible together. The scan history belongs to the
 current level and replaces the oldest returns when full.

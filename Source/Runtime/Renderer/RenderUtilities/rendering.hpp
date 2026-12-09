@@ -39,7 +39,7 @@ struct SceneScanFrame {
 	bool gaussianCapture;
 	std::size_t frameSlot;
 	engine::SceneScannerSettings settings;
-	const engine::SceneScanSmoothing* smoothing = nullptr;
+	engine::SceneScanSmoothing* smoothing = nullptr;
 };
 
 struct RestrictedViewSnapshot {

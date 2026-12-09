@@ -10,20 +10,10 @@ layout(set = 0, binding = 1) uniform sampler2D fullGuide;
 layout(set = 0, binding = 2) uniform sampler2D halfColor;
 layout(set = 0, binding = 3) uniform sampler2D halfGuide;
 layout(set = 0, binding = 4) uniform sampler2D occluderDepth;
-
-layout(push_constant) uniform GaussianResolve {
-    vec2 depthMapping;
-    uint srgbOutput;
-    uint backdrop;
-} pc;
-
-bool passesOccluder(float distance, float depth) {
-    if (depth >= 1.0) return true;
-    float inverseDepthTerm = pc.depthMapping.y / distance;
-    // Match the point raster bias and allow for the rounding of the half-float guide.
-    float tolerance = 2e-6 + 0.00055 * abs(inverseDepthTerm);
-    return pc.depthMapping.x + inverseDepthTerm <= depth + tolerance;
-}
+layout(set = 0, binding = 5) uniform sampler2D rasterColor;
+layout(set = 0, binding = 6) uniform sampler2D rasterDepth;
+layout(set = 0, binding = 7) uniform sampler2D stabilizedClosure;
+#include "scan_gaussian_raster.glsl"
 
 vec4 resolveSplat(ivec2 pixel, vec4 full) {
     vec4 resolved = vec4(full.rgb * full.a, full.a);
@@ -83,6 +73,28 @@ vec4 resolveSplat(ivec2 pixel, vec4 full) {
     return mix(resolved, coarse, sparseMix);
 }
 
+float rasterLuminance(ivec2 pixel) {
+    vec3 color = texelFetch(rasterColor, pixel, 0).rgb;
+    if (pc.srgbOutput == 0u) color = srgbToLinear(color);
+    return dot(color, vec3(0.2126, 0.7152, 0.0722));
+}
+
+vec3 applyRasterDetail(ivec2 pixel, vec3 scanColor, float support) {
+    if (support <= 0.0) return scanColor;
+
+    // Raster color and depth share the current grid. Use only local luminance
+    // differences, leaving the scanned base color and coverage intact.
+    float centerLuminance = rasterLuminance(pixel);
+    float neighborLuminance = 0.0;
+    for (int i = 0; i < 4; ++i) neighborLuminance += 0.25 * rasterLuminance(pixel + axialNeighbors[i]);
+    float baseLuminance = max(0.16, 0.5 * (centerLuminance + neighborLuminance));
+    float highFrequency = clamp((centerLuminance - neighborLuminance) / baseLuminance, -0.24, 0.24);
+    float gain = 1.0 + support * highFrequency;
+    float peak = max(scanColor.r, max(scanColor.g, scanColor.b));
+    if (peak > 0.0 && peak <= 1.0) gain = min(gain, 1.0 / peak);
+    return scanColor * gain;
+}
+
 vec3 outputRgb(vec3 color) {
     return pc.srgbOutput == 0u ? linearToSrgb(color) : color;
 }
@@ -91,10 +103,20 @@ void main() {
     ivec2 pixel = ivec2(gl_FragCoord.xy);
     vec4 full = normalizedSplat(texelFetch(fullAccumulation, pixel, 0));
     vec4 cloud = resolveSplat(pixel, full);
+    vec4 closed = texelFetch(stabilizedClosure, pixel, 0);
+    float detailSupport = rasterDetailSupport(pixel, full.a);
+    if (closed.a > 0.0) {
+        if (cloud.a < closed.a) cloud = closed;
+        detailSupport = max(detailSupport, 0.9 * closed.a / ClosedSurfaceOpacity);
+    }
     if (cloud.a <= 0.0 && pc.backdrop == 0u) discard;
 
     // The destination blend uses premultiplied RGB, in the same encoding as the target.
-    vec3 rgb = cloud.a > 0.0 ? outputRgb(cloud.rgb / cloud.a) * cloud.a : vec3(0.0);
+    vec3 rgb = vec3(0.0);
+    if (cloud.a > 0.0) {
+        vec3 scanColor = applyRasterDetail(pixel, cloud.rgb / cloud.a, detailSupport);
+        rgb = outputRgb(scanColor) * cloud.a;
+    }
     float alpha = cloud.a;
     if (pc.backdrop != 0u) {
         float backdropOpacity = mix(0.84, 0.94, smoothstep(0.18, 1.27, length(2.0 * uv - 1.0)));

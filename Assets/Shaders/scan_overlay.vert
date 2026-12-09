@@ -9,6 +9,7 @@ layout(location = 1) flat out vec3 pointColor;
 layout(location = 2) flat out uint pointShape;
 layout(location = 3) out vec2 surfaceCoord;
 layout(location = 4) flat out vec2 pointCenterPixels;
+layout(location = 5) noperspective out float affineInverseViewDistance;
 
 layout(push_constant) uniform ScanOverlay {
     mat4 clipFromWorld;
@@ -34,8 +35,10 @@ const float MaxSurfaceRadiusPixels = 4.0;
 const vec2 corners[4] = vec2[](vec2(-1.0, -1.0), vec2(1.0, -1.0),
     vec2(-1.0, 1.0), vec2(1.0, 1.0));
 
-vec4 projectSurfaceCorner(vec4 hit, vec2 corner, bool restricted, float radiusLimit, out bool affineSurface) {
+vec4 projectSurfaceCorner(vec4 hit, vec2 corner, bool restricted, float radiusLimit,
+    out bool affineSurface, out float inverseGuideDistance) {
     affineSurface = false;
+    inverseGuideDistance = 0.0;
     vec3 normal = unpackScanNormal(colorAndStyle.w);
     vec3 up = abs(normal.z) < 0.99 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
     vec3 tangent = normalize(cross(up, normal));
@@ -103,18 +106,25 @@ vec4 projectSurfaceCorner(vec4 hit, vec2 corner, bool restricted, float radiusLi
     // on the original hit. A collapsed direction gets no artificial gradient.
     float centerDepth = hit.z / hit.w;
     vec2 depthGradient = vec2(0.0);
+    vec2 relativeWGradient = vec2(0.0);
     if (major > 1e-5) {
         vec2 sourceMajor = vec2(dot(majorAxis, pixelAxisX), dot(majorAxis, pixelAxisY)) / major;
         vec2 tangentDepth = (vec2(axisX.z, axisY.z) - centerDepth * vec2(axisX.w, axisY.w)) * projectionScale;
+        vec2 relativeTangentW = vec2(axisX.w, axisY.w) * projectionScale;
         depthGradient.x = dot(sourceMajor, tangentDepth);
+        relativeWGradient.x = dot(sourceMajor, relativeTangentW);
         if (minor > 1e-5) {
             vec2 sourceMinor = vec2(-sourceMajor.y, sourceMajor.x);
             if (dot(minorAxis, pixelAxisX * sourceMinor.x + pixelAxisY * sourceMinor.y) < 0.0) sourceMinor = -sourceMinor;
             depthGradient.y = dot(sourceMinor, tangentDepth);
+            relativeWGradient.y = dot(sourceMinor, relativeTangentW);
         }
     }
     float depthSpan = dot(abs(depthGradient), vec2(1.0));
     float depthScale = min(1.0, min(centerDepth, 1.0 - centerDepth) / max(depthSpan, 1e-6));
+    // Raster clip W stays fixed on this repaired quad. The guide instead follows
+    // the same tangent and clipping scale as the unbiased depth d = A + B / W.
+    inverseGuideDistance = (1.0 - dot(relativeWGradient, corner) * depthScale) / hit.w;
     return vec4(hit.xy + offset * (2.0 * pc.invExtent * hit.w),
         hit.z + dot(depthGradient, corner) * depthScale * hit.w, hit.w);
 }
@@ -125,6 +135,7 @@ void main() {
     surfaceCoord = corner;
     pointColor = colorAndStyle.rgb;
     pointShape = 0u;
+    affineInverseViewDistance = 0.0;
     if (pc.mode == Backdrop) {
         gl_Position = vec4(corner, 0.0, 1.0);
         return;
@@ -150,7 +161,7 @@ void main() {
         float radiusLimit = restricted ? max(MaxSurfaceRadiusPixels, pc.restrictedMinRadiusPixels) : MaxSurfaceRadiusPixels;
         vec2 clipLimit = hit.w * (vec2(1.0) + 2.0 * radiusLimit * pc.invExtent);
         if (any(greaterThan(abs(hit.xy), clipLimit))) return;
-        hit = projectSurfaceCorner(hit, corner, restricted, radiusLimit, affineSurface);
+        hit = projectSurfaceCorner(hit, corner, restricted, radiusLimit, affineSurface, affineInverseViewDistance);
     }
 
     // Keep the return visible at the surface's depth despite depth quantization.

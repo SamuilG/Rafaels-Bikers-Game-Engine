@@ -2347,6 +2347,7 @@ namespace engine {
                 WaitForSceneResources(sceneResourcesIdle);
                 mSceneScanSmoothing.Configure(mWindow, mAllocator, mSceneOutputExtent, mWindow.swapchainFormat, mCmdBuffers.size());
             }
+            if (!smoothScan) mSceneScanSmoothing.InvalidateHistory();
             const SceneScanFrame scanFrame{mSceneScanCapture, mSceneScanDraw, profileProjection,
                 captureScan, roundHeld || gaussianBurst, gaussianBurst, mFrameIndex, mState->render.sceneScanner,
                 smoothScan ? &mSceneScanSmoothing : nullptr};
