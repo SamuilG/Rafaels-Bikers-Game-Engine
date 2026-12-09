@@ -195,6 +195,7 @@ lut::PipelineLayout create_composite_pipeline_layout(lut::VulkanContext const& a
 lut::DescriptorSetLayout create_composite_descriptor_layout(lut::VulkanWindow const& aWindow);
 lut::DescriptorSetLayout create_post_image_descriptor_layout(lut::VulkanContext const& aContext);
 lut::DescriptorSetLayout create_restricted_view_input_layout(lut::VulkanContext const& context);
+lut::DescriptorSetLayout create_restricted_view_snapshot_layout(lut::VulkanContext const& context);
 
 lut::Pipeline create_triangle_pipeline( lut::VulkanWindow const&, VkPipelineLayout, VkFormat = VK_FORMAT_B8G8R8A8_SRGB, VkSampleCountFlagBits = VK_SAMPLE_COUNT_1_BIT );
 lut::Pipeline create_gbuffer_pipeline(lut::VulkanWindow const&, VkPipelineLayout);
@@ -218,8 +219,9 @@ lut::PipelineLayout create_portal_ground_pipeline_layout(lut::VulkanContext cons
 lut::Pipeline create_portal_ground_pipeline(lut::VulkanWindow const& window, VkPipelineLayout layout);
 lut::PipelineLayout create_speed_post_pipeline_layout(lut::VulkanContext const& aContext,
 	VkDescriptorSetLayout aDescriptorLayout, VkDescriptorSetLayout aWaveLayout,
-	VkDescriptorSetLayout restrictedInputs = VK_NULL_HANDLE);
+	VkDescriptorSetLayout restrictedInputs = VK_NULL_HANDLE, VkDescriptorSetLayout restrictedSnapshot = VK_NULL_HANDLE);
 lut::Pipeline create_speed_post_pipeline(lut::VulkanWindow const& aWindow, VkPipelineLayout aPipelineLayout, char const* fragPath = cfg::kSpeedPostFragShaderPath);
+lut::Pipeline create_restricted_view_snapshot_mask_pipeline(lut::VulkanWindow const& window, VkPipelineLayout layout);
 lut::Pipeline create_portal_wave_surface_pipeline(lut::VulkanWindow const& window, VkPipelineLayout layout);
 lut::Pipeline create_portal_shard_pipeline(lut::VulkanWindow const& aWindow, VkPipelineLayout aPipelineLayout);
 lut::Pipeline create_portal_backface_pipeline(lut::VulkanWindow const& aWindow, VkPipelineLayout aPipelineLayout);

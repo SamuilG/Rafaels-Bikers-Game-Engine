@@ -119,6 +119,7 @@ namespace engine {
         MapKeyboardAction("CameraScanClear", GLFW_KEY_APOSTROPHE);
         MapKeyboardAction("ToggleRestrictedPlayerView", GLFW_KEY_0);
         MapKeyboardAction("ToggleRestrictedPlayerView", GLFW_KEY_KP_0);
+        MapKeyboardAction("CaptureRestrictedViewFrustum", GLFW_KEY_Y);
 
         MapMouseButtonAction("CaptureMouse", GLFW_MOUSE_BUTTON_MIDDLE);
         MapKeyboardAction("ReleaseMouse", GLFW_KEY_F1);

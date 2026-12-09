@@ -7,6 +7,7 @@
 #include "../../Rhi/load.hpp"
 #include "../../Rhi/synch.hpp"
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <iterator>
 #include <vector>
@@ -29,20 +30,39 @@ struct alignas(16) CaptureParameters {
     uint32_t phase;
     uint32_t pointStyle;
     uint32_t sampleCount;
+    VkExtent2D sampleExtent;
+    uint32_t colorSrgbEncoded;
+    uint32_t tileSize;
 };
 static_assert(offsetof(CaptureParameters, originAndRange) == 64);
 static_assert(offsetof(CaptureParameters, phase) == 84);
 static_assert(offsetof(CaptureParameters, pointStyle) == 88);
 static_assert(offsetof(CaptureParameters, sampleCount) == 92);
+static_assert(offsetof(CaptureParameters, sampleExtent) == 96);
+static_assert(offsetof(CaptureParameters, colorSrgbEncoded) == 104);
+static_assert(offsetof(CaptureParameters, tileSize) == 108);
 
 void Check(VkResult result, const char* operation) {
     if (result != VK_SUCCESS) throw labut2::Error("Scene scanner: {} failed ({})", operation, int(result));
 }
 
+void WriteCaptureSet(VkDevice device, VkDescriptorSet set, VkSampler sampler, VkBuffer points,
+    VkImageView colorView, VkImageView depthView, VkImageLayout depthLayout) {
+    const VkDescriptorImageInfo color{sampler, colorView, kSampledLayout};
+    const VkDescriptorImageInfo depth{sampler, depthView, depthLayout};
+    const VkDescriptorBufferInfo output{points, 0, VK_WHOLE_SIZE};
+    const VkWriteDescriptorSet writes[]{
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &color},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &depth},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &output}
+    };
+    vkUpdateDescriptorSets(device, uint32_t(std::size(writes)), writes, 0, nullptr);
+}
+
 } // namespace
 
 bool SceneScanCapture::Configure(const labut2::VulkanWindow& window, const labut2::Allocator& allocator,
-    VkPipelineLayout rigidLayout, VkPipelineLayout skinnedLayout) {
+    VkPipelineLayout rigidLayout, VkPipelineLayout skinnedLayout, std::size_t frameSlots) {
     if (mCapture.handle) return true;
     if (mUnsupported) return false;
     uint32_t familyCount = 0;
@@ -82,27 +102,22 @@ bool SceneScanCapture::Configure(const labut2::VulkanWindow& window, const labut
     Check(vkCreateSampler(window.device, &samplerInfo, nullptr, &sampler), "sampler");
     mSampler = labut2::Sampler(window.device, sampler);
 
-    constexpr VkDescriptorPoolSize poolSizes[]{
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2},
-        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}
+    const uint32_t setCount = 1 + uint32_t(frameSlots);
+    const VkDescriptorPoolSize poolSizes[]{
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * setCount},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, setCount}
     };
     VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    poolInfo.maxSets = 1;
+    poolInfo.maxSets = setCount;
     poolInfo.poolSizeCount = uint32_t(std::size(poolSizes));
     poolInfo.pPoolSizes = poolSizes;
     VkDescriptorPool pool{};
     Check(vkCreateDescriptorPool(window.device, &poolInfo, nullptr, &pool), "descriptor pool");
     mPool = labut2::DescriptorPool(window.device, pool);
-    mSet = labut2::alloc_desc_set(window, mPool.handle, setLayout);
-    const VkDescriptorImageInfo albedo{sampler, mAlbedo.view, kSampledLayout};
-    const VkDescriptorImageInfo depth{sampler, mDepth.view, kSampledLayout};
-    const VkDescriptorBufferInfo points{mPoints.buffer, 0, VK_WHOLE_SIZE};
-    const VkWriteDescriptorSet writes[]{
-        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, mSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &albedo},
-        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, mSet, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &depth},
-        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, mSet, 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &points}
-    };
-    vkUpdateDescriptorSets(window.device, uint32_t(std::size(writes)), writes, 0, nullptr);
+    mProbeSet = labut2::alloc_desc_set(window, mPool.handle, setLayout);
+    WriteCaptureSet(window.device, mProbeSet, sampler, mPoints.buffer, mAlbedo.view, mDepth.view, kSampledLayout);
+    mLitSets.resize(frameSlots);
+    for (auto& set : mLitSets) set = labut2::alloc_desc_set(window, mPool.handle, setLayout);
 
     const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(CaptureParameters)};
     VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -127,6 +142,7 @@ bool SceneScanCapture::Configure(const labut2::VulkanWindow& window, const labut
     VkPipeline pipeline{};
     Check(vkCreateComputePipelines(window.device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline), "compute pipeline");
     mCapture = labut2::Pipeline(window.device, pipeline);
+    mDevice = window.device;
     return true;
 }
 
@@ -141,13 +157,15 @@ void SceneScanCapture::Shutdown() {
     mPoints = {};
     mDepth = {};
     mAlbedo = {};
-    mSet = VK_NULL_HANDLE;
+    mProbeSet = VK_NULL_HANDLE;
+    mLitSets.clear();
+    mDevice = VK_NULL_HANDLE;
     mProbeInitialized = mUnsupported = false;
     Clear();
 }
 
 void SceneScanCapture::Record(VkCommandBuffer cmd, const glm::mat4& inverseViewProjection, const glm::vec3& origin,
-    FrameGraph* frameGraph, const std::function<void(VkPipeline, VkPipeline)>& drawGeometry, bool gaussian) {
+    FrameGraph* frameGraph, const std::function<void(VkPipeline, VkPipeline)>& drawGeometry) {
     if (!mCapture.handle) return;
 
     FrameGraphCapture graph(frameGraph);
@@ -196,16 +214,40 @@ void SceneScanCapture::Record(VkCommandBuffer cmd, const glm::mat4& inverseViewP
     drawGeometry(mRigid.handle, mSkinned.handle);
     vkCmdEndRendering(cmd);
 
-    graph.Pass("Laser scanner / capture points", "Scene scanner");
-    graph.Use(mAlbedo.image, Access::Sample);
-    graph.Use(mDepth.image, Access::Sample);
     labut2::image_barrier(cmd, mAlbedo.image, colorStage, colorWrite, kColorLayout, compute, sampleRead, kSampledLayout);
     labut2::image_barrier(cmd, mDepth.image, kDepthStages, depthWrite, kDepthLayout, compute, sampleRead, kSampledLayout, kDepthRange);
+    mProbeInitialized = true;
+    Dispatch(cmd, inverseViewProjection, origin, frameGraph, mProbeSet, mAlbedo.image, mDepth.image,
+        kProbeTileSize, kReturnsPerCapture, false, false);
+}
 
+void SceneScanCapture::RecordLit(VkCommandBuffer cmd, const glm::mat4& inverseViewProjection, const glm::vec3& origin,
+    FrameGraph* frameGraph, std::size_t frameSlot, const ImageAndView& color, const ImageAndView& depth,
+    bool colorSrgbEncoded, int gaussianSampleCount) {
+    if (!mCapture.handle || frameSlot >= mLitSets.size() || !color.view || !depth.view) return;
+    const auto set = mLitSets[frameSlot];
+    WriteCaptureSet(mDevice, set, mSampler.handle, mPoints.buffer, color.view, depth.view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    const auto sampleCount = uint32_t(std::clamp(gaussianSampleCount,
+        SceneScannerSettings::MinGaussianSampleCount, SceneScannerSettings::MaxGaussianSampleCount));
+    const auto tileSize = uint32_t(std::ceil(std::sqrt(double(sampleCount) / kReturnsPerCapture)));
+    Dispatch(cmd, inverseViewProjection, origin, frameGraph, set, color.image, depth.image,
+        tileSize, sampleCount, true, colorSrgbEncoded);
+}
+
+void SceneScanCapture::Dispatch(VkCommandBuffer cmd, const glm::mat4& inverseViewProjection, const glm::vec3& origin,
+    FrameGraph* frameGraph, VkDescriptorSet set, VkImage color, VkImage depth, uint32_t tileSize, uint32_t sampleCount,
+    bool gaussian, bool colorSrgbEncoded) {
+    const VkExtent2D sampleExtent{kTileGrid.width * tileSize, kTileGrid.height * tileSize};
+    FrameGraphCapture graph(frameGraph);
+    graph.Pass("Laser scanner / capture points", "Scene scanner");
+    graph.Viewport(sampleExtent);
+    graph.Use(color, FrameGraphCapture::Access::Sample);
+    graph.Use(depth, FrameGraphCapture::Access::Sample);
+
+    constexpr auto compute = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
     constexpr auto vertexRead = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT;
     constexpr auto vertexInput = VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT;
     constexpr auto storageWrite = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-    const uint32_t sampleCount = gaussian ? kDenseReturns : kReturnsPerCapture;
     const uint32_t tailCount = std::min(sampleCount, Capacity() - mNext);
     const uint32_t wrapCount = sampleCount - tailCount;
     const auto barrierWrittenRanges = [&](VkPipelineStageFlags2 srcStages, VkAccessFlags2 srcAccess,
@@ -218,20 +260,20 @@ void SceneScanCapture::Record(VkCommandBuffer cmd, const glm::mat4& inverseViewP
     };
     barrierWrittenRanges(compute | vertexInput, storageWrite | vertexRead, compute, storageWrite);
 
-    constexpr float maxRange = 100.0f;
-    const CaptureParameters parameters{inverseViewProjection, glm::vec4(origin, maxRange), mNext, mPhase,
-        gaussian ? 2u : 1u, sampleCount};
+    const CaptureParameters parameters{inverseViewProjection, glm::vec4(origin, MaxRange()), mNext, mPhase,
+        gaussian ? 2u : 1u, sampleCount, sampleExtent, uint32_t(colorSrgbEncoded), tileSize};
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, mCapture.handle);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, mCaptureLayout.handle, 0, 1, &mSet, 0, nullptr);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, mCaptureLayout.handle, 0, 1, &set, 0, nullptr);
     vkCmdPushConstants(cmd, mCaptureLayout.handle, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(parameters), &parameters);
     vkCmdDispatch(cmd, (sampleCount + 63) / 64, 1, 1);
     barrierWrittenRanges(compute, storageWrite, vertexInput, vertexRead);
 
-    mProbeInitialized = true;
     mLatestFirst = mNext;
     mLatestCount = sampleCount;
     mNext = (mNext + sampleCount) % Capacity();
     mCount = std::min(Capacity(), mCount + sampleCount);
+    mGaussianAge = gaussian ? 0 : std::min(Capacity(), mGaussianAge + sampleCount);
+    mRoundAge = gaussian ? std::min(Capacity(), mRoundAge + sampleCount) : 0;
     if (!gaussian) ++mPhase;
 }
 

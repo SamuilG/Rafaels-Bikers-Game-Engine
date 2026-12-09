@@ -194,6 +194,27 @@ int main() {
         input.Update(0.016f);
         Require(input.IsActionPressed("ToggleRestrictedPlayerView"), "Keypad zero also toggles the restricted view");
         keys.clear(); input.Update(0.016f);
+
+        input.SetGameplayInputEnabled(true);
+        keys[GLFW_KEY_Y] = GLFW_PRESS;
+        input.Update(0.016f);
+        Require(input.IsGameplayActionPressed("CaptureRestrictedViewFrustum") &&
+            !input.IsActionPressed("CameraThirdPersonToggle") && !input.IsActionPressed("ToggleRestrictedPlayerView"),
+            "Keyboard Y captures the restricted view frustum independently of camera and restricted view toggles");
+        input.Update(0.016f);
+        Require(input.IsGameplayActionHeld("CaptureRestrictedViewFrustum") &&
+            !input.IsGameplayActionPressed("CaptureRestrictedViewFrustum"), "Holding Y does not capture another frustum");
+        keys.clear(); input.Update(0.016f);
+        Require(!input.IsActionHeld("CaptureRestrictedViewFrustum"), "Releasing Y resets the frustum capture action");
+        input.SetGameplayInputEnabled(false);
+        keys[GLFW_KEY_Y] = GLFW_PRESS;
+        input.Update(0.016f);
+        Require(input.IsActionPressed("CaptureRestrictedViewFrustum") &&
+            !input.IsGameplayActionPressed("CaptureRestrictedViewFrustum"),
+            "Disabled gameplay blocks forwarding a frustum capture on a new Y press");
+        keys.clear(); input.Update(0.016f);
+        std::cout << "PASS Y frustum capture binding, press edge and gameplay gating\n";
+
         cursor = 150; input.SetMouseCaptured(true);
         input.Shutdown();
         Require(!input.IsMouseCaptured(), "Shutdown releases cursor confinement");

@@ -339,6 +339,9 @@ void Tests(Gpu& gpu) {
     glm::mat4 smoothProjection=projection; smoothProjection[0][0]*=1.001f; smoothProjection[1][1]*=1.001f;
     taa.BeginFrame(settings,glm::mat4(1),smoothProjection,glm::vec2(size),&gpu,true);
     Require(taa.HistoryValid(),"Smooth gameplay FOV changes must retain temporal history");
+    settings.sceneScanner = {.gaussianSampleCount = 500017, .restrictedMinRadiusPixels = 2.5f};
+    taa.BeginFrame(settings,glm::mat4(1),smoothProjection,glm::vec2(size),&gpu,true);
+    Require(taa.HistoryValid(),"Scanner controls must retain temporal history");
     glm::mat4 cut(1); cut[3][0]=20;
     taa.BeginFrame(settings,cut,projection,glm::vec2(size),&gpu,true); Require(!taa.HistoryValid(),"Camera cuts invalidate history");
     taa.BeginFrame(settings,glm::mat4(1),projection,glm::vec2(size),&gpu,false); Require(taa.Jitter()==glm::vec2(0)&&!taa.HistoryValid(),"Disabled TAA and diagnostic views have no jitter/history");

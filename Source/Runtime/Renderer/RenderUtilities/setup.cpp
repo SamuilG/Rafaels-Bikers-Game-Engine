@@ -886,7 +886,8 @@ lut::DescriptorSetLayout create_restricted_view_input_layout(lut::VulkanContext 
 	const VkDescriptorSetLayoutBinding bindings[]{
 		{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
 		{1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-		{2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}
+		{2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+		{3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}
 	};
 	VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
 	info.bindingCount = uint32_t(std::size(bindings));
@@ -894,6 +895,20 @@ lut::DescriptorSetLayout create_restricted_view_input_layout(lut::VulkanContext 
 	VkDescriptorSetLayout layout = VK_NULL_HANDLE;
 	if (const auto result = vkCreateDescriptorSetLayout(context.device, &info, nullptr, &layout); result != VK_SUCCESS)
 		throw lut::Error("Unable to create restricted view input layout: {}", lut::to_string(result));
+	return lut::DescriptorSetLayout(context.device, layout);
+}
+
+lut::DescriptorSetLayout create_restricted_view_snapshot_layout(lut::VulkanContext const& context)
+{
+	const VkDescriptorSetLayoutBinding bindings[]{
+		{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+		{1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}
+	};
+	const VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+		nullptr, 0, uint32_t(std::size(bindings)), bindings};
+	VkDescriptorSetLayout layout = VK_NULL_HANDLE;
+	if (const auto result = vkCreateDescriptorSetLayout(context.device, &info, nullptr, &layout); result != VK_SUCCESS)
+		throw lut::Error("Unable to create restricted view snapshot layout: {}", lut::to_string(result));
 	return lut::DescriptorSetLayout(context.device, layout);
 }
 
@@ -2607,18 +2622,19 @@ lut::PipelineLayout create_portal_ground_pipeline_layout(lut::VulkanContext cons
 }
 
 lut::PipelineLayout create_speed_post_pipeline_layout(lut::VulkanContext const& aContext,
-	VkDescriptorSetLayout aDescriptorLayout, VkDescriptorSetLayout aWaveLayout, VkDescriptorSetLayout restrictedInputs)
+	VkDescriptorSetLayout aDescriptorLayout, VkDescriptorSetLayout aWaveLayout,
+	VkDescriptorSetLayout restrictedInputs, VkDescriptorSetLayout restrictedSnapshot)
 {
 	VkPushConstantRange pushConstant{};
 	pushConstant.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 	pushConstant.offset = 0;
 	pushConstant.size = sizeof(glsl::CameraPostParameters);
 
-	const VkDescriptorSetLayout layouts[] = {aDescriptorLayout, aWaveLayout, restrictedInputs};
+	const VkDescriptorSetLayout layouts[] = {aDescriptorLayout, aWaveLayout, restrictedInputs, restrictedSnapshot};
 
 	VkPipelineLayoutCreateInfo layoutInfo{};
 	layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-	layoutInfo.setLayoutCount = restrictedInputs ? 3 : 2;
+	layoutInfo.setLayoutCount = restrictedSnapshot ? 4u : (restrictedInputs ? 3u : 2u);
 	layoutInfo.pSetLayouts = layouts;
 	layoutInfo.pushConstantRangeCount = 1;
 	layoutInfo.pPushConstantRanges = &pushConstant;
@@ -2637,9 +2653,12 @@ lut::PipelineLayout create_speed_post_pipeline_layout(lut::VulkanContext const& 
 // ==============================================================================
 // 极速特效 (Speed Post-Process) 的管线
 // ==============================================================================
+enum class OverlayBlend { Default, MaxCoverage };
+
 static lut::Pipeline create_overlay_pipeline(lut::VulkanWindow const& aWindow,
 	VkPipelineLayout aPipelineLayout, const char* vertPath, const char* fragPath,
-	VkFormat colorFormat, VkFormat depthFormat, VkCullModeFlags cullMode = VK_CULL_MODE_NONE)
+	VkFormat colorFormat, VkFormat depthFormat, VkCullModeFlags cullMode = VK_CULL_MODE_NONE,
+	OverlayBlend blendMode = OverlayBlend::Default)
 {
 	const bool depthTest = depthFormat != VK_FORMAT_UNDEFINED;
 	const bool colorOutput = colorFormat != VK_FORMAT_UNDEFINED;
@@ -2706,6 +2725,13 @@ static lut::Pipeline create_overlay_pipeline(lut::VulkanWindow const& aWindow,
 	blendStates[0].srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
 	blendStates[0].dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
 	blendStates[0].colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+	if (blendMode == OverlayBlend::MaxCoverage) {
+		blendStates[0].blendEnable = VK_TRUE;
+		blendStates[0].srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+		blendStates[0].dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+		blendStates[0].colorBlendOp = VK_BLEND_OP_MAX;
+		blendStates[0].colorWriteMask = VK_COLOR_COMPONENT_R_BIT;
+	}
 
 	VkPipelineColorBlendStateCreateInfo blendInfo{};
 	blendInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
@@ -2767,6 +2793,13 @@ lut::Pipeline create_speed_post_pipeline(lut::VulkanWindow const& aWindow, VkPip
 {
 	return create_overlay_pipeline(aWindow, aPipelineLayout, cfg::kFullscreenVertShaderPath,
 		fragPath, aWindow.swapchainFormat, VK_FORMAT_UNDEFINED);
+}
+
+lut::Pipeline create_restricted_view_snapshot_mask_pipeline(lut::VulkanWindow const& window, VkPipelineLayout layout)
+{
+	return create_overlay_pipeline(window, layout, cfg::kFullscreenVertShaderPath,
+		"Assets/Shaders/spirv/restricted_snapshot_mask.frag.spv", VK_FORMAT_R8_UNORM, VK_FORMAT_UNDEFINED,
+		VK_CULL_MODE_NONE, OverlayBlend::MaxCoverage);
 }
 
 lut::Pipeline create_portal_shard_pipeline(lut::VulkanWindow const& aWindow, VkPipelineLayout aPipelineLayout)

@@ -9,6 +9,7 @@
 #include "RestrictedPlayerDepth.hpp"
 #include "ScanPointCloudDraw.hpp"
 #include "SceneScanCapture.hpp"
+#include "SceneScanSmoothing.hpp"
 #include "DlssPass.hpp"
 #include "Transparency.hpp"
 
@@ -250,7 +251,8 @@ void record_commands(
 	const PortalDirectionalShadowPass* aPortalShadows,
 	const engine::SsrDepthHierarchy* aSsrDepthHierarchy,
 	const SceneScanFrame* aSceneScan,
-	const RestrictedPlayerView* aRestrictedView
+	const RestrictedPlayerView* aRestrictedView,
+	const RestrictedViewDepthCapture* aRevealCapture
 )
 {
 	// Begin command buffer
@@ -566,7 +568,9 @@ void record_commands(
         finishFrame();
         return;
     }
-    if (aSceneScan && aSceneScan->captureRequested) {
+    const bool captureScan = aSceneScan && aSceneScan->captureRequested;
+    const bool captureLitScan = captureScan && aSceneScan->gaussianCapture;
+    if (captureScan && !captureLitScan) {
         auto probe = aSceneUniform;
         probe.projection = aSceneScan->projection;
         probe.projCam = probe.projection * probe.camera;
@@ -575,7 +579,7 @@ void record_commands(
             aFrameGraph, [&](VkPipeline rigid, VkPipeline skinned) {
                 drawGeometryBatches(aBatches, false, rigid, true);
                 if (aSkinnedBatches) drawGeometryBatches(*aSkinnedBatches, true, skinned, true);
-            }, aSceneScan->gaussianCapture);
+            });
     }
     uploadSceneUniform(aSceneUniform);
 	VkImageLayout directionalShadowLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -2145,6 +2149,38 @@ void record_commands(
         if (aDlss)
             aDlss->Record(aCmdBuff, aOffscreenColor, aDepthAttach, *aDlssTemporal, aFrameGraph);
     }
+    if (aRevealCapture) {
+        const VkImage snapshot = aRevealCapture->target.image;
+        graph.Image(snapshot, "Recorded frustum depth", aImageExtent, VK_FORMAT_D32_SFLOAT);
+        graph.Pass("Capture free camera frustum depth", "Transfer");
+        graph.Use(aDepthAttach.image, GraphAccess::CopySource);
+        graph.Use(snapshot, GraphAccess::CopyDestination);
+
+        constexpr auto copyStage = VK_PIPELINE_STAGE_2_COPY_BIT;
+        constexpr auto fragmentStage = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        constexpr auto sceneLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        constexpr auto snapshotLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        lut::image_barrier(aCmdBuff, aDepthAttach.image,
+            VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT, sceneLayout,
+            copyStage, VK_ACCESS_2_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, depthRange);
+        lut::image_barrier(aCmdBuff, snapshot,
+            VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE, VK_IMAGE_LAYOUT_UNDEFINED,
+            copyStage, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, depthRange);
+
+        VkImageCopy copy{};
+        copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
+        copy.extent = {aImageExtent.width, aImageExtent.height, 1};
+        vkCmdCopyImage(aCmdBuff, aDepthAttach.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            snapshot, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+
+        lut::image_barrier(aCmdBuff, aDepthAttach.image,
+            copyStage, VK_ACCESS_2_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+            sceneLayout, depthRange);
+        lut::image_barrier(aCmdBuff, snapshot,
+            copyStage, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            fragmentStage, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, snapshotLayout, depthRange);
+    }
 	// The camera grade also samples the Portal mask when Bloom is disabled.
 	lut::image_barrier(aCmdBuff, aBrightColor.image,
 		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -2161,8 +2197,9 @@ void record_commands(
 	if (aBloomStrength > 0.0f)
 		aBloom.Record(aCmdBuff, aBloomSettings, aEditorBackdrop, !screenEffectsApplied, aFrameGraph);
 
+	// The shared composite can still be sampled by an earlier frame's scanner.
 	lut::image_barrier(aCmdBuff, aCompositeOutput.image,
-		VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, VK_ACCESS_2_NONE, VK_IMAGE_LAYOUT_UNDEFINED,
+		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
 		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, range);
 
 	// ==========================================================
@@ -2288,9 +2325,24 @@ void record_commands(
 	// 2. 銆愯В寮€娉ㄩ噴骞朵慨澶嶃€戯細Speed Post-Process Pass
 	// ==========================================================
 	// 灏?aCompositeOutput (涓婁竴灞傜殑鎴愬搧) 杞崲涓哄彧璇伙紝鍑嗗浣滀负绾圭悊琚噰鏍?
+	const auto compositeReaders = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+		(captureLitScan ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE);
 	lut::image_barrier(aCmdBuff, aCompositeOutput.image,
-		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-		VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, range);
+		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+		VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+		compositeReaders, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, range);
+
+	const glm::mat4& depthProjection = aDlss ? overlayViewProjection : aSceneUniform.projCam;
+	if (captureLitScan) {
+		// Capture the shaded output before camera distortion and the scanner overlay.
+		constexpr auto depthReadOnly = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+		lut::image_barrier(aCmdBuff, overlayDepth.image, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+			VK_ACCESS_2_MEMORY_WRITE_BIT, depthReadOnly, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+			VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, depthReadOnly, depthRange);
+		aSceneScan->capture.RecordLit(aCmdBuff, glm::inverse(depthProjection), glm::vec3(aSceneUniform.cameraPos),
+			aFrameGraph, aSceneScan->frameSlot, aCompositeOutput, overlayDepth,
+			compositeParams.srgbOutput == 0u, aSceneScan->settings.gaussianSampleCount);
+	}
 
 	// 涓?aFinalSceneColor (缁堟瀬杞戒綋) 鍑嗗鍐欏叆鐘舵€?
 	lut::image_barrier(aCmdBuff, aFinalSceneColor.image,
@@ -2312,7 +2364,6 @@ void record_commands(
 	speedInfo.colorAttachmentCount = 1;
 	speedInfo.pColorAttachments = &speedAtt;
 
-	const glm::mat4& depthProjection = aDlss ? overlayViewProjection : aSceneUniform.projCam;
 	if (aRestrictedView) {
 		// Use the same projection as the depth sampled by the restricted composite.
 		if (!aDlss && overlayTemporal) uploadSceneUniform(aSceneUniform);
@@ -2329,6 +2380,59 @@ void record_commands(
 			aShadowMap.image, aDlss ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
 			aVolumetric->lights, aRestrictedView->playerPosition, aFrameGraph);
 	}
+
+	const bool hasSnapshotMask = aRestrictedView && !aRestrictedView->snapshots.empty();
+	if (hasSnapshotMask) {
+		const auto& mask = aRestrictedView->revealMask;
+		graph.Image(mask.image, "Recorded frustum coverage", outputExtent, VK_FORMAT_R8_UNORM);
+		graph.Pass("Reveal recorded frustums", "Post process");
+		graph.Viewport(outputExtent);
+		graph.Use(overlayDepth.image, GraphAccess::Sample);
+		graph.Use(mask.image, GraphAccess::Color);
+		for (const auto& snapshot : aRestrictedView->snapshots) {
+			graph.Image(snapshot.depth.image, "Recorded frustum depth", snapshot.extent, VK_FORMAT_D32_SFLOAT, 1, true);
+			graph.Use(snapshot.depth.image, GraphAccess::Sample);
+		}
+
+		// Discard old coverage after earlier frames have finished sampling it.
+		lut::image_barrier(aCmdBuff, mask.image,
+			VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+			VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+			VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+			VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, range);
+		VkRenderingAttachmentInfo maskAttachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+		maskAttachment.imageView = mask.view;
+		maskAttachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+		maskAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+		maskAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+		VkRenderingInfo maskInfo{VK_STRUCTURE_TYPE_RENDERING_INFO};
+		maskInfo.renderArea = outputScissor;
+		maskInfo.layerCount = 1;
+		maskInfo.colorAttachmentCount = 1;
+		maskInfo.pColorAttachments = &maskAttachment;
+		vkCmdBeginRendering(aCmdBuff, &maskInfo);
+		vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aRestrictedView->revealMaskPipeline);
+		vkCmdSetViewport(aCmdBuff, 0, 1, &outputViewport);
+		vkCmdSetScissor(aCmdBuff, 0, 1, &outputScissor);
+		const auto layout = aRestrictedView->layout;
+		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 1, &aPortalWave.descriptor, 0, nullptr);
+		const glm::vec2 nativeJitter = !aDlss && overlayTemporal
+			? overlayTemporal->Jitter() / glm::vec2(aImageExtent.width, aImageExtent.height) : glm::vec2(0.0f);
+		const glsl::RestrictedVisionParameters params{glm::inverse(overlayViewProjection),
+			glm::vec4(glm::vec3(aSceneUniform.cameraPos), 0.0f),
+			{0.0f, 0.0f, nativeJitter.x, nativeJitter.y},
+			{-aSceneUniform.projection[2][2], aSceneUniform.projection[3][2], 0.0f, 0.0f}, {}};
+		vkCmdPushConstants(aCmdBuff, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(params), &params);
+		for (const auto& snapshot : aRestrictedView->snapshots) {
+			vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 3, 1, &snapshot.descriptor, 0, nullptr);
+			vkCmdDraw(aCmdBuff, 3, 1, 0, 0);
+		}
+		vkCmdEndRendering(aCmdBuff);
+		lut::image_barrier(aCmdBuff, mask.image,
+			VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+			VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, range);
+	}
+
 	graph.Pass(aRestrictedView ? "Restricted player view" : "Camera effects / viewport output", "Post process");
 	graph.Viewport(outputExtent);
 	graph.Use(aCompositeOutput.image, GraphAccess::Sample);
@@ -2339,6 +2443,7 @@ void record_commands(
 		graph.Use(overlayDepth.image, GraphAccess::Sample);
 		graph.Use(aRestrictedView->depth->Depth().image, GraphAccess::Sample);
 		graph.Use(aoOutput.image, GraphAccess::Sample);
+		if (hasSnapshotMask) graph.Use(aRestrictedView->revealMask.image, GraphAccess::Sample);
 		if (headlightVolume) graph.Use(aVolumetric->renderer.Scattering().image, GraphAccess::Sample);
 	} else {
 		if (cameraEffects.portalStrength > 0.0f && cameraEffects.highSpeedPortalGrade == 0.0f &&
@@ -2357,27 +2462,38 @@ void record_commands(
 	}
 	vkCmdBeginRendering(aCmdBuff, &speedInfo);
 	vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aRestrictedView ? aRestrictedView->pipeline : aSpeedPipe);
+	vkCmdSetViewport(aCmdBuff, 0, 1, &outputViewport);
+	vkCmdSetScissor(aCmdBuff, 0, 1, &outputScissor);
 	if (aRestrictedView) {
 		const VkDescriptorSet sets[]{aSpeedDesc, aPortalWave.descriptor, aRestrictedView->inputs};
 		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aRestrictedView->layout, 0, std::size(sets), sets, 0, nullptr);
 		const glm::vec2 sourceJitter = aDlss && overlayTemporal
 			? overlayTemporal->Jitter() / glm::vec2(aImageExtent.width, aImageExtent.height) : glm::vec2(0.0f);
-		const glsl::RestrictedVisionParameters params{glm::inverse(depthProjection),
+		glsl::RestrictedVisionParameters params{glm::inverse(depthProjection),
 			glm::vec4(aRestrictedView->playerPosition, compositeParams.srgbOutput),
 			glm::vec4(compositeParams.exposure, headlightVolume ? 1.0f : 0.0f, sourceJitter.x, sourceJitter.y),
 			compositeParams.acesCurve, compositeParams.acesOptions};
+		params.acesOptions.w = hasSnapshotMask ? 1.0f : 0.0f;
 		vkCmdPushConstants(aCmdBuff, aRestrictedView->layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(params), &params);
 	} else {
 		const VkDescriptorSet sets[]{aSpeedDesc, aPortalWave.descriptor};
 		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSpeedLayout, 0, 2, sets, 0, nullptr);
 		vkCmdPushConstants(aCmdBuff, aSpeedLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(cameraEffects), &cameraEffects);
 	}
-	vkCmdSetViewport(aCmdBuff, 0, 1, &outputViewport);
-	vkCmdSetScissor(aCmdBuff, 0, 1, &outputScissor);
 	vkCmdDraw(aCmdBuff, 3, 1, 0, 0);
 	vkCmdEndRendering(aCmdBuff);
 
-    if (aSceneScan) {
+    const bool smoothGaussian = aSceneScan && aSceneScan->smoothing && aSceneScan->capture.HasGaussian();
+    if (smoothGaussian) {
+        const auto cloudDepth = aRestrictedView ? aRestrictedView->depth->Depth() : overlayDepth;
+        const glm::vec2 depthMapping(-aSceneUniform.projection[2][2], aSceneUniform.projection[3][2]);
+        aSceneScan->smoothing->Record(aCmdBuff, aFrameGraph, aSceneScan->frameSlot,
+            aSceneScan->draw, aSceneScan->capture.Points(), aSceneScan->capture.Count(), depthProjection,
+            aRestrictedView != nullptr, aSceneScan->settings.restrictedMinRadiusPixels,
+            cloudDepth, aFinalSceneColor, depthMapping, compositeParams.srgbOutput != 0u);
+    }
+
+    if (aSceneScan && (!smoothGaussian || aSceneScan->capture.HasRound() || aSceneScan->emitting)) {
         const auto cloudDepth = aRestrictedView ? aRestrictedView->depth->Depth() : overlayDepth;
         auto cloudDepthAtt = compDepthAtt;
         cloudDepthAtt.imageView = cloudDepth.view;
@@ -2404,10 +2520,14 @@ void record_commands(
         }
         vkCmdBeginRendering(aCmdBuff, &speedInfo);
         // Match the depth attachment projection, including DLSS output reconstruction.
-        const auto pointStyle = aRestrictedView ? engine::ScanPointCloudStyle::Round : engine::ScanPointCloudStyle::Captured;
+        const auto pointStyle = aRestrictedView ? engine::ScanPointCloudStyle::CapturedRestricted
+            : engine::ScanPointCloudStyle::Captured;
+        auto subset = engine::ScanPointCloudSubset::All;
+        if (smoothGaussian) subset = aSceneScan->capture.HasRound()
+            ? engine::ScanPointCloudSubset::RoundOnly : engine::ScanPointCloudSubset::BeamOnly;
         aSceneScan->draw.Draw(aCmdBuff, aSceneScan->capture.Points(), aSceneScan->capture.Count(),
-            depthProjection, outputExtent, compositeParams.srgbOutput != 0u, beam, !aRestrictedView,
-            engine::ScanPointCloudDepth::Scene, pointStyle);
+            depthProjection, outputExtent, compositeParams.srgbOutput != 0u, beam, !aRestrictedView && !smoothGaussian,
+            engine::ScanPointCloudDepth::Scene, pointStyle, aSceneScan->settings.restrictedMinRadiusPixels, subset);
         vkCmdEndRendering(aCmdBuff);
     }
 

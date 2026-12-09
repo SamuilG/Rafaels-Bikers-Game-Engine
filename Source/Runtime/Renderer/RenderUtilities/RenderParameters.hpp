@@ -37,6 +37,11 @@ struct RestrictedVisionParameters {
     glm::vec4 acesCurve{0.0f};
     glm::vec4 acesOptions{0.0f};
 };
+struct RestrictedViewSnapshotParameters {
+    glm::mat4 clipFromWorld{0.0f};
+    glm::vec4 depthMapping{0.0f}; // Perspective depth = x + y / clip.w. zw offset to the unjittered scan NDC.
+    glm::vec4 originAndRange{0.0f};
+};
 struct PortalGroundParameters {
     glm::mat4 viewProjection;
     glm::vec4 originRadius;
@@ -77,6 +82,8 @@ static_assert(offsetof(CameraPostParameters, waveWorldFromClip) == 32);
 static_assert(sizeof(CameraPostParameters) == 128);
 static_assert(offsetof(RestrictedVisionParameters, playerPositionAndSrgbOutput) == 64 &&
     offsetof(RestrictedVisionParameters, headlight) == 80 && sizeof(RestrictedVisionParameters) == 128);
+static_assert(offsetof(RestrictedViewSnapshotParameters, depthMapping) == 64 &&
+    offsetof(RestrictedViewSnapshotParameters, originAndRange) == 80 && sizeof(RestrictedViewSnapshotParameters) == 96);
 static_assert(sizeof(PortalGroundParameters) == 128);
 static_assert(sizeof(PortalWaveSurfaceParameters) == 128);
 static_assert(sizeof(PortalGroundMaterialMapping) == 32);

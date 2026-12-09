@@ -10,6 +10,7 @@ layout(set = 1, binding = 0) uniform sampler2D sceneDepth;
 layout(set = 2, binding = 0) uniform sampler2D sceneSsao;
 layout(set = 2, binding = 1) uniform sampler2D headlightScattering;
 layout(set = 2, binding = 2) uniform sampler2D playerDepth;
+layout(set = 2, binding = 3) uniform sampler2D scanMask;
 
 layout(push_constant) uniform RestrictedVision {
     mat4 worldFromClip;
@@ -41,21 +42,29 @@ void main() {
     ivec2 pixel = clamp(ivec2(uv * vec2(extent)), ivec2(0), extent - 1);
     float depth = texelFetch(sceneDepth, pixel, 0).r;
     bool encoded = pc.playerPositionAndSrgbOutput.w < 0.5;
+    bool scanMaskActive = pc.acesOptions.w != 0.0;
     vec2 effectUv = uv + pc.headlight.zw;
     vec3 visibleColor = vec3(0.0);
+    float sceneCoverage = 0.0;
     if (depth < 1.0) {
         vec2 depthUv = (vec2(pixel) + 0.5) / vec2(extent);
         vec2 ndc = depthUv * 2.0 - 1.0;
         vec3 scenePosition = worldPosition(ndc, depth);
-        float distanceFromPlayer = distance(scenePosition, pc.playerPositionAndSrgbOutput.xyz);
         if (visiblePlayerPixel(pixel, ndc, scenePosition)) {
-            vec3 surfaceColor = texture(sceneColor, uv).rgb;
-            visibleColor = encoded ? srgbToLinear(surfaceColor) : surfaceColor;
-        } else if (distanceFromPlayer < farRadius) {
-            float depthShade = 1.0 - smoothstep(0.0, farRadius, distanceFromPlayer);
-            float aoVisibility = texture(sceneSsao, effectUv).r;
-            visibleColor = vec3(depthShade * (1.0 - aoVisibility));
+            sceneCoverage = 1.0;
+        } else if (!scanMaskActive) {
+            float distanceFromPlayer = distance(scenePosition, pc.playerPositionAndSrgbOutput.xyz);
+            if (distanceFromPlayer < farRadius) {
+                float depthShade = 1.0 - smoothstep(0.0, farRadius, distanceFromPlayer);
+                float aoVisibility = texture(sceneSsao, effectUv).r;
+                visibleColor = vec3(depthShade * (1.0 - aoVisibility));
+            }
         }
+    }
+    if (scanMaskActive && sceneCoverage == 0.0) sceneCoverage = texture(scanMask, uv).r;
+    if (sceneCoverage > 0.0) {
+        vec3 surfaceColor = texture(sceneColor, uv).rgb;
+        visibleColor = sceneCoverage * (encoded ? srgbToLinear(surfaceColor) : surfaceColor);
     }
     if (pc.headlight.y > 0.0) {
         vec3 scattering = texture(headlightScattering, effectUv).rgb * pc.headlight.x;

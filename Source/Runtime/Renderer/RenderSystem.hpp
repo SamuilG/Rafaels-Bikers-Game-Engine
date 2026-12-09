@@ -16,6 +16,7 @@
 #include "RenderUtilities/RestrictedPlayerDepth.hpp"
 #include "RenderUtilities/ScanPointCloudDraw.hpp"
 #include "RenderUtilities/SceneScanCapture.hpp"
+#include "RenderUtilities/SceneScanSmoothing.hpp"
 #include "RenderUtilities/ScreenSpaceGi.hpp"
 #include "RenderUtilities/SsrDepthHierarchy.hpp"
 #include "RenderUtilities/DlssPass.hpp"
@@ -452,6 +453,10 @@ namespace engine {
             mSceneScanCapture.Clear();
             mRoundScanNeedsPress = false;
             mGaussianScanReadyAt = {};
+            if (!mRestrictedViewSnapshots.empty()) {
+                WaitForGpuIdle();
+                mRestrictedViewSnapshots.clear();
+            }
             StopPortalShardPreview();
             mPortalShardBursts.clear();
             ClearCheckpointReplica();
@@ -545,6 +550,7 @@ namespace engine {
             mSceneScanCapture.Clear();
             mRoundScanNeedsPress = false;
             mGaussianScanReadyAt = {};
+            mRestrictedViewSnapshots.clear();
             StopPortalShardPreview();
             mPortalShardBursts.clear();
             ClearCheckpointReplica();
@@ -1287,7 +1293,7 @@ namespace engine {
                 // 给面板加上开关判断：
                 if (mState->editor.showEngineUi && mState->editor.showRenderSettings) {
                     EngineUi::DrawRenderSettings(mState->render, mState->renderOverrides, mState->editor, mState->capabilities,
-                        mState->renderStats.eyeAdaptation);
+                        mState->renderStats.eyeAdaptation, mSceneScannerEnabled);
                 }
 
                 if (mState->editor.showEngineUi && mState->editor.showParticlePanel) {
@@ -2263,6 +2269,24 @@ namespace engine {
                 surfaceParticles, mCheckpointSurfaceDirty, mCheckpointSurfaceBuffer.buffer,
                 mCheckpointSurfacePipe.handle, mSkinnedPipeLayout.handle, mCheckpointSurfaceDesc
             };
+            const bool gameCameraView = renderingGameCamera && defaultMode;
+            const bool freeFlight = mState->camera.FreeFlightOwnsDriveInput();
+            const bool gameCameraInput = gameCameraView && mState->frame.runGameplay && mInputSystem &&
+                GameViewportAcceptsGameplayInput() && !editorCapturesKeyboard;
+            const bool clearScan = (mSceneScannerEnabled || mRestrictedPlayerViewAvailable) && gameCameraInput &&
+                mInputSystem->IsActionPressed("CameraScanClear");
+            RestrictedViewDepthCapture revealCapture{};
+            if (clearScan) {
+                if (!mRestrictedViewSnapshots.empty()) {
+                    WaitForSceneResources(sceneResourcesIdle);
+                    mRestrictedViewSnapshots.clear();
+                }
+                mSceneScanCapture.Clear();
+                mRoundScanNeedsPress = true;
+            } else if (mRestrictedPlayerViewAvailable && freeFlight && gameCameraInput &&
+                mInputSystem->IsActionPressed("CaptureRestrictedViewFrustum")) {
+                revealCapture = AppendRestrictedViewSnapshot(sceneUniforms, profileProjection);
+            }
             const auto ssaoPass = PrepareSsaoPass(frameRenderMode, restrictedPlayerView);
             RestrictedPlayerView restrictedView{};
             std::vector<RenderBatch> playerRigid, playerSkinned;
@@ -2290,16 +2314,10 @@ namespace engine {
                 restrictedView.rigid = playerRigid;
                 restrictedView.skinned = playerSkinned;
             }
-            const bool scannerGameView = mSceneScannerEnabled && renderingGameCamera && defaultMode;
-            const bool scannerView = scannerGameView && mState->camera.FreeFlightOwnsDriveInput();
-            const bool scannerInput = scannerGameView && mState->frame.runGameplay && mInputSystem &&
-                GameViewportAcceptsGameplayInput() && !editorCapturesKeyboard;
+            const bool scannerView = mSceneScannerEnabled && gameCameraView && freeFlight;
+            const bool scannerInput = mSceneScannerEnabled && gameCameraInput;
             const bool canScan = scannerView && scannerInput;
-            const bool clearScan = scannerInput && mInputSystem->IsActionPressed("CameraScanClear");
-            if (clearScan) {
-                mSceneScanCapture.Clear();
-                mRoundScanNeedsPress = true;
-            } else if (canScan && mInputSystem->IsActionPressed("CameraScan")) {
+            if (!clearScan && canScan && mInputSystem->IsActionPressed("CameraScan")) {
                 mRoundScanNeedsPress = false;
             }
             const auto scanTime = std::chrono::steady_clock::now();
@@ -2310,7 +2328,7 @@ namespace engine {
             const bool captureRequested = gaussianBurst || (roundHeld && mSceneScanDelay <= 0.0f);
             if (captureRequested && !mSceneScanCapture.Points()) {
                 mSceneScannerEnabled = mSceneScanCapture.Configure(mWindow, mAllocator,
-                    mPipeLayout.handle, mSkinnedPipeLayout.handle);
+                    mPipeLayout.handle, mSkinnedPipeLayout.handle, mCmdBuffers.size());
             }
             const bool captureScan = captureRequested && mSceneScanCapture.Points();
             if (captureScan) {
@@ -2321,11 +2339,17 @@ namespace engine {
                 (captureScan || mSceneScanCapture.Count() > 0);
             if (showScanner && mSceneScanOutputFormat != mWindow.swapchainFormat) {
                 if (mSceneScanOutputFormat != VK_FORMAT_UNDEFINED) WaitForSceneResources(sceneResourcesIdle);
-                mSceneScanDraw.Configure(mWindow, mWindow.swapchainFormat);
+                mSceneScanDraw.Configure(mWindow, mWindow.swapchainFormat, true);
                 mSceneScanOutputFormat = mWindow.swapchainFormat;
             }
+            const bool smoothScan = showScanner && (mSceneScanCapture.HasGaussian() || (captureScan && gaussianBurst));
+            if (smoothScan && mSceneScanSmoothing.NeedsConfigure(mSceneOutputExtent, mWindow.swapchainFormat)) {
+                WaitForSceneResources(sceneResourcesIdle);
+                mSceneScanSmoothing.Configure(mWindow, mAllocator, mSceneOutputExtent, mWindow.swapchainFormat, mCmdBuffers.size());
+            }
             const SceneScanFrame scanFrame{mSceneScanCapture, mSceneScanDraw, profileProjection,
-                captureScan, roundHeld || gaussianBurst, gaussianBurst};
+                captureScan, roundHeld || gaussianBurst, gaussianBurst, mFrameIndex, mState->render.sceneScanner,
+                smoothScan ? &mSceneScanSmoothing : nullptr};
             record_commands(
                 mCmdBuffers[mFrameIndex],
                 currentOpaque,
@@ -2455,7 +2479,7 @@ namespace engine {
                 giEnabled ? &giFrame : nullptr, dlssActive ? &mDlss : nullptr, dlssActive ? &mTemporalAa : nullptr,
                 eyeActive ? &mEyeMeter : nullptr, volumeActive ? &volumeFrame : nullptr, &portalResolution, &portalShadowPass,
                 &mSsrDepthHierarchy, showScanner ? &scanFrame : nullptr,
-                restrictedPlayerView ? &restrictedView : nullptr
+                restrictedPlayerView ? &restrictedView : nullptr, revealCapture.target.image ? &revealCapture : nullptr
             );
             if (frameGraph) {
                 frameGraph->comparison = mProfileHistory.Summaries();
@@ -2496,10 +2520,16 @@ namespace engine {
             mScreenSpaceGi = {};
             mSsrDepthHierarchy = {};
             mRestrictedPlayerViewPipe = {};
+            mRestrictedViewMaskPipeline = {};
             mRestrictedPlayerViewLayout = {};
             mRestrictedPlayerViewInputsLayout = {};
+            mRestrictedPlayerViewInputSets.clear();
             mRestrictedPlayerDepth.Shutdown();
+            mRestrictedViewSnapshots.clear();
+            mRestrictedViewSnapshotLayout = {};
+            mRestrictedViewMask = {};
             mRestrictedViewAo = {};
+            mSceneScanSmoothing.Shutdown();
             mSceneScanDraw.Shutdown();
             mSceneScanCapture.Shutdown();
             mTemporalAa.Shutdown();
@@ -2728,6 +2758,51 @@ namespace engine {
             return pass;
         }
 
+        void EnsureRestrictedViewSnapshotLayout() {
+            if (!mRestrictedViewSnapshotLayout.handle)
+                mRestrictedViewSnapshotLayout = create_restricted_view_snapshot_layout(mWindow);
+        }
+
+        lut::Buffer CreateRestrictedViewSnapshotUniform(const glsl::RestrictedViewSnapshotParameters& parameters) {
+            auto buffer = lut::create_buffer(mAllocator, sizeof(parameters), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
+            if (const auto result = vmaCopyMemoryToAllocation(mAllocator.allocator, &parameters,
+                    buffer.allocation, 0, sizeof(parameters)); result != VK_SUCCESS) {
+                throw lut::Error("Unable to upload restricted view snapshot: {}", lut::to_string(result));
+            }
+            return buffer;
+        }
+
+        void WriteRestrictedViewSnapshotDescriptor(VkDescriptorSet set, VkBuffer buffer, VkImageView depth) {
+            const VkDescriptorBufferInfo parameters{buffer, 0, sizeof(glsl::RestrictedViewSnapshotParameters)};
+            const VkDescriptorImageInfo depthInfo{mPostSampler.handle, depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+            const VkWriteDescriptorSet writes[]{
+                {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 1,
+                    VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &parameters, nullptr},
+                {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 1, 0, 1,
+                    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &depthInfo, nullptr, nullptr}
+            };
+            vkUpdateDescriptorSets(mWindow.device, uint32_t(std::size(writes)), writes, 0, nullptr);
+        }
+
+        RestrictedViewDepthCapture AppendRestrictedViewSnapshot(const glsl::SceneUniform& camera, const glm::mat4& scanProjection) {
+            EnsureRestrictedViewSnapshotLayout();
+            RestrictedViewSnapshot snapshot{};
+            snapshot.extent = mSceneExtent;
+            snapshot.depth = create_depth_buffer(mWindow, mAllocator, snapshot.extent, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+            // Match the depth raster's jitter when sampling and the left scan's projection when clipping.
+            const glm::vec2 scanNdcOffset(camera.projection[2] - scanProjection[2]);
+            snapshot.parameters = CreateRestrictedViewSnapshotUniform({camera.projCam,
+                {-camera.projection[2][2], camera.projection[3][2], scanNdcOffset.x, scanNdcOffset.y},
+                {glm::vec3(camera.cameraPos), SceneScanCapture::MaxRange()}});
+            snapshot.pool = lut::create_descriptor_pool(mWindow, 1, 1);
+            snapshot.descriptor = lut::alloc_desc_set(mWindow, snapshot.pool.handle, mRestrictedViewSnapshotLayout.handle);
+            WriteRestrictedViewSnapshotDescriptor(snapshot.descriptor, snapshot.parameters.buffer, snapshot.depth.view);
+            const RestrictedViewDepthCapture capture{{snapshot.depth.image, snapshot.depth.view}};
+            mRestrictedViewSnapshots.push_back(std::move(snapshot));
+            return capture;
+        }
+
         RestrictedPlayerView PrepareRestrictedPlayerView(VkImageView ao, VkImageView scattering, bool& sceneResourcesIdle) {
             const auto samples = mState->render.path == RenderPath::Forward ? mMsaa.samples : VK_SAMPLE_COUNT_1_BIT;
             if (mRestrictedPlayerDepth.NeedsConfigure(mSceneOutputExtent, samples)) {
@@ -2736,21 +2811,35 @@ namespace engine {
                     mPipeLayout.handle, mSkinnedPipeLayout.handle, samples);
             }
             if (!mRestrictedPlayerViewLayout.handle) {
+                EnsureRestrictedViewSnapshotLayout();
                 mRestrictedPlayerViewInputsLayout = create_restricted_view_input_layout(mWindow);
                 mRestrictedPlayerViewLayout = create_speed_post_pipeline_layout(mWindow, mPostImageLayout.handle,
-                    mPortalWaveDescLayout.handle, mRestrictedPlayerViewInputsLayout.handle);
+                    mPortalWaveDescLayout.handle, mRestrictedPlayerViewInputsLayout.handle, mRestrictedViewSnapshotLayout.handle);
                 mRestrictedPlayerViewInputSets.resize(mCmdBuffers.size());
             }
             if (!mRestrictedPlayerViewPipe.handle) {
                 mRestrictedPlayerViewPipe = create_speed_post_pipeline(mWindow, mRestrictedPlayerViewLayout.handle,
                     "Assets/Shaders/spirv/restricted_player_view.frag.spv");
             }
+            ImageAndView revealMask{};
+            if (!mRestrictedViewSnapshots.empty()) {
+                if (!mRestrictedViewMaskPipeline.handle)
+                    mRestrictedViewMaskPipeline = create_restricted_view_snapshot_mask_pipeline(mWindow, mRestrictedPlayerViewLayout.handle);
+                if (!mRestrictedViewMask.image || !SameExtent(mRestrictedViewMaskExtent, mSceneOutputExtent)) {
+                    if (mRestrictedViewMask.image) WaitForSceneResources(sceneResourcesIdle);
+                    mRestrictedViewMask = create_offscreen_buffer(mWindow, mAllocator, mSceneOutputExtent, 0, VK_FORMAT_R8_UNORM);
+                    mRestrictedViewMaskExtent = mSceneOutputExtent;
+                }
+                revealMask = {mRestrictedViewMask.image, mRestrictedViewMask.view};
+            }
             auto& inputs = mRestrictedPlayerViewInputSets[mFrameIndex];
             if (!inputs) inputs = lut::alloc_desc_set(mWindow, mDescPool.handle, mRestrictedPlayerViewInputsLayout.handle);
+            const auto playerDepth = mRestrictedPlayerDepth.Depth();
             const VkDescriptorImageInfo images[]{
                 {mPostSampler.handle, ao, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
                 {mPostSampler.handle, scattering, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-                {mPostSampler.handle, mRestrictedPlayerDepth.Depth().view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL}
+                {mPostSampler.handle, playerDepth.view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
+                {mPostSampler.handle, revealMask.view ? revealMask.view : ao, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}
             };
             VkWriteDescriptorSet writes[std::size(images)]{};
             for (uint32_t i = 0; i < std::size(images); ++i) {
@@ -2763,7 +2852,8 @@ namespace engine {
             }
             vkUpdateDescriptorSets(mWindow.device, uint32_t(std::size(writes)), writes, 0, nullptr);
             return {mRestrictedPlayerViewPipe.handle, mRestrictedPlayerViewLayout.handle, inputs,
-                mState->player.State().position, &mRestrictedPlayerDepth, {}, {}};
+                mState->player.State().position, &mRestrictedPlayerDepth, {}, {}, mRestrictedViewSnapshots,
+                revealMask, mRestrictedViewMaskPipeline.handle};
         }
 
         struct PortalRenderTarget {
@@ -3903,12 +3993,14 @@ void InitSkybox()
         bool mRestrictedPlayerViewEnabled = false;
         std::string mRestrictedHeadlightPath;
         std::string mRestrictedPlayerPath;
+        std::vector<RestrictedViewSnapshot> mRestrictedViewSnapshots;
         bool mRoundScanNeedsPress = false;
         std::chrono::steady_clock::time_point mGaussianScanReadyAt{};
         float mSceneScanDelay = 0.0f;
         VkFormat mSceneScanOutputFormat = VK_FORMAT_UNDEFINED;
         SceneScanCapture mSceneScanCapture;
         ScanPointCloudDraw mSceneScanDraw;
+        SceneScanSmoothing mSceneScanSmoothing;
         ScreenSpaceGi mScreenSpaceGi;
         SceneComposition mComposition;
         DlssPass mDlss;
@@ -4162,6 +4254,10 @@ void InitSkybox()
         lut::Pipeline mRestrictedPlayerViewPipe;
         lut::PipelineLayout mRestrictedPlayerViewLayout;
         lut::DescriptorSetLayout mRestrictedPlayerViewInputsLayout;
+        lut::DescriptorSetLayout mRestrictedViewSnapshotLayout;
+        lut::Pipeline mRestrictedViewMaskPipeline;
+        lut::ImageWithView mRestrictedViewMask;
+        VkExtent2D mRestrictedViewMaskExtent{};
         std::vector<VkDescriptorSet> mRestrictedPlayerViewInputSets;
         RestrictedPlayerDepth mRestrictedPlayerDepth;
         lut::Pipeline mBufferViewPipe;

@@ -123,11 +123,18 @@ static void SaveRoundTrip() {
     settings.ssgi.enabled = true;
     settings.volumetricLighting = {.enabled = true, .density = 0.03f, .scatteringStrength = 1.75f,
         .anisotropy = -0.25f, .maxDistance = 75.0f, .stepCount = 24};
+    settings.sceneScanner = {.gaussianSampleCount = 1'000'000, .restrictedMinRadiusPixels = 5.0f};
     scene[kSceneRenderSettings] = SerializeRenderSettings(settings);
     auto legacySettings = scene[kSceneRenderSettings];
     legacySettings.erase("ssaoHalfResolution");
+    legacySettings.erase("sceneScanner");
     Require(DeserializeRenderSettings(legacySettings).ssaoHalfResolution,
         "legacy scenes must use the default SSAO resolution");
+    Require(DeserializeRenderSettings(legacySettings).sceneScanner == SceneScannerSettings{950'000, 3.0f},
+        "legacy scenes must use 950,000 samples and a 3 px scanner radius by default");
+    legacySettings["sceneScanner"] = {{"gaussianDensity", 15}, {"restrictedMinRadiusPixels", 2.45f}};
+    Require(DeserializeRenderSettings(legacySettings).sceneScanner == SceneScannerSettings{291600, 2.45f},
+        "scenes saved with the old density setting must retain their requested sample count");
     const auto originalCwd = fs::current_path();
     const auto saved = project_storage::Save(requested, source, scene);
     Require(fs::current_path()==originalCwd, "save changed process resource root");

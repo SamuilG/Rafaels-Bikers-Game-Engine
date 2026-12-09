@@ -233,6 +233,8 @@ void TemporalAntiAliasing::Shutdown() {
 }
 bool TemporalAntiAliasing::BeginFrame(const RenderSettings& settings, const glm::mat4& view, const glm::mat4& projection,
     glm::vec2 viewport, const void* scene, bool enabled, bool jitterEnabled, uint32_t jitterPhases, VkExtent2D activeExtent) {
+    // The scanner overlay is drawn after temporal resolve.
+    mLastSettings.sceneScanner = settings.sceneScanner;
     bool cut = mEnabled != enabled || scene != mLastScene || !(settings == mLastSettings) || viewport != mLastViewport;
     cut |= activeExtent.width != mActiveExtent.width || activeExtent.height != mActiveExtent.height;
     mActiveExtent = activeExtent;

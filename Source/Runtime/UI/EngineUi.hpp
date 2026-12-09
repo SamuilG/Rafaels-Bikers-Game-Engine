@@ -100,7 +100,7 @@ namespace engine {
 
         // Independent editor tools; each owns its visibility/close button.
         static void DrawRenderSettings(RenderSettings& render, const RenderOverrides& overrides, EditorState& editor,
-            const RenderCapabilities& capabilities, const EyeAdaptationStatus& eyeStatus);
+            const RenderCapabilities& capabilities, const EyeAdaptationStatus& eyeStatus, bool sceneScannerAvailable);
         static void DrawParticlePanel(RenderSettings& render, EditorState& editor, RenderSystem* renderSys, flecs::entity_t& selected_id);
         static void DrawConsole(EditorState& editor);
 

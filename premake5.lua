@@ -419,8 +419,14 @@ workspace "EngineWorkspace"
         filter "files:Assets/Shaders/ssr_deferred.frag"
             buildinputs { "Assets/Shaders/pbr_specular_ibl.glsl", "Assets/Shaders/pbr_scene.glsl",
                 "Assets/Shaders/pbr_common.glsl", "Assets/Shaders/environment.glsl" }
-        filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/composite.frag or files:Assets/Shaders/speed_postprocess.frag or files:Assets/Shaders/portal_ground_wave.frag or files:Assets/Shaders/scan_overlay.frag or files:Assets/Shaders/restricted_player_view.frag"
+        filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/composite.frag or files:Assets/Shaders/speed_postprocess.frag or files:Assets/Shaders/portal_ground_wave.frag or files:Assets/Shaders/scan_overlay.frag or files:Assets/Shaders/restricted_player_view.frag or files:Assets/Shaders/scene_scan_capture.comp"
             buildinputs { "Assets/Shaders/tonemap.glsl" }
+        filter "files:Assets/Shaders/scan_overlay.vert or files:Assets/Shaders/scene_scan_capture.comp"
+            buildinputs { "Assets/Shaders/scan_surface.glsl" }
+        filter "files:Assets/Shaders/scan_gaussian_resolve.frag"
+            buildinputs { "Assets/Shaders/tonemap.glsl", "Assets/Shaders/scan_gaussian_common.glsl" }
+        filter "files:Assets/Shaders/scan_gaussian_filter.frag or files:Assets/Shaders/scan_gaussian_accumulate.frag"
+            buildinputs { "Assets/Shaders/scan_gaussian_common.glsl" }
         filter "files:Assets/Shaders/speed_postprocess.frag or files:Assets/Shaders/portal_ground_wave.frag"
             buildinputs { "Assets/Shaders/portal_grade.glsl" }
         filter "files:Assets/Shaders/speed_postprocess.frag or files:Assets/Shaders/portal_wave_surface.frag"

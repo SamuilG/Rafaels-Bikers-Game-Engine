@@ -4,6 +4,7 @@
 #include <array>
 #include "FramePerformance.hpp"
 #include "ModelResourceStatistics.hpp"
+#include "SceneScannerSettings.hpp"
 
 namespace engine {
 enum class RenderPath : uint32_t { Forward, Deferred };
@@ -109,6 +110,7 @@ struct RenderSettings {
     bool mosaicEnabled = false; // key 5 toggle
     float bloomExposure = 4.5f;      // 合成阶段曝光（传给 composite shader）。
     float bloomStrength = 3.63f;
+    SceneScannerSettings sceneScanner;
     bool operator==(const RenderSettings&) const = default;
 };
 inline bool UsesScreenSpaceGi(const RenderSettings& settings) {

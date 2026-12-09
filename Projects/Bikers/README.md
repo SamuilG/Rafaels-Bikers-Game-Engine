@@ -16,19 +16,37 @@ the standalone Demo application.
 During Play, capture the mouse in the **Game Viewport**. From the follow camera,
 press **T** to enter free flight and scan surfaces in view up to 100 m away.
 Hold the **left mouse button** to scan continuously into round points. Click
-the **right mouse button** to sample every pixel of the 384 × 216 scan probe in
-one frame and add soft Gaussian splats. Each burst starts a three-second
-cooldown. Both styles use material base colors and stay visible
-together. The scan history belongs to the current level and replaces the
-oldest returns when full.
-Press **`'`** (apostrophe) to clear both styles.
+the **right mouse button** to sample 950,000 positions by default in one
+frame and add soft Gaussian splats that follow the surface. The splats store
+the scene's lighting, shadows and tone-mapped colors at the moment of capture.
+Gaussian scans blend a sharp layer with a depth-aware softened layer. Sparse
+coverage softens over neighboring pixels on the same surface, while dense
+coverage keeps more of the captured detail.
+Round points use material base colors. Each burst starts a three-second
+cooldown. Both styles stay visible together. The scan history belongs to the
+current level and replaces the oldest returns when full.
+Open **Window > Render Settings > Scene Scanner** during Play to set the
+next right-click scan's sample count and the minimum screen radius of existing
+points in restricted vision. The radius also limits how thin a surface splat
+can appear when viewed at a grazing angle. The count is editable from 20,736
+to 1,000,000, and the radius from 0.5 to 5 px. Samples turn into splats when
+they hit visible surfaces. Reset returns to 950,000 samples and a 3 px
+restricted radius setting.
+Press **Y** in free flight to add a snapshot of visible surfaces within the
+same 100 m scan range.
+Snapshots stay fixed in the world for the current level.
+Press **`'`** (apostrophe) to clear all snapshots and both point cloud styles.
 Press **T** again to return to the follow camera. If the scene starts with an
 authored Free Camera, use **T** to enter follow mode first.
 
 In the follow camera, press **0** to toggle restricted vision. This view shades
 the environment in grayscale using inverted SSAO and fades it to black at 15 m.
-The rider and bike retain their normal surface colors and hide scan points
-behind them. Scanned points remain visible through the environment.
+While snapshots are active, surfaces visible in any snapshot use normal scene
+shading. Unseen surfaces remain black. Clearing snapshots restores the
+distance-based grayscale.
+Scans keep their round or Gaussian shapes and the colors recorded during
+capture. They remain visible through the environment. The rider and bike retain
+their normal surface colors and hide scan points behind them.
 Bloom is disabled in this view. When volumetric lighting is enabled, only the
 bike's headlight contributes to the restricted view.
 

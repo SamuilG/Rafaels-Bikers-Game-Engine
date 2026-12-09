@@ -157,6 +157,22 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
         bloom->Number("spread", settings.bloom.spread, 0.0f, 1.0f);
         bloom->Number("clamp", settings.bloom.clamp, 0.1f, 32.0f);
     }
+    if (const auto scanner = root.Object("sceneScanner")) {
+        auto& scan = settings.sceneScanner;
+        int sampleCount = 0;
+        scanner->Number("gaussianSampleCount", sampleCount, SceneScannerSettings::MinGaussianSampleCount,
+            SceneScannerSettings::MaxGaussianSampleCount);
+        if (sampleCount != 0) {
+            scan.gaussianSampleCount = sampleCount;
+        } else {
+            int legacyDensity = 0;
+            scanner->Number("gaussianDensity", legacyDensity, 4, 16);
+            // The old density setting sampled a square block in each of the 48 × 27 tiles.
+            if (legacyDensity != 0) scan.gaussianSampleCount = 48 * 27 * legacyDensity * legacyDensity;
+        }
+        scanner->Number("restrictedMinRadiusPixels", settings.sceneScanner.restrictedMinRadiusPixels,
+            SceneScannerSettings::MinRestrictedMinRadiusPixels, SceneScannerSettings::MaxRestrictedMinRadiusPixels);
+    }
     return settings;
 }
 
@@ -165,6 +181,7 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
     const auto& gi = settings.ssgi;
     const auto& fog = settings.volumetricLighting;
     const auto& bloom = settings.bloom;
+    const auto& scanner = settings.sceneScanner;
     const nlohmann::json value = {
         {"path", static_cast<std::uint32_t>(settings.path)}, {"vsyncEnabled", settings.vsyncEnabled},
         {"msaaSamples", settings.msaaSamples}, {"taaEnabled", settings.taaEnabled},
@@ -184,7 +201,9 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
             {"sliceSteps", gi.sliceSteps}, {"thickness", gi.thickness}}},
         {"volumetricLighting", {{"enabled", fog.enabled}, {"density", fog.density}, {"scatteringStrength", fog.scatteringStrength},
             {"anisotropy", fog.anisotropy}, {"maxDistance", fog.maxDistance}, {"stepCount", fog.stepCount}}},
-        {"bloom", {{"threshold", bloom.threshold}, {"softKnee", bloom.softKnee}, {"spread", bloom.spread}, {"clamp", bloom.clamp}}}
+        {"bloom", {{"threshold", bloom.threshold}, {"softKnee", bloom.softKnee}, {"spread", bloom.spread}, {"clamp", bloom.clamp}}},
+        {"sceneScanner", {{"gaussianSampleCount", scanner.gaussianSampleCount},
+            {"restrictedMinRadiusPixels", scanner.restrictedMinRadiusPixels}}}
     };
     (void)DeserializeRenderSettings(value);
     return value;

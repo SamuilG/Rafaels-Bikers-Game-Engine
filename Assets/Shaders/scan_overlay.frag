@@ -4,7 +4,9 @@
 
 layout(location = 0) noperspective in vec2 shapeCoord;
 layout(location = 1) flat in vec3 pointColor;
-layout(location = 2) flat in uint pointIsGaussian;
+layout(location = 2) flat in uint pointShape;
+layout(location = 3) in vec2 surfaceCoord;
+layout(location = 4) flat in vec2 pointCenterPixels;
 layout(location = 0) out vec4 outColor;
 
 layout(push_constant) uniform ScanOverlay {
@@ -17,6 +19,7 @@ layout(push_constant) uniform ScanOverlay {
 
 const uint Backdrop = 0u;
 const uint Beam = 2u;
+const uint SurfaceShape = 2u;
 
 void main() {
     vec3 color;
@@ -28,8 +31,9 @@ void main() {
         color = vec3(0.16, 0.52, 0.75);
         alpha = 0.18 * smoothstep(0.0, 0.2, shapeCoord.x) * (1.0 - 0.5 * shapeCoord.x)
             * (1.0 - smoothstep(0.0, 1.0, abs(shapeCoord.y)));
-    } else if (pointIsGaussian != 0u) {
-        float radiusSquared = dot(shapeCoord, shapeCoord);
+    } else if (pointShape != 0u) {
+        vec2 coord = pointShape == SurfaceShape ? surfaceCoord : shapeCoord;
+        float radiusSquared = dot(coord, coord);
         if (radiusSquared >= 1.0) discard;
         const float radiusInSigmas = 2.5;
         const float exponent = -0.5 * radiusInSigmas * radiusInSigmas;

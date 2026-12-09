@@ -23,10 +23,12 @@
 #include "../../Scene/SceneManager.hpp"
 #include "../../Particle/ParticleSystem.hpp"
 #include "../../Debug/DebugRenderer.hpp"
+#include "../../UserState/SceneScannerSettings.hpp"
 
 namespace lut = labut2;
 namespace engine { class FrameGraph; class DeferredRendering; class SceneComposition; class Bloom; struct BloomSettings; struct ScreenSpaceGiFrame; class DlssPass; class EyeAdaptationMeter; }
 namespace engine { class SsrDepthHierarchy; class SceneScanCapture; class ScanPointCloudDraw; class RestrictedPlayerDepth; }
+namespace engine { class SceneScanSmoothing; }
 
 struct SceneScanFrame {
 	engine::SceneScanCapture& capture;
@@ -35,6 +37,17 @@ struct SceneScanFrame {
 	bool captureRequested;
 	bool emitting;
 	bool gaussianCapture;
+	std::size_t frameSlot;
+	engine::SceneScannerSettings settings;
+	const engine::SceneScanSmoothing* smoothing = nullptr;
+};
+
+struct RestrictedViewSnapshot {
+	lut::ImageWithView depth;
+	lut::Buffer parameters;
+	lut::DescriptorPool pool;
+	VkDescriptorSet descriptor{};
+	VkExtent2D extent{};
 };
 
 struct RestrictedPlayerView {
@@ -45,6 +58,13 @@ struct RestrictedPlayerView {
 	engine::RestrictedPlayerDepth* depth;
 	std::span<const RenderBatch> rigid;
 	std::span<const RenderBatch> skinned;
+	std::span<const RestrictedViewSnapshot> snapshots;
+	ImageAndView revealMask{};
+	VkPipeline revealMaskPipeline{};
+};
+
+struct RestrictedViewDepthCapture {
+	ImageAndView target;
 };
 
 struct PortalShardPass {
@@ -277,7 +297,8 @@ void record_commands(
 	const PortalDirectionalShadowPass* aPortalShadows = nullptr,
 	const engine::SsrDepthHierarchy* aSsrDepthHierarchy = nullptr,
 	const SceneScanFrame* aSceneScan = nullptr,
-	const RestrictedPlayerView* aRestrictedView = nullptr
+	const RestrictedPlayerView* aRestrictedView = nullptr,
+	const RestrictedViewDepthCapture* aRevealCapture = nullptr
 );
 
 

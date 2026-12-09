@@ -1548,10 +1548,29 @@ namespace engine {
     }
 
     void EngineUi::DrawRenderSettings(RenderSettings& render, const RenderOverrides& overrides, EditorState& editor,
-        const RenderCapabilities& capabilities, const EyeAdaptationStatus& eyeStatus) {
+        const RenderCapabilities& capabilities, const EyeAdaptationStatus& eyeStatus, bool sceneScannerAvailable) {
         if (!editor.showRenderSettings) return;
         if (ImGui::Begin(PanelTitle("Render Settings", "RenderSettings").c_str(), &editor.showRenderSettings)) {
             ImGui::TextWrapped("%s", _SL("Render settings are included when saving the scene. Stop Play before saving."));
+            if (sceneScannerAvailable) {
+                ImGui::SeparatorText(_SL("Scene Scanner"));
+                auto& scanner = render.sceneScanner;
+                ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
+                int sampleCount = scanner.gaussianSampleCount;
+                if (ImGui::InputInt(_SL("Right-click samples"), &sampleCount, 0))
+                    scanner.gaussianSampleCount = std::clamp(sampleCount, SceneScannerSettings::MinGaussianSampleCount,
+                        SceneScannerSettings::MaxGaussianSampleCount);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip(_SL("Samples per right-click scan (%d–%d). Only hits produce points."),
+                        SceneScannerSettings::MinGaussianSampleCount, SceneScannerSettings::MaxGaussianSampleCount);
+                ImGui::SliderFloat(_SL("Restricted point radius"), &scanner.restrictedMinRadiusPixels,
+                    SceneScannerSettings::MinRestrictedMinRadiusPixels, SceneScannerSettings::MaxRestrictedMinRadiusPixels,
+                    "%.2f px", ImGuiSliderFlags_AlwaysClamp);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", _SL("Sets the minimum screen radius of existing points, including the short axis of surface splats."));
+                ImGui::PopItemWidth();
+                if (ImGui::Button(_SL("Reset scanner settings"))) scanner = SceneScannerSettings{};
+            }
             ImGui::SeparatorText(_SL("Rendering path"));
             if (ImGui::BeginCombo(_SL("Renderer"), RenderPathLabel(render.path))) {
                 for (const auto path : {RenderPath::Forward, RenderPath::Deferred}) {
