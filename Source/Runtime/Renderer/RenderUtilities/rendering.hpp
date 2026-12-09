@@ -34,6 +34,7 @@ struct SceneScanFrame {
 	glm::mat4 projection;
 	bool captureRequested;
 	bool emitting;
+	bool gaussianCapture;
 };
 
 struct RestrictedPlayerView {

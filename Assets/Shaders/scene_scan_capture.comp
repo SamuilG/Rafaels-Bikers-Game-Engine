@@ -19,6 +19,8 @@ layout(push_constant) uniform Capture {
     vec4 originAndRange;
     uint firstPoint;
     uint phase;
+    uint pointStyle;
+    uint sampleCount;
 } pc;
 
 void main() {
@@ -26,12 +28,15 @@ void main() {
     uvec2 extent = uvec2(textureSize(depthImage, 0));
     uvec2 grid = extent / tileSize;
     uint ray = gl_GlobalInvocationID.x;
-    if (ray >= grid.x * grid.y) return;
+    if (ray >= pc.sampleCount) return;
 
-    // Each tile is progressively covered in a scrambled order, keeping a
-    // stationary scan from emitting the same ray on consecutive pulses.
-    uvec2 cell = uvec2(ray % grid.x, ray / grid.x);
-    uint scramble = ray;
+    // Visit every tile once per phase. A dense capture visits every phase, while
+    // the first phase always provides one distributed sample per tile for beams.
+    uint tileCount = grid.x * grid.y;
+    uint phase = pc.phase + ray / tileCount;
+    uint tile = ray % tileCount;
+    uvec2 cell = uvec2(tile % grid.x, tile / grid.x);
+    uint scramble = tile;
     scramble ^= scramble >> 16u;
     scramble *= 0x7feb352du;
     scramble ^= scramble >> 15u;
@@ -39,7 +44,7 @@ void main() {
     scramble ^= scramble >> 16u;
     const uint tileArea = tileSize * tileSize;
     uint stride = (scramble / tileArea) | 1u;
-    uint offset = (pc.phase * stride + scramble) % tileArea;
+    uint offset = (phase * stride + scramble) % tileArea;
     uvec2 pixel = cell * tileSize + uvec2(offset % tileSize, offset / tileSize);
 
     ScanPoint result = ScanPoint(vec4(0.0), vec4(0.0));
@@ -53,9 +58,12 @@ void main() {
             float range = pc.originAndRange.w;
             if (dot(delta, delta) <= range * range) {
                 result.position = vec4(position, 1.0);
-                result.color = vec4(texelFetch(albedoImage, ivec2(pixel), 0).rgb, 1.0);
+                result.color = vec4(texelFetch(albedoImage, ivec2(pixel), 0).rgb, float(pc.pointStyle));
             }
         }
     }
-    points[pc.firstPoint + ray] = result;
+    uint slot = pc.firstPoint + ray;
+    uint capacity = uint(points.length());
+    if (slot >= capacity) slot -= capacity;
+    points[slot] = result;
 }

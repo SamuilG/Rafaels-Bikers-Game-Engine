@@ -12,7 +12,7 @@ using Shader = labut2::UniqueHandle<VkShaderModule, VkDevice, vkDestroyShaderMod
 
 constexpr VkShaderStageFlags kPushStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
-enum class DrawMode : uint32_t { Backdrop, Points, Beam };
+enum class DrawMode : uint32_t { Backdrop, Points, Beam, Gaussian, Captured };
 
 struct DrawParameters {
     glm::mat4 clipFromWorld;
@@ -143,7 +143,7 @@ void ScanPointCloudDraw::Shutdown() {
 
 void ScanPointCloudDraw::Draw(VkCommandBuffer cmd, VkBuffer points, uint32_t count,
     const glm::mat4& clipFromWorld, VkExtent2D extent, bool srgbOutput, ScanPointCloudBeam beam, bool backdrop,
-    ScanPointCloudDepth depth) const {
+    ScanPointCloudDepth depth, ScanPointCloudStyle style) const {
     const VkPipeline pipeline = depth == ScanPointCloudDepth::Unoccluded ? mUnoccludedPipeline.handle : mSceneDepthPipeline.handle;
     if (!pipeline || !points || !extent.width || !extent.height) return;
 
@@ -170,6 +170,8 @@ void ScanPointCloudDraw::Draw(VkCommandBuffer cmd, VkBuffer points, uint32_t cou
 
     if (count) {
         pc.mode = DrawMode::Points;
+        if (style == ScanPointCloudStyle::Gaussian) pc.mode = DrawMode::Gaussian;
+        if (style == ScanPointCloudStyle::Captured) pc.mode = DrawMode::Captured;
         vkCmdPushConstants(cmd, mLayout.handle, kPushStages, 0, sizeof(pc), &pc);
         vkCmdDraw(cmd, 4, count, 0, 0);
     }

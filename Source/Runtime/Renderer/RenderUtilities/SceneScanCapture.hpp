@@ -22,20 +22,25 @@ public:
         VkPipelineLayout rigidLayout, VkPipelineLayout skinnedLayout);
     void Shutdown(); // Device work has completed.
     void Record(VkCommandBuffer, const glm::mat4& inverseViewProjection, const glm::vec3& origin,
-        FrameGraph*, const std::function<void(VkPipeline rigid, VkPipeline skinned)>& drawGeometry);
+        FrameGraph*, const std::function<void(VkPipeline rigid, VkPipeline skinned)>& drawGeometry, bool gaussian = false);
 
-    // Each vertex is two vec4s: world position (w marks validity) and linear albedo.
+    // Each vertex is two vec4s: world position (w marks validity), linear Albedo (w is 1 for round or 2 for Gaussian).
     VkBuffer Points() const { return mPoints.buffer; }
     uint32_t Count() const { return mCount; }
     uint32_t LatestFirst() const { return mLatestFirst; }
-    uint32_t LatestCount() const { return mCount ? kReturnsPerCapture : 0; }
-    void Clear() { mCount = mNext = mLatestFirst = mPhase = 0; }
+    uint32_t LatestCount() const { return mLatestCount; }
+    // Each capture begins with one distributed return per tile, even for a dense scan.
+    uint32_t LatestBeamCount() const { return mLatestCount ? kReturnsPerCapture : 0; }
+    void Clear() { mCount = mNext = mLatestFirst = mLatestCount = mPhase = 0; }
 
 private:
     static constexpr VkExtent2D kExtent{384, 216};
     static constexpr uint32_t kTileSize = 8;
     static constexpr uint32_t kReturnsPerCapture = (kExtent.width / kTileSize) * (kExtent.height / kTileSize);
+    static constexpr uint32_t kDenseReturns = kExtent.width * kExtent.height;
     static constexpr uint32_t kRetainedCaptures = 200;
+    static_assert(kExtent.width % kTileSize == 0 && kExtent.height % kTileSize == 0);
+    static_assert(kDenseReturns <= kReturnsPerCapture * kRetainedCaptures);
 
     labut2::ImageWithView mAlbedo, mDepth;
     labut2::Buffer mPoints;
@@ -49,6 +54,7 @@ private:
     uint32_t mCount = 0;
     uint32_t mNext = 0;
     uint32_t mLatestFirst = 0;
+    uint32_t mLatestCount = 0;
     uint32_t mPhase = 0;
     bool mProbeInitialized = false;
     bool mUnsupported = false;

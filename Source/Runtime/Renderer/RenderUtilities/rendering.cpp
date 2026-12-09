@@ -575,7 +575,7 @@ void record_commands(
             aFrameGraph, [&](VkPipeline rigid, VkPipeline skinned) {
                 drawGeometryBatches(aBatches, false, rigid, true);
                 if (aSkinnedBatches) drawGeometryBatches(*aSkinnedBatches, true, skinned, true);
-            });
+            }, aSceneScan->gaussianCapture);
     }
     uploadSceneUniform(aSceneUniform);
 	VkImageLayout directionalShadowLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -2400,12 +2400,14 @@ void record_commands(
             const float muzzleDistance = std::max(0.42f, 1.15f * nearPlane);
             const glm::vec3 muzzle = glm::vec3(0.48f, -0.36f, -1.0f) * muzzleDistance;
             beam = {glm::vec3(cameraWorld * glm::vec4(muzzle, 1.0f)),
-                aSceneScan->capture.LatestFirst(), aSceneScan->capture.LatestCount()};
+                aSceneScan->capture.LatestFirst(), aSceneScan->capture.LatestBeamCount()};
         }
         vkCmdBeginRendering(aCmdBuff, &speedInfo);
         // Match the depth attachment projection, including DLSS output reconstruction.
+        const auto pointStyle = aRestrictedView ? engine::ScanPointCloudStyle::Round : engine::ScanPointCloudStyle::Captured;
         aSceneScan->draw.Draw(aCmdBuff, aSceneScan->capture.Points(), aSceneScan->capture.Count(),
-            depthProjection, outputExtent, compositeParams.srgbOutput != 0u, beam, !aRestrictedView);
+            depthProjection, outputExtent, compositeParams.srgbOutput != 0u, beam, !aRestrictedView,
+            engine::ScanPointCloudDepth::Scene, pointStyle);
         vkCmdEndRendering(aCmdBuff);
     }
 

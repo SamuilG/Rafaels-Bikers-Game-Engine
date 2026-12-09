@@ -14,12 +14,14 @@ Run Saved Project in Separate Window** command launches the saved project in
 the standalone Demo application.
 
 During Play, capture the mouse in the **Game Viewport**. From the follow camera,
-press **T** to enter free flight and hold the **left mouse button** to scan
-surfaces in view up to 100 m away. Releasing the mouse stops the beams and keeps
-the points visible. Points use the surfaces' material base color. The scan
-history belongs to the current level and replaces the oldest returns when full.
-Press **`'`** (apostrophe) to clear all scan points. Press the left mouse button
-again in free flight to start a new scan.
+press **T** to enter free flight and scan surfaces in view up to 100 m away.
+Hold the **left mouse button** to scan continuously into round points. Click
+the **right mouse button** to sample every pixel of the 384 × 216 scan probe in
+one frame and add soft Gaussian splats. Each burst starts a three-second
+cooldown. Both styles use material base colors and stay visible
+together. The scan history belongs to the current level and replaces the
+oldest returns when full.
+Press **`'`** (apostrophe) to clear both styles.
 Press **T** again to return to the follow camera. If the scene starts with an
 authored Free Camera, use **T** to enter follow mode first.
 

@@ -15,6 +15,7 @@ struct ScanPointCloudBeam {
 };
 
 enum class ScanPointCloudDepth { Scene, Unoccluded };
+enum class ScanPointCloudStyle { Round, Gaussian, Captured };
 
 class ScanPointCloudDraw {
 public:
@@ -22,11 +23,13 @@ public:
     void Shutdown();
 
     // Each instance is world position (positive W marks a hit) and linear Albedo, both vec4.
+    // Captured mode reads the scan style from Albedo.w.
     // Record in a single-sample color pass. Scene mode needs the read-only scene depth attachment.
     // Unoccluded mode uses only the color attachment.
     void Draw(VkCommandBuffer cmd, VkBuffer points, uint32_t count, const glm::mat4& clipFromWorld,
         VkExtent2D extent, bool srgbOutput, ScanPointCloudBeam beam = {}, bool backdrop = true,
-        ScanPointCloudDepth depth = ScanPointCloudDepth::Scene) const;
+        ScanPointCloudDepth depth = ScanPointCloudDepth::Scene,
+        ScanPointCloudStyle style = ScanPointCloudStyle::Round) const;
 
 private:
     VkFormat mColorFormat = VK_FORMAT_UNDEFINED;

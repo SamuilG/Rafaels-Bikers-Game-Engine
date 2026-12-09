@@ -450,7 +450,8 @@ namespace engine {
             ResetPerformanceHistory();
             ResetEyeAdaptation();
             mSceneScanCapture.Clear();
-            mSceneScanNeedsPress = false;
+            mRoundScanNeedsPress = false;
+            mGaussianScanReadyAt = {};
             StopPortalShardPreview();
             mPortalShardBursts.clear();
             ClearCheckpointReplica();
@@ -542,7 +543,8 @@ namespace engine {
             ResetPerformanceHistory();
             ResetEyeAdaptation();
             mSceneScanCapture.Clear();
-            mSceneScanNeedsPress = false;
+            mRoundScanNeedsPress = false;
+            mGaussianScanReadyAt = {};
             StopPortalShardPreview();
             mPortalShardBursts.clear();
             ClearCheckpointReplica();
@@ -2292,22 +2294,29 @@ namespace engine {
             const bool scannerView = scannerGameView && mState->camera.FreeFlightOwnsDriveInput();
             const bool scannerInput = scannerGameView && mState->frame.runGameplay && mInputSystem &&
                 GameViewportAcceptsGameplayInput() && !editorCapturesKeyboard;
-            if (scannerInput) {
-                if (scannerView && mInputSystem->IsActionPressed("CameraScan")) mSceneScanNeedsPress = false;
-                if (mInputSystem->IsActionPressed("CameraScanClear")) {
-                    mSceneScanCapture.Clear();
-                    mSceneScanNeedsPress = true;
-                }
+            const bool canScan = scannerView && scannerInput;
+            const bool clearScan = scannerInput && mInputSystem->IsActionPressed("CameraScanClear");
+            if (clearScan) {
+                mSceneScanCapture.Clear();
+                mRoundScanNeedsPress = true;
+            } else if (canScan && mInputSystem->IsActionPressed("CameraScan")) {
+                mRoundScanNeedsPress = false;
             }
-            const bool scannerHeld = scannerView && scannerInput && !mSceneScanNeedsPress &&
-                mInputSystem->IsActionHeld("CameraScan");
-            mSceneScanDelay = scannerHeld ? mSceneScanDelay - dt : 0.0f;
-            const bool captureScan = scannerHeld && mSceneScanDelay <= 0.0f;
-            if (captureScan && !mSceneScanCapture.Points()) {
+            const auto scanTime = std::chrono::steady_clock::now();
+            const bool gaussianBurst = canScan && !clearScan && mInputSystem->IsActionPressed("CameraScanGaussian") &&
+                scanTime >= mGaussianScanReadyAt;
+            const bool roundHeld = canScan && !mRoundScanNeedsPress && mInputSystem->IsActionHeld("CameraScan");
+            mSceneScanDelay = roundHeld ? mSceneScanDelay - dt : 0.0f;
+            const bool captureRequested = gaussianBurst || (roundHeld && mSceneScanDelay <= 0.0f);
+            if (captureRequested && !mSceneScanCapture.Points()) {
                 mSceneScannerEnabled = mSceneScanCapture.Configure(mWindow, mAllocator,
                     mPipeLayout.handle, mSkinnedPipeLayout.handle);
             }
-            if (captureScan) mSceneScanDelay = 1.0f / 20.0f;
+            const bool captureScan = captureRequested && mSceneScanCapture.Points();
+            if (captureScan) {
+                if (gaussianBurst) mGaussianScanReadyAt = scanTime + std::chrono::seconds(3);
+                else mSceneScanDelay = 1.0f / 20.0f;
+            }
             const bool showScanner = (scannerView || restrictedPlayerView) && mSceneScanCapture.Points() &&
                 (captureScan || mSceneScanCapture.Count() > 0);
             if (showScanner && mSceneScanOutputFormat != mWindow.swapchainFormat) {
@@ -2315,7 +2324,8 @@ namespace engine {
                 mSceneScanDraw.Configure(mWindow, mWindow.swapchainFormat);
                 mSceneScanOutputFormat = mWindow.swapchainFormat;
             }
-            const SceneScanFrame scanFrame{mSceneScanCapture, mSceneScanDraw, profileProjection, captureScan, scannerHeld};
+            const SceneScanFrame scanFrame{mSceneScanCapture, mSceneScanDraw, profileProjection,
+                captureScan, roundHeld || gaussianBurst, gaussianBurst};
             record_commands(
                 mCmdBuffers[mFrameIndex],
                 currentOpaque,
@@ -3893,7 +3903,8 @@ void InitSkybox()
         bool mRestrictedPlayerViewEnabled = false;
         std::string mRestrictedHeadlightPath;
         std::string mRestrictedPlayerPath;
-        bool mSceneScanNeedsPress = false;
+        bool mRoundScanNeedsPress = false;
+        std::chrono::steady_clock::time_point mGaussianScanReadyAt{};
         float mSceneScanDelay = 0.0f;
         VkFormat mSceneScanOutputFormat = VK_FORMAT_UNDEFINED;
         SceneScanCapture mSceneScanCapture;

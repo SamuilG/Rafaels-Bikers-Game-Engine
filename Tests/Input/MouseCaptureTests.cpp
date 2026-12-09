@@ -8,6 +8,7 @@ int middle = GLFW_RELEASE;
 int mode = GLFW_CURSOR_NORMAL;
 int changes = 0;
 int left = GLFW_RELEASE;
+int right = GLFW_RELEASE;
 bool focused = true;
 std::unordered_map<int, int> keys;
 double cursor = 0;
@@ -27,7 +28,12 @@ int glfwGetGamepadState(int, GLFWgamepadstate*) { return GLFW_FALSE; }
 GLFWscrollfun glfwSetScrollCallback(GLFWwindow*, GLFWscrollfun) { return nullptr; }
 void glfwGetCursorPos(GLFWwindow*, double* x, double* y) { *x = cursor; *y = cursor; }
 int glfwGetMouseButton(GLFWwindow*, int button) {
-    return button == GLFW_MOUSE_BUTTON_MIDDLE ? middle : button == GLFW_MOUSE_BUTTON_LEFT ? left : GLFW_RELEASE;
+    switch (button) {
+        case GLFW_MOUSE_BUTTON_LEFT: return left;
+        case GLFW_MOUSE_BUTTON_RIGHT: return right;
+        case GLFW_MOUSE_BUTTON_MIDDLE: return middle;
+        default: return GLFW_RELEASE;
+    }
 }
 void glfwSetInputMode(GLFWwindow*, int, int value) { mode = value; ++changes; cursor += 100; }
 int glfwGetInputMode(GLFWwindow*, int) { return mode; }
@@ -139,22 +145,40 @@ int main() {
         input.Update(0.016f);
         Require(input.IsGameplayActionHeld("MoveForward") && input.IsGameplayActionHeld("pedal0"),
             "Focused gameplay receives held keys and pedal buttons");
-        Require(input.IsActionPressed("CameraScan") && input.IsActionHeld("CameraScan"),
-            "Left click also supplies the independent scanner action");
+        Require(input.IsActionPressed("CameraScan") && input.IsActionHeld("CameraScan") &&
+            !input.IsActionHeld("CameraScanGaussian"), "Left click only starts the round scan");
+        right = GLFW_PRESS; input.Update(0.016f);
+        Require(input.IsGameplayActionPressed("CameraScanGaussian") && input.IsGameplayActionHeld("CameraScanGaussian") &&
+            input.IsActionHeld("CameraScan") && !input.IsActionPressed("CameraScan") && input.IsGameplayActionPressed("pedal1"),
+            "Right click starts Gaussian scanning independently and preserves the pedal binding");
+        left = GLFW_RELEASE; input.Update(0.016f);
+        Require(input.IsActionHeld("CameraScanGaussian") && !input.IsActionPressed("CameraScanGaussian") &&
+            !input.IsActionHeld("CameraScan"), "Releasing left click leaves a held right scan without a new press");
+        right = GLFW_RELEASE; input.Update(0.016f);
+        Require(!input.IsActionHeld("CameraScanGaussian"), "Releasing right click stops the Gaussian scan");
+        input.SetGameplayInputEnabled(false);
+        right = GLFW_PRESS; input.Update(0.016f);
+        Require(input.IsActionPressed("CameraScanGaussian") && !input.IsGameplayActionPressed("CameraScanGaussian") &&
+            !input.IsGameplayActionHeld("CameraScanGaussian"), "Disabled gameplay blocks Gaussian scan forwarding");
+        input.SetGameplayInputEnabled(true);
+        left = GLFW_PRESS; input.Update(0.016f);
+        std::cout << "PASS independent left and right scan bindings and gameplay gating\n";
+
         focused = false; input.Update(0.016f);
         Require(!input.IsMouseCaptured() && !input.IsGameplayInputEnabled() &&
             !input.IsActionHeld("MoveForward") && !input.IsActionHeld("pedal0") && !input.IsActionHeld("CameraScan") &&
-            input.GetMouseDelta() == glm::vec2(0),
+            !input.IsActionHeld("CameraScanGaussian") && input.GetMouseDelta() == glm::vec2(0),
             "Alt+Tab clears capture, held controls, gameplay forwarding and look delta");
         focused = true; middle = GLFW_PRESS; input.Update(0.016f);
         Require(!input.IsMouseCaptured() && !input.IsActionPressed("CaptureMouse") &&
-            !input.IsActionPressed("MoveForward") && !input.IsActionPressed("pedal0"),
+            !input.IsActionPressed("MoveForward") && !input.IsActionPressed("pedal0") &&
+            !input.IsActionPressed("CameraScan") && !input.IsActionPressed("CameraScanGaussian"),
             "Focus return does not turn physically held controls into new presses/capture");
-        keys.clear(); middle = left = GLFW_RELEASE; input.Update(0.016f);
-        Require(!input.IsActionHeld("CameraScan"), "Releasing left click stops the scanner action");
+        keys.clear(); middle = left = right = GLFW_RELEASE; input.Update(0.016f);
         keys[GLFW_KEY_APOSTROPHE] = GLFW_PRESS;
         input.Update(0.016f);
-        Require(input.IsActionPressed("CameraScanClear") && !input.IsActionHeld("CameraScan"),
+        Require(input.IsActionPressed("CameraScanClear") && !input.IsActionHeld("CameraScan") &&
+            !input.IsActionHeld("CameraScanGaussian"),
             "Apostrophe clears the scan without starting one");
         input.Update(0.016f);
         Require(!input.IsActionPressed("CameraScanClear"), "Holding apostrophe does not repeat the clear action");

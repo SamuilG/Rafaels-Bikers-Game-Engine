@@ -27,9 +27,13 @@ struct alignas(16) CaptureParameters {
     glm::vec4 originAndRange;
     uint32_t firstPoint;
     uint32_t phase;
+    uint32_t pointStyle;
+    uint32_t sampleCount;
 };
 static_assert(offsetof(CaptureParameters, originAndRange) == 64);
 static_assert(offsetof(CaptureParameters, phase) == 84);
+static_assert(offsetof(CaptureParameters, pointStyle) == 88);
+static_assert(offsetof(CaptureParameters, sampleCount) == 92);
 
 void Check(VkResult result, const char* operation) {
     if (result != VK_SUCCESS) throw labut2::Error("Scene scanner: {} failed ({})", operation, int(result));
@@ -143,7 +147,7 @@ void SceneScanCapture::Shutdown() {
 }
 
 void SceneScanCapture::Record(VkCommandBuffer cmd, const glm::mat4& inverseViewProjection, const glm::vec3& origin,
-    FrameGraph* frameGraph, const std::function<void(VkPipeline, VkPipeline)>& drawGeometry) {
+    FrameGraph* frameGraph, const std::function<void(VkPipeline, VkPipeline)>& drawGeometry, bool gaussian) {
     if (!mCapture.handle) return;
 
     FrameGraphCapture graph(frameGraph);
@@ -201,24 +205,34 @@ void SceneScanCapture::Record(VkCommandBuffer cmd, const glm::mat4& inverseViewP
     constexpr auto vertexRead = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT;
     constexpr auto vertexInput = VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT;
     constexpr auto storageWrite = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-    constexpr VkDeviceSize bytes = kReturnsPerCapture * kPointSize;
-    const VkDeviceSize offset = mNext * kPointSize;
-    labut2::buffer_barrier(cmd, mPoints.buffer, compute | vertexInput, storageWrite | vertexRead,
-        compute, storageWrite, bytes, offset);
+    const uint32_t sampleCount = gaussian ? kDenseReturns : kReturnsPerCapture;
+    const uint32_t tailCount = std::min(sampleCount, Capacity() - mNext);
+    const uint32_t wrapCount = sampleCount - tailCount;
+    const auto barrierWrittenRanges = [&](VkPipelineStageFlags2 srcStages, VkAccessFlags2 srcAccess,
+        VkPipelineStageFlags2 dstStages, VkAccessFlags2 dstAccess) {
+        labut2::buffer_barrier(cmd, mPoints.buffer, srcStages, srcAccess, dstStages, dstAccess,
+            tailCount * kPointSize, mNext * kPointSize);
+        if (wrapCount) {
+            labut2::buffer_barrier(cmd, mPoints.buffer, srcStages, srcAccess, dstStages, dstAccess, wrapCount * kPointSize, 0);
+        }
+    };
+    barrierWrittenRanges(compute | vertexInput, storageWrite | vertexRead, compute, storageWrite);
 
     constexpr float maxRange = 100.0f;
-    const CaptureParameters parameters{inverseViewProjection, glm::vec4(origin, maxRange), mNext, mPhase};
+    const CaptureParameters parameters{inverseViewProjection, glm::vec4(origin, maxRange), mNext, mPhase,
+        gaussian ? 2u : 1u, sampleCount};
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, mCapture.handle);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, mCaptureLayout.handle, 0, 1, &mSet, 0, nullptr);
     vkCmdPushConstants(cmd, mCaptureLayout.handle, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(parameters), &parameters);
-    vkCmdDispatch(cmd, (kReturnsPerCapture + 63) / 64, 1, 1);
-    labut2::buffer_barrier(cmd, mPoints.buffer, compute, storageWrite, vertexInput, vertexRead, bytes, offset);
+    vkCmdDispatch(cmd, (sampleCount + 63) / 64, 1, 1);
+    barrierWrittenRanges(compute, storageWrite, vertexInput, vertexRead);
 
     mProbeInitialized = true;
     mLatestFirst = mNext;
-    mNext = (mNext + kReturnsPerCapture) % Capacity();
-    mCount = std::min(Capacity(), mCount + kReturnsPerCapture);
-    ++mPhase;
+    mLatestCount = sampleCount;
+    mNext = (mNext + sampleCount) % Capacity();
+    mCount = std::min(Capacity(), mCount + sampleCount);
+    if (!gaussian) ++mPhase;
 }
 
 } // namespace engine
