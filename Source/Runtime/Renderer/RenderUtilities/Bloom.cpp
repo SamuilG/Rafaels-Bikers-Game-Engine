@@ -17,6 +17,15 @@ struct PrefilterParameters {
     uint32_t flags;
 };
 static_assert(sizeof(PrefilterParameters) == 16);
+struct TemporalParameters {
+    glm::vec2 currentJitterPixels;
+    glm::vec2 previousJitterPixels;
+    float nearPlane;
+    float farPlane;
+    uint32_t historyValid;
+    float bloomThreshold;
+};
+static_assert(sizeof(TemporalParameters) == 32);
 constexpr uint32_t kEditorBackdrop = 1;
 constexpr uint32_t kApplyScreenEffects = 2;
 
@@ -26,6 +35,29 @@ void Check(VkResult result, const char* what) {
 
 VkExtent2D HalfExtent(VkExtent2D extent) {
     return {(extent.width + 1) / 2, (extent.height + 1) / 2};
+}
+
+void CreateLayout(const lut::VulkanWindow& window, uint32_t bindingCount, uint32_t parameterBytes,
+    lut::DescriptorSetLayout& setLayout, lut::PipelineLayout& layout) {
+    std::array<VkDescriptorSetLayoutBinding, 5> bindings{};
+    assert(bindingCount <= bindings.size());
+    for (uint32_t i = 0; i < bindingCount; ++i)
+        bindings[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    setInfo.bindingCount = bindingCount;
+    setInfo.pBindings = bindings.data();
+    VkDescriptorSetLayout descriptorLayout{};
+    Check(vkCreateDescriptorSetLayout(window.device, &setInfo, nullptr, &descriptorLayout), "Bloom descriptor layout");
+    setLayout = lut::DescriptorSetLayout(window.device, descriptorLayout);
+
+    const VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0, parameterBytes};
+    VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    layoutInfo.setLayoutCount = layoutInfo.pushConstantRangeCount = 1;
+    layoutInfo.pSetLayouts = &descriptorLayout;
+    layoutInfo.pPushConstantRanges = &push;
+    VkPipelineLayout pipelineLayout{};
+    Check(vkCreatePipelineLayout(window.device, &layoutInfo, nullptr, &pipelineLayout), "Bloom pipeline layout");
+    layout = lut::PipelineLayout(window.device, pipelineLayout);
 }
 
 VkImageMemoryBarrier2 ImageBarrier(VkImage image, VkPipelineStageFlags2 sourceStage, VkAccessFlags2 sourceAccess,
@@ -89,36 +121,25 @@ void Draw(VkCommandBuffer cmd, VkPipelineLayout layout, VkPipeline pipeline, VkD
 
 namespace engine {
 void Bloom::Configure(const lut::VulkanWindow& window, const lut::Allocator& allocator, VkExtent2D sourceExtent,
-    const ImageAndView& hdr, const ImageAndView& metadata, const ImageAndView& ssr, const ImageAndView& ssao) {
+    const ImageAndView& hdr, const ImageAndView& metadata, const ImageAndView& ssr, const ImageAndView& ssao,
+    ImageAndView temporalDepth, ImageAndView temporalMotion) {
     assert(sourceExtent.width && sourceExtent.height);
     if (!mLayout.handle) {
-        std::array<VkDescriptorSetLayoutBinding, 4> bindings{};
-        for (uint32_t i = 0; i < bindings.size(); ++i)
-            bindings[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
-        VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        setInfo.bindingCount = uint32_t(bindings.size());
-        setInfo.pBindings = bindings.data();
-        VkDescriptorSetLayout setLayout{};
-        Check(vkCreateDescriptorSetLayout(window.device, &setInfo, nullptr, &setLayout), "Bloom descriptor layout");
-        mSetLayout = lut::DescriptorSetLayout(window.device, setLayout);
-
-        const VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PrefilterParameters)};
-        VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        layoutInfo.setLayoutCount = layoutInfo.pushConstantRangeCount = 1;
-        layoutInfo.pSetLayouts = &setLayout;
-        layoutInfo.pPushConstantRanges = &push;
-        VkPipelineLayout layout{};
-        Check(vkCreatePipelineLayout(window.device, &layoutInfo, nullptr, &layout), "Bloom pipeline layout");
-        mLayout = lut::PipelineLayout(window.device, layout);
-        mPrefilter = CreateFullscreenEffectPipeline(window, layout, "Assets/Shaders/spirv/bloom_prefilter.frag.spv", kFormat);
-        mDownsample = CreateFullscreenEffectPipeline(window, layout, "Assets/Shaders/spirv/bloom_downsample.frag.spv", kFormat);
-        mUpsample = CreateFullscreenEffectPipeline(window, layout, "Assets/Shaders/spirv/bloom_upsample.frag.spv", kFormat);
-
+        CreateLayout(window, 4, sizeof(PrefilterParameters), mSetLayout, mLayout);
+        mPrefilter = CreateFullscreenEffectPipeline(window, mLayout.handle, "Assets/Shaders/spirv/bloom_prefilter.frag.spv", kFormat);
+        mDownsample = CreateFullscreenEffectPipeline(window, mLayout.handle, "Assets/Shaders/spirv/bloom_downsample.frag.spv", kFormat);
+        mUpsample = CreateFullscreenEffectPipeline(window, mLayout.handle, "Assets/Shaders/spirv/bloom_upsample.frag.spv", kFormat);
         mSampler = create_post_proc_sampler(window);
     }
 
     mPool = {};
     mLevels = {};
+    mHistory = {};
+    mTemporalDepth = temporalDepth;
+    mTemporalMotion = temporalMotion;
+    mTemporalLayoutsReady = false;
+    mNextHistory = 0;
+    ResetHistory();
     mInputs = {hdr, metadata, ssr, ssao};
     mLevelCount = 0;
     VkExtent2D extent = HalfExtent(sourceExtent);
@@ -130,8 +151,24 @@ void Bloom::Configure(const lut::VulkanWindow& window, const lut::Allocator& all
         extent = HalfExtent(extent);
     }
 
-    const uint32_t setCount = uint32_t(2 * mLevelCount - 1);
-    const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4 * setCount};
+    // The last upsample provides a stable composite view for both history slots.
+    const bool temporalEnabled = mLevelCount > 1 && mTemporalDepth.view && mTemporalMotion.view;
+    if (temporalEnabled && !mTemporalResolve.handle) {
+        CreateLayout(window, 5, sizeof(TemporalParameters), mTemporalSetLayout, mTemporalLayout);
+        mTemporalResolve = CreateFullscreenEffectPipeline(window, mTemporalLayout.handle,
+            "Assets/Shaders/spirv/bloom_temporal.frag.spv", kFormat);
+        VkSamplerCreateInfo samplerInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        samplerInfo.magFilter = samplerInfo.minFilter = VK_FILTER_NEAREST;
+        samplerInfo.addressModeU = samplerInfo.addressModeV = samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        VkSampler sampler{};
+        Check(vkCreateSampler(window.device, &samplerInfo, nullptr, &sampler), "Bloom history sampler");
+        mTemporalSampler = lut::Sampler(window.device, sampler);
+    }
+    const uint32_t standardSetCount = uint32_t(2 * mLevelCount - 1);
+    const uint32_t temporalSetCount = temporalEnabled ? uint32_t(3 * mHistory.size()) : 0;
+    const uint32_t temporalExtraBindings = temporalEnabled ? uint32_t(mHistory.size()) : 0;
+    const uint32_t setCount = standardSetCount + temporalSetCount;
+    const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4 * setCount + temporalExtraBindings};
     VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     poolInfo.maxSets = setCount;
     poolInfo.poolSizeCount = 1;
@@ -140,17 +177,18 @@ void Bloom::Configure(const lut::VulkanWindow& window, const lut::Allocator& all
     Check(vkCreateDescriptorPool(window.device, &poolInfo, nullptr, &pool), "Bloom descriptor pool");
     mPool = lut::DescriptorPool(window.device, pool);
 
-    const auto buildSet = [&](std::span<const VkImageView> views) {
+    const auto buildSet = [&](std::span<const VkImageView> views, bool temporal = false) {
         VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         allocate.descriptorPool = pool;
         allocate.descriptorSetCount = 1;
-        allocate.pSetLayouts = &mSetLayout.handle;
+        allocate.pSetLayouts = temporal ? &mTemporalSetLayout.handle : &mSetLayout.handle;
         VkDescriptorSet set{};
         Check(vkAllocateDescriptorSets(window.device, &allocate, &set), "Bloom descriptor set");
-        std::array<VkDescriptorImageInfo, 4> images{};
-        std::array<VkWriteDescriptorSet, 4> writes{};
+        std::array<VkDescriptorImageInfo, 5> images{};
+        std::array<VkWriteDescriptorSet, 5> writes{};
         for (uint32_t i = 0; i < views.size(); ++i) {
-            images[i] = {mSampler.handle, views[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            const auto sampler = temporal && i >= 2 ? mTemporalSampler.handle : mSampler.handle;
+            images[i] = {sampler, views[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
             writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             writes[i].dstSet = set;
             writes[i].dstBinding = i;
@@ -175,6 +213,21 @@ void Bloom::Configure(const lut::VulkanWindow& window, const lut::Allocator& all
         const VkImageView inputs[]{level.down.view, coarse.up.view ? coarse.up.view : coarse.down.view};
         level.upSet = buildSet(inputs);
     }
+    if (temporalEnabled) {
+        const auto& first = mLevels[0];
+        const auto& coarse = mLevels[1];
+        for (auto& history : mHistory)
+            history.target = create_offscreen_buffer(window, allocator, first.extent);
+        for (std::size_t i = 0; i < mHistory.size(); ++i) {
+            auto& history = mHistory[i];
+            const VkImageView resolveInputs[]{first.down.view, mHistory[1 - i].target.view,
+                mTemporalDepth.view, mTemporalMotion.view, metadata.view};
+            history.resolveSet = buildSet(resolveInputs, true);
+            history.downSet = buildSet({&history.target.view, 1});
+            const VkImageView upInputs[]{history.target.view, coarse.up.view ? coarse.up.view : coarse.down.view};
+            history.upSet = buildSet(upInputs);
+        }
+    }
 }
 
 ImageAndView Bloom::Output() const {
@@ -184,7 +237,7 @@ ImageAndView Bloom::Output() const {
 }
 
 void Bloom::Record(VkCommandBuffer cmd, const BloomSettings& settings, bool editorBackdrop, bool applyScreenEffects,
-    FrameGraph* frameGraph) {
+    FrameGraph* frameGraph, const BloomTemporalFrame* temporal) {
     assert(mLevelCount > 0);
     FrameGraphCapture graph(frameGraph);
     using Access = FrameGraph::Access;
@@ -216,36 +269,98 @@ void Bloom::Record(VkCommandBuffer cmd, const BloomSettings& settings, bool edit
     graph.Use(first.down.image, Access::Color);
     Draw(cmd, mLayout.handle, mPrefilter.handle, first.downSet, first.down, first.extent, &prefilter, sizeof(prefilter));
 
+    const History* history = nullptr;
+    if (temporal && mHistory[0].target.image)
+        history = &RecordTemporal(cmd, *temporal, prefilter.threshold, graph);
+    else
+        ResetHistory();
+
     for (std::size_t i = 1; i < mLevelCount; ++i) {
         const auto& level = mLevels[i];
+        const bool firstReduction = history && i == 1;
         if (graph) graph.Pass("Bloom downsample " + std::to_string(i + 1), "Post process");
-        graph.Use(mLevels[i - 1].down.image, Access::Sample);
+        graph.Use(firstReduction ? history->target.image : mLevels[i - 1].down.image, Access::Sample);
         graph.Use(level.down.image, Access::Color);
-        Draw(cmd, mLayout.handle, mDownsample.handle, level.downSet, level.down, level.extent);
+        Draw(cmd, mLayout.handle, mDownsample.handle, firstReduction ? history->downSet : level.downSet, level.down, level.extent);
     }
 
     const float spread = std::clamp(settings.spread, 0.0f, 1.0f);
     for (std::size_t i = mLevelCount - 1; i > 0; --i) {
         const auto& level = mLevels[i - 1];
         const auto& coarse = mLevels[i];
+        const bool finalExpansion = history && i == 1;
         if (graph) graph.Pass("Bloom upsample " + std::to_string(i), "Post process");
-        graph.Use(level.down.image, Access::Sample);
+        graph.Use(finalExpansion ? history->target.image : level.down.image, Access::Sample);
         graph.Use(coarse.up.image ? coarse.up.image : coarse.down.image, Access::Sample);
         graph.Use(level.up.image, Access::Color);
-        Draw(cmd, mLayout.handle, mUpsample.handle, level.upSet, level.up, level.extent, &spread, sizeof(spread));
+        Draw(cmd, mLayout.handle, mUpsample.handle, finalExpansion ? history->upSet : level.upSet,
+            level.up, level.extent, &spread, sizeof(spread));
     }
+}
+
+const Bloom::History& Bloom::RecordTemporal(VkCommandBuffer cmd, const BloomTemporalFrame& temporal,
+    float bloomThreshold, FrameGraphCapture& graph) {
+    using Access = FrameGraph::Access;
+    constexpr const char* historyNames[]{"Bloom temporal history A", "Bloom temporal history B"};
+    const auto& first = mLevels[0];
+    const auto& current = mHistory[mNextHistory];
+    const auto& previous = mHistory[1 - mNextHistory];
+    const bool historyValid = mHistoryValid && temporal.historyValid;
+    if (!mTemporalLayoutsReady) {
+        std::array<VkImageMemoryBarrier2, 2> layouts{};
+        for (std::size_t i = 0; i < layouts.size(); ++i)
+            layouts[i] = ImageBarrier(mHistory[i].target.image, VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+                VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        // Descriptor layout validity also applies when the shader skips the first history read.
+        Sync(cmd, layouts);
+        mTemporalLayoutsReady = true;
+    }
+    graph.Image(current.target.image, historyNames[mNextHistory], first.extent, kFormat);
+    if (historyValid)
+        graph.Image(previous.target.image, historyNames[1 - mNextHistory], first.extent, kFormat, 1, true);
+    graph.Pass("DLAA Bloom temporal resolve", "Post process");
+    graph.Viewport(first.extent);
+    graph.Use(first.down.image, Access::Sample);
+    graph.Use(mTemporalDepth.image, Access::Sample);
+    graph.Use(mTemporalMotion.image, Access::Sample);
+    graph.Use(mInputs[1].image, Access::Sample);
+    if (historyValid) graph.Use(previous.target.image, Access::Sample);
+    graph.Use(current.target.image, Access::Color);
+    const TemporalParameters parameters{temporal.jitterPixels, mPreviousJitter, temporal.nearPlane,
+        temporal.farPlane, historyValid ? 1u : 0u, bloomThreshold};
+    Draw(cmd, mTemporalLayout.handle, mTemporalResolve.handle, current.resolveSet,
+        current.target, first.extent, &parameters, sizeof(parameters));
+
+    mPreviousJitter = temporal.jitterPixels;
+    mNextHistory = 1 - mNextHistory;
+    mHistoryValid = true;
+    return current;
+}
+
+void Bloom::ResetHistory() {
+    mHistoryValid = false;
 }
 
 void Bloom::Shutdown() {
     mPool = {};
     mLevels = {};
+    mHistory = {};
     mLevelCount = 0;
     mInputs = {};
+    mTemporalDepth = mTemporalMotion = {};
+    mTemporalLayoutsReady = false;
+    mNextHistory = 0;
+    ResetHistory();
     mPrefilter = {};
     mDownsample = {};
     mUpsample = {};
+    mTemporalResolve = {};
     mLayout = {};
+    mTemporalLayout = {};
     mSetLayout = {};
+    mTemporalSetLayout = {};
     mSampler = {};
+    mTemporalSampler = {};
 }
 }

@@ -79,6 +79,7 @@ static void ValidateDocuments() {
     bad([](Json& j) { j["entities"][2]["parent"]=nullptr; j["entities"][2]["name"]="Parent"; }, "accepted duplicate sibling name");
     bad([](Json& j) { j["entities"][2]["model"]={{"instance","missing"},{"part",0}}; }, "accepted missing model import");
     bad([](Json& j) { j[kSceneRenderSettings]["msaaSamples"] = 3; }, "accepted an invalid MSAA sample count");
+    bad([](Json& j) { j[kSceneRenderSettings]["superResolution"] = 3; }, "accepted an unknown super-resolution mode");
     bad([](Json& j) { j[kSceneRenderSettings]["environment"]["tint"] = {1, 1}; }, "accepted a malformed IBL tint");
     bad([](Json& j) { j[kSceneRenderSettings]["volumetricLighting"]["anisotropy"] = 1; },
         "accepted out-of-range volumetric scattering anisotropy");
@@ -118,15 +119,19 @@ static void SaveRoundTrip() {
     scene["entities"][2]["parent"]="parent";
     RenderSettings settings;
     settings.bloomExposure = 0.8f;
+    settings.superResolution = SuperResolution::Dlaa;
     settings.environment.tint = {1.125f, 0.6f, 0.8f};
     settings.ssaoHalfResolution = false;
     settings.ssgi.enabled = true;
     settings.volumetricLighting = {.enabled = true, .density = 0.03f, .scatteringStrength = 1.75f,
         .anisotropy = -0.25f, .maxDistance = 75.0f, .stepCount = 24};
     settings.sceneScanner = {.gaussianSampleCount = 1'000'000, .restrictedMinRadiusPixels = 5.0f,
-        .gaussianScanTemplate = GaussianScanTemplate::Spiral};
+        .gaussianScanTemplate = GaussianScanTemplate::Spiral, .gaussianCenterDensity = 0.62f};
     scene[kSceneRenderSettings] = SerializeRenderSettings(settings);
     auto legacySettings = scene[kSceneRenderSettings];
+    legacySettings["superResolution"] = 1;
+    Require(DeserializeRenderSettings(legacySettings).superResolution == SuperResolution::DlssQuality,
+        "existing scenes must retain the DLSS Quality mode");
     legacySettings.erase("ssaoHalfResolution");
     legacySettings.erase("sceneScanner");
     Require(DeserializeRenderSettings(legacySettings).ssaoHalfResolution,
@@ -139,6 +144,17 @@ static void SaveRoundTrip() {
     legacySettings["sceneScanner"]["gaussianScanTemplate"] = 99;
     Require(DeserializeRenderSettings(legacySettings).sceneScanner.gaussianScanTemplate == GaussianScanTemplate::Horizontal,
         "unknown scan templates must fall back to horizontal rows");
+    Require(DeserializeRenderSettings(legacySettings).sceneScanner.gaussianCenterDensity == 0.35f,
+        "scenes without a center density must default to 0.35");
+    for (const double density : {0.0, 0.8}) {
+        legacySettings["sceneScanner"]["gaussianCenterDensity"] = density;
+        Require(DeserializeRenderSettings(legacySettings).sceneScanner.gaussianCenterDensity == static_cast<float>(density),
+            "center density must accept both endpoints");
+    }
+    for (const double density : {-0.01, 0.81}) {
+        legacySettings["sceneScanner"]["gaussianCenterDensity"] = density;
+        Reject([&] { DeserializeRenderSettings(legacySettings); }, "accepted an out-of-range center density");
+    }
     const auto originalCwd = fs::current_path();
     const auto saved = project_storage::Save(requested, source, scene);
     Require(fs::current_path()==originalCwd, "save changed process resource root");

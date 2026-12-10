@@ -8,7 +8,14 @@
 
 namespace engine {
 enum class RenderPath : uint32_t { Forward, Deferred };
-enum class SuperResolution : uint32_t { Off, DlssQuality };
+enum class SuperResolution : uint32_t { Off, DlssQuality, Dlaa };
+constexpr const char* SuperResolutionLabel(SuperResolution mode) {
+    switch (mode) {
+    case SuperResolution::DlssQuality: return "DLSS Quality";
+    case SuperResolution::Dlaa: return "DLAA";
+    default: return "Off";
+    }
+}
 struct EnvironmentLightingSettings {
     float intensity = 1.0f;
     float diffuseIntensity = 0.42f;
@@ -127,7 +134,7 @@ struct RenderCapabilities {
     bool vsyncFallback = false; // Requested unlimited presentation is unavailable.
     bool wireframeSupported = false; // Set from the active Vulkan device; read-only in the UI.
     bool dlssAvailable = false;
-    bool dlssActive = false;
+    bool dlssActive = false; // The NGX DLSS Quality or DLAA pass is active.
     const char* dlssStatus = "DLSS capability is being checked";
 };
 struct EyeAdaptationStatus {

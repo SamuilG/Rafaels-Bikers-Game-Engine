@@ -31,6 +31,7 @@
 #include "../../UI/ui.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 
 struct alignas(16) PortalSurfacePC {
@@ -2194,8 +2195,20 @@ void record_commands(
 	const bool screenEffectsApplied = deferred && aComposition;
 	if (aEyeMeter)
 		aEyeMeter->Record(aCmdBuff, aGpuTimerSlot, aEditorBackdrop, !screenEffectsApplied, aFrameGraph);
-	if (aBloomStrength > 0.0f)
-		aBloom.Record(aCmdBuff, aBloomSettings, aEditorBackdrop, !screenEffectsApplied, aFrameGraph);
+	if (aBloomStrength > 0.0f) {
+		engine::BloomTemporalFrame temporalBloom{};
+		const engine::BloomTemporalFrame* bloomFrame = nullptr;
+		if (aDlss && aDlss->NativeAa() && !aDlss->Failed()) {
+			const auto& projection = aSceneUniform.projection;
+			const float nearPlane = projection[3][2] / projection[2][2];
+			const float farPlane = projection[3][2] / (projection[2][2] + 1.0f);
+			if (nearPlane > 0.0f && farPlane > nearPlane && std::isfinite(farPlane)) {
+				temporalBloom = {aDlssTemporal->Jitter(), nearPlane, farPlane, aDlssTemporal->HistoryValid()};
+				bloomFrame = &temporalBloom;
+			}
+		}
+		aBloom.Record(aCmdBuff, aBloomSettings, aEditorBackdrop, !screenEffectsApplied, aFrameGraph, bloomFrame);
+	}
 
 	// The shared composite can still be sampled by an earlier frame's scanner.
 	lut::image_barrier(aCmdBuff, aCompositeOutput.image,

@@ -34,6 +34,7 @@ struct alignas(16) CaptureParameters {
     uint32_t colorSrgbEncoded;
     uint32_t tileSize;
     uint32_t scanTemplate;
+    float centerDensity;
 };
 static_assert(offsetof(CaptureParameters, originAndRange) == 64);
 static_assert(offsetof(CaptureParameters, phase) == 84);
@@ -43,6 +44,7 @@ static_assert(offsetof(CaptureParameters, sampleExtent) == 96);
 static_assert(offsetof(CaptureParameters, colorSrgbEncoded) == 104);
 static_assert(offsetof(CaptureParameters, tileSize) == 108);
 static_assert(offsetof(CaptureParameters, scanTemplate) == 112);
+static_assert(offsetof(CaptureParameters, centerDensity) == 116);
 static_assert(sizeof(CaptureParameters) <= 128);
 
 void Check(VkResult result, const char* operation) {
@@ -233,13 +235,17 @@ void SceneScanCapture::RecordLit(VkCommandBuffer cmd, const glm::mat4& inverseVi
     const auto sampleCount = uint32_t(std::clamp(settings.gaussianSampleCount,
         SceneScannerSettings::MinGaussianSampleCount, SceneScannerSettings::MaxGaussianSampleCount));
     const auto tileSize = uint32_t(std::ceil(std::sqrt(double(sampleCount) / kReturnsPerCapture)));
+    const float centerDensity = std::isfinite(settings.gaussianCenterDensity)
+        ? std::clamp(settings.gaussianCenterDensity, SceneScannerSettings::MinGaussianCenterDensity,
+            SceneScannerSettings::MaxGaussianCenterDensity)
+        : SceneScannerSettings::DefaultGaussianCenterDensity;
     Dispatch(cmd, inverseViewProjection, origin, frameGraph, set, color.image, depth.image,
-        tileSize, sampleCount, true, colorSrgbEncoded, settings.gaussianScanTemplate);
+        tileSize, sampleCount, true, colorSrgbEncoded, settings.gaussianScanTemplate, centerDensity);
 }
 
 void SceneScanCapture::Dispatch(VkCommandBuffer cmd, const glm::mat4& inverseViewProjection, const glm::vec3& origin,
     FrameGraph* frameGraph, VkDescriptorSet set, VkImage color, VkImage depth, uint32_t tileSize, uint32_t sampleCount,
-    bool gaussian, bool colorSrgbEncoded, GaussianScanTemplate scanTemplate) {
+    bool gaussian, bool colorSrgbEncoded, GaussianScanTemplate scanTemplate, float centerDensity) {
     const VkExtent2D sampleExtent{kTileGrid.width * tileSize, kTileGrid.height * tileSize};
     FrameGraphCapture graph(frameGraph);
     graph.Pass("Laser scanner / capture points", "Scene scanner");
@@ -264,7 +270,7 @@ void SceneScanCapture::Dispatch(VkCommandBuffer cmd, const glm::mat4& inverseVie
     barrierWrittenRanges(compute | vertexInput, storageWrite | vertexRead, compute, storageWrite);
 
     const CaptureParameters parameters{inverseViewProjection, glm::vec4(origin, MaxRange()), mNext, mPhase,
-        gaussian ? 2u : 1u, sampleCount, sampleExtent, uint32_t(colorSrgbEncoded), tileSize, uint32_t(scanTemplate)};
+        gaussian ? 2u : 1u, sampleCount, sampleExtent, uint32_t(colorSrgbEncoded), tileSize, uint32_t(scanTemplate), centerDensity};
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, mCapture.handle);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, mCaptureLayout.handle, 0, 1, &set, 0, nullptr);
     vkCmdPushConstants(cmd, mCaptureLayout.handle, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(parameters), &parameters);

@@ -122,24 +122,28 @@ void DlssNgx::Initialize(const VulkanWindow& window) {
         return;
     }
     mParameters = parameters;
-    mStatus = "DLSS Quality available";
+    mStatus = "DLSS Quality and DLAA available";
 #endif
 }
 
-bool DlssNgx::Configure(const VulkanWindow& window, VkExtent2D output, VkExtent2D& input) {
+bool DlssNgx::Configure(const VulkanWindow& window, DlssMode mode, VkExtent2D output, VkExtent2D& input) {
 #ifdef STEER_ENABLE_DLSS
     auto* parameters = static_cast<NVSDK_NGX_Parameter*>(mParameters);
     if (!parameters) return false;
-    mStatus = "DLSS Quality is unavailable at this output size";
-    uint32_t maxWidth{}, maxHeight{}, minWidth{}, minHeight{};
-    float sharpness{};
-    constexpr auto quality = NVSDK_NGX_PerfQuality_Value_MaxQuality;
-    if (!NgxSucceeded(NGX_DLSS_GET_OPTIMAL_SETTINGS(parameters, output.width, output.height, quality,
-        &input.width, &input.height, &maxWidth, &maxHeight, &minWidth, &minHeight, &sharpness), "Query Quality resolution")
-        || !input.width || !input.height || input.width > output.width || input.height > output.height
-        || (input.width == output.width && input.height == output.height)) return false;
+    const bool nativeAa = mode == DlssMode::Dlaa;
+    const auto quality = nativeAa ? NVSDK_NGX_PerfQuality_Value_DLAA : NVSDK_NGX_PerfQuality_Value_MaxQuality;
+    input = output;
+    if (!nativeAa) {
+        mStatus = "DLSS Quality is unavailable at this output size";
+        uint32_t maxWidth{}, maxHeight{}, minWidth{}, minHeight{};
+        float sharpness{};
+        if (!NgxSucceeded(NGX_DLSS_GET_OPTIMAL_SETTINGS(parameters, output.width, output.height, quality,
+            &input.width, &input.height, &maxWidth, &maxHeight, &minWidth, &minHeight, &sharpness), "Query Quality resolution")
+            || !input.width || !input.height || input.width > output.width || input.height > output.height
+            || (input.width == output.width && input.height == output.height)) return false;
+    }
 
-    mStatus = "DLSS Quality could not start";
+    mStatus = nativeAa ? "DLAA could not start" : "DLSS Quality could not start";
     const auto pool = create_command_pool(window, VK_COMMAND_POOL_CREATE_TRANSIENT_BIT);
     const auto cmd = alloc_command_buffer(window, pool.handle);
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -150,7 +154,8 @@ bool DlssNgx::Configure(const VulkanWindow& window, VkExtent2D output, VkExtent2
     create.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_AutoExposure
         | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes | NVSDK_NGX_DLSS_Feature_Flags_MVJittered;
     NVSDK_NGX_Handle* feature = nullptr;
-    if (!NgxSucceeded(NGX_VULKAN_CREATE_DLSS_EXT1(window.device, cmd, 1, 1, &feature, parameters, &create), "Create DLSS Quality"))
+    if (!NgxSucceeded(NGX_VULKAN_CREATE_DLSS_EXT1(window.device, cmd, 1, 1, &feature, parameters, &create),
+        nativeAa ? "Create DLAA" : "Create DLSS Quality"))
         return false;
     mFeature = feature;
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -161,7 +166,7 @@ bool DlssNgx::Configure(const VulkanWindow& window, VkExtent2D output, VkExtent2
         ReleaseFeature();
         return false;
     }
-    mStatus = "DLSS Quality active";
+    mStatus = nativeAa ? "DLAA active" : "DLSS Quality active";
     return true;
 #else
     return false;
@@ -195,8 +200,8 @@ bool DlssNgx::Evaluate(VkCommandBuffer cmd, Image color, Image depth, Image moti
     eval.InPreExposure = eval.InExposureScale = 1.f;
     eval.InReset = reset;
     if (NgxSucceeded(NGX_VULKAN_EVALUATE_DLSS_EXT(cmd, static_cast<NVSDK_NGX_Handle*>(mFeature),
-        static_cast<NVSDK_NGX_Parameter*>(mParameters), &eval), "Evaluate DLSS Quality")) return true;
-    mStatus = "DLSS evaluation failed. Using native rendering";
+        static_cast<NVSDK_NGX_Parameter*>(mParameters), &eval), "Evaluate DLSS/DLAA")) return true;
+    mStatus = "DLSS/DLAA evaluation failed. Using native rendering";
 #endif
     return false;
 }

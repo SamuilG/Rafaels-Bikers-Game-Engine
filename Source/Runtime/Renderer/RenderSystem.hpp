@@ -351,6 +351,7 @@ namespace engine {
         void ResetTemporalHistory() {
             mTemporalAa.ResetHistory();
             for (auto& temporal : mPortalTemporal) temporal.ResetHistory();
+            mBloom.ResetHistory();
         }
         void ConfigureAntiAliasing(bool& sceneResourcesIdle) {
             const uint32_t count = SelectMsaaSamples(RequestedSceneSamples(mState->render), mMsaaSupport.sampleCounts);
@@ -2019,6 +2020,7 @@ namespace engine {
             }
             const bool bloomActive = defaultMode && !restrictedPlayerView && !indirectOnly &&
                 mState->render.bloomEnabled && mState->render.bloomStrength > 0.0f;
+            if (!bloomActive) mBloom.ResetHistory();
             const auto& eyeSettings = mState->render.eyeAdaptation;
             const bool eyeActive = eyeSettings.enabled && defaultMode && !indirectOnly;
             if (eyeActive != mEyeAdaptationActive) {
@@ -2164,14 +2166,15 @@ namespace engine {
                 context.width = mSceneOutputExtent.width; context.height = mSceneOutputExtent.height;
                 context.samples = mState->capabilities.activeMsaaSamples; context.taa = temporalEnabled;
                 if (dlssActive)
-                    frameGraph->view += std::format(" | DLSS Quality {}x{} to {}x{}", mSceneExtent.width,
+                    frameGraph->view += std::format(" | {} {}x{} to {}x{}", SuperResolutionLabel(mDlssRequested), mSceneExtent.width,
                         mSceneExtent.height, context.width, context.height);
                 context.lights = sceneUniforms.lightCount;
                 const auto& settings = mState->render;
                 ProfileHash configuration;
                 configuration.Add(context.width); configuration.Add(context.height); configuration.Add(context.samples);
                 configuration.Add(context.taa); configuration.Add(context.lights); configuration.Add(frameRenderMode);
-                configuration.Add(dlssActive); configuration.Add(mSceneExtent.width); configuration.Add(mSceneExtent.height);
+                configuration.Add(dlssActive ? mDlssRequested : SuperResolution::Off);
+                configuration.Add(mSceneExtent.width); configuration.Add(mSceneExtent.height);
                 configuration.Add(mRenderingGameViewport); configuration.Add(editorBackdrop);
                 configuration.Add(settings.ssrEnabled); configuration.Add(settings.ssaoEnabled);
                 configuration.Add(restrictedPlayerView);
@@ -2942,8 +2945,11 @@ namespace engine {
             const auto resolvedHdr = mState->capabilities.dlssActive ? mDlss.Color() : sceneHdr;
             // Threshold scene samples directly so narrow highlights can seed
             // Bloom even when DLSS reduces their peak in the resolved image.
+            const bool temporalBloom = mState->capabilities.dlssActive && mDlss.NativeAa();
             mBloom.Configure(mWindow, mAllocator, mSceneExtent, sceneHdr, {mBrightImage.image, mBrightImage.view},
-                {mSsrOutputImage.image, mSsrOutputImage.view}, {mSsaoRawImage.image, mSsaoRawImage.view});
+                {mSsrOutputImage.image, mSsrOutputImage.view}, {mSsaoRawImage.image, mSsaoRawImage.view},
+                temporalBloom ? ImageAndView{mDepthBuffer.image, mDepthBuffer.view} : ImageAndView{},
+                temporalBloom ? mDlss.Motion() : ImageAndView{});
             mEyeMeter.Configure(mWindow, mAllocator, mCmdBuffers.size(), resolvedHdr, {mBrightImage.image, mBrightImage.view},
                 {mSsrOutputImage.image, mSsrOutputImage.view}, {mSsaoRawImage.image, mSsaoRawImage.view});
             if (mState->capabilities.dlssActive)
@@ -3045,8 +3051,9 @@ namespace engine {
         void ConfigureSceneResolution(bool& sceneResourcesIdle) {
             auto& capabilities = mState->capabilities;
             const auto output = mSceneOutputExtent;
-            const bool requested = capabilities.dlssAvailable && mState->render.superResolution == SuperResolution::DlssQuality &&
-                mState->render.path == RenderPath::Deferred && (mRenderingGameViewport || !mState->editor.showEngineUi);
+            const bool canUseNgx = capabilities.dlssAvailable && mState->render.path == RenderPath::Deferred &&
+                (mRenderingGameViewport || !mState->editor.showEngineUi);
+            const auto requested = canUseNgx ? mState->render.superResolution : SuperResolution::Off;
             const bool outputChanged = !SameExtent(mDlssConfiguredOutput, output);
             const bool reconfigure = requested != mDlssRequested || outputChanged;
             if (!reconfigure && !(capabilities.dlssActive && mDlss.Failed())) return;
@@ -3056,7 +3063,9 @@ namespace engine {
             mDlss.Reset();
             mDlssRequested = requested;
             mDlssConfiguredOutput = output;
-            capabilities.dlssActive = reconfigure && requested && mDlss.Configure(mWindow, mAllocator, output);
+            const auto mode = requested == SuperResolution::Dlaa ? lut::DlssMode::Dlaa : lut::DlssMode::Quality;
+            capabilities.dlssActive = reconfigure && requested != SuperResolution::Off &&
+                mDlss.Configure(mWindow, mAllocator, mode, output);
             capabilities.dlssStatus = mDlss.Status();
             if (!outputChanged && !wasActive && !capabilities.dlssActive) return;
 
@@ -4012,7 +4021,8 @@ void InitSkybox()
             unsigned stableFrames = 0;
         };
         std::array<DockViewportSize, 2> mDockViewportSizes{};
-        bool mDlssRequested = false, mSceneTargetsDirty = false;
+        SuperResolution mDlssRequested = SuperResolution::Off;
+        bool mSceneTargetsDirty = false;
         CameraMode mDlssCameraMode{};
         uint32_t mDlssCrossingSequence = 0;
         std::array<TemporalAntiAliasing, 2> mPortalTemporal;

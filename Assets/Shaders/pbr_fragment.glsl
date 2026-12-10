@@ -124,19 +124,25 @@ float cameraOcclusionCoverage()
     return coverage + (2.0 * noise - 1.0) * 0.85 * coverage * (1.0 - coverage);
 }
 
-vec3 getNormalFromMap()
+vec3 getNormalFromMap(out float normalMapVariance, out float footprintSquared)
 {
-    vec3 sampled = texture(uTexNormal, v2fTexCoord).xyz;
-    vec3 tangentNormal = sampled * 2.0 - 1.0;
-
-    float normalScale = 2.5;
+    vec3 tangentNormal = texture(uTexNormal, v2fTexCoord).xyz * 2.0 - 1.0;
+    const float normalScale = 2.5;
+    // Averaging unit normals shortens the filtered vector. Keep that signal
+    // before applying normal strength and renormalizing the shading direction.
+    float meanLength = length(tangentNormal);
+    float lengthDeficit = max(1.0 - meanLength - 0.002, 0.0);
+    normalMapVariance = normalScale * normalScale * lengthDeficit / max(meanLength, 0.25);
     tangentNormal.xy *= normalScale;
-    tangentNormal = normalize(tangentNormal);
 
     vec3 q1  = dFdx(v2fPos);
     vec3 q2  = dFdy(v2fPos);
     vec2 st1 = dFdx(v2fTexCoord);
     vec2 st2 = dFdy(v2fTexCoord);
+    vec2 textureExtent = vec2(textureSize(uTexNormal, 0));
+    vec2 texelDx = st1 * textureExtent;
+    vec2 texelDy = st2 * textureExtent;
+    footprintSquared = max(dot(texelDx, texelDx), dot(texelDy, texelDy));
 
     vec3 N   = normalize(v2fNormal);
     if ((pc.drawFlags & checkpointWaveDrawBit) != 0u) {
@@ -179,23 +185,24 @@ void main()
 
 
     // --- 2. 几何向量计算 ---
-    vec3 N = getNormalFromMap();
-    vec3 V = normalize(uScene.cameraPos.xyz - v2fPos);
-    // =================================================================
-    // 【核心修复】：高光抗锯齿 (Specular Anti-Aliasing)
-    // 动态侦测法线变化率，抹平闪烁的高光点！
-    // =================================================================
+    float normalMapVariance;
+    float footprintSquared;
+    vec3 N = getNormalFromMap(normalMapVariance, footprintSquared);
     vec3 dNdX = dFdx(N);
     vec3 dNdY = dFdy(N);
-    // 计算法线的方差（变化有多剧烈）
-    float normalVariance = (dot(dNdX, dNdX) + dot(dNdY, dNdY));
-
-    // 根据方差动态补偿一层“几何粗糙度”
-    // 这里的 0.35 是控制抗锯齿强度的系数，你可以根据喜好在 0.2 ~ 0.5 之间微调
-    float geomRoughness = normalVariance * 0.05;
-
-    // 最终粗糙度：取材质本身粗糙度和几何补偿粗糙度的最大值
-    roughness = clamp(max(roughness, geomRoughness), 0.02, 1.0);
+    float screenNormalVariance = dot(dNdX, dNdX) + dot(dNdY, dNdY);
+    // Broaden the GGX distribution in squared-alpha space. Convert back to
+    // perceptual roughness for the shared direct lighting, IBL and G-buffer.
+    float alpha = roughness * roughness;
+    float alphaSquared = alpha * alpha;
+    // Keep enough peak radiance on polished metal to seed reflections and Bloom.
+    float varianceLimit = clamp(3.0 * alphaSquared, 0.016, 0.045);
+    float variance = min(normalMapVariance + 0.125 * screenNormalVariance, varianceLimit);
+    float filteredRoughness = sqrt(sqrt(min(alphaSquared + variance, 1.0)));
+    // Less than half a texel per pixel resolves normal-map slopes. Keep the
+    // derivative floor and fade in footprint filtering up to one texel per pixel.
+    float resolvedRoughness = clamp(max(roughness, 0.05 * screenNormalVariance), 0.02, 1.0);
+    roughness = mix(resolvedRoughness, filteredRoughness, smoothstep(0.25, 1.0, footprintSquared));
 
 
     // --- 3. 阴影计算 ---

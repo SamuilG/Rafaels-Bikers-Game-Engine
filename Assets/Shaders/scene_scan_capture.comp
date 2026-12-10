@@ -28,12 +28,52 @@ layout(push_constant) uniform Capture {
     uint colorSrgbEncoded;
     uint tileSize;
     uint scanTemplate;
+    float centerDensity;
 } pc;
 
 // Keep these values aligned with GaussianScanTemplate.
 const uint VerticalScan = 1u;
 const uint StaggeredScan = 2u;
 const uint SpiralScan = 3u;
+
+// Parameterize the unit square perimeter in four equal-length edges.
+float squarePhase(vec2 point) {
+    if (abs(point.x) >= abs(point.y))
+        return point.x >= 0.0 ? 0.5 + 0.5 * point.y : 2.5 - 0.5 * point.y;
+    return point.y >= 0.0 ? 1.5 - 0.5 * point.x : 3.5 + 0.5 * point.x;
+}
+
+vec2 squarePoint(float phase) {
+    phase = mod(phase, 4.0);
+    float alongEdge = 2.0 * fract(phase) - 1.0;
+    if (phase < 1.0) return vec2(1.0, alongEdge);
+    if (phase < 2.0) return vec2(-alongEdge, 1.0);
+    if (phase < 3.0) return vec2(-1.0, -alongEdge);
+    return vec2(alongEdge, -1.0);
+}
+
+vec2 twistSpiral(vec2 point) {
+    float radius = max(abs(point.x), abs(point.y));
+    if (radius == 0.0) return point;
+    float angle = 5.2 * (1.0 - radius) * (1.0 - radius);
+    // Match the original spiral at its original center density.
+    const float originalDensity = 0.35;
+    vec2 previous = point;
+    if (pc.centerDensity > 0.0) {
+        float c = cos(angle);
+        float s = sin(angle);
+        vec2 rotated = mat2(c, s, -s, c) * point;
+        previous = rotated * (radius / max(max(abs(rotated.x), abs(rotated.y)), 1e-6));
+        if (pc.centerDensity >= originalDensity) return previous;
+    }
+
+    // Equal distance around each square ring preserves area at zero density bias.
+    float uniformPhase = squarePhase(point / radius) + angle * 0.6366197724;
+    if (pc.centerDensity == 0.0) return radius * squarePoint(uniformPhase);
+    // Blend along the perimeter so the twist varies continuously at low densities.
+    float phaseOffset = mod(squarePhase(previous / radius) - uniformPhase + 2.0, 4.0) - 2.0;
+    return radius * squarePoint(uniformPhase + phaseOffset * (pc.centerDensity / originalDensity));
+}
 
 vec2 gaussianSampleUv(uvec2 pixel) {
     vec2 position = vec2(pixel) + 0.5;
@@ -45,16 +85,8 @@ vec2 gaussianSampleUv(uvec2 pixel) {
 
     vec2 ndc = 2.0 * position / vec2(pc.sampleExtent) - 1.0;
     // Compress intervals near the view center, while pinning both endpoints.
-    ndc *= 0.65 + 0.35 * ndc * ndc;
-    if (pc.scanTemplate == SpiralScan) {
-        // Rotate along concentric square rings so even the corners have rays.
-        float radius = max(abs(ndc.x), abs(ndc.y));
-        float angle = 5.2 * (1.0 - radius) * (1.0 - radius);
-        float c = cos(angle);
-        float s = sin(angle);
-        vec2 rotated = mat2(c, s, -s, c) * ndc;
-        ndc = rotated * (radius / max(max(abs(rotated.x), abs(rotated.y)), 1e-6));
-    }
+    ndc *= (1.0 - pc.centerDensity) + pc.centerDensity * ndc * ndc;
+    if (pc.scanTemplate == SpiralScan) ndc = twistSpiral(ndc);
     return ndc * 0.5 + 0.5;
 }
 

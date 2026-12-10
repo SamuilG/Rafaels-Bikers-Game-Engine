@@ -32,11 +32,15 @@ runtime shading and IBL baking. Material roughness is perceptual roughness:
 internally. The Smith function already includes `G / (4 NoL NoV)`; the runtime
 does not divide by this factor a second time.
 
-Disney diffuse and the existing metallic/roughness texture convention are
-preserved: green is roughness and blue is metallic. Roughness is bounded to
-0.02–1, metallic to 0–1, and the existing normal-variance roughness adjustment
-remains. Directional, point and spot lights retain their shadows and per-light
-specular multiplier.
+The metallic/roughness texture stores perceptual roughness in green and
+metallic in blue. Roughness is bounded to 0.02–1 and metallic to 0–1.
+Specular antialiasing combines variance from the length of the sampled normal
+before normalization with screen-space shading-normal derivatives. The squared
+GGX alpha correction ramps up as the pixel footprint grows from half a texel
+to one texel. Its limit tracks material roughness to preserve the HDR peak of
+polished surfaces for Bloom. Forward and the G-buffer use the same filtered
+roughness for direct lighting and environment reflections. Directional, point
+and spot lights retain their shadows and per-light specular multiplier.
 
 Compared with the old Beckmann distribution and Cook–Torrance geometry factor,
 GGX produces a longer highlight tail. Roughness controls the lobe width and
@@ -196,12 +200,18 @@ normalization keeps the gain of a flat highlight consistent as Spread or the
 number of levels changes. The filter hierarchy follows the approach described
 in [Next Generation Post Processing](https://www.iryoku.com/next-generation-post-processing-in-call-of-duty-advanced-warfare/).
 
-Forward uses the SSAO and SSR inputs that reach its composite. Deferred uses the
-HDR result after screen-space lighting, transparency and TAA or DLSS. A scene
-mask lets foreground materials seed Bloom while excluding the sky and Portal
-interiors. The resulting halo can extend past a foreground silhouette. Its
-source and filter passes are visible in Frame Graph. Turning off Bloom or
-setting its strength to zero skips the chain, as do buffer diagnostics and
+Forward uses the SSAO and SSR inputs that reach its composite. Deferred
+prefilters scene HDR after screen-space lighting, transparency and built-in
+TAA. DLSS Quality and DLAA prefilter the scene HDR that feeds NGX to retain
+narrow highlights. DLAA then reprojects the half-resolution Bloom seed before
+building the pyramid. It uses the same camera jitter and pixel motion as NGX
+and rejects history across depth discontinuities and Portal surfaces. A camera
+cut, viewport resize, or render settings change resets the history.
+
+The scene mask controls which foreground and Portal samples seed Bloom. The
+resulting halo can extend past a foreground silhouette. Frame Graph shows the
+source, `DLAA Bloom temporal resolve`, and the filter passes. Turning off Bloom
+or setting its strength to zero skips the chain, as do buffer diagnostics and
 SSGI's **Show SSGI only** view.
 
 Model thumbnails bypass the composite pass. Fragment specialization constant 0

@@ -220,19 +220,23 @@ this implementation keeps single-level depth stepping.
 ## DLSS Super Resolution
 
 In the editor, use **Render Settings → Renderer → Deferred**, select the
-**Game Viewport**, and set **Super Resolution** to **DLSS Quality**. It defaults
-to **Off**. If NGX cannot start, the renderer uses the native output resolution
-with the configured antialiasing settings.
+**Game Viewport**, and set **Super Resolution** to **DLSS Quality** for upscaling
+or **DLAA** for temporal antialiasing at the native viewport resolution. It
+defaults to **Off**. Both modes use the NGX temporal pass. If NGX cannot start,
+the renderer uses the native output resolution with the configured antialiasing
+settings.
 
-The SDK chooses the scene resolution from the viewport render target's output
-size. The G-buffer, motion, Portal views and screen-space effects share the
-scene resolution. DLSS reconstructs HDR after Portal composition and transparent
-materials. Bloom thresholds the scene HDR at the original render resolution so
+For DLSS Quality, the SDK chooses the scene resolution from the viewport render
+target's output size. DLAA uses that output size directly. The G-buffer, motion,
+Portal views and screen-space effects share the scene resolution. NGX
+reconstructs HDR after Portal composition and transparent materials. Bloom
+thresholds the scene HDR at the original render resolution so
 fine specular peaks can seed the glow. Its first level uses half the scene
 extent, rounded up, and the final composite adds the halo to the DLSS HDR.
 Exposure metering uses the reconstructed HDR. Tone mapping, depth-tested
 overlays, refraction and camera effects run at the output resolution. The Frame
-Graph shows both sizes and a separate GPU duration for **DLSS Super Resolution**.
+Graph shows both sizes and a separate GPU duration for **DLSS Super Resolution**
+or **DLAA**, depending on the active mode.
 
 On Windows x64, Premake discovers a complete NVIDIA DLSS SDK in
 `Intermediate/ThirdParty/DLSS` or `Intermediate/ThirdParty/DLSS-*`.

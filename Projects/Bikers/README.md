@@ -33,15 +33,15 @@ Round points use material base colors. Each burst starts a three-second
 cooldown. Both styles stay visible together. The scan history belongs to the
 current level and replaces the oldest returns when full.
 Open **Window > Render Settings > Scene Scanner** during Play to set the
-next right-click scan's sample count and template. Choose horizontal rows,
-vertical columns, staggered rows, or a spiral. All four use more rays near
-the center of the view and continue sampling around the edges. Template
-changes apply to the next burst. The minimum screen radius adjusts existing
-points in restricted vision and limits how thin a surface splat
-can appear when viewed at a grazing angle. The count is editable from 20,736
+next right-click scan's sample count, template, and center density. Choose
+horizontal rows, vertical columns, staggered rows, or a spiral. At 0.00 the
+rays are distributed uniformly across the view. Higher settings concentrate
+the rays near the center for any template. The minimum screen radius adjusts
+existing points in restricted vision and limits how thin a surface splat can
+appear when viewed at a grazing angle. The count is editable from 20,736
 to 1,000,000, and the radius from 0.5 to 5 px. Samples turn into splats when
 they hit visible surfaces. Reset returns to 950,000 samples, horizontal rows,
-and a 3 px restricted radius setting.
+a center density of 0.35, and a 3 px restricted radius setting.
 Press **Y** in free flight to add a snapshot of visible surfaces within the
 same 100 m scan range.
 Snapshots stay fixed in the world for the current level.

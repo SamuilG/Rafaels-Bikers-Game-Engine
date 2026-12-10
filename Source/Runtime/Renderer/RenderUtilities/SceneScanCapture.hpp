@@ -63,7 +63,8 @@ private:
 
     void Dispatch(VkCommandBuffer, const glm::mat4& inverseViewProjection, const glm::vec3& origin,
         FrameGraph*, VkDescriptorSet, VkImage color, VkImage depth, uint32_t tileSize, uint32_t sampleCount,
-        bool gaussian, bool colorSrgbEncoded, GaussianScanTemplate scanTemplate = GaussianScanTemplate::Horizontal);
+        bool gaussian, bool colorSrgbEncoded, GaussianScanTemplate scanTemplate = GaussianScanTemplate::Horizontal,
+        float centerDensity = SceneScannerSettings::MinGaussianCenterDensity);
 
     labut2::ImageWithView mAlbedo, mDepth;
     labut2::Buffer mPoints;

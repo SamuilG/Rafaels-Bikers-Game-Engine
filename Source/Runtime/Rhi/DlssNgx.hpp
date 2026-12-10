@@ -5,6 +5,7 @@
 
 namespace labut2 {
 class VulkanWindow;
+enum class DlssMode { Quality, Dlaa };
 
 bool EnableDlssInstanceExtensions(std::vector<const char*>& enabled);
 bool EnableDlssDeviceExtensions(VkInstance, VkPhysicalDevice, std::vector<const char*>& enabled);
@@ -22,7 +23,7 @@ public:
     DlssNgx& operator=(const DlssNgx&) = delete;
 
     void Initialize(const VulkanWindow&);
-    bool Configure(const VulkanWindow&, VkExtent2D output, VkExtent2D& input);
+    bool Configure(const VulkanWindow&, DlssMode, VkExtent2D output, VkExtent2D& input);
     bool Evaluate(VkCommandBuffer, Image color, Image depth, Image motion, Image output,
         VkExtent2D inputExtent, VkExtent2D outputExtent, float jitterX, float jitterY, bool reset);
     void ReleaseFeature(); // The caller waits for outstanding graphics work.

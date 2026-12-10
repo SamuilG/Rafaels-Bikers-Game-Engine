@@ -21,6 +21,10 @@ namespace engine {
         {"Staggered", "交错排列"},
         {"Spiral", "螺旋排列"},
         {"Applies to the next right-click scan.", "从下一次右键扫描起生效。"},
+        {"Gaussian center density", "高斯中心密度"},
+        {"0 gives uniform density. Higher values concentrate samples at the center.\n"
+            "Applies to the next right-click scan with any template.",
+            "0 表示均匀采样。数值越高，采样越集中于画面中心。\n从下一次右键扫描起生效，适用于所有模板。"},
         {"Restricted point radius", "受限视野最小点半径"},
         {"Sets the minimum screen radius of existing points, including the short axis of surface splats.",
             "即时调整已有点云的最小屏幕半径，贴面高斯的短轴也适用。"},

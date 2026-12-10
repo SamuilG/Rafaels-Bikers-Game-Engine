@@ -105,7 +105,7 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
     if ((settings.msaaSamples & (settings.msaaSamples - 1)) != 0)
         Reader::Invalid(root.Field("msaaSamples"), "expected 1, 2, 4 or 8 samples");
     root.Boolean("taaEnabled", settings.taaEnabled);
-    root.Choice("superResolution", settings.superResolution, SuperResolution::DlssQuality);
+    root.Choice("superResolution", settings.superResolution, SuperResolution::Dlaa);
     root.Number("taaHistoryWeight", settings.taaHistoryWeight, 0.0f, 0.98f);
     root.Boolean("iblEnabled", settings.iblEnabled);
     root.Boolean("bloomEnabled", settings.bloomEnabled);
@@ -182,6 +182,8 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
         scanner->Number("restrictedMinRadiusPixels", settings.sceneScanner.restrictedMinRadiusPixels,
             SceneScannerSettings::MinRestrictedMinRadiusPixels, SceneScannerSettings::MaxRestrictedMinRadiusPixels);
         scanner->ChoiceIfValid("gaussianScanTemplate", scan.gaussianScanTemplate, GaussianScanTemplate::Spiral);
+        scanner->Number("gaussianCenterDensity", scan.gaussianCenterDensity,
+            SceneScannerSettings::MinGaussianCenterDensity, SceneScannerSettings::MaxGaussianCenterDensity);
     }
     return settings;
 }
@@ -214,7 +216,8 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
         {"bloom", {{"threshold", bloom.threshold}, {"softKnee", bloom.softKnee}, {"spread", bloom.spread}, {"clamp", bloom.clamp}}},
         {"sceneScanner", {{"gaussianSampleCount", scanner.gaussianSampleCount},
             {"restrictedMinRadiusPixels", scanner.restrictedMinRadiusPixels},
-            {"gaussianScanTemplate", static_cast<std::uint32_t>(scanner.gaussianScanTemplate)}}}
+            {"gaussianScanTemplate", static_cast<std::uint32_t>(scanner.gaussianScanTemplate)},
+            {"gaussianCenterDensity", scanner.gaussianCenterDensity}}}
     };
     (void)DeserializeRenderSettings(value);
     return value;

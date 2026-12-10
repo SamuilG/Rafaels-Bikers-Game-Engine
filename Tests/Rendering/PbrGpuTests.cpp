@@ -1,4 +1,5 @@
 #include "PbrGpuHarness.hpp"
+#include "Runtime/UserState/RenderSettings.hpp"
 #include <utility>
 namespace {
 void Near(float value, float expected, float tolerance, const char* message) {
@@ -82,9 +83,10 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
     struct Vertex { float x,y,z,u,v,nx,ny,nz; } vertices[] = {{-1,-1,.5f,0,0,0,0,1},{-1,3,.5f,0,2,0,0,1},{3,-1,.5f,2,0,0,0,1}};
     const VkBuffer vertexBuffer = gpu.Buffer(sizeof(vertices),VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,vertices).buffer;
     auto hdrPipeline = gpu.Pipeline(pbrLayout.handle,true), ldrPipeline = gpu.Pipeline(pbrLayout.handle,true,true), compositePipeline = gpu.Pipeline(compLayout.handle,false);
+    constexpr uint32_t extent = 8;
     auto draw = [&](VkPipeline pipeline, VkPipelineLayout layout, const void* push, uint32_t pushBytes,
         bool pbr, bool ldr = false, bool skybox = false, float depthClear = 1.f, Pixel* sceneMask = nullptr) {
-        constexpr uint32_t extent = 8; const uint32_t count = pbr && !ldr ? 3 : 1;
+        const uint32_t count = pbr && !ldr ? 3 : 1;
         constexpr uint32_t center = extent / 2 * extent + extent / 2;
         std::array<VkImage,3> targets{}; std::array<VkRenderingAttachmentInfo,3> attachments{};
         for (uint32_t i = 0; i < count; ++i) {
@@ -242,6 +244,103 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
     Near(draw(hdrPipeline.handle,pbrLayout.handle,&object,sizeof(object),true)[0],0,.0001f,"Per-light specular multiplier remains effective");
     std::cout << "[PASS] Production PBR HDR, PNG specialization, white furnace and direct GGX/specular controls.\n";
 
+    {
+        const auto originalScene = scene;
+        const auto originalObject = object;
+        constexpr float tangentTilt = .16f;
+        const float tangentZ = std::sqrt(1.f - tangentTilt * tangentTilt);
+        auto encodeNormal = [](float c) { return static_cast<uint8_t>(std::lround(127.5f * (c + 1.f))); };
+        std::array<std::array<uint8_t, 4>, extent * extent> fineNormals;
+        for (uint32_t y = 0; y < extent; ++y) {
+            for (uint32_t x = 0; x < extent; ++x) {
+                const float tangentX = x % 2 == 0 ? tangentTilt : -tangentTilt;
+                fineNormals[y * extent + x] = { encodeNormal(tangentX), encodeNormal(0.f), encodeNormal(tangentZ), 255 };
+            }
+        }
+        auto& normalMap = gpu.Image(extent, VK_FORMAT_R8G8B8A8_UNORM);
+        gpu.Upload(normalMap.image, extent, 1, fineNormals.data(), sizeof(fineNormals));
+        const VkImageView fineNormalView = normalMap.view;
+
+        scene.lights[0] = {0,0,1,0};
+        scene.lights[3].z = 1;
+        object.roughness = .105f;
+        updateScene();
+        const float flatPeak = draw(hdrPipeline.handle, pbrLayout.handle, &object, sizeof(object), true)[0];
+        Require(flatPeak > 100.f, "Flat reference preserves a sharp HDR specular peak");
+
+        bindImage(materialSet, 4, fineNormalView, rawSampler);
+        std::array<float, 5> jitteredPeaks{};
+        constexpr std::array<float, 5> jitterPixels = {-.5f, -.25f, 0.f, .25f, .5f};
+        for (size_t i = 0; i < jitterPixels.size(); ++i) {
+            // At half a pixel the opposing normals average to a short vector.
+            // Both sides of the fragment quad then report the same direction.
+            scene.projCam[3].x = 2.f * jitterPixels[i] / float(extent);
+            updateScene();
+            jitteredPeaks[i] = draw(hdrPipeline.handle, pbrLayout.handle, &object, sizeof(object), true)[0];
+        }
+        const auto [darkest, brightest] = std::minmax_element(jitteredPeaks.begin(), jitteredPeaks.end());
+        std::cout << "Specular HDR across projection jitter phases: " << *darkest << " to " << *brightest
+            << ", flat reference " << flatPeak << ".\n";
+        Require(*darkest > 0.f && *brightest < .02f * flatPeak,
+            "Subpixel normal variation broadens the highlight when projected samples align with the light");
+        Require(*brightest - *darkest < .01f * flatPeak,
+            "Fine normal detail stays stable over subpixel projection jitter");
+
+        // A smooth, magnified ridge faces the light at the center pixel. Its
+        // neighbors have a different slope even though the ridge is resolved.
+        constexpr uint32_t ridgeExtent = 4;
+        constexpr std::array<float, ridgeExtent> ridgeSlopes = {-.28f, -.12f, .04f, .20f};
+        std::array<Pixel, ridgeExtent * ridgeExtent> ridgeNormals;
+        for (uint32_t y = 0; y < ridgeExtent; ++y) {
+            for (uint32_t x = 0; x < ridgeExtent; ++x) {
+                const float nx = ridgeSlopes[x];
+                const float nz = std::sqrt(1.f - nx * nx);
+                ridgeNormals[y * ridgeExtent + x] = {.5f + .5f * nx, .5f, .5f + .5f * nz, 1.f};
+            }
+        }
+        auto& ridgeMap = gpu.Image(ridgeExtent, VK_FORMAT_R32G32B32A32_SFLOAT);
+        gpu.Upload(ridgeMap.image, ridgeExtent, 1, ridgeNormals.data(), sizeof(ridgeNormals));
+        scene.projCam[3].x = 0;
+        scene.lights[1].a = .01f;
+        object.base = {.85f, .57f, .19f, 1.f};
+        object.roughness = .13f;
+        updateScene();
+        bindImage(materialSet, 4, normal, rawSampler);
+        const auto alignedHighlight = draw(hdrPipeline.handle, pbrLayout.handle, &object, sizeof(object), true);
+        bindImage(materialSet, 4, ridgeMap.view, rawSampler);
+        const auto ridgeHighlight = draw(hdrPipeline.handle, pbrLayout.handle, &object, sizeof(object), true);
+        std::cout << "Resolved gold ridge HDR peak: " << ridgeHighlight[0]
+            << ", aligned reference " << alignedHighlight[0] << ".\n";
+        Require(ridgeHighlight[0] > engine::BloomSettings{}.threshold &&
+                ridgeHighlight[0] >= .65f * alignedHighlight[0],
+            "Resolved gold highlight retains bloom-worthy linear HDR intensity");
+        Require(ridgeHighlight[0] > ridgeHighlight[1] && ridgeHighlight[1] > ridgeHighlight[2],
+            "Resolved gold highlight retains its source hue");
+
+        // Model a prefiltered footprint where opposing unit tangent normals
+        // average to (0, 0, .975). The lobe still needs enough energy for Bloom.
+        std::array<Pixel, extent * extent> averagedNormals;
+        averagedNormals.fill({.5f, .5f, .9875f, 1.f});
+        auto& averagedMap = gpu.Image(extent, VK_FORMAT_R32G32B32A32_SFLOAT);
+        gpu.Upload(averagedMap.image, extent, 1, averagedNormals.data(), sizeof(averagedNormals));
+        scene.lights[1].a = .25f;
+        object.roughness = .30f;
+        updateScene();
+        bindImage(materialSet, 4, normal, rawSampler);
+        const float unfilteredPeak = draw(hdrPipeline.handle, pbrLayout.handle, &object, sizeof(object), true)[0];
+        bindImage(materialSet, 4, averagedMap.view, rawSampler);
+        const float filteredPeak = draw(hdrPipeline.handle, pbrLayout.handle, &object, sizeof(object), true)[0];
+        std::cout << "Prefiltered gold HDR peak: " << filteredPeak << ", aligned reference " << unfilteredPeak << ".\n";
+        Require(filteredPeak > engine::BloomSettings{}.threshold && filteredPeak < .6f * unfilteredPeak,
+            "Prefiltered normals broaden the HDR highlight within a bloom-preserving range");
+
+        bindImage(materialSet, 4, normal, rawSampler);
+        scene = originalScene;
+        object = originalObject;
+        updateScene();
+        std::cout << "[PASS] Production PBR specular antialiasing under subpixel projection jitter.\n";
+    }
+
     const auto beforeDirectional = scene;
     const auto beforeDirectionalObject = object;
     auto& primaryShadow = gpu.Image(1, VK_FORMAT_D32_SFLOAT, 4);
@@ -359,7 +458,7 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
 }
 void TestBloomAndEyeMeter(Gpu& gpu) {
     const VkDevice device = gpu.context.device;
-    std::array<VkDescriptorSetLayoutBinding, 4> bindings{};
+    std::array<VkDescriptorSetLayoutBinding, 5> bindings{};
     for (uint32_t i = 0; i < bindings.size(); ++i)
         bindings[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
@@ -371,8 +470,15 @@ void TestBloomAndEyeMeter(Gpu& gpu) {
         float threshold = 1.0f, softKnee = 0.5f, peakLimit = 5.0f;
         uint32_t flags{};
     } parameters;
+    struct TemporalBloom {
+        glm::vec2 currentJitter{}, previousJitter{};
+        float nearPlane = .2f, farPlane = 100.f;
+        uint32_t historyValid = 0;
+        float bloomThreshold = engine::BloomSettings{}.threshold;
+    } temporalParameters;
     static_assert(sizeof(Prefilter) == 16);
-    const VkPushConstantRange range{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Prefilter)};
+    static_assert(sizeof(TemporalBloom) == 32);
+    const VkPushConstantRange range{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(TemporalBloom)};
     VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     layoutInfo.setLayoutCount = layoutInfo.pushConstantRangeCount = 1;
     layoutInfo.pSetLayouts = &rawSetLayout; layoutInfo.pPushConstantRanges = &range;
@@ -380,6 +486,7 @@ void TestBloomAndEyeMeter(Gpu& gpu) {
     VK_CHECK(vkCreatePipelineLayout(device, &layoutInfo, nullptr, &rawLayout));
     labut2::PipelineLayout layout(device, rawLayout);
     auto prefilter = gpu.Pipeline(rawLayout, false, false, false, false, false, false, false, "bloom_prefilter.frag.spv");
+    auto temporal = gpu.Pipeline(rawLayout, false, false, false, false, false, false, false, "bloom_temporal.frag.spv");
     auto downsample = gpu.Pipeline(rawLayout, false, false, false, false, false, false, false, "bloom_downsample.frag.spv");
     auto upsample = gpu.Pipeline(rawLayout, false, false, false, false, false, false, false, "bloom_upsample.frag.spv");
     constexpr VkFormat meterFormat = VK_FORMAT_R32_SFLOAT;
@@ -402,6 +509,10 @@ void TestBloomAndEyeMeter(Gpu& gpu) {
     VkSampler rawSampler{};
     VK_CHECK(vkCreateSampler(device, &samplerInfo, nullptr, &rawSampler));
     labut2::Sampler sampler(device, rawSampler);
+    samplerInfo.minFilter = samplerInfo.magFilter = VK_FILTER_NEAREST;
+    VkSampler rawNearest{};
+    VK_CHECK(vkCreateSampler(device, &samplerInfo, nullptr, &rawNearest));
+    labut2::Sampler nearest(device, rawNearest);
 
     auto texture = [&](uint32_t size, const std::vector<Pixel>& pixels) {
         const auto& image = gpu.Image(size, VK_FORMAT_R32G32B32A32_SFLOAT);
@@ -409,12 +520,13 @@ void TestBloomAndEyeMeter(Gpu& gpu) {
         return image.view;
     };
     const auto black = texture(1, {{0, 0, 0, 0}}), white = texture(1, {{1, 1, 1, 1}});
-    auto draw = [&](VkPipeline pipeline, uint32_t size, std::array<VkImageView, 4> sources,
+    auto draw = [&](VkPipeline pipeline, uint32_t size, std::array<VkImageView, 5> sources,
                     const void* push = nullptr, uint32_t bytes = 0, VkFormat outputFormat = VK_FORMAT_R16G16B16A16_SFLOAT) {
-        std::array<VkDescriptorImageInfo, 4> images{};
-        std::array<VkWriteDescriptorSet, 4> writes{};
+        std::array<VkDescriptorImageInfo, 5> images{};
+        std::array<VkWriteDescriptorSet, 5> writes{};
         for (uint32_t i = 0; i < images.size(); ++i) {
-            images[i] = {rawSampler, sources[i] ? sources[i] : black, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            images[i] = {pipeline == temporal.handle && i >= 2 ? rawNearest : rawSampler,
+                sources[i] ? sources[i] : black, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
             writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             writes[i].dstSet = set; writes[i].dstBinding = i; writes[i].descriptorCount = 1;
             writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; writes[i].pImageInfo = &images[i];
@@ -509,6 +621,78 @@ void TestBloomAndEyeMeter(Gpu& gpu) {
     Require(widePixels.back()[0] < narrowPixels.back()[0] && widePixels[4][0] > narrowPixels[4][0],
         "Higher spread moves energy from a narrow highlight into a wider halo");
     std::cout << "[PASS] Bloom pyramid flat-field gain and adjustable halo spread.\n";
+
+    constexpr uint32_t bloomSize = 3, sceneSize = 5;
+    constexpr size_t center = bloomSize * (bloomSize / 2) + bloomSize / 2;
+    constexpr float surfaceDepth = 5.f;
+    const float nearPlane = temporalParameters.nearPlane, farPlane = temporalParameters.farPlane;
+    const float deviceDepth = ((surfaceDepth - nearPlane) * farPlane) / ((farPlane - nearPlane) * surfaceDepth);
+    const std::vector<float> depthPixels(sceneSize * sceneSize, deviceDepth);
+    auto& depthImage = gpu.Image(sceneSize, VK_FORMAT_D32_SFLOAT);
+    gpu.Upload(depthImage.image, sceneSize, 1, depthPixels.data(), depthPixels.size() * sizeof(float), VK_IMAGE_ASPECT_DEPTH_BIT);
+    const auto depthView = depthImage.view;
+    const auto motion = texture(sceneSize, std::vector<Pixel>(sceneSize * sceneSize, Pixel{}));
+    const auto metadata = texture(sceneSize, std::vector<Pixel>(sceneSize * sceneSize, Pixel{1, 0, 0, 1}));
+    const auto portalMetadata = texture(sceneSize, std::vector<Pixel>(sceneSize * sceneSize, Pixel{1, 0, 0, 2}));
+    const auto rawBloom = [&](float peak) {
+        std::vector<Pixel> pixels(bloomSize * bloomSize, {0.f, 0.f, 0.f, 1.f});
+        pixels[center] = {peak, peak * .5f, peak * .125f, 1.f};
+        return texture(bloomSize, pixels);
+    };
+    constexpr float lowPeak = 0.f, highPeak = .08f;
+    const auto dimBloom = rawBloom(lowPeak);
+    const auto brightBloom = rawBloom(highPeak);
+    const auto makeHistory = [&](float depth) {
+        return texture(bloomSize, std::vector<Pixel>(bloomSize * bloomSize, Pixel{.065f, .0325f, .008125f, depth}));
+    };
+    const auto resolveBloom = [&](VkImageView current, VkImageView history, VkImageView coverage, VkImageView velocity = {}) {
+        return draw(temporal.handle, bloomSize, {current, history, depthView, velocity ? velocity : motion, coverage},
+            &temporalParameters, sizeof(temporalParameters));
+    };
+    const auto previous = makeHistory(surfaceDepth);
+    const auto firstFrame = gpu.Read(resolveBloom(brightBloom, previous, metadata).first, bloomSize)[center];
+    Near(firstFrame[0], highPeak, .003f, "A reset Bloom frame uses only current radiance");
+    Near(firstFrame[3], surfaceDepth, .02f, "Bloom history stores linear surface depth");
+    temporalParameters.currentJitter.x = .5f;
+    const auto jitteredFirst = gpu.Read(resolveBloom(brightBloom, previous, metadata).first, bloomSize)[center];
+    Near(jitteredFirst[0], highPeak * (2.f / 3.f), .003f, "Bloom removes projection jitter across an odd final block");
+    temporalParameters.currentJitter.x = 0.f;
+    temporalParameters.historyValid = 1;
+    const auto validHistory = gpu.Read(resolveBloom(dimBloom, previous, metadata).first, bloomSize)[center];
+    Require(validHistory[0] > lowPeak + .01f, "Bloom uses history on a matching visible surface");
+    const auto disoccluded = gpu.Read(resolveBloom(brightBloom, makeHistory(30.f), metadata).first, bloomSize)[center];
+    Near(disoccluded[0], highPeak, .003f, "Bloom rejects history from a different depth");
+    const auto throughPortal = gpu.Read(resolveBloom(brightBloom, previous, portalMetadata).first, bloomSize)[center];
+    Near(throughPortal[0], highPeak, .003f, "Portals retain their current-frame Bloom radiance");
+    Require(throughPortal[3] < -1.f, "Bloom Portal pixels cannot seed future history");
+
+    std::vector<Pixel> shiftedHistory(bloomSize * bloomSize, {0.f, 0.f, 0.f, surfaceDepth});
+    shiftedHistory[center + 1] = {.065f, .0325f, .008125f, surfaceDepth};
+    const auto shifted = texture(bloomSize, shiftedHistory);
+    const auto velocity = texture(sceneSize, std::vector<Pixel>(sceneSize * sceneSize, Pixel{2.f, 0.f, 0.f, 0.f}));
+    temporalParameters.previousJitter.x = .5f;
+    const auto reprojected = gpu.Read(resolveBloom(dimBloom, shifted, metadata, velocity).first, bloomSize)[center];
+    Require(reprojected[0] > .03f, "Bloom follows previous-minus-current pixel motion after removing jitter");
+    temporalParameters.previousJitter.x = 0.f;
+
+    VkImageView historyView = previous;
+    constexpr int warmup = 16, measured = 8;
+    float resolvedMin = 1.f, resolvedMax = 0.f, resolvedSum = 0.f;
+    for (int index = 0; index < warmup + measured; ++index) {
+        const auto [image, view] = resolveBloom(index % 2 == 0 ? dimBloom : brightBloom, historyView, metadata);
+        historyView = view;
+        if (index < warmup) continue;
+        const float peak = gpu.Read(image, bloomSize)[center][0];
+        resolvedMin = std::min(resolvedMin, peak);
+        resolvedMax = std::max(resolvedMax, peak);
+        resolvedSum += peak;
+    }
+    const float resolvedMean = resolvedSum / measured, rawMean = (lowPeak + highPeak) * .5f;
+    std::cout << "Temporal Bloom peak across alternating frames: " << resolvedMin << " to " << resolvedMax
+        << ", mean " << resolvedMean << " (raw " << rawMean << ").\n";
+    Require(resolvedMax - resolvedMin < .65f * (highPeak - lowPeak), "Temporal Bloom reduces alternating flicker");
+    Near(resolvedMean, rawMean, .1f * rawMean, "Temporal Bloom retains dim highlight energy");
+    std::cout << "[PASS] DLAA Bloom temporal stabilization, first frame, disocclusion and Portal rejection.\n";
 
     // Sky, a quarter-covered surface, blank editor paper, and a Portal.
     const auto meteringScene = texture(2, {{4, .5f, 2, 1}, {1, .125f, .5f, .25f}, {8, 8, 8, 0}, {16, 8, 4, 1}});

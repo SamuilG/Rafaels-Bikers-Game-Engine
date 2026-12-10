@@ -1570,6 +1570,12 @@ namespace engine {
                     scanner.gaussianScanTemplate = static_cast<GaussianScanTemplate>(scanTemplate);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("%s", _SL("Applies to the next right-click scan."));
+                ImGui::SliderFloat(_SL("Gaussian center density"), &scanner.gaussianCenterDensity,
+                    SceneScannerSettings::MinGaussianCenterDensity, SceneScannerSettings::MaxGaussianCenterDensity,
+                    "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", _SL("0 gives uniform density. Higher values concentrate samples at the center.\n"
+                        "Applies to the next right-click scan with any template."));
                 ImGui::SliderFloat(_SL("Restricted point radius"), &scanner.restrictedMinRadiusPixels,
                     SceneScannerSettings::MinRestrictedMinRadiusPixels, SceneScannerSettings::MaxRestrictedMinRadiusPixels,
                     "%.2f px", ImGuiSliderFlags_AlwaysClamp);
@@ -1597,21 +1603,22 @@ namespace engine {
             if (diagnosticsActive) ImGui::TextWrapped("%s", _SL("Diagnostic views display their rendering data directly. Return to Default to adjust scene effects."));
             ImGui::BeginDisabled(diagnosticsActive);
             ImGui::SeparatorText("Anti-aliasing");
-            const bool dlssRequested = render.superResolution == SuperResolution::DlssQuality;
             ImGui::TextUnformatted("Super Resolution");
             ImGui::SameLine();
             ImGui::SetNextItemWidth(-1.0f);
-            if (ImGui::BeginCombo("##SuperResolution", dlssRequested ? "DLSS Quality" : "Off")) {
-                if (ImGui::Selectable("Off", !dlssRequested)) render.superResolution = SuperResolution::Off;
-                ImGui::BeginDisabled(!capabilities.dlssAvailable);
-                if (ImGui::Selectable("DLSS Quality", dlssRequested)) render.superResolution = SuperResolution::DlssQuality;
-                ImGui::EndDisabled();
+            if (ImGui::BeginCombo("##SuperResolution", SuperResolutionLabel(render.superResolution))) {
+                for (const auto mode : {SuperResolution::Off, SuperResolution::DlssQuality, SuperResolution::Dlaa}) {
+                    ImGui::BeginDisabled(mode != SuperResolution::Off && !capabilities.dlssAvailable);
+                    if (ImGui::Selectable(SuperResolutionLabel(mode), render.superResolution == mode))
+                        render.superResolution = mode;
+                    ImGui::EndDisabled();
+                }
                 ImGui::EndCombo();
             }
             if (!capabilities.dlssAvailable) ImGui::TextDisabled("%s", capabilities.dlssStatus);
-            else if (dlssRequested) {
+            else if (render.superResolution != SuperResolution::Off) {
                 if (render.path != RenderPath::Deferred || !editor.lastRenderedGameViewport)
-                    ImGui::TextDisabled("DLSS Quality applies to the Deferred Game Viewport.");
+                    ImGui::TextDisabled("%s applies to the Deferred Game Viewport.", SuperResolutionLabel(render.superResolution));
                 else ImGui::TextDisabled("%s", capabilities.dlssStatus);
             }
             ImGui::BeginDisabled(render.path == RenderPath::Deferred);

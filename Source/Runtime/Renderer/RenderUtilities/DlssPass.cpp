@@ -27,12 +27,13 @@ void Barrier(VkCommandBuffer cmd, VkImage image, VkImageSubresourceRange range, 
 }
 }
 
-bool DlssPass::Configure(const lut::VulkanWindow& window, const lut::Allocator& allocator, VkExtent2D output) {
+bool DlssPass::Configure(const lut::VulkanWindow& window, const lut::Allocator& allocator, lut::DlssMode mode, VkExtent2D output) {
     VkFormatProperties format{};
     vkGetPhysicalDeviceFormatProperties(window.physicalDevice, kHdrFormat, &format);
     constexpr VkFormatFeatureFlags required = VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT
         | VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
-    if ((format.optimalTilingFeatures & required) != required || !mNgx.Configure(window, output, mInput)) return false;
+    if ((format.optimalTilingFeatures & required) != required || !mNgx.Configure(window, mode, output, mInput)) return false;
+    mMode = mode;
     mOutput = output;
     mColor = create_offscreen_buffer(window, allocator, output, VK_IMAGE_USAGE_STORAGE_BIT);
     mDepth = create_depth_buffer(window, allocator, output);
@@ -125,8 +126,9 @@ void DlssPass::Record(VkCommandBuffer cmd, const ImageAndView& color, const Imag
     const TemporalAntiAliasing& temporal, FrameGraph* frameGraph) {
     PrepareMotion(cmd, depth, temporal, frameGraph);
     FrameGraphCapture graph(frameGraph);
-    graph.Image(mColor.image, "DLSS HDR output", mOutput, kHdrFormat);
-    graph.Pass("DLSS Super Resolution", "Upscaling");
+    const bool nativeAa = mMode == lut::DlssMode::Dlaa;
+    graph.Image(mColor.image, nativeAa ? "DLAA HDR output" : "DLSS HDR output", mOutput, kHdrFormat);
+    graph.Pass(nativeAa ? "DLAA" : "DLSS Super Resolution", nativeAa ? "Temporal AA" : "Upscaling");
     for (const auto image : {color.image, depth.image, mMotion.image}) graph.Use(image, Access::Sample);
     graph.Use(mColor.image, Access::StorageWrite);
     // Synchronize previous readers of the shared targets and graphics producers with NGX compute.
@@ -138,7 +140,8 @@ void DlssPass::Record(VkCommandBuffer cmd, const ImageAndView& color, const Imag
         {mMotion.image, mMotion.view}, {mColor.image, mColor.view},
         mInput, mOutput, jitter.x, jitter.y, !temporal.HistoryValid());
     if (mFailed) {
-        graph.Pass("Spatial fallback / failed DLSS frame", "Upscaling");
+        graph.Pass(nativeAa ? "Spatial fallback / failed DLAA frame" : "Spatial fallback / failed DLSS frame",
+            nativeAa ? "Temporal AA" : "Upscaling");
         graph.Use(color.image, Access::CopySource);
         graph.Use(mColor.image, Access::CopyDestination);
         Barrier(cmd, color.image, kColorRange, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -159,8 +162,10 @@ void DlssPass::Record(VkCommandBuffer cmd, const ImageAndView& color, const Imag
 void DlssPass::PrepareMotion(VkCommandBuffer cmd, const ImageAndView& depth,
     const TemporalAntiAliasing& temporal, FrameGraph* frameGraph) {
     FrameGraphCapture graph(frameGraph);
-    graph.Image(mMotion.image, "DLSS motion vectors (pixels)", mInput, kMotionFormat);
-    graph.Pass("Prepare DLSS motion vectors", "Upscaling");
+    const bool nativeAa = mMode == lut::DlssMode::Dlaa;
+    graph.Image(mMotion.image, nativeAa ? "DLAA motion vectors (pixels)" : "DLSS motion vectors (pixels)", mInput, kMotionFormat);
+    graph.Pass(nativeAa ? "Prepare DLAA motion vectors" : "Prepare DLSS motion vectors",
+        nativeAa ? "Temporal AA" : "Upscaling");
     graph.Use(depth.image, Access::Sample);
     graph.Use(temporal.Motion().image, Access::Sample);
     graph.Use(mMotion.image, Access::Color);

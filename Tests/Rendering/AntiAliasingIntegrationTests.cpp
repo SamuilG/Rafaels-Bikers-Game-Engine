@@ -427,33 +427,90 @@ void RunEditorRegression() {
             Require(half.width == (full.width + 1) / 2 && half.height == (full.height + 1) / 2,
                 "SSAO trace did not round up the half-resolution extent");
         };
-        auto checkBloom = [&](bool enabled) {
+        struct BloomHistory {
+            uint64_t readImage = 0;
+            uint64_t writeImage = 0;
+        };
+        auto checkBloom = [&](bool enabled, bool temporal = false) {
             const auto& graph = renderer.GetFrameGraph();
+            const auto resolve = std::find_if(graph.passes.begin(), graph.passes.end(), [](const auto& pass) {
+                return pass.name == "DLAA Bloom temporal resolve";
+            });
+            Require((resolve != graph.passes.end()) == temporal, "Bloom temporal pass did not match the active anti-aliasing path");
             if (!enabled) {
                 Require(std::none_of(graph.passes.begin(), graph.passes.end(), [](const auto& pass) {
                     return pass.name.starts_with("Bloom ");
                 }), "Disabled Bloom recorded filter passes");
-                return;
+                return BloomHistory{};
             }
             const auto prefilter = passIndex("Bloom prefilter");
+            const auto downsample = passIndex("Bloom downsample 2");
             const auto upsample = passIndex("Bloom upsample 1");
             const auto composite = passIndex("Composite / tone mapping");
-            Require(prefilter < passIndex("Bloom downsample 2") &&
-                passIndex("Bloom downsample 2") < upsample && upsample < composite, "Bloom stages ran out of order");
+            Require(prefilter < downsample && downsample < upsample && upsample < composite, "Bloom stages ran out of order");
             const auto& prefilterPass = graph.passes[prefilter];
             const auto source = std::find_if(prefilterPass.uses.begin(), prefilterPass.uses.end(), [&](const auto& use) {
                 return use.access == FrameGraph::Access::Sample && graph.textures[use.texture].name == "Scene color";
             });
             Require(source != prefilterPass.uses.end(), "Bloom did not sample the scene HDR input");
             const auto& sourceSize = graph.textures[source->texture].desc;
+            const auto reads = [](const auto& pass, const auto& output) {
+                return std::any_of(pass.uses.begin(), pass.uses.end(), [&](const auto& use) {
+                    return use.texture == output.texture && use.access == FrameGraph::Access::Sample &&
+                        use.input == output.output && use.input != FrameGraph::Invalid;
+                });
+            };
+            const auto raw = std::find_if(prefilterPass.uses.begin(), prefilterPass.uses.end(), [](const auto& use) {
+                return use.access == FrameGraph::Access::Color;
+            });
+            Require(raw != prefilterPass.uses.end(), "Bloom prefilter lost its color target");
+            const auto& rawSize = graph.textures[raw->texture].desc;
+            Require(rawSize.width == (sourceSize.width + 1) / 2 && rawSize.height == (sourceSize.height + 1) / 2,
+                "Bloom prefilter did not allocate a rounded-up half-resolution output");
+
+            BloomHistory history;
+            const FrameGraph::Use* firstLevel = &*raw;
+            if (temporal) {
+                const auto resolveIndex = size_t(resolve - graph.passes.begin());
+                Require(prefilter < resolveIndex && resolveIndex < downsample && reads(*resolve, *raw),
+                    "DLAA Bloom must resolve the current prefilter output before reconstructing the pyramid");
+                for (const char* name : {"Scene depth", "DLAA motion vectors (pixels)"}) {
+                    const auto sample = std::find_if(resolve->uses.begin(), resolve->uses.end(), [&](const auto& use) {
+                        const auto& texture = graph.textures[use.texture];
+                        return use.access == FrameGraph::Access::Sample && use.input != FrameGraph::Invalid &&
+                            texture.name == name && texture.desc.width == sourceSize.width && texture.desc.height == sourceSize.height;
+                    });
+                    Require(sample != resolve->uses.end(), "DLAA Bloom lost full-resolution depth or pixel-space motion");
+                }
+                const auto filtered = std::find_if(resolve->uses.begin(), resolve->uses.end(), [](const auto& use) {
+                    return use.access == FrameGraph::Access::Color;
+                });
+                Require(filtered != resolve->uses.end() && filtered->texture != raw->texture,
+                    "DLAA Bloom did not write a separate history target");
+                const auto& filteredTexture = graph.textures[filtered->texture];
+                Require(filteredTexture.desc.width == rawSize.width && filteredTexture.desc.height == rawSize.height,
+                    "DLAA Bloom history was not half resolution");
+                history.writeImage = filteredTexture.image;
+                firstLevel = &*filtered;
+                for (const auto& use : resolve->uses) {
+                    if (use.access != FrameGraph::Access::Sample || use.input == FrameGraph::Invalid) continue;
+                    const auto& prior = graph.textures[use.texture];
+                    const auto& version = graph.versions[use.input];
+                    if (version.producer != FrameGraph::Invalid || !prior.desc.importedContents ||
+                        prior.desc.width != rawSize.width || prior.desc.height != rawSize.height) continue;
+                    Require(history.readImage == 0 && prior.image != history.writeImage,
+                        "DLAA Bloom read multiple histories or sampled the history it was writing");
+                    history.readImage = prior.image;
+                }
+            }
+            Require(reads(graph.passes[downsample], *firstLevel) && reads(graph.passes[upsample], *firstLevel),
+                "Bloom pyramid did not reconstruct from the frame's level zero");
             const auto& output = graph.passes[upsample].uses.back();
             const auto& target = graph.textures[output.texture].desc;
-            Require(target.width == (sourceSize.width + 1) / 2 && target.height == (sourceSize.height + 1) / 2,
+            Require(target.width == rawSize.width && target.height == rawSize.height,
                 "Bloom did not allocate a rounded-up half-resolution output from its HDR source");
-            const auto& compositePass = graph.passes[composite];
-            Require(std::any_of(compositePass.uses.begin(), compositePass.uses.end(), [&](const auto& use) {
-                return use.texture == output.texture && use.access == FrameGraph::Access::Sample && use.input == output.output;
-            }), "The composite did not read the reconstructed Bloom image");
+            Require(reads(graph.passes[composite], output), "The composite did not read the reconstructed Bloom image");
+            return history;
         };
         auto checkHdr = [&](bool bloom = true) {
             const std::vector<const char*> order{"G-buffer (opaque / skinned)","Deferred lighting (PBR / shadows / IBL)",
@@ -856,84 +913,128 @@ void RunEditorRegression() {
             state.vehiclePresentation.Update(0.25f, player, state.level, effectsFrame, 0, 0);
             renderer.AddParticleGroup(32);
             for (int i = 0; i < 8; ++i) frame();
-            Require(state.capabilities.dlssActive, state.capabilities.dlssStatus);
-            Require(!containsPass("TAA history resolve") && containsPass("Portal A forward MRT"),
-                "DLSS did not replace main TAA or lost the Portal subview");
-            const auto checkDlss = [&]() {
+            const auto checkNgx = [&](bool nativeAa = false) {
+                Require(state.capabilities.dlssActive, state.capabilities.dlssStatus);
+                Require(!containsPass("TAA history resolve") && containsPass("Portal A forward MRT"),
+                    "NGX did not replace main TAA or lost the Portal subview");
+                Require(!containsPass("Spatial fallback / failed DLAA frame") &&
+                    !containsPass("Spatial fallback / failed DLSS frame"), "NGX evaluation used a spatial fallback");
+                Require(!containsPass(nativeAa ? "DLSS Super Resolution" : "DLAA"), "Recorded an unexpected NGX mode");
                 checkSsaoHalf();
                 const auto& graph = renderer.GetFrameGraph();
-                const auto& pass = graph.passes[passIndex("DLSS Super Resolution")];
-                Require(pass.gpu.milliseconds.has_value(), "Missing DLSS GPU timing");
+                const auto resolve = passIndex(nativeAa ? "DLAA" : "DLSS Super Resolution");
+                const auto& pass = graph.passes[resolve];
+                Require(pass.gpu.milliseconds.has_value(), "Missing NGX GPU timing");
                 const auto& depth = graph.passes[passIndex("Reconstruct post-process depth")];
-                Require(passIndex("Forward transparency (HDR)") < passIndex("DLSS Super Resolution") &&
+                Require(passIndex("Forward transparency (HDR)") < resolve &&
                     passIndex("Reconstruct post-process depth") < passIndex("Composite / tone mapping"),
-                    "Incorrect HDR upscaling or output depth pass order");
-                checkBloom(true);
-                Require(passIndex("DLSS Super Resolution") < passIndex("Bloom prefilter"), "DLSS and Bloom pass order changed");
-                Require(passIndex("DLSS Super Resolution") < passIndex("Eye adaptation metering") &&
-                    state.renderStats.eyeAdaptation.hasMeasurement, "Eye adaptation did not meter the DLSS view");
+                    "Incorrect HDR resolve or output depth pass order");
+                checkBloom(true, nativeAa);
+                Require(resolve < passIndex("Bloom prefilter"), "NGX and Bloom pass order changed");
+                Require(resolve < passIndex("Eye adaptation metering") &&
+                    state.renderStats.eyeAdaptation.hasMeasurement, "Eye adaptation did not meter the NGX view");
                 const auto sceneHdr = std::find_if(pass.uses.begin(), pass.uses.end(), [&](const auto& use) {
                     return use.access == FrameGraph::Access::Sample && graph.textures[use.texture].name == "Scene color";
                 });
-                Require(sceneHdr != pass.uses.end() && sceneHdr->input != FrameGraph::Invalid, "DLSS did not read scene HDR");
+                Require(sceneHdr != pass.uses.end() && sceneHdr->input != FrameGraph::Invalid, "NGX did not read scene HDR");
                 const auto& prefilter = graph.passes[passIndex("Bloom prefilter")];
                 Require(std::any_of(prefilter.uses.begin(), prefilter.uses.end(), [&](const auto& use) {
                     return use.access == FrameGraph::Access::Sample && use.texture == sceneHdr->texture && use.input == sceneHdr->input;
-                }), "Bloom did not read the same scene HDR version as DLSS");
-                const auto dlssHdr = std::find_if(pass.uses.begin(), pass.uses.end(), [&](const auto& use) {
-                    return use.access == FrameGraph::Access::StorageWrite && graph.textures[use.texture].name == "DLSS HDR output";
+                }), "Bloom did not read the same scene HDR version as NGX");
+                const auto resolvedHdr = std::find_if(pass.uses.begin(), pass.uses.end(), [&](const auto& use) {
+                    return use.access == FrameGraph::Access::StorageWrite &&
+                        graph.textures[use.texture].name == (nativeAa ? "DLAA HDR output" : "DLSS HDR output");
                 });
-                Require(dlssHdr != pass.uses.end() && dlssHdr->output != FrameGraph::Invalid, "DLSS did not write an HDR output");
-                const auto readsDlssHdr = [&](const char* name) {
+                Require(resolvedHdr != pass.uses.end() && resolvedHdr->output != FrameGraph::Invalid, "NGX did not write an HDR output");
+                const auto readsResolvedHdr = [&](const char* name) {
                     const auto& consumer = graph.passes[passIndex(name)];
                     return std::any_of(consumer.uses.begin(), consumer.uses.end(), [&](const auto& use) {
-                        return use.access == FrameGraph::Access::Sample && use.texture == dlssHdr->texture &&
-                            use.input == dlssHdr->output;
+                        return use.access == FrameGraph::Access::Sample && use.texture == resolvedHdr->texture &&
+                            use.input == resolvedHdr->output;
                     });
                 };
-                Require(!readsDlssHdr("Bloom prefilter"), "Bloom used temporally reconstructed HDR");
-                Require(readsDlssHdr("Eye adaptation metering") && readsDlssHdr("Composite / tone mapping"),
-                    "Eye adaptation or the base color composite lost the DLSS HDR output");
+                Require(!readsResolvedHdr("Bloom prefilter"), "Bloom used temporally reconstructed HDR");
+                Require(readsResolvedHdr("Eye adaptation metering") && readsResolvedHdr("Composite / tone mapping"),
+                    "Eye adaptation or the base color composite lost the NGX HDR output");
                 checkVolumetric(true);
-                Require(passIndex("Copy volumetric lighting to scene") < passIndex("DLSS Super Resolution"),
-                    "Volumetric lighting ran after HDR upscaling");
+                Require(passIndex("Copy volumetric lighting to scene") < resolve, "Volumetric lighting ran after HDR resolve");
                 Require(depth.uses.size() == 2, "Depth reconstruction lost its input or output");
-                const auto input = graph.textures[depth.uses[0].texture].desc;
-                const auto output = graph.textures[depth.uses[1].texture].desc;
-                Require(input.width < output.width && input.height < output.height &&
-                    output.width == graph.profileContext.width && output.height == graph.profileContext.height,
-                    "DLSS render / output extents are incorrect");
+                const auto& input = graph.textures[depth.uses[0].texture].desc;
+                const auto& output = graph.textures[depth.uses[1].texture].desc;
+                const auto& colorInput = graph.textures[sceneHdr->texture].desc;
+                const auto& colorOutput = graph.textures[resolvedHdr->texture].desc;
+                Require(output.width == graph.profileContext.width && output.height == graph.profileContext.height &&
+                    colorOutput.width == output.width && colorOutput.height == output.height &&
+                    colorInput.width == input.width && colorInput.height == input.height, "NGX color and depth extents disagree");
+                if (nativeAa)
+                    Require(input.width == output.width && input.height == output.height, "DLAA did not render at native resolution");
+                else
+                    Require(input.width < output.width && input.height < output.height, "DLSS Quality did not upscale");
                 const auto motion = std::find_if(pass.uses.begin(), pass.uses.end(), [&](const auto& use) {
                     const auto& texture = graph.textures[use.texture];
-                    return texture.name == "DLSS motion vectors (pixels)" && texture.desc.format == "RG16F" &&
+                    return texture.name == (nativeAa ? "DLAA motion vectors (pixels)" : "DLSS motion vectors (pixels)") &&
+                        texture.desc.format == "RG16F" &&
                         texture.desc.width == input.width && texture.desc.height == input.height;
                 });
-                Require(motion != pass.uses.end() && passIndex("Prepare DLSS motion vectors") < passIndex("DLSS Super Resolution"),
-                    "DLSS did not read dense, input-resolution motion");
+                Require(motion != pass.uses.end() &&
+                    passIndex(nativeAa ? "Prepare DLAA motion vectors" : "Prepare DLSS motion vectors") < resolve,
+                    "NGX did not read dense, input-resolution motion");
                 for (const char* name : {"Portal shard refraction", "Particles / debug overlays", "Camera effects / viewport output"}) {
                     const auto& overlay = graph.passes[passIndex(name)];
                     Require(std::any_of(overlay.uses.begin(), overlay.uses.end(), [&](const auto& use) {
                         return use.texture == depth.uses[1].texture;
                     }), "An output-resolution effect did not use reconstructed depth");
                 }
-                std::cout << "PASS DLSS " << input.width << 'x' << input.height << " to " << output.width << 'x'
+                std::cout << "PASS " << (nativeAa ? "DLAA " : "DLSS ") << input.width << 'x' << input.height
+                    << " to " << output.width << 'x'
                     << output.height << ", GPU " << *pass.gpu.milliseconds << " ms\n";
+                return VkExtent2D{output.width, output.height};
             };
-            checkDlss();
+            checkNgx();
             glfwSetWindowSize(renderer.GetGLFWWindow(), 1024, 680);
             for (int i = 0; i < 8; ++i) frame();
-            Require(state.capabilities.dlssActive, state.capabilities.dlssStatus);
-            checkDlss();
+            const auto qualityExtent = checkNgx();
+            state.render.superResolution = SuperResolution::Dlaa;
+            for (int i = 0; i < 8; ++i) frame();
+            const auto dlaaExtent = checkNgx(true);
+            Require(dlaaExtent.width == qualityExtent.width && dlaaExtent.height == qualityExtent.height,
+                "Switching to DLAA changed the viewport extent");
+            const auto beforeBloomToggle = checkBloom(true, true);
+            Require(beforeBloomToggle.readImage != 0, "DLAA Bloom did not reuse history after warmup");
+            frame();
+            const auto nextBloom = checkBloom(true, true);
+            Require(nextBloom.readImage == beforeBloomToggle.writeImage && nextBloom.writeImage == beforeBloomToggle.readImage,
+                "DLAA Bloom history did not ping-pong across consecutive frames");
+            state.render.bloomEnabled = false;
+            // Drain the delayed GPU graph snapshots so re-enabling must
+            // publish the new layout, including its first history-free pass.
+            for (int i = 0; i < 8; ++i) frame();
+            checkBloom(false);
+            Require(state.capabilities.dlssActive && containsPass("DLAA"), "Disabling Bloom interrupted DLAA");
+            state.render.bloomEnabled = true;
+            frame();
+            const auto restartedBloom = checkBloom(true, true);
+            Require(restartedBloom.readImage == 0, "Re-enabling Bloom reused stale DLAA history");
+            for (int i = 0; i < 8; ++i) frame();
+            Require(checkBloom(true, true).readImage != 0, "DLAA Bloom did not rebuild history after re-enabling");
+            std::cout << "PASS DLAA half-resolution Bloom history, ping-pong and live Bloom toggle\n";
+            state.render.superResolution = SuperResolution::DlssQuality;
+            for (int i = 0; i < 8; ++i) frame();
+            const auto restoredQualityExtent = checkNgx();
+            Require(restoredQualityExtent.width == qualityExtent.width && restoredQualityExtent.height == qualityExtent.height,
+                "Restoring DLSS Quality changed the viewport extent");
             state.render.eyeAdaptation = {};
             state.render.volumetricLighting = {};
             volumeSun.destruct();
             state.render.path = RenderPath::Forward;
             for (int i = 0; i < 4; ++i) frame();
             Require(!state.capabilities.dlssActive && !containsPass("DLSS Super Resolution"), "Forward path recorded DLSS");
+            checkBloom(true);
             state.render.path = RenderPath::Deferred;
             state.render.superResolution = SuperResolution::Off;
             for (int i = 0; i < 4; ++i) frame();
             Require(!state.capabilities.dlssActive && containsPass("TAA history resolve"), "Turning DLSS off did not restore TAA");
+            checkBloom(true);
         } else {
             std::cout << "PASS native path with DLSS unavailable (" << state.capabilities.dlssStatus << ")\n";
         }
