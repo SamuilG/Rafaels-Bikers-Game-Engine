@@ -1,6 +1,7 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
 #include "ssao_geometry.glsl"
+#include "ao_trace_parameters.glsl"
 
 layout(location = 0) in vec2 inUV;
 layout(location = 0) out float oAoColor;
@@ -8,11 +9,6 @@ layout(location = 0) out float oAoColor;
 layout(set = 0, binding = 0) uniform sampler2D uDepthMap;
 layout(set = 0, binding = 1) uniform sampler2D uNormalMap;
 layout(set = 0, binding = 2) uniform sampler2D uOccluderDepthMap;
-
-layout(push_constant) uniform SsaoParameters {
-    layout(offset = 0) float halfResolution;
-    layout(offset = 12) float useOccluderDepth;
-} pc;
 
 layout(set = 0, binding = 3) uniform SceneUniforms {
     mat4 view;
@@ -30,6 +26,11 @@ vec3 reconstructViewPos(vec2 uv, float depth, mat4 projInv) {
 }
 
 void main() {
+    if (pc.strength <= 0.0 || pc.radius <= 0.0) {
+        oAoColor = 1.0;
+        return;
+    }
+
     bool halfResolution = pc.halfResolution > 0.5;
     ivec2 representative = ivec2(0);
     vec2 uv = inUV;
@@ -61,14 +62,14 @@ void main() {
     // ==========================================
     // 物理参数调优
     // ==========================================
-    float radius = 1.5;  // 缩小半径，只捕捉角落的细节遮挡
+    float radius = pc.radius;  // 缩小半径，只捕捉角落的细节遮挡
     
     // 【核心修复 2】：Bias 调优
     // 1.0 的 bias 在 1单位=1米 的游戏里意味着“忽略1米以内的厚度”，太大了！
     // 修改为 0.05 左右，刚好能避免平地上的自我遮挡噪点
-    float bias = 0.05;    
+    float bias = pc.bias;
 
-    float power = 7.0; // 加深死角的黑度
+    float power = pc.ssaoPower; // 加深死角的黑度
 
     vec3 randomVec = normalize(vec3(
         hash(uv) * 2.0 - 1.0,
@@ -119,5 +120,5 @@ void main() {
     }
 
     occlusion = 1.0 - (occlusion / float(kernelSize));
-    oAoColor = pow(occlusion, power);
+    oAoColor = applyAoStrength(pow(occlusion, power));
 }

@@ -1,3 +1,4 @@
+#include "AoTraceParameters.hpp"
 #include "TransparencyAttachments.hpp"
 #include "setup.hpp"
 #include "SkyboxAttachments.hpp"
@@ -3249,11 +3250,10 @@ lut::DescriptorSetLayout create_ssao_descriptor_layout(lut::VulkanContext const&
 }
 lut::PipelineLayout create_ssao_pipeline_layout(lut::VulkanContext const& aContext, VkDescriptorSetLayout aSsaoLayout)
 {
-	// PushConstants 对应 Shader 中的 4 个 float = 16 bytes
 	VkPushConstantRange pcRange{};
 	pcRange.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 	pcRange.offset = 0;
-	pcRange.size = sizeof(float) * 4;
+	pcRange.size = sizeof(engine::AoTraceParameters);
 
 	VkPipelineLayoutCreateInfo info{};
 	info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;

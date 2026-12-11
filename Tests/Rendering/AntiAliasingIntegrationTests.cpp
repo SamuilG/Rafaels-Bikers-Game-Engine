@@ -403,29 +403,29 @@ void RunEditorRegression() {
         std::cout << "PASS docked Scene " << dockedBefore.desc.width << 'x' << dockedBefore.desc.height
             << " to " << dockedAfter.desc.width << 'x' << dockedAfter.desc.height
             << ", full-size UI swapchain and tiered TAA reallocation\n";
-        auto checkSsaoHalf = [&]() {
+        auto checkHalfAo = [&](bool gtao = false) {
             const auto& graph = renderer.GetFrameGraph();
-            const auto trace = passIndex("SSAO (half resolution)");
-            const auto resolve = passIndex("SSAO depth-aware upsample");
-            Require(trace < resolve, "SSAO must compute half-resolution occlusion before upsampling");
+            const auto trace = passIndex(gtao ? "GTAO (half resolution)" : "SSAO (half resolution)");
+            const auto resolve = passIndex(gtao ? "GTAO depth-aware upsample" : "SSAO depth-aware upsample");
+            Require(trace < resolve, "AO must compute half-resolution occlusion before upsampling");
             const auto& outputs = graph.passes[trace].uses;
             const auto raw = std::find_if(outputs.begin(), outputs.end(), [&](const auto& use) {
                 return use.access == FrameGraph::Access::Color &&
                     graph.textures[use.texture].name == "SSAO half-resolution occlusion";
             });
-            Require(raw != outputs.end() && raw->output != FrameGraph::Invalid, "Missing SSAO trace target");
+            Require(raw != outputs.end() && raw->output != FrameGraph::Invalid, "Missing AO trace target");
             const auto& uses = graph.passes[resolve].uses;
             Require(std::any_of(uses.begin(), uses.end(), [&](const auto& use) {
                 return use.access == FrameGraph::Access::Sample && use.texture == raw->texture && use.input == raw->output;
-            }), "SSAO upsample did not use this frame's half-resolution result");
+            }), "AO upsample did not use this frame's half-resolution result");
             const auto output = std::find_if(uses.begin(), uses.end(), [&](const auto& use) {
                 return use.access == FrameGraph::Access::Color && graph.textures[use.texture].name == "SSAO occlusion";
             });
-            Require(output != uses.end() && output->output != FrameGraph::Invalid, "Missing resolved SSAO target");
+            Require(output != uses.end() && output->output != FrameGraph::Invalid, "Missing resolved AO target");
             const auto& half = graph.textures[raw->texture].desc;
             const auto& full = graph.textures[output->texture].desc;
             Require(half.width == (full.width + 1) / 2 && half.height == (full.height + 1) / 2,
-                "SSAO trace did not round up the half-resolution extent");
+                "AO trace did not round up the half-resolution extent");
         };
         struct BloomHistory {
             uint64_t readImage = 0;
@@ -693,7 +693,7 @@ void RunEditorRegression() {
             passIndex(effects?"SSR":"SSR clear (disabled)");
             if (effects) {
                 checkSsrHierarchy();
-                checkSsaoHalf();
+                checkHalfAo();
                 const auto& graph = renderer.GetFrameGraph();
                 const auto& pass = graph.passes[passIndex("SSR")];
                 const auto materialReads = std::count_if(pass.uses.begin(), pass.uses.end(), [&](const auto& use) {
@@ -712,14 +712,37 @@ void RunEditorRegression() {
                 editor_viewport::SelectSceneViewMode(state.editor, view_mode::SSR);
                 frame(); frame(); checkSsrHierarchy();
                 editor_viewport::SelectSceneViewMode(state.editor, view_mode::SSAO);
-                frame(); frame(); checkSsaoHalf();
+                frame(); frame(); checkHalfAo();
                 editor_viewport::SelectSceneViewMode(state.editor, view_mode::Default);
             }
         }
         state.render.ssaoHalfResolution = false;
         frame(); frame(); passIndex("SSAO");
+        state.render.ambientOcclusionMode = AmbientOcclusionMode::Gtao;
+        frame(); frame(); passIndex("GTAO");
         state.render.ssaoHalfResolution = true;
-        frame(); frame(); checkSsaoHalf();
+        frame(); frame(); checkHalfAo(true);
+        const auto gtaoProfile = renderer.GetFrameGraph().profileContext.settings;
+        state.render.gtao.radius = 2.5f;
+        frame(); frame(); checkHalfAo(true);
+        Require(renderer.GetFrameGraph().profileContext.settings != gtaoProfile,
+            "Changing GTAO radius must separate frame profiles while GTAO is active");
+        state.render.gtao = {};
+        state.render.ssaoEnabled = false;
+        frame(); frame(); passIndex("SSAO clear (disabled)");
+        editor_viewport::SelectSceneViewMode(state.editor, view_mode::SSAO);
+        frame(); frame(); checkHalfAo(true);
+        editor_viewport::SelectSceneViewMode(state.editor, view_mode::Default);
+        state.render.ssaoEnabled = true;
+        state.render.ambientOcclusionMode = AmbientOcclusionMode::Ssao;
+        frame(); frame(); checkHalfAo();
+        const auto ssaoProfile = renderer.GetFrameGraph().profileContext.settings;
+        state.render.ssao.strength = 0.5f;
+        frame(); frame(); checkHalfAo();
+        Require(renderer.GetFrameGraph().profileContext.settings != ssaoProfile,
+            "Changing SSAO strength must separate frame profiles while SSAO is active");
+        state.render.ssao = {};
+        std::cout << "PASS live SSAO / GTAO settings and switching, full and half targets, lighting toggle and raw AO view\n";
         const float bloomStrength = state.render.bloomStrength;
         state.render.bloomStrength = 0.0f;
         frame(); frame(); checkHdr(false);
@@ -833,13 +856,18 @@ void RunEditorRegression() {
         state.render.path = RenderPath::Forward; frame(); frame();
         Require(!containsPass("SSGI ray trace"), "Forward path recorded SSGI");
         checkBloom(true);
-        checkSsaoHalf();
+        checkHalfAo();
         checkSsrHierarchy();
         const auto upsampleAo = passIndex("SSAO depth-aware upsample");
         Require(passIndex("SSR") < passIndex("Bloom prefilter") && upsampleAo < passIndex("Bloom prefilter"),
             "Forward Bloom ran before screen-space lighting");
         Require(upsampleAo < passIndex("Eye adaptation metering") && passIndex("Eye adaptation readback") < passIndex("Bloom prefilter"),
             "Forward eye adaptation ran outside HDR post-processing");
+        state.render.ambientOcclusionMode = AmbientOcclusionMode::Gtao;
+        frame(); frame(); checkHalfAo(true);
+        Require(passIndex("GTAO depth-aware upsample") < passIndex("Bloom prefilter"),
+            "Forward GTAO must run before HDR post-processing");
+        state.render.ambientOcclusionMode = AmbientOcclusionMode::Ssao;
         state.render.eyeAdaptation = {};
         state.render.ssgi = {};
         std::cout << "PASS production SSGI with TAA on/off, shared motion, history, odd resize, debug and path gates\n";
@@ -920,7 +948,7 @@ void RunEditorRegression() {
                 Require(!containsPass("Spatial fallback / failed DLAA frame") &&
                     !containsPass("Spatial fallback / failed DLSS frame"), "NGX evaluation used a spatial fallback");
                 Require(!containsPass(nativeAa ? "DLSS Super Resolution" : "DLAA"), "Recorded an unexpected NGX mode");
-                checkSsaoHalf();
+                checkHalfAo();
                 const auto& graph = renderer.GetFrameGraph();
                 const auto resolve = passIndex(nativeAa ? "DLAA" : "DLSS Super Resolution");
                 const auto& pass = graph.passes[resolve];

@@ -3,6 +3,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/ext/matrix_clip_space.hpp>
 #include <span>
+#include "Runtime/Renderer/RenderUtilities/AoTraceParameters.hpp"
 #include "Runtime/Renderer/RenderUtilities/Transparency.hpp"
 
 namespace {
@@ -71,7 +72,7 @@ void DrawFullscreen(Gpu& gpu, VkPipeline pipeline, uint32_t extent, std::initial
     gpu.Submit();
 }
 
-void TestSsaoUpsample(Gpu& gpu) {
+void TestAmbientOcclusion(Gpu& gpu) {
     constexpr uint32_t fullSize = 9, halfSize = (fullSize + 1) / 2;
     const auto device = gpu.context.device;
     const auto makeTarget = [&](uint32_t size, VkFormat format) {
@@ -79,6 +80,7 @@ void TestSsaoUpsample(Gpu& gpu) {
         return Image{target.image, target.view};
     };
     const auto depth = makeTarget(fullSize, VK_FORMAT_D32_SFLOAT);
+    const auto occluderDepth = makeTarget(fullSize, VK_FORMAT_D32_SFLOAT);
     const auto normals = makeTarget(fullSize, VK_FORMAT_R32G32B32A32_SFLOAT);
     const auto halfAo = makeTarget(halfSize, VK_FORMAT_R8_UNORM);
     const auto fullAo = makeTarget(fullSize, VK_FORMAT_R8_UNORM);
@@ -123,6 +125,9 @@ void TestSsaoUpsample(Gpu& gpu) {
     VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     layoutInfo.setLayoutCount = 1;
     layoutInfo.pSetLayouts = &setLayout;
+    const VkPushConstantRange tracePush{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(engine::AoTraceParameters)};
+    layoutInfo.pushConstantRangeCount = 1;
+    layoutInfo.pPushConstantRanges = &tracePush;
     VkPipelineLayout layout{};
     VK_CHECK(vkCreatePipelineLayout(device, &layoutInfo, nullptr, &layout));
     labut2::PipelineLayout layoutOwner(device, layout);
@@ -168,22 +173,29 @@ void TestSsaoUpsample(Gpu& gpu) {
     for (uint32_t i = 0; i < std::size(images); ++i) writes[i].pImageInfo = &images[i];
     writes.back().pBufferInfo = &buffer;
     vkUpdateDescriptorSets(device, uint32_t(writes.size()), writes.data(), 0, nullptr);
-    DrawFullscreen(gpu, pipeline.handle, fullSize, {fullAo}, layout, std::span(&set, 1), nullptr, 0);
 
-    const auto& readback = gpu.Buffer(fullSize * fullSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-    gpu.Begin();
-    gpu.Barrier(fullAo.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    VkBufferImageCopy copy{};
-    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    copy.imageExtent = {fullSize, fullSize, 1};
-    vkCmdCopyImageToBuffer(gpu.command, fullAo.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.buffer, 1, &copy);
-    gpu.Submit();
-    void* mapped{};
-    VK_CHECK(vmaMapMemory(gpu.allocator.allocator, readback.allocation, &mapped));
-    VK_CHECK(vmaInvalidateAllocation(gpu.allocator.allocator, readback.allocation, 0, VK_WHOLE_SIZE));
-    std::array<uint8_t, fullSize * fullSize> actual{};
-    std::memcpy(actual.data(), mapped, actual.size());
-    vmaUnmapMemory(gpu.allocator.allocator, readback.allocation);
+    const auto readAo = [&](Image target, uint32_t size) {
+        std::vector<uint8_t> actual(size * size);
+        const auto& readback = gpu.Buffer(actual.size(), VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        gpu.Begin();
+        gpu.Barrier(target.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        VkBufferImageCopy copy{};
+        copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        copy.imageExtent = {size, size, 1};
+        vkCmdCopyImageToBuffer(gpu.command, target.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.buffer, 1, &copy);
+        gpu.Submit();
+        void* mapped{};
+        VK_CHECK(vmaMapMemory(gpu.allocator.allocator, readback.allocation, &mapped));
+        VK_CHECK(vmaInvalidateAllocation(gpu.allocator.allocator, readback.allocation, 0, VK_WHOLE_SIZE));
+        std::memcpy(actual.data(), mapped, actual.size());
+        vmaUnmapMemory(gpu.allocator.allocator, readback.allocation);
+        return actual;
+    };
+    const auto resolveAo = [&](uint32_t filterGtao) {
+        DrawFullscreen(gpu, pipeline.handle, fullSize, {fullAo}, layout, std::span(&set, 1), &filterGtao, sizeof(filterGtao));
+        return readAo(fullAo, fullSize);
+    };
+    const auto actual = resolveAo(0);
     const auto sample = [&](uint32_t x, uint32_t y) { return actual[pixelIndex(x, y)]; };
     Require(sample(2, 3) == 51 && sample(3, 3) == 204, "SSAO upsample bled across a depth edge");
     Require(std::abs(int(sample(4, 3)) - 217) <= 1, "SSAO upsample lost same-surface bilinear interpolation");
@@ -191,6 +203,151 @@ void TestSsaoUpsample(Gpu& gpu) {
     Require(sample(6, 4) == 255 && sample(8, 3) == 255, "SSAO fallback shaded unmatched geometry or the sky");
     Require(sample(1, 7) == 51 && sample(1, 8) == 90, "SSAO upsample misaligned the odd final row");
     std::puts("PASS production SSAO upsample: depth/normal edges, interpolation, neutral fallback and odd extents");
+
+    // Impose alternating trace values on a sloped surface, with two sharp geometry seams.
+    constexpr float depthSlope = 0.25f;
+    for (uint32_t y = 0; y < halfSize; ++y) {
+        const std::array<uint8_t, halfSize> stripedRow{uint8_t(y % 2 == 0 ? 30 : 110), 174, 174, 28, 0};
+        std::copy(stripedRow.begin(), stripedRow.end(), occlusion.begin() + y * halfSize);
+    }
+    for (uint32_t y = 0; y < fullSize; ++y) {
+        const float rayY = ((float(y) + 0.5f) * 2.f / float(fullSize) - 1.f) / camera[1][1][1];
+        const float planeDepth = deviceDepth(2.f / (1.f - depthSlope * rayY));
+        for (uint32_t x = 0; x < 3; ++x) {
+            depths[pixelIndex(x, y)] = planeDepth;
+            worldNormals[pixelIndex(x, y)] = Pixel{0, depthSlope, 1, 0};
+        }
+    }
+    const auto oddCorner = pixelIndex(fullSize - 1, fullSize - 1);
+    depths[oddCorner] = deviceDepth(1.25f);
+    worldNormals[oddCorner] = Pixel{0, 0, 1, 0};
+    occlusion.back() = 93;
+    worldNormals[pixelIndex(8, 1)] = Pixel{0, 0, 1, 0}; // Clear sky with a valid normal.
+    depths[pixelIndex(8, 3)] = deviceDepth(10.f);      // Geometry with no valid normal.
+    gpu.Upload(depth.image, fullSize, 1, depths.data(), sizeof(depths), VK_IMAGE_ASPECT_DEPTH_BIT);
+    gpu.Upload(normals.image, fullSize, 1, worldNormals.data(), sizeof(worldNormals));
+    gpu.Upload(halfAo.image, halfSize, 1, occlusion.data(), sizeof(occlusion));
+    const auto unfiltered = resolveAo(0);
+    const auto filtered = resolveAo(1);
+    const auto variation = [&](const std::vector<uint8_t>& result) {
+        return std::abs(int(result[pixelIndex(1, 3)]) - int(result[pixelIndex(1, 5)]));
+    };
+    Require(variation(unfiltered) == 80 && variation(filtered) < 40,
+        "GTAO resolve did not suppress alternating half-resolution trace noise");
+    Require(filtered[pixelIndex(3, 3)] == 174 && filtered[pixelIndex(6, 3)] == 174 && filtered[pixelIndex(7, 3)] == 28,
+        "GTAO filter bled across a depth or normal edge");
+    Require(filtered[pixelIndex(6, 4)] == 255 && filtered[pixelIndex(8, 1)] == 255 && filtered[pixelIndex(8, 3)] == 255,
+        "GTAO filter shaded unmatched geometry, sky, or an invalid normal");
+    Require(filtered[oddCorner] == 93, "GTAO filter dropped the odd final row or column");
+    std::cout << "PASS GTAO guided resolve: stripe contrast " << variation(unfiltered) << " -> " << variation(filtered)
+              << ", sharp depth/normal edges, neutral fallback and odd extents\n";
+
+    // A flat receiver and a closer blocker supplied only through the Portal-style occluder input.
+    depths.fill(deviceDepth(2.f));
+    worldNormals.fill(Pixel{0, 0, 1, 0});
+    const auto skyPixel = pixelIndex(fullSize - 1, fullSize - 1);
+    depths[skyPixel] = 1.f;
+    auto blockers = depths;
+    for (uint32_t y = 0; y < fullSize; ++y)
+        for (uint32_t x = 0; x < fullSize / 2; ++x)
+            blockers[pixelIndex(x, y)] = deviceDepth(1.65f);
+    blockers[skyPixel] = deviceDepth(1.65f);
+    gpu.Upload(depth.image, fullSize, 1, depths.data(), sizeof(depths), VK_IMAGE_ASPECT_DEPTH_BIT);
+    gpu.Upload(normals.image, fullSize, 1, worldNormals.data(), sizeof(worldNormals));
+    gpu.Upload(occluderDepth.image, fullSize, 1, blockers.data(), sizeof(blockers), VK_IMAGE_ASPECT_DEPTH_BIT);
+    const VkDescriptorImageInfo occluder{sampler, occluderDepth.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    writes[2].pImageInfo = &occluder;
+    vkUpdateDescriptorSets(device, 1, &writes[2], 0, nullptr);
+
+    const auto createTracePipeline = [&](const char* shader) {
+        return gpu.Pipeline(layout, false, false, false, false, false, false, false,
+            shader, nullptr, VK_FORMAT_R8_UNORM, VK_COLOR_COMPONENT_R_BIT);
+    };
+    const auto drawTrace = [&](VkPipeline trace, const engine::AoTraceParameters& params) {
+        const bool halfResolution = params.halfResolution > 0.5f;
+        const auto target = halfResolution ? halfAo : fullAo;
+        const auto size = halfResolution ? halfSize : fullSize;
+        DrawFullscreen(gpu, trace, size, {target}, layout, std::span(&set, 1), &params, sizeof(params));
+        return readAo(target, size);
+    };
+    const auto contact = pixelIndex(fullSize / 2, fullSize / 2);
+    const auto checkControls = [&](VkPipeline trace, const engine::AoTraceParameters& defaults,
+        const std::vector<uint8_t>& blocked, const char* mode) {
+        const auto check = [&](bool condition, const char* detail) {
+            Require(condition, (std::string(mode) + ": " + detail).c_str());
+        };
+        auto adjusted = defaults;
+        adjusted.strength = 0.5f;
+        const auto lighter = drawTrace(trace, adjusted)[contact];
+        check(lighter > blocked[contact] && lighter < 255, "strength did not reduce contact shading");
+        adjusted.strength = 0.f;
+        const auto neutral = drawTrace(trace, adjusted);
+        check(std::all_of(neutral.begin(), neutral.end(), [](uint8_t ao) { return ao == 255; }),
+            "zero strength did not leave the receiver neutral");
+        adjusted = defaults;
+        adjusted.radius = 0.1f;
+        check(drawTrace(trace, adjusted)[contact] > lighter, "smaller radius did not exclude the blocker");
+        adjusted = defaults;
+        adjusted.bias = 0.25f;
+        check(drawTrace(trace, adjusted)[contact] > blocked[contact], "higher bias did not reduce contact shading");
+    };
+
+    const auto ssao = createTracePipeline("ssao.frag.spv");
+    const engine::AoTraceParameters ssaoDefaults{0.f, 1.f, 1.5f, 1.f, 0.05f, 7.f, 0.35f, 96.f};
+    const auto ssaoBlocker = drawTrace(ssao.handle, ssaoDefaults);
+    checkControls(ssao.handle, ssaoDefaults, ssaoBlocker, "SSAO");
+    auto ssaoLinear = ssaoDefaults;
+    ssaoLinear.ssaoPower = 1.f;
+    Require(drawTrace(ssao.handle, ssaoLinear)[contact] > ssaoBlocker[contact],
+        "Lower SSAO power did not reduce contact shading");
+
+    const auto gtao = createTracePipeline("gtao.frag.spv");
+    auto gtaoDefaults = ssaoDefaults;
+    gtaoDefaults.bias = 0.015f;
+    auto gtaoFlat = gtaoDefaults;
+    gtaoFlat.useOccluderDepth = 0.f;
+    const auto flat = drawTrace(gtao.handle, gtaoFlat);
+    const auto withBlocker = drawTrace(gtao.handle, gtaoDefaults);
+    Require(flat[contact] >= 254, "GTAO added visible self-occlusion to a flat receiver");
+    Require(withBlocker[contact] + 5 < flat[contact], "GTAO did not shade the receiver using the separate occluder depth");
+    Require(withBlocker[skyPixel] == 255, "GTAO reconstructed an empty receiver from the occluder depth");
+    checkControls(gtao.handle, gtaoDefaults, withBlocker, "GTAO");
+    auto gtaoThin = gtaoDefaults;
+    gtaoThin.gtaoThickness = 0.05f;
+    Require(drawTrace(gtao.handle, gtaoThin)[contact] > withBlocker[contact],
+        "Lower GTAO thickness did not attenuate the depth discontinuity");
+
+    auto gtaoHalf = gtaoDefaults;
+    gtaoHalf.halfResolution = 1.f;
+    const auto half = drawTrace(gtao.handle, gtaoHalf);
+    for (uint32_t y = 0; y < halfSize; ++y) {
+        for (uint32_t x = 0; x < halfSize; ++x) {
+            const auto fullX = std::min(2 * x + 1, fullSize - 1);
+            const auto fullY = std::min(2 * y + 1, fullSize - 1);
+            Require(half[y * halfSize + x] == withBlocker[pixelIndex(fullX, fullY)],
+                "Half-resolution GTAO did not sample the matching full-resolution receiver");
+        }
+    }
+
+    // Put the blocker at the far edge so the minimum pixel cap excludes it from every receiver in the opposite strip.
+    auto distantBlockers = depths;
+    for (uint32_t y = 0; y < fullSize; ++y) distantBlockers[pixelIndex(0, y)] = deviceDepth(1.f);
+    gpu.Upload(occluderDepth.image, fullSize, 1, distantBlockers.data(), sizeof(distantBlockers), VK_IMAGE_ASPECT_DEPTH_BIT);
+    auto gtaoWide = gtaoDefaults;
+    gtaoWide.radius = 3.f;
+    gtaoWide.strength = 2.f;
+    gtaoWide.gtaoMaxRadiusPixels = 256.f;
+    const auto wideOcclusion = drawTrace(gtao.handle, gtaoWide);
+    gtaoWide.gtaoMaxRadiusPixels = 8.f;
+    const auto cappedOcclusion = drawTrace(gtao.handle, gtaoWide);
+    bool reachedDistantBlocker = false;
+    for (uint32_t y = 0; y < fullSize - 1; ++y) {
+        const auto receiver = pixelIndex(fullSize - 1, y);
+        Require(cappedOcclusion[receiver] == 255, "Minimum GTAO screen radius cap reached the distant blocker");
+        reachedDistantBlocker |= wideOcclusion[receiver] < 250;
+    }
+    Require(reachedDistantBlocker, "Higher GTAO screen radius cap did not reach the distant blocker");
+    std::puts("PASS production SSAO/GTAO parameter controls, screen radius cap, flat receiver, separate occluder depth and odd half extent");
 }
 
 Pixel TestParity(Gpu& gpu) {
@@ -1391,7 +1548,7 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
 }
 int main(int argc,char** argv)try{
     Require(argc==3,"Usage: DeferredGpuTests shaders project-skybox");
-    {Gpu gpu(argv[1]);TestSsaoUpsample(gpu);TestVolumetricLighting(gpu);const auto skyLitWall=TestParity(gpu);TestHdrEffects(gpu);TestSsgi(gpu,skyLitWall);}
+    {Gpu gpu(argv[1]);TestAmbientOcclusion(gpu);TestVolumetricLighting(gpu);const auto skyLitWall=TestParity(gpu);TestHdrEffects(gpu);TestSsgi(gpu,skyLitWall);}
     Require(Gpu::validationErrors==0,"Deferred rendering has Vulkan validation errors");
     return 0;
 }catch(const std::exception& error){std::cerr<<"FAIL: "<<error.what()<<'\n';return 1;}

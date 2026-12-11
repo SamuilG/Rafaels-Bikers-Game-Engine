@@ -928,6 +928,8 @@ namespace engine {
             mSsaoDescLayout = create_ssao_descriptor_layout(mWindow);
             mSsaoPipeLayout = create_ssao_pipeline_layout(mWindow, mSsaoDescLayout.handle);
             mSsaoPipe = create_ssao_pipeline(mWindow, mSsaoPipeLayout.handle);
+            mGtaoPipe = CreateFullscreenEffectPipeline(mWindow, mSsaoPipeLayout.handle,
+                "Assets/Shaders/spirv/gtao.frag.spv", VK_FORMAT_R8_UNORM, VK_COLOR_COMPONENT_R_BIT);
             ReportInitProgress(0.82f, "Creating offscreen render targets...");
             // ==========================================
             // 后处理管线初始化
@@ -2018,6 +2020,19 @@ namespace engine {
                 mTemporalAa.ResetHistory();
                 mLastVolumeSettings = activeVolumeSettings;
             }
+            const auto aoMode = mState->render.ambientOcclusionMode;
+            if (aoMode != mLastAmbientOcclusionMode) {
+                mTemporalAa.ResetHistory();
+                mBloom.ResetHistory();
+                mLastAmbientOcclusionMode = aoMode;
+            }
+            const auto& ssao = mState->render.ssao;
+            const auto& gtao = mState->render.gtao;
+            const bool useGtao = aoMode == AmbientOcclusionMode::Gtao;
+            const AoTraceParameters aoParameters = useGtao
+                ? AoTraceParameters{.strength = gtao.strength, .radius = gtao.radius, .bias = gtao.bias,
+                    .gtaoThickness = gtao.thickness, .gtaoMaxRadiusPixels = gtao.maxRadiusPixels}
+                : AoTraceParameters{.strength = ssao.strength, .radius = ssao.radius, .bias = ssao.bias, .ssaoPower = ssao.power};
             const bool bloomActive = defaultMode && !restrictedPlayerView && !indirectOnly &&
                 mState->render.bloomEnabled && mState->render.bloomStrength > 0.0f;
             if (!bloomActive) mBloom.ResetHistory();
@@ -2177,6 +2192,8 @@ namespace engine {
                 configuration.Add(mSceneExtent.width); configuration.Add(mSceneExtent.height);
                 configuration.Add(mRenderingGameViewport); configuration.Add(editorBackdrop);
                 configuration.Add(settings.ssrEnabled); configuration.Add(settings.ssaoEnabled);
+                configuration.Add(aoMode);
+                configuration.Add(aoParameters);
                 configuration.Add(restrictedPlayerView);
                 configuration.Add(settings.ssaoHalfResolution); configuration.Add(settings.bloomEnabled);
                 configuration.Add(giEnabled); configuration.Add(settings.ssgi.indirectOnly);
@@ -2290,7 +2307,7 @@ namespace engine {
                 mInputSystem->IsActionPressed("CaptureRestrictedViewFrustum")) {
                 revealCapture = AppendRestrictedViewSnapshot(sceneUniforms, profileProjection);
             }
-            const auto ssaoPass = PrepareSsaoPass(frameRenderMode, restrictedPlayerView);
+            const auto ssaoPass = PrepareSsaoPass(frameRenderMode, restrictedPlayerView, useGtao, aoParameters);
             RestrictedPlayerView restrictedView{};
             std::vector<RenderBatch> playerRigid, playerSkinned;
             if (restrictedPlayerView) {
@@ -2733,10 +2750,10 @@ namespace engine {
             }
         }
 
-        SsaoPass PrepareSsaoPass(int renderMode, bool restrictedPlayerView) {
+        SsaoPass PrepareSsaoPass(int renderMode, bool restrictedPlayerView, bool gtao, const AoTraceParameters& parameters) {
             const auto& settings = mState->render;
-            SsaoPass pass{{mSsaoRawImage.image, mSsaoRawImage.view}, mSsaoPipe.handle,
-                mSsaoPipeLayout.handle, mSsaoDescriptors[mFrameIndex], settings.ssaoEnabled};
+            SsaoPass pass{{mSsaoRawImage.image, mSsaoRawImage.view}, gtao ? mGtaoPipe.handle : mSsaoPipe.handle,
+                mSsaoPipeLayout.handle, mSsaoDescriptors[mFrameIndex], settings.ssaoEnabled, gtao, parameters};
             if (restrictedPlayerView && !settings.ssaoEnabled) {
                 if (!mRestrictedViewAo.image) mRestrictedViewAo = create_ssao_raw_buffer(mWindow, mAllocator, mSceneExtent);
                 pass.restrictedOutput = {mRestrictedViewAo.image, mRestrictedViewAo.view};
@@ -4300,7 +4317,8 @@ void InitSkybox()
         lut::ImageWithView mRestrictedViewAo;
         lut::DescriptorSetLayout mSsaoDescLayout;
         lut::PipelineLayout mSsaoPipeLayout;
-        lut::Pipeline mSsaoPipe, mSsaoUpsamplePipe;
+        lut::Pipeline mSsaoPipe, mGtaoPipe, mSsaoUpsamplePipe;
+        AmbientOcclusionMode mLastAmbientOcclusionMode = AmbientOcclusionMode::Ssao;
         std::vector<VkDescriptorSet> mSsaoDescriptors;
         VkDescriptorSet mSsaoUpsampleDescriptor = VK_NULL_HANDLE;
         VkDescriptorSet mSsaoPortalDescriptor = VK_NULL_HANDLE;

@@ -111,7 +111,17 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
     root.Boolean("bloomEnabled", settings.bloomEnabled);
     root.Boolean("ssrEnabled", settings.ssrEnabled);
     root.Boolean("ssaoEnabled", settings.ssaoEnabled);
+    root.Choice("ambientOcclusionMode", settings.ambientOcclusionMode, AmbientOcclusionMode::Gtao);
     root.Boolean("ssaoHalfResolution", settings.ssaoHalfResolution);
+    root.Number("ssaoRadius", settings.ssao.radius, RenderSettings::kMinAoRadius, RenderSettings::kMaxAoRadius);
+    root.Number("ssaoStrength", settings.ssao.strength, 0.0f, RenderSettings::kMaxAoStrength);
+    root.Number("ssaoBias", settings.ssao.bias, 0.0f, RenderSettings::kMaxAoBias);
+    root.Number("ssaoPower", settings.ssao.power, SsaoSettings::kMinPower, SsaoSettings::kMaxPower);
+    root.Number("gtaoRadius", settings.gtao.radius, RenderSettings::kMinAoRadius, RenderSettings::kMaxAoRadius);
+    root.Number("gtaoStrength", settings.gtao.strength, 0.0f, RenderSettings::kMaxAoStrength);
+    root.Number("gtaoBias", settings.gtao.bias, 0.0f, RenderSettings::kMaxAoBias);
+    root.Number("gtaoThickness", settings.gtao.thickness, 0.0f, GtaoSettings::kMaxThickness);
+    root.Number("gtaoMaxRadiusPixels", settings.gtao.maxRadiusPixels, GtaoSettings::kMinRadiusPixels, GtaoSettings::kMaxRadiusPixels);
     root.Boolean("particlesEnabled", settings.particlesEnabled);
     root.Boolean("frustumCullingEnabled", settings.frustumCullingEnabled);
     root.Number("frustumCullingPadding", settings.frustumCullingPadding);
@@ -189,6 +199,8 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
 }
 
 inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
+    const auto& ssao = settings.ssao;
+    const auto& gtao = settings.gtao;
     const auto& env = settings.environment;
     const auto& gi = settings.ssgi;
     const auto& fog = settings.volumetricLighting;
@@ -200,7 +212,12 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
         {"superResolution", static_cast<std::uint32_t>(settings.superResolution)}, {"taaHistoryWeight", settings.taaHistoryWeight},
         {"iblEnabled", settings.iblEnabled}, {"bloomEnabled", settings.bloomEnabled},
         {"ssrEnabled", settings.ssrEnabled}, {"ssaoEnabled", settings.ssaoEnabled},
-        {"ssaoHalfResolution", settings.ssaoHalfResolution}, {"particlesEnabled", settings.particlesEnabled},
+        {"ambientOcclusionMode", static_cast<std::uint32_t>(settings.ambientOcclusionMode)},
+        {"ssaoHalfResolution", settings.ssaoHalfResolution},
+        {"ssaoRadius", ssao.radius}, {"ssaoStrength", ssao.strength}, {"ssaoBias", ssao.bias}, {"ssaoPower", ssao.power},
+        {"gtaoRadius", gtao.radius}, {"gtaoStrength", gtao.strength}, {"gtaoBias", gtao.bias},
+        {"gtaoThickness", gtao.thickness}, {"gtaoMaxRadiusPixels", gtao.maxRadiusPixels},
+        {"particlesEnabled", settings.particlesEnabled},
         {"frustumCullingEnabled", settings.frustumCullingEnabled}, {"frustumCullingPadding", settings.frustumCullingPadding},
         {"lodEnabled", settings.lodEnabled}, {"mosaicEnabled", settings.mosaicEnabled},
         {"bloomExposure", settings.bloomExposure}, {"bloomStrength", settings.bloomStrength},

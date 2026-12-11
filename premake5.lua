@@ -406,8 +406,10 @@ workspace "EngineWorkspace"
                 "Assets/Shaders/tonemap.glsl", "Assets/Shaders/checkpoint_wave.glsl" }
         filter "files:Assets/Shaders/deferred_lighting.frag or files:Assets/Shaders/deferred_gi_lighting.frag"
             buildinputs { "Assets/Shaders/deferred_lighting.glsl" }
-        filter "files:Assets/Shaders/ssao.frag or files:Assets/Shaders/ssao_upsample.frag"
+        filter "files:Assets/Shaders/ssao.frag or files:Assets/Shaders/gtao.frag or files:Assets/Shaders/ssao_upsample.frag"
             buildinputs { "Assets/Shaders/ssao_geometry.glsl" }
+        filter "files:Assets/Shaders/ssao.frag or files:Assets/Shaders/gtao.frag"
+            buildinputs { "Assets/Shaders/ao_trace_parameters.glsl" }
         filter "files:Assets/Shaders/ssgi_trace.frag or files:Assets/Shaders/ssgi_temporal.frag or files:Assets/Shaders/ssgi_spatial.frag or files:Assets/Shaders/ssgi_composite.frag"
             buildinputs { "Assets/Shaders/ssgi_common.glsl" }
         filter "files:Assets/Shaders/scene_effects.frag or files:Assets/Shaders/ssgi_composite.frag"

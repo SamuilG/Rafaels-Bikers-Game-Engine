@@ -1599,8 +1599,9 @@ namespace engine {
                 ImGui::SetTooltip("On: synchronize with the display. Off: request unlimited presentation.\nThe driver may still limit the frame rate.");
             if (!render.vsyncEnabled)
                 ImGui::TextWrapped("Unlimited requested. Tearing may occur. See Diagnostics for the actual mode.");
-            const bool diagnosticsActive = IsSceneDiagnosticActive(editor);
-            if (diagnosticsActive) ImGui::TextWrapped("%s", _SL("Diagnostic views display their rendering data directly. Return to Default to adjust scene effects."));
+            const int activeRenderMode = editor_viewport::ActiveRenderMode(editor, editor_viewport::RenderGameViewport(editor));
+            const bool diagnosticsActive = activeRenderMode != view_mode::Default;
+            if (diagnosticsActive) ImGui::TextWrapped("%s", _SL("Diagnostic views display their rendering data directly. Return to Default to adjust lighting and post-processing."));
             ImGui::BeginDisabled(diagnosticsActive);
             ImGui::SeparatorText("Anti-aliasing");
             ImGui::TextUnformatted("Super Resolution");
@@ -1648,10 +1649,52 @@ namespace engine {
             ImGui::EndDisabled();
             ImGui::SeparatorText("Rendering");
             ImGui::Checkbox("Screen-space Reflections (SSR)", &render.ssrEnabled);
-            ImGui::Checkbox("Ambient Occlusion (SSAO)", &render.ssaoEnabled);
-            ImGui::Checkbox(_SL("Half-resolution SSAO"), &render.ssaoHalfResolution);
+            ImGui::Checkbox(_SL("Ambient Occlusion (AO)"), &render.ssaoEnabled);
+            ImGui::EndDisabled();
+            ImGui::BeginDisabled(diagnosticsActive && activeRenderMode != view_mode::SSAO);
+            int aoMode = static_cast<int>(render.ambientOcclusionMode);
+            const char* aoModes[] = {"SSAO", "GTAO"};
+            static_assert(IM_ARRAYSIZE(aoModes) == static_cast<int>(AmbientOcclusionMode::Gtao) + 1);
+            if (ImGui::Combo(_SL("AO method"), &aoMode, aoModes, IM_ARRAYSIZE(aoModes)))
+                render.ambientOcclusionMode = static_cast<AmbientOcclusionMode>(aoMode);
+            ImGui::Checkbox(_SL("Half-resolution AO"), &render.ssaoHalfResolution);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("%s", _SL("Computes occlusion at half width and height, then uses scene depth and normals to preserve edges."));
+            const auto drawAoSliders = [](auto& settings) {
+                ImGui::SliderFloat(_SL("AO radius"), &settings.radius, RenderSettings::kMinAoRadius,
+                    RenderSettings::kMaxAoRadius, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", _SL("Search radius in scene units."));
+                ImGui::SliderFloat(_SL("AO strength"), &settings.strength, 0.0f,
+                    RenderSettings::kMaxAoStrength, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", _SL("0 gives no occlusion. 1 uses the computed result. Higher values deepen occlusion."));
+                ImGui::SliderFloat(_SL("AO bias"), &settings.bias, 0.0f,
+                    RenderSettings::kMaxAoBias, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", _SL("Offset in scene units. Higher values reduce self-occlusion and can soften fine contact shadows."));
+            };
+            if (render.ambientOcclusionMode == AmbientOcclusionMode::Gtao) {
+                drawAoSliders(render.gtao);
+                ImGui::SliderFloat(_SL("GTAO thickness"), &render.gtao.thickness, 0.0f,
+                    GtaoSettings::kMaxThickness, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", _SL("Fraction of the scene-space radius where depth falloff begins. Higher values retain more occlusion across depth gaps."));
+                ImGui::SliderFloat(_SL("GTAO screen radius cap"), &render.gtao.maxRadiusPixels, GtaoSettings::kMinRadiusPixels,
+                    GtaoSettings::kMaxRadiusPixels, "%.0f px", ImGuiSliderFlags_AlwaysClamp);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", _SL("Maximum projected search radius in scene render pixels, including in half-resolution AO mode."));
+                if (ImGui::Button(_SL("Reset GTAO"))) render.gtao = GtaoSettings{};
+            } else {
+                drawAoSliders(render.ssao);
+                ImGui::SliderFloat(_SL("SSAO power"), &render.ssao.power, SsaoSettings::kMinPower,
+                    SsaoSettings::kMaxPower, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", _SL("Higher exponents darken the same amount of sampled occlusion."));
+                if (ImGui::Button(_SL("Reset SSAO"))) render.ssao = SsaoSettings{};
+            }
+            ImGui::EndDisabled();
+            ImGui::BeginDisabled(diagnosticsActive);
             ImGui::BeginDisabled(render.path != RenderPath::Deferred);
             ImGui::Checkbox(_SL("Screen Space Global Illumination (SSGI)"), &render.ssgi.enabled);
             ImGui::BeginDisabled(!render.ssgi.enabled);
@@ -2232,7 +2275,7 @@ namespace engine {
         ImGui::Text("Pending release: %u / %.1f MiB", resources.pendingAssets, double(resources.pendingBytes) / (1024.0 * 1024.0));
         ImGui::Text("Model uploads: %llu", static_cast<unsigned long long>(resources.uploads));
         const char* modes[] = { _SL("Default"), _SL("Mipmaps"), _SL("Depth"), _SL("Derivatives"), _SL("Overdraw"), _SL("Overshading"),
-            "SSAO", "SSR", _SL("Normals"), _SL("Wireframe"), "Albedo", _SL("Shadow") };
+            "AO", "SSR", _SL("Normals"), _SL("Wireframe"), "Albedo", _SL("Shadow") };
         static_assert(IM_ARRAYSIZE(modes) == view_mode::Count);
         editor.renderMode = std::clamp(editor.renderMode, 0, view_mode::Count - 1);
         if (ImGui::BeginCombo(_SL("View Mode"), modes[editor.renderMode])) {
@@ -2255,7 +2298,7 @@ namespace engine {
             "Relative depth change per pixel: horizontal red, vertical green; surfaces parallel to the camera plane are dark.",
             "Covered layers without depth rejection: brighter means more overlap, white at 20 layers.",
             "Layers passing depth in draw order: brighter means more shading, white at 20 layers. This is an estimate, not GPU timing.",
-            "SSAO buffer: white is unoccluded, darker areas are occluded. Computed even when SSAO is disabled in Default view.",
+            "AO buffer: white is unoccluded, darker areas are occluded. Uses the selected AO method even when AO is disabled in Default view.",
             "SSR buffer: reflection color weighted by hit confidence. Black means no valid reflection; rough or off-screen surfaces may have no hit. Computed even when SSR is disabled in Default view.",
             "World-space shading normals, including normal maps: X/Y/Z map to R/G/B. Empty pixels are black.",
             "Triangle edges for static and animated meshes. Surfaces are unfilled, so edges behind them may also be visible.",

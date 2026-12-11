@@ -11,11 +11,65 @@ layout(set = 0, binding = 3) uniform SceneUniforms {
     mat4 view;
     mat4 proj;
 } uScene;
+layout(push_constant) uniform AoUpsampleParameters {
+    uint filterGtao;
+} pc;
 
 float linearDepth(float depth) {
     // The scene projection, including temporal jitter, does not mix X/Y into clip Z/W.
     return abs((uScene.proj[3].z - depth * uScene.proj[3].w) /
         (depth * uScene.proj[2].w - uScene.proj[2].z));
+}
+
+vec3 viewPosition(ivec2 pixel, float depth, vec2 ndcPerPixel, mat4 inverseProjection) {
+    vec2 ndc = (vec2(pixel) + 0.5) * ndcPerPixel - 1.0;
+    vec4 position = inverseProjection * vec4(ndc, depth, 1.0);
+    return position.xyz / position.w;
+}
+
+float resolveGtao(ivec2 pixel, ivec2 fullSize, ivec2 halfSize, float depth, vec3 normal) {
+    mat4 inverseProjection = inverse(uScene.proj);
+    mat3 viewRotation = mat3(uScene.view);
+    vec2 ndcPerPixel = 2.0 / vec2(fullSize);
+    vec3 center = viewPosition(pixel, depth, ndcPerPixel, inverseProjection);
+    vec3 centerNormal = normalize(viewRotation * normal);
+    float planeLimit = max(0.015, abs(center.z) * 0.005);
+    float depthLimit = max(0.12, abs(center.z) * 0.12);
+    ivec2 origin = ivec2(floor((vec2(pixel) - 1.0) * 0.5)) - 1;
+
+    float ao = 0.0;
+    float totalWeight = 0.0;
+    for (int y = 0; y < 4; ++y) {
+        for (int x = 0; x < 4; ++x) {
+            ivec2 tap = origin + ivec2(x, y);
+            // Skip invalid taps so border representatives are weighted only once.
+            if (any(lessThan(tap, ivec2(0))) || any(greaterThanEqual(tap, halfSize))) continue;
+            ivec2 guide = ssaoFullPixel(tap, fullSize);
+            vec2 spatial = max(1.0 - abs(vec2(guide - pixel)) * 0.25, 0.0);
+            float weight = spatial.x * spatial.y;
+            if (weight <= 0.0) continue;
+
+            float guideDepth = texelFetch(uDepthMap, guide, 0).r;
+            if (guideDepth >= 1.0) continue;
+            vec3 delta = viewPosition(guide, guideDepth, ndcPerPixel, inverseProjection) - center;
+            if (abs(delta.z) >= depthLimit) continue;
+
+            vec3 guideNormal = texelFetch(uNormalMap, guide, 0).xyz;
+            if (dot(guideNormal, guideNormal) < 0.01) continue;
+            guideNormal = normalize(guideNormal);
+            float normalWeight = smoothstep(0.8, 0.98, dot(normal, guideNormal));
+            if (normalWeight <= 0.0) continue;
+
+            // Point-to-plane distance keeps samples on sloped surfaces within the filter.
+            float planeDistance = max(abs(dot(delta, centerNormal)), abs(dot(delta, viewRotation * guideNormal)));
+            weight *= normalWeight * (1.0 - smoothstep(planeLimit * 0.5, planeLimit, planeDistance));
+            weight *= 1.0 - smoothstep(depthLimit * 0.5, depthLimit, abs(delta.z));
+            if (weight <= 0.0) continue;
+            ao += texelFetch(uHalfAoMap, tap, 0).r * weight;
+            totalWeight += weight;
+        }
+    }
+    return totalWeight > 0.001 ? ao / totalWeight : 1.0;
 }
 
 void main() {
@@ -26,6 +80,11 @@ void main() {
     vec3 normal = texelFetch(uNormalMap, pixel, 0).xyz;
     if (depth >= 1.0 || dot(normal, normal) < 0.01) {
         oAoColor = 1.0;
+        return;
+    }
+
+    if (pc.filterGtao != 0u) {
+        oAoColor = resolveGtao(pixel, fullSize, halfSize, depth, normalize(normal));
         return;
     }
 

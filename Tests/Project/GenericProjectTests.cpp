@@ -80,6 +80,12 @@ static void ValidateDocuments() {
     bad([](Json& j) { j["entities"][2]["model"]={{"instance","missing"},{"part",0}}; }, "accepted missing model import");
     bad([](Json& j) { j[kSceneRenderSettings]["msaaSamples"] = 3; }, "accepted an invalid MSAA sample count");
     bad([](Json& j) { j[kSceneRenderSettings]["superResolution"] = 3; }, "accepted an unknown super-resolution mode");
+    bad([](Json& j) { j[kSceneRenderSettings]["ambientOcclusionMode"] = 2; }, "accepted an unknown AO mode");
+    bad([](Json& j) { j[kSceneRenderSettings]["ssaoRadius"] = 0; }, "accepted an out-of-range SSAO radius");
+    bad([](Json& j) { j[kSceneRenderSettings]["ssaoPower"] = 0.5; }, "accepted an out-of-range SSAO power");
+    bad([](Json& j) { j[kSceneRenderSettings]["gtaoStrength"] = 2.5; }, "accepted an out-of-range GTAO strength");
+    bad([](Json& j) { j[kSceneRenderSettings]["gtaoThickness"] = 1; }, "accepted an out-of-range GTAO thickness");
+    bad([](Json& j) { j[kSceneRenderSettings]["gtaoMaxRadiusPixels"] = 257; }, "accepted an out-of-range GTAO screen radius");
     bad([](Json& j) { j[kSceneRenderSettings]["environment"]["tint"] = {1, 1}; }, "accepted a malformed IBL tint");
     bad([](Json& j) { j[kSceneRenderSettings]["volumetricLighting"]["anisotropy"] = 1; },
         "accepted out-of-range volumetric scattering anisotropy");
@@ -121,7 +127,10 @@ static void SaveRoundTrip() {
     settings.bloomExposure = 0.8f;
     settings.superResolution = SuperResolution::Dlaa;
     settings.environment.tint = {1.125f, 0.6f, 0.8f};
+    settings.ambientOcclusionMode = AmbientOcclusionMode::Gtao;
     settings.ssaoHalfResolution = false;
+    settings.ssao = {.radius = 1.25f, .strength = 0.5f, .bias = 0.07f, .power = 6.0f};
+    settings.gtao = {.radius = 2.25f, .strength = 1.5f, .bias = 0.025f, .thickness = 0.55f, .maxRadiusPixels = 80.0f};
     settings.ssgi.enabled = true;
     settings.volumetricLighting = {.enabled = true, .density = 0.03f, .scatteringStrength = 1.75f,
         .anisotropy = -0.25f, .maxDistance = 75.0f, .stepCount = 24};
@@ -132,9 +141,18 @@ static void SaveRoundTrip() {
     legacySettings["superResolution"] = 1;
     Require(DeserializeRenderSettings(legacySettings).superResolution == SuperResolution::DlssQuality,
         "existing scenes must retain the DLSS Quality mode");
-    legacySettings.erase("ssaoHalfResolution");
-    legacySettings.erase("sceneScanner");
-    Require(DeserializeRenderSettings(legacySettings).ssaoHalfResolution,
+    for (const char* key : {"ssaoHalfResolution", "ambientOcclusionMode", "ssaoRadius", "ssaoStrength", "ssaoBias",
+            "ssaoPower", "gtaoRadius", "gtaoStrength", "gtaoBias", "gtaoThickness", "gtaoMaxRadiusPixels", "sceneScanner"})
+        legacySettings.erase(key);
+    const auto legacyAo = DeserializeRenderSettings(legacySettings);
+    Require(legacyAo.ambientOcclusionMode == AmbientOcclusionMode::Ssao,
+        "legacy scenes must use SSAO by default");
+    Require(legacyAo.ssao == SsaoSettings{} && legacyAo.gtao == GtaoSettings{},
+        "legacy scenes must use default SSAO and GTAO parameters");
+    const auto firstGtao = DeserializeRenderSettings({{"ambientOcclusionMode", 1}, {"gtaoStrength", 1.5f}});
+    Require(firstGtao.ambientOcclusionMode == AmbientOcclusionMode::Gtao && firstGtao.gtao == GtaoSettings{.strength = 1.5f},
+        "the original GTAO strength key must retain its value and default the new parameters");
+    Require(legacyAo.ssaoHalfResolution,
         "legacy scenes must use the default SSAO resolution");
     Require(DeserializeRenderSettings(legacySettings).sceneScanner == SceneScannerSettings{950'000, 3.0f},
         "legacy scenes must use 950,000 samples and a 3 px scanner radius by default");

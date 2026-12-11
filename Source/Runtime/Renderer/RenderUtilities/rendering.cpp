@@ -2085,7 +2085,10 @@ void record_commands(
 		endAoTarget(aSsao.output.image);
 	}
 
-	graph.Pass(!drawSsao ? "SSAO clear (disabled)" : halfSsao ? "SSAO (half resolution)" : "SSAO", "Post process");
+	const char* traceName = halfSsao
+		? (aSsao.gtao ? "GTAO (half resolution)" : "SSAO (half resolution)")
+		: (aSsao.gtao ? "GTAO" : "SSAO");
+	graph.Pass(drawSsao ? traceName : "SSAO clear (disabled)", "Post process");
 	graph.Viewport(traceExtent);
 	graph.Use(traceTarget.image, GraphAccess::Color);
 	if (drawSsao) {
@@ -2098,14 +2101,16 @@ void record_commands(
 		vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSsao.tracePipeline);
 		const VkDescriptorSet descriptor = backfaceAo ? aPortalShards->backfaceSsaoDescriptor : aSsao.traceDescriptor;
 		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSsao.layout, 0, 1, &descriptor, 0, nullptr);
-		const float params[]{halfSsao ? 1.0f : 0.0f, 0.0f, 0.0f, backfaceAo ? 1.0f : 0.0f};
-		vkCmdPushConstants(aCmdBuff, aSsao.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(params), params);
+		auto params = aSsao.parameters;
+		params.halfResolution = halfSsao ? 1.0f : 0.0f;
+		params.useOccluderDepth = backfaceAo ? 1.0f : 0.0f;
+		vkCmdPushConstants(aCmdBuff, aSsao.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(params), &params);
 		vkCmdDraw(aCmdBuff, 3, 1, 0, 0);
 	}
 	endAoTarget(traceTarget.image);
 
 	if (halfSsao) {
-		graph.Pass("SSAO depth-aware upsample", "Post process");
+		graph.Pass(aSsao.gtao ? "GTAO depth-aware upsample" : "SSAO depth-aware upsample", "Post process");
 		graph.Viewport(aImageExtent);
 		graph.Use(traceTarget.image, GraphAccess::Sample);
 		graph.Use(aDepthAttach.image, GraphAccess::Sample);
@@ -2115,6 +2120,8 @@ void record_commands(
 		vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSsao.upsamplePipeline);
 		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSsao.layout,
 			0, 1, &aSsao.upsampleDescriptor, 0, nullptr);
+		const uint32_t filterGtao = aSsao.gtao ? 1u : 0u;
+		vkCmdPushConstants(aCmdBuff, aSsao.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(filterGtao), &filterGtao);
 		vkCmdDraw(aCmdBuff, 3, 1, 0, 0);
 		endAoTarget(aoOutput.image);
 	}

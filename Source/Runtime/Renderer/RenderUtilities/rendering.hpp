@@ -11,6 +11,7 @@
 
 #include "setup.hpp"
 #include "AntiAliasing.hpp"
+#include "AoTraceParameters.hpp"
 #include "VolumetricLighting.hpp"
 #include "PortalShadowCache.hpp"
 #include "../../Scene/PortalShardEmitter.hpp"
@@ -86,6 +87,8 @@ struct SsaoPass {
 	VkPipelineLayout layout;
 	VkDescriptorSet traceDescriptor;
 	bool enabled;
+	bool gtao = false;
+	engine::AoTraceParameters parameters{};
 	ImageAndView halfOutput{};
 	VkExtent2D halfExtent{};
 	VkPipeline upsamplePipeline = VK_NULL_HANDLE;

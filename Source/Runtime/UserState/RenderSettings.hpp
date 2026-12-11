@@ -8,6 +8,7 @@
 
 namespace engine {
 enum class RenderPath : uint32_t { Forward, Deferred };
+enum class AmbientOcclusionMode : uint32_t { Ssao, Gtao };
 enum class SuperResolution : uint32_t { Off, DlssQuality, Dlaa };
 constexpr const char* SuperResolutionLabel(SuperResolution mode) {
     switch (mode) {
@@ -48,6 +49,28 @@ struct BloomSettings {
     float spread = 0.87f;
     float clamp = 5.0f; // Maximum HDR peak entering the blur.
     bool operator==(const BloomSettings&) const = default;
+};
+struct SsaoSettings {
+    static constexpr float kMinPower = 1.0f;
+    static constexpr float kMaxPower = 12.0f;
+
+    float radius = 1.5f;
+    float strength = 1.0f;
+    float bias = 0.05f;
+    float power = 7.0f;
+    bool operator==(const SsaoSettings&) const = default;
+};
+struct GtaoSettings {
+    static constexpr float kMaxThickness = 0.95f;
+    static constexpr float kMinRadiusPixels = 8.0f;
+    static constexpr float kMaxRadiusPixels = 256.0f;
+
+    float radius = 1.5f;
+    float strength = 1.0f;
+    float bias = 0.015f;
+    float thickness = 0.35f;
+    float maxRadiusPixels = 96.0f;
+    bool operator==(const GtaoSettings&) const = default;
 };
 enum class ScreenSpaceGiMethod : uint32_t { VisibilitySlices, RayMarch };
 
@@ -93,6 +116,11 @@ struct VolumetricLightingSettings {
     bool operator==(const VolumetricLightingSettings&) const = default;
 };
 struct RenderSettings {
+    static constexpr float kMinAoRadius = 0.05f;
+    static constexpr float kMaxAoRadius = 10.0f;
+    static constexpr float kMaxAoStrength = 2.0f;
+    static constexpr float kMaxAoBias = 0.25f;
+
     RenderPath path = RenderPath::Deferred;
     bool vsyncEnabled = false; // Requests display synchronization; actual mode is a capability.
     uint32_t msaaSamples = 1; // 1 disables MSAA; supported choices are published by the renderer.
@@ -109,7 +137,10 @@ struct RenderSettings {
     BloomSettings bloom;
     bool ssrEnabled = true;
     bool ssaoEnabled = true;
+    AmbientOcclusionMode ambientOcclusionMode = AmbientOcclusionMode::Ssao;
     bool ssaoHalfResolution = true;
+    SsaoSettings ssao;
+    GtaoSettings gtao;
     bool particlesEnabled = true; // Shared simulation/rendering switch.
     bool frustumCullingEnabled = false; //frustum culling
     float frustumCullingPadding = 0.5f; // new frustum culling
