@@ -27,7 +27,7 @@
 | 接口 | 能读写什么 |
 | --- | --- |
 | `GameplayState` 引用上下文 | 流程、玩家及相机命令，关卡数据、HUD/车辆表现控制器和环境覆盖；游戏偏好只读，没有编辑器工作区或用户画质写权限 |
-| `SceneStateView` | 只读帧执行快照、玩家、相机、渲染设置和编辑器调试参数 |
+| `SceneStateView` | 只读帧执行快照、玩家和相机 |
 | `RendererStateView` | 玩家、HudData、SceneEffects 及帧执行快照只读；不再接收 LevelState；相机命令、渲染与编辑器状态；流程和偏好引用用于转交 Runtime UI |
 | `RuntimeUiStateView` | 流程命令、只读玩家、游戏偏好、界面显示；没有相机或关卡修改接口 |
 | EngineUi 各面板 | 按面板传入 EditorState、RenderSettings、只读统计/能力或 CameraController；不再接收 UserState |

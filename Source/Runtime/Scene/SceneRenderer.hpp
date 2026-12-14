@@ -23,10 +23,8 @@ public:
     }
 
     // A caster outside any viewer's frustum can still shadow a visible receiver.
-    // Share this unculled list across main/portal shadow passes; cameraPosition
-    // selects the same distance-based LOD as the main view, never visibility.
-    std::vector<::RenderBatch> BuildShadowCasters(const glm::vec3& cameraPosition) const {
-        auto batches = BuildOpaque({nullptr, 0.0f, cameraPosition, false});
+    std::vector<::RenderBatch> BuildShadowCasters() const {
+        auto batches = BuildOpaque({.updateFrustumStats = false});
         std::erase_if(batches, [](const ::RenderBatch& batch) {
             return !batch.castShadow || batch.isPortalClone;
         });
@@ -59,11 +57,10 @@ public:
 
     // Keep the crossing object's source geometry even when its real position is
     // culled: its mapped copy may be visible on the other side of the portal.
-    std::vector<::RenderBatch> PortalCloneSources(const PortalTransitionVisual& visual,
-        const glm::vec3& cameraPosition) const {
+    std::vector<::RenderBatch> PortalCloneSources(const PortalTransitionVisual& visual) const {
         std::vector<::RenderBatch> sources;
         if (!visual.active || visual.bodyId == std::numeric_limits<std::uint32_t>::max()) return sources;
-        for (const auto& batch : BuildOpaque({nullptr, 0.0f, cameraPosition, false})) {
+        for (const auto& batch : BuildOpaque({.updateFrustumStats = false})) {
             if (!batch.isPortalClone && batch.compoundBodyID == visual.bodyId) sources.push_back(batch);
         }
         return sources;

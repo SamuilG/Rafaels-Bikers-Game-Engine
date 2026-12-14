@@ -127,8 +127,8 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
     root.Number("gtaoMaxRadiusPixels", settings.gtao.maxRadiusPixels, GtaoSettings::kMinRadiusPixels, GtaoSettings::kMaxRadiusPixels);
     root.Boolean("particlesEnabled", settings.particlesEnabled);
     root.Boolean("frustumCullingEnabled", settings.frustumCullingEnabled);
+    root.Boolean("gpuInstancingEnabled", settings.gpuInstancingEnabled);
     root.Number("frustumCullingPadding", settings.frustumCullingPadding);
-    root.Boolean("lodEnabled", settings.lodEnabled);
     root.Boolean("mosaicEnabled", settings.mosaicEnabled);
     root.Number("bloomExposure", settings.bloomExposure, 0.01f, 8.0f);
     root.Number("bloomStrength", settings.bloomStrength, 0.0f, 5.0f);
@@ -239,7 +239,8 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
         {"gtaoThickness", gtao.thickness}, {"gtaoMaxRadiusPixels", gtao.maxRadiusPixels},
         {"particlesEnabled", settings.particlesEnabled},
         {"frustumCullingEnabled", settings.frustumCullingEnabled}, {"frustumCullingPadding", settings.frustumCullingPadding},
-        {"lodEnabled", settings.lodEnabled}, {"mosaicEnabled", settings.mosaicEnabled},
+        {"gpuInstancingEnabled", settings.gpuInstancingEnabled},
+        {"mosaicEnabled", settings.mosaicEnabled},
         {"bloomExposure", settings.bloomExposure}, {"bloomStrength", settings.bloomStrength},
         {"environment", {{"intensity", env.intensity}, {"diffuseIntensity", env.diffuseIntensity},
             {"specularIntensity", env.specularIntensity}, {"tint", env.tint}, {"saturation", env.saturation},

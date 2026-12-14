@@ -194,6 +194,70 @@ std::vector<flecs::entity> ImportParts(SceneManager& scene, const flecs::entity&
     return result;
 }
 
+void TestGeometryPage(RenderSystem& renderer, const fs::path& outputDirectory) {
+    // Observe the real Vulkan copies for a texture-free asset while the
+    // hidden editor is idle. Restore Volk's dispatch even on a failed import.
+    static PFN_vkCmdCopyBuffer copy;
+    static uint32_t copies;
+    static VkDeviceSize bytes;
+    struct ObserveCopies {
+        ObserveCopies() {
+            copies = 0;
+            bytes = 0;
+            copy = vkCmdCopyBuffer;
+            vkCmdCopyBuffer = [](VkCommandBuffer cmd, VkBuffer src, VkBuffer dst, uint32_t n, const VkBufferCopy* regions) {
+                for (uint32_t i = 0; i < n; ++i) bytes += regions[i].size;
+                ++copies;
+                copy(cmd, src, dst, n, regions);
+            };
+        }
+        ~ObserveCopies() { vkCmdCopyBuffer = copy; }
+    };
+    const auto fixture = outputDirectory / "geometry-page.fixture";
+    std::ofstream(fixture) << "Decoded static mesh fixture";
+    const auto initial = renderer.AllocatedGpuResourceBytes();
+    const auto modelBytes = renderer.GetModelResourceStatistics().residentBytes;
+    uint32_t first = 0;
+    for (int cycle = 0; cycle < 2; ++cycle) {
+        EngineModel model;
+        model.materials.resize(2);
+        constexpr uint32_t count = 64;
+        for (uint32_t i = 0; i < count; ++i) {
+            auto& mesh = model.meshes.emplace_back();
+            mesh.materialIndex = (i + 1) % 2;
+            mesh.positions = {{float(i), 0, 0}, {float(i + 1), 0, 0}, {float(i), 1, 0}};
+            mesh.texcoords = {{0, 0}, {1, 0}, {0, 1}};
+            mesh.normals.assign(3, glm::vec3(0, 0, 1));
+            mesh.indices = {0, 1, 2};
+        }
+        if (cycle == 1) {
+            auto& animated = model.meshes.back();
+            animated.isSkinned = true;
+            animated.jointIndices.assign(3, glm::uvec4(0));
+            animated.jointWeights.assign(3, glm::vec4(1, 0, 0, 0));
+        }
+        {
+            ObserveCopies observe;
+            const auto asset = renderer.AcquireModelAsset(Utf8(fixture), &model);
+            const size_t baseBytes = count * 3 * (2 * sizeof(glm::vec3) + sizeof(glm::vec2) + sizeof(uint32_t));
+            const size_t skinBytes = cycle ? 3 * (sizeof(glm::uvec4) + sizeof(glm::vec4)) : 0;
+            Require(copies == (cycle ? 6u : 4u) && bytes == baseBytes + skinBytes,
+                "Pack four base streams and keep only the extra skin attributes separate");
+            Require(asset->gpuBytes > 0 && renderer.AllocatedGpuResourceBytes() == initial + asset->gpuBytes &&
+                renderer.GetModelResourceStatistics().residentBytes == modelBytes + asset->gpuBytes,
+                "Geometry pages must be counted exactly once per allocation");
+            if (!cycle) first = asset->firstMesh;
+            Require(first == asset->firstMesh && asset->model.meshes.front().materialIndex == 1,
+                "Packing changed mesh slots or source material ordering");
+        }
+        renderer.CollectModelResources(true);
+        Require(renderer.AllocatedGpuResourceBytes() == initial &&
+            renderer.GetModelResourceStatistics().residentBytes == modelBytes,
+            "Retiring a geometry page retained one or more buffers");
+    }
+    std::puts("PASS 64 meshes share four GPU streams, preserve skin attributes and slot order and retire exactly once");
+}
+
 void TestModelResourceOwnership(Context& context) {
     auto& scene = *context.authoring;
     auto& renderer = *context.renderer;
@@ -550,6 +614,7 @@ void TestPlayAndDocumentReopen(const fs::path& outputDirectory) {
         };
         Application application(std::move(options));
         // Application creates a hidden GLFW window; do not call ShowMainWindow.
+        TestGeometryPage(*context.renderer, outputDirectory);
         TestModelResourceOwnership(context);
         SeedAuthoring(context);
         context.started = std::chrono::steady_clock::now();
@@ -703,7 +768,6 @@ void TestNativeBikersCompatibility(const fs::path& outputDirectory) {
     savedSettings.particlesEnabled = false;
     savedSettings.frustumCullingEnabled = true;
     savedSettings.frustumCullingPadding = 2.0f;
-    savedSettings.lodEnabled = false;
     savedSettings.mosaicEnabled = true;
     const auto snapshot = outputDirectory / fs::u8path("渲染设置.snapshot.json");
     const auto descriptor = ProjectDescriptor::Load("Projects/Bikers/Bikers.steerproj");

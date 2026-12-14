@@ -106,7 +106,7 @@ m_currentScene->Init(renderSystem, sceneManager, physicsSystem, inputSystem, eve
 - 游戏流程：主菜单、Playing、Paused、GameOver、Victory。
 - 相机状态：第三人称、yaw、pitch、FOV、portal camera，以及遮挡 dither fade 的开关、覆盖率、响应速度和目标高度。
 - 玩家状态：是否存活、速度、倾斜、转向、死亡计数、能力解锁。
-- 画面开关：IBL、Bloom、SSR、SSAO、LOD、frustum culling、debug render mode。
+- 画面开关：IBL、Bloom、SSR、SSAO、frustum culling、debug render mode。
 - UI 开关：引擎 UI、运行时 UI、各编辑器面板。
 
 面试可以这样说：这个项目没有复杂的全局服务定位器，而是用 `Application` 明确把系统指针传给场景和渲染层，跨系统状态集中在 `UserState` 中，便于 UI、渲染、玩法共享。
@@ -126,7 +126,6 @@ m_currentScene->Init(renderSystem, sceneManager, physicsSystem, inputSystem, eve
 - `EntityStatus`：控制是否渲染、是否启用物理同步。
 - `LayerComponent`：渲染层，如 default/emissive/transparent。
 - `OpacityComponent`：第三人称遮挡物的 dither fade 覆盖率。
-- `LODComponent`：距离 LOD。
 - `RiderBinding`：角色跟随自行车座位。
 - `AnimationComponent` / `SkinComponent`：骨骼动画。
 - `LightComponent`：灯光组件。
@@ -353,13 +352,15 @@ m_currentScene->Init(renderSystem, sceneManager, physicsSystem, inputSystem, eve
 4. 写入 `SceneUniform`，包含相机、projection、灯光、shadow、renderMode、IBL、portal clip。
 5. 处理触发器和粒子可见性。
 6. 获取 render batches：
-   - 普通 mesh：`SceneManager::get_render_batches()`。
+   - 普通网格由 `CollectRigidRenderCandidates()` 收集，主视图与传送门各自用 `SelectRigidRenderBatches()` 筛选。阴影保留相机视锥外的投影物候选。
    - skinned mesh：`SceneManager::get_skinned_batches()`。
 7. 获取灯光数据。
 8. 如果传送门可见，构造 portal camera uniform 和递归 portal uniform。
 9. 调 `record_commands()` 录制 Vulkan commands。
 10. submit command buffer。
 11. present swapchain。
+
+主视图的方向光按级联筛选投影物。每一级将相机可见范围沿光源方向延伸，覆盖级联混合与采样边缘，再用光源视锥限制范围。光照矩阵、光栅偏移、光源、模型资源版本及该级实际绘制输入均未变时，直接读取上一帧的深度层。传送门覆盖共享贴图或存在骨骼投影时，主视图会重新绘制。
 
 ### RenderBatch
 
@@ -435,6 +436,8 @@ Shader 源文件在 `Assets/Shaders`，编译产物在 `Assets/Shaders/spirv`。
 - Gizmo 操作。
 
 `showEngineUi` 控制显示，一般 F1 切换。
+
+场景层级和实体计数共用当前 Flecs 世界的 `EditorHierarchyIndex`。实体增删、换父、改名或分组限制组件变化时，下一次读取会更新索引。常规变换更新不触发重建。面板按展开状态维护行顺序，Shift 选择可跨屏，ImGui 只提交窗格内的行。
 
 ### 18.2 运行时 UI
 

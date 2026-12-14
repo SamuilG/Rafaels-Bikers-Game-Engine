@@ -3,6 +3,8 @@
 // SOLUTION_TAGS: vulkan-(ex-[^1]|cw-.)
 
 #include <volk/volk.h>
+#include <cstddef>
+#include <span>
 #include <vector>
 
 #include "vkbuffer.hpp"
@@ -27,6 +29,10 @@ namespace labut2
 		UploadBatch& operator=(const UploadBatch&) = delete;
 
 		Buffer UploadBuffer(const void* data, VkDeviceSize size, VkBufferUsageFlags usage);
+		// Concatenate disjoint CPU arrays directly into one mapped staging
+		// slice. A geometry stream then needs one copy and one barrier.
+		using Segment = std::span<const std::byte>;
+		Buffer UploadBuffer(std::span<const Segment> segments, VkBufferUsageFlags usage);
 		Image UploadImageRgba8(const void* pixels, uint32_t width, uint32_t height, VkFormat format);
 		// A later upload can flush this command buffer. Call after all uploads
 		// when appending rendering or readback commands to the final submission.
@@ -42,7 +48,9 @@ namespace labut2
 		struct Slice {
 			VkBuffer buffer;
 			VkDeviceSize offset;
+			unsigned char* mapped;
 		};
+		Slice ReserveStage(VkDeviceSize size);
 		Slice Stage(const void* data, VkDeviceSize size);
 
 		const VulkanContext& mContext;

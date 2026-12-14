@@ -115,26 +115,6 @@ struct OpacityComponent {
     float targetFade = 1.0f;
 };
 
-// Distance-based LOD component.
-// LOD0 is implicit: it is always MeshComponent::meshIndex (highest detail, close range).
-// Each Level stores a lower-detail mesh index and the squared distance at which it activates.
-// Levels must be in ascending distance order: levels[0] is LOD1, levels[1] is LOD2, etc.
-struct LODComponent {
-    static constexpr int kMaxLevels = 3;
-    struct Level {
-        uint32_t meshIndex = 0;
-        float    maxDistSq = 0.0f; // switch to this level when distSq exceeds previous threshold
-    };
-    int   levelCount          = 0;
-    Level levels[kMaxLevels]{};
-    float lodBias             = 1.0f; // per-entity scale multiplier on all distance thresholds
-};
-
-struct RigidRenderCandidate {
-    RenderBatch batch;
-    LODComponent lod;
-};
-
 // Binds a character entity to follow a bike entity (seat positioning + orientation)
 struct RiderBinding {
     uint64_t  bikeEntityId = 0;
@@ -203,21 +183,13 @@ namespace engine {
 
         const EngineModel& get_model() const { return mModel; } // expose the cpu model to other systems (like Vulkan) to upload data to gpu
 
-        // Get render batches for the current frame with Frustum Culling and LOD selection.
-        // cameraPos: world-space camera position used for distance-based LOD (ignored when lodEnabled is false).
+        // Main and portal views select from the same immutable mesh and bounds snapshot.
         std::vector<RenderBatch> get_render_batches(const Frustum* frustum = nullptr, float frustumPadding = 0.0f,
-            glm::vec3 cameraPos = glm::vec3(0.0f), bool updateFrustumStats = true);
+            bool updateFrustumStats = true);
         std::vector<::RenderBatch> BuildRenderBatches(const SceneRenderRequest& request) override;
-        void CollectRigidRenderCandidates(std::vector<RigidRenderCandidate>& candidates, bool prepareBounds) const;
-        std::vector<RenderBatch> SelectRigidRenderBatches(std::span<const RigidRenderCandidate> candidates,
+        void CollectRigidRenderCandidates(std::vector<RenderBatch>& candidates, bool prepareBounds) const;
+        std::vector<RenderBatch> SelectRigidRenderBatches(std::span<const RenderBatch> candidates,
             const SceneRenderRequest& request, std::vector<RenderBatch>* shadowCasters = nullptr);
-
-        // Attach LOD levels to an existing entity.
-        // lodMeshIndices: globally-registered mesh indices for LOD1, LOD2, ... (LOD0 = MeshComponent::meshIndex).
-        // distanceThresholds: world-space distances at which each level activates (must match lodMeshIndices size).
-        void SetupEntityLOD(flecs::entity e,
-                            std::initializer_list<uint32_t> lodMeshIndices,
-                            std::initializer_list<float>    distanceThresholds);
 
         uint32_t get_last_frustum_culling_candidates() const { return mLastFrustumCullingCandidates; }
         uint32_t get_last_frustum_culling_visible() const { return mLastFrustumCullingVisible; }
@@ -280,7 +252,7 @@ namespace engine {
         flecs::world* m_world = nullptr;
         flecs::system mTransformSystem;
         flecs::query<const WorldTransform, const MeshComponent, const MaterialComponent, const EntityStatus,
-            const OpacityComponent*, const LODComponent*, const LayerComponent*, const CompoundParent*, const PhysicsBody*> mRigidRenderQuery;
+            const OpacityComponent*, const LayerComponent*, const CompoundParent*, const PhysicsBody*> mRigidRenderQuery;
         EngineModel mModel;
         // Stable across scene reloads, unique across imports in the same world.
         uint32_t mStaticEntityCounter = 0;

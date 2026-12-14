@@ -24,13 +24,14 @@ public:
     ImageAndView EmissiveMetallic() const { return {mImages[1].image, mImages[1].view}; }
     ImageAndView Material() const { return {mImages[2].image, mImages[2].view}; }
     VkPipeline GeometryPipeline() const { return mGeometry.handle; }
+    VkPipeline InstancedGeometryPipeline() const { return mInstancedGeometry.handle; }
     VkPipeline SkinnedPipeline() const { return mSkinned.handle; }
     VkPipeline CheckpointPipeline() const { return mCheckpoint.handle; }
 private:
     std::array<labut2::ImageWithView, 3> mImages; // Albedo/alpha, emissive/metallic, AO/dielectric specular.
     labut2::DescriptorSetLayout mSetLayout;
     labut2::PipelineLayout mLightLayout, mReflectionLayout;
-    labut2::Pipeline mGeometry, mSkinned, mCheckpoint, mLighting, mGiLighting, mReflections;
+    labut2::Pipeline mGeometry, mInstancedGeometry, mSkinned, mCheckpoint, mLighting, mGiLighting, mReflections;
     labut2::DescriptorPool mPool;
     labut2::Sampler mSampler;
     VkDescriptorSet mSet = VK_NULL_HANDLE;

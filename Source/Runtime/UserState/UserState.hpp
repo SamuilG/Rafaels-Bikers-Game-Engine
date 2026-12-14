@@ -23,7 +23,7 @@ struct UserState {
     FrameExecution frame;
 
     GameplayState Gameplay() { return {gameFlow, player, camera, level, renderOverrides, preferences, frame, hud, vehiclePresentation}; }
-    SceneStateView Scene() const { return {frame, player, camera, render, editor}; }
+    SceneStateView Scene() const { return {frame, player, camera}; }
     RendererStateView Renderer() { return {gameFlow, player, camera, hud.State(), vehiclePresentation.State(), render, renderOverrides, capabilities, renderStats, editor, runtimeUi, preferences, frame}; }
     RuntimeUiStateView RuntimeUi() { return {gameFlow, player, preferences, runtimeUi}; }
 

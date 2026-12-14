@@ -83,6 +83,7 @@ namespace lut = labut2;
 #include "RenderUtilities/setup.hpp"
 #include "RenderUtilities/light.hpp"
 #include "RenderUtilities/rendering.hpp"
+#include "RenderUtilities/RigidDrawStream.hpp"
 #include "RenderUtilities/MaterialTable.hpp"
 #include "RenderUtilities/MaterialUniform.hpp"
 #include "RenderUtilities/PortalGroundSlabs.hpp"
@@ -161,7 +162,7 @@ namespace engine {
         bool& mAppRunning;
         SceneManager* mSceneManager;
         SceneRenderer mSceneRenderer;
-        std::vector<RigidRenderCandidate> mRigidRenderCandidates;
+        std::vector<RenderBatch> mRigidRenderCandidates;
         engine::AnimationSystem* mAnimationSystem = nullptr;
         engine::AudioSystem* mAudioSystem = nullptr;
         InitProgressCallback mInitProgressCallback;
@@ -369,6 +370,7 @@ namespace engine {
                 mMsaa.Configure(mWindow, mAllocator, mSceneExtent, count, mMsaaSupport.depthResolve);
             if (samplesChanged) {
                 mPipe = create_triangle_pipeline(mWindow, mPipeLayout.handle, VK_FORMAT_R16G16B16A16_SFLOAT, mMsaa.samples);
+                mInstancedPipe = create_instanced_triangle_pipeline(mWindow, mPipeLayout.handle, VK_FORMAT_R16G16B16A16_SFLOAT, mMsaa.samples);
                 mPortalSurfacePipe = create_portal_surface_pipeline(mWindow, mPipeLayout.handle, VK_FORMAT_R16G16B16A16_SFLOAT, mMsaa.samples);
                 mSkinnedPipe = create_skinned_pipeline(mWindow, mSkinnedPipeLayout.handle, VK_FORMAT_R16G16B16A16_SFLOAT, mMsaa.samples);
                 mCheckpointSurfacePipe = create_checkpoint_surface_pipeline(mWindow, mSkinnedPipeLayout.handle, mMsaa.samples);
@@ -856,15 +858,23 @@ namespace engine {
             mState->capabilities.gpuTimestampsSupported = mGpuTimer.Initialize(mWindow, mCmdBuffers.size());
             mPassTimer.Initialize(mWindow, mCmdBuffers.size()); mPassGraphs.resize(mCmdBuffers.size());
             VkPhysicalDeviceProperties profileDevice{}; vkGetPhysicalDeviceProperties(mWindow.physicalDevice, &profileDevice);
+            VkPhysicalDeviceFeatures supported{};
+            vkGetPhysicalDeviceFeatures(mWindow.physicalDevice, &supported);
+            // make_vulkan_window enables both features when available.
+            mMaxDrawIndirectCount = supported.multiDrawIndirect && supported.drawIndirectFirstInstance
+                ? profileDevice.limits.maxDrawIndirectCount : 0;
+            mRigidStreams.resize(mCmdBuffers.size());
             mProfileDeviceName = profileDevice.deviceName;
             PublishPresentationMode();
             mPipe = create_triangle_pipeline(mWindow, mPipeLayout.handle, VK_FORMAT_R16G16B16A16_SFLOAT);
+            mInstancedPipe = create_instanced_triangle_pipeline(mWindow, mPipeLayout.handle, VK_FORMAT_R16G16B16A16_SFLOAT);
             mPortalSurfacePipe = create_portal_surface_pipeline(mWindow, mPipeLayout.handle, VK_FORMAT_R16G16B16A16_SFLOAT);
             mPortalShardPipe = create_portal_shard_pipeline(mWindow, mPipeLayout.handle);
             mPortalBackfacePipe = create_portal_backface_pipeline(mWindow, mPipeLayout.handle);
             mPortalBackfaceDepthPipe = create_portal_backface_depth_pipeline(mWindow, mPipeLayout.handle);
             mThumbnailAlphaPipe = create_alpha_pipeline_1_attachment(mWindow, mPipeLayout.handle, VK_FORMAT_R8G8B8A8_UNORM);
             mShadowPipe = create_shadow_pipeline(mWindow, mPipeLayout.handle);
+            mInstancedShadowPipe = create_instanced_shadow_pipeline(mWindow, mPipeLayout.handle);
             mParticlePipe = create_particle_pipeline(mWindow, mPipeLayout.handle, VK_FORMAT_R16G16B16A16_SFLOAT);
             mDebugLinePipe = create_debug_line_pipeline(mWindow, mPipeLayout.handle, VK_FORMAT_R16G16B16A16_SFLOAT);
 
@@ -1449,6 +1459,7 @@ namespace engine {
 
                 if (changes.changedFormat) {
                     mPipe = create_triangle_pipeline(mWindow, mPipeLayout.handle, VK_FORMAT_R16G16B16A16_SFLOAT, mMsaa.samples);
+                    mInstancedPipe = create_instanced_triangle_pipeline(mWindow, mPipeLayout.handle, VK_FORMAT_R16G16B16A16_SFLOAT, mMsaa.samples);
                     mPortalSurfacePipe = create_portal_surface_pipeline(mWindow, mPipeLayout.handle, VK_FORMAT_R16G16B16A16_SFLOAT, mMsaa.samples);
                     mThumbnailAlphaPipe = create_alpha_pipeline_1_attachment(mWindow, mPipeLayout.handle, VK_FORMAT_R8G8B8A8_UNORM);
                     CreateDebugViewPipelines();
@@ -1767,7 +1778,7 @@ namespace engine {
                 const auto cameraFrustum = cullingEnabled
                     ? BuildFrustum(sceneUniforms.projCam, cullingMargin) : Frustum{};
                 finalBatches = mSceneManager->SelectRigidRenderBatches(mRigidRenderCandidates,
-                    {cullingEnabled ? &cameraFrustum : nullptr, cullingPadding, camPosWorld}, &shadowBatches);
+                    {cullingEnabled ? &cameraFrustum : nullptr, cullingPadding}, &shadowBatches);
                 mState->renderStats.frustumCullingTotalCandidates = mSceneRenderer.LastFrustumCandidates();
                 mState->renderStats.frustumCullingVisibleCandidates = mSceneRenderer.LastFrustumVisible();
             }
@@ -1873,7 +1884,7 @@ namespace engine {
 
             auto portalTransition = mState->effects.portalTransition;
             portalTransition.active = portalTransition.active && mPortalPreviewPairLinked;
-            const auto portalCloneSources = mSceneRenderer.PortalCloneSources(portalTransition, camPosWorld);
+            const auto portalCloneSources = mSceneRenderer.PortalCloneSources(portalTransition);
             auto applyPortalTransitionVisual = [&](std::vector<RenderBatch>& batches) {
                 SceneRenderer::ApplyOpaquePortalTransition(batches, portalTransition, portalCloneSources);
             };
@@ -1927,7 +1938,7 @@ namespace engine {
                 const auto frustum = cullingEnabled
                     ? BuildFrustum(camera.projCam, cullingMargin, camera.portalClipPlane) : Frustum{};
                 auto batches = mSceneManager->SelectRigidRenderBatches(mRigidRenderCandidates, {
-                    cullingEnabled ? &frustum : nullptr, cullingPadding, glm::vec3(camera.cameraPos), false });
+                    cullingEnabled ? &frustum : nullptr, cullingPadding, false });
                 appendPreviewBatches(batches);
                 if (portalTransition.active) applyPortalTransitionVisual(batches);
                 return batches;
@@ -2217,7 +2228,8 @@ namespace engine {
                     configuration.Add(rc.debugCascade);
                 }
                 configuration.Add(settings.iblEnabled); configuration.Add(settings.particlesEnabled); configuration.Add(settings.frustumCullingEnabled);
-                configuration.Add(settings.lodEnabled); configuration.Add(settings.mosaicEnabled); configuration.Add(settings.taaHistoryWeight);
+                configuration.Add(settings.gpuInstancingEnabled);
+                configuration.Add(settings.mosaicEnabled); configuration.Add(settings.taaHistoryWeight);
                 configuration.Add(settings.bloomExposure); configuration.Add(settings.bloomStrength);
                 configuration.Add(settings.bloom.threshold); configuration.Add(settings.bloom.softKnee);
                 configuration.Add(settings.bloom.spread); configuration.Add(settings.bloom.clamp);
@@ -2392,6 +2404,14 @@ namespace engine {
             const SceneScanFrame scanFrame{mSceneScanCapture, mSceneScanDraw, profileProjection,
                 captureScan, roundHeld || gaussianBurst, gaussianBurst, mFrameIndex, mState->render.sceneScanner,
                 smoothScan ? &mSceneScanSmoothing : nullptr};
+            // The slot fence was waited above. Reserve at most one transform
+            // per visible rigid batch and per potential main directional draw.
+            auto& stream = mRigidStreams[mFrameIndex];
+            const size_t shadowBudget = sceneUniforms.directionalShadow.raster.z >= 0.5f
+                ? shadowBatches.size() * (kCascadeCount - 1) : 0;
+            const bool batchRigid = mState->render.gpuInstancingEnabled && mMaxDrawIndirectCount != 0;
+            stream.Begin(mAllocator, batchRigid ? finalBatches.size() + shadowBudget : 0, mMaxDrawIndirectCount);
+            const RigidInstancing instancing{stream, mInstancedPipe.handle, mInstancedShadowPipe.handle};
             record_commands(
                 mCmdBuffers[mFrameIndex],
                 currentOpaque,
@@ -2520,8 +2540,13 @@ namespace engine {
                 giEnabled ? &giFrame : nullptr, dlssActive ? &mDlss : nullptr, dlssActive ? &mTemporalAa : nullptr,
                 eyeActive ? &mEyeMeter : nullptr, volumeActive ? &volumeFrame : nullptr, &portalResolution, &portalShadowPass,
                 &mSsrDepthHierarchy, showScanner ? &scanFrame : nullptr,
-                restrictedPlayerView ? &restrictedView : nullptr, revealCapture.target.image ? &revealCapture : nullptr
+                restrictedPlayerView ? &restrictedView : nullptr, revealCapture.target.image ? &revealCapture : nullptr,
+                &instancing
             );
+            stream.Flush(mAllocator);
+            mState->renderStats.indirectCalls = stream.CallCount();
+            mState->renderStats.indirectCommands = stream.CommandCount();
+            mState->renderStats.indirectInstances = stream.InstanceCount();
             if (frameGraph) {
                 frameGraph->comparison = mProfileHistory.Summaries();
                 if (!mPassTimer.Supported() || mFrameGraph.passes.empty() || !SameProfileLayout(mFrameGraph, *frameGraph)) mFrameGraph = *frameGraph;
@@ -2580,6 +2605,9 @@ namespace engine {
             mCachedPortalTargets.clear();
             ResetPortalShadowResources();
             mShadowMap = {};
+            mRigidStreams.clear();
+            mInstancedPipe = {};
+            mInstancedShadowPipe = {};
             mComposition.Shutdown();
             mBloom.Shutdown();
             mVolumetricLighting.Shutdown();
@@ -3223,7 +3251,7 @@ namespace engine {
                 wave.maxRadius != mPortalGroundSample.maxRadius || wave.width != mPortalGroundSample.width ||
                 wave.radius < mPortalGroundSample.radius) {
                 mPortalGroundScene = source;
-                const auto batches = mSceneRenderer.BuildOpaque({nullptr, 0.0f, wave.origin, false});
+                const auto batches = mSceneRenderer.BuildOpaque({.updateFrustumStats = false});
                 mPortalGroundDraws.clear();
                 mPortalGroundMaterialMappings.clear();
                 if (mPortalGroundSurface.Build(wave, batches, mModel, mState->effects.portalTransition.bodyId,
@@ -4042,6 +4070,9 @@ void InitSkybox()
         lut::PipelineLayout      mPipeLayout, mPostPipeLayout;
 
         lut::Pipeline mPipe;
+        lut::Pipeline mInstancedPipe, mInstancedShadowPipe;
+        std::vector<RigidDrawStream> mRigidStreams;
+        uint32_t mMaxDrawIndirectCount = 0;
         lut::Pipeline mPortalSurfacePipe;
         std::array<lut::Pipeline, view_mode::Count> mDebugViewPipes;
         std::array<lut::Pipeline, view_mode::Count> mSkinnedDebugViewPipes;

@@ -87,6 +87,40 @@ void TreeWidget(EditorSceneAdapter& adapter) {
     std::cout << "PASS production hierarchy widget creates a real container\n";
 }
 
+void ImportedPartNames() {
+    SceneManager scene;
+    scene.Init();
+    auto& world = scene.get_world();
+    EngineModel model;
+    model.meshes.resize(1);
+    model.materials.resize(1);
+    // Reproduce the Edinburgh sign whose label became the Flecs path "#_437".
+    model.scenes.resize(437, EngineInstance{0, glm::mat4(1), "Wall"});
+    for (const char* label : {"#", "#123", "A::B", "Wall.001", "石墙", "", "Path\\Sign", ">"})
+        model.scenes.push_back({0, glm::mat4(1), label});
+    const auto existing = world.entity("StaticObject_442");
+    const auto first = scene.load_static_model(model, 0, 0, RenderLayer::Default);
+    Check(IsEntityAlive(first) && !existing.has<MeshComponent>(), "import reused an existing entity");
+    Check(world.count<MeshComponent>() == model.scenes.size(), "lost mesh instances with special names");
+    Check(!IsEntityAlive(world.lookup("A")), "node label created an implicit parent");
+    std::vector<flecs::entity_t> parts;
+    world.each([&](flecs::entity entity, const MeshComponent&) {
+        const std::string name = entity.name().c_str();
+        Check(!IsEntityAlive(entity.parent()) && !name.empty() && name.front() != '#' &&
+            name.find("::") == std::string::npos && world.lookup(name.c_str()) == entity,
+            "imported name did not round-trip as a single path segment");
+        parts.push_back(entity.id());
+    });
+    Check(IsEntityAlive(world.lookup("Wall.001_440")) && IsEntityAlive(world.lookup("石墙_441")) &&
+        IsEntityAlive(world.lookup("StaticObject_443")), "ordinary labels or the empty-name fallback changed");
+    EditorSceneAdapter adapter(&scene);
+    const auto group = adapter.CreateGroup(parts, "Imported");
+    Check(IsEntityAlive(group) && scene_hierarchy::Subtree(group).size() == parts.size() + 1, "incomplete model group");
+    const auto outer = adapter.CreateGroup({first.id(), group.id(), first.id()}, "Outer");
+    Check(IsEntityAlive(outer) && group.parent() == outer && first.parent() == group, "nested selection moved a child twice");
+    std::cout << "PASS literal model names, duplicate avoidance and nested group selection\n";
+}
+
 void SelectionAndRenameRules() {
     SceneManager fixture; fixture.Init();
     EditorSceneAdapter adapter(&fixture);
@@ -117,6 +151,50 @@ void SelectionAndRenameRules() {
     std::cout << "PASS range anchors, reverse/additive ranges, collapsed/deleted rows and safe group rename\n";
 }
 
+void HierarchyCacheInvalidation() {
+    SceneManager fixture; fixture.Init();
+    EditorSceneAdapter adapter(&fixture);
+    const auto root = adapter.CreateGroup({}, "Root");
+    const auto index = adapter.Hierarchy();
+    Check(index->count == 1, "initial hierarchy index");
+    auto child = fixture.get_world().entity().child_of(root).set<LocalTransform>({glm::mat4(1)});
+    Check(adapter.EntityCount() == 2 && index->children.at(root.id()).front() == child.id(),
+        "external add must update the hierarchy and count together");
+    const auto revision = index->revision;
+    child.set<LocalTransform>({glm::mat4(2)});
+    adapter.SetVisible(root.id(), false);
+    Check(adapter.Hierarchy()->revision == revision && !adapter.Inspect(root.id()).visible,
+        "transform/visibility changes must stay live without rebuilding the index");
+    child.remove(flecs::ChildOf, flecs::Wildcard);
+    Check(adapter.Hierarchy()->children.at(0).size() == 2, "external unparent with unchanged count");
+    child.child_of(root);
+    Check(adapter.Hierarchy()->children.at(root.id()).front() == child.id(), "external reparent");
+    child.set_name("Preview_Object");
+    Check(adapter.EntityCount() == 1, "preview renamed outside the adapter must be filtered");
+    child.set_name("Child");
+    Check(adapter.EntityCount() == 2, "renaming a preview must restore its row");
+    child.disable();
+    Check(adapter.EntityCount() == adapter.ListEntities().size(), "disabled entity membership mismatch");
+    child.enable();
+    Check(adapter.EntityCount() == 2, "re-enable must restore membership");
+    editor_hierarchy::InteractionState state;
+    state.UpdateGrouping(adapter, true);
+    Check(state.canGroup, "group selection should be eligible initially");
+    const auto beforeBinding = adapter.Hierarchy()->revision;
+    child.add<RiderBinding>();
+    state.UpdateGrouping(adapter, adapter.Hierarchy()->revision != beforeBinding);
+    Check(!state.canGroup, "new vehicle attachment must invalidate cached group eligibility");
+    child.destruct();
+    const auto replacement = fixture.get_world().entity().set<LocalTransform>({glm::mat4(1)});
+    Check(adapter.EntityCount() == 2 && !index->children.contains(root.id()) &&
+        index->children.at(0).size() == 2 && adapter.IsAlive(replacement.id()),
+        "equal-count replacement must discard the previous generation");
+    fixture.Shutdown(); fixture.Init();
+    Check(adapter.EntityCount() == 0 && adapter.Hierarchy() != index,
+        "reinitializing the same SceneManager must use the new world's cache");
+    std::cout << "PASS hierarchy invalidation, membership, selection restrictions and world reset\n";
+}
+
 void RealHierarchyInteractions() {
     SceneManager fixture; fixture.Init();
     EditorSceneAdapter adapter(&fixture);
@@ -140,7 +218,7 @@ void RealHierarchyInteractions() {
     Check(list != nullptr, "real hierarchy list must exist");
     const auto click = [&](int row, bool shift = false, bool ctrl = false, int button = 0) {
         io.AddKeyEvent(ImGuiMod_Shift, shift); io.AddKeyEvent(ImGuiMod_Ctrl, ctrl);
-        io.AddMousePosEvent(list->DC.CursorStartPos.x + 40, list->DC.CursorStartPos.y + row * ImGui::GetTextLineHeightWithSpacing() + ImGui::GetTextLineHeight() * 0.5f);
+        io.AddMousePosEvent(list->DC.CursorStartPos.x + 90, list->DC.CursorStartPos.y + row * ImGui::GetTextLineHeightWithSpacing() + ImGui::GetTextLineHeight() * 0.5f);
         frame(); io.AddMouseButtonEvent(button, true); frame(); io.AddMouseButtonEvent(button, false); frame();
         io.AddKeyEvent(ImGuiMod_Shift, false); io.AddKeyEvent(ImGuiMod_Ctrl, false); frame();
     };
@@ -176,6 +254,17 @@ void RealHierarchyInteractions() {
     Check(popup() && popup()->Active, "context menu must open the same group rename dialog");
     press(ImGuiKey_Escape);
     std::cout << "PASS real ImGui Shift/Ctrl+Shift clicks, F2, Enter/Escape and context-menu rename\n";
+    for (int i = 0; i < 256; ++i)
+        fixture.get_world().entity().child_of(a).set<LocalTransform>({glm::mat4(1)});
+    const auto children = adapter.Hierarchy()->children.at(a.id());
+    adapter.Select(children.front());
+    frame(); frame();
+    Check(list->ScrollMax.y > list->Size.y, "selecting a hidden child must reveal its expanded branch");
+    ImGui::SetScrollY(list, list->ScrollMax.y);
+    frame(); frame();
+    click(static_cast<int>(children.size()), true);
+    Check(adapter.SelectedIds() == children, "Shift selection must cross clipped rows in hierarchy order");
+    std::cout << "PASS expanded hierarchy scroll and Shift selection across clipped rows\n";
 }
 
 Json ExerciseGroups(Context& ctx) {
@@ -269,6 +358,8 @@ int main(int argc, char** argv) {
         const auto output = fs::absolute(argv[1]); fs::create_directories(output);
         const auto sceneFile = output / "grouped.scene.json";
         Json document;
+        ImportedPartNames();
+        HierarchyCacheInvalidation();
         { Context ctx; Application app(Options(ctx, output)); SelectionAndRenameRules(); RealHierarchyInteractions();
           document = ExerciseGroups(ctx); std::ofstream(sceneFile) << document.dump(2); }
         { Context ctx; auto options = Options(ctx, output); options.sceneSnapshotPath = sceneFile.string(); Application app(std::move(options));

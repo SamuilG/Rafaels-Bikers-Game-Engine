@@ -15,6 +15,7 @@
 #include "AoTraceParameters.hpp"
 #include "VolumetricLighting.hpp"
 #include "PortalShadowCache.hpp"
+namespace engine { struct RigidInstancing; }
 #include "../../Scene/PortalShardEmitter.hpp"
 #include "camera.hpp"
 #include "../../Rhi/vkobject.hpp"
@@ -229,7 +230,7 @@ void record_commands(
 	VkDescriptorSet aPostProcDescriptors,
 	VkPipelineLayout aPostProcLayout,
 	VkPipeline aShadowPipe,
-	ShadowMapResources const& aShadows,
+	ShadowMapResources& aShadows,
 	bool particlesEnabled,
 	VkPipeline particlePipe,
 	const std::vector<std::unique_ptr<ParticleSystem>>& allParticles,
@@ -303,7 +304,8 @@ void record_commands(
 	const engine::SsrDepthHierarchy* aSsrDepthHierarchy = nullptr,
 	const SceneScanFrame* aSceneScan = nullptr,
 	const RestrictedPlayerView* aRestrictedView = nullptr,
-	const RestrictedViewDepthCapture* aRevealCapture = nullptr
+	const RestrictedViewDepthCapture* aRevealCapture = nullptr,
+	const engine::RigidInstancing* aInstancing = nullptr
 );
 
 

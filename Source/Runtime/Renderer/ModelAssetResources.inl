@@ -57,10 +57,12 @@ private:
         }
         for (std::size_t i = 0; i < asset.model.meshes.size(); ++i) {
             const auto slot = asset.firstMesh + i;
-            retired.buffers.push_back(std::move(mMeshPositions[slot]));
-            retired.buffers.push_back(std::move(mMeshTexCoords[slot]));
-            retired.buffers.push_back(std::move(mMeshNormals[slot]));
-            retired.buffers.push_back(std::move(mMeshIndices[slot]));
+            // All slices of a page belong to this single asset. Move just
+            // its owner into the fence-protected queue and clear the views.
+            for (auto* buffer : {&mMeshPositions[slot], &mMeshTexCoords[slot], &mMeshNormals[slot], &mMeshIndices[slot]}) {
+                if (buffer->allocation) retired.buffers.push_back(std::move(*buffer));
+                else *buffer = {};
+            }
             if (auto it = mMeshJointIndices.find(static_cast<uint32_t>(slot)); it != mMeshJointIndices.end()) {
                 retired.buffers.push_back(std::move(it->second)); mMeshJointIndices.erase(it);
             }
@@ -79,6 +81,89 @@ private:
         mMaterialSlots.Release(asset.firstMaterial, asset.model.materials.size());
         mMeshSlots.Release(asset.firstMesh, asset.model.meshes.size());
         mRetiredModelAssets.push_back(std::move(retired));
+    }
+
+    void UploadGeometryPage(lut::UploadBatch& uploads, std::span<const uint32_t> slots) {
+        // Keep the original, mesh-local indices. Binding the page at zero
+        // lets indirect commands address it with firstIndex and vertexOffset.
+        std::vector<lut::UploadBatch::Segment> segments;
+        segments.reserve(slots.size());
+        const auto upload = [&](auto field, std::vector<lut::Buffer>& buffers, VkBufferUsageFlags usage) {
+            segments.clear();
+            for (auto slot : slots)
+                segments.push_back(std::as_bytes(std::span(mModel.meshes[slot].*field)));
+            // Register each allocation immediately so a partial upload is
+            // reclaimed by the normal failed-import retirement path.
+            auto& owner = buffers[slots.front()];
+            owner = uploads.UploadBuffer(segments, usage);
+            VkDeviceSize offset = segments.front().size();
+            for (std::size_t i = 1; i < slots.size(); ++i) {
+                buffers[slots[i]] = owner.BorrowSlice(offset);
+                offset += segments[i].size();
+            }
+        };
+        upload(&EngineMesh::positions, mMeshPositions, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+        upload(&EngineMesh::texcoords, mMeshTexCoords, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+        upload(&EngineMesh::normals, mMeshNormals, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+        upload(&EngineMesh::indices, mMeshIndices, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+    }
+
+    void UploadModelGeometry(lut::UploadBatch& uploads, ModelAsset& asset) {
+        constexpr std::size_t minPageMeshes = 32;
+        constexpr VkDeviceSize maxPage = 128ull << 20;
+        constexpr VkDeviceSize maxIndices = 64ull << 20;
+        constexpr VkDeviceSize vertexStride = 2 * sizeof(glm::vec3) + sizeof(glm::vec2);
+        const auto count = asset.model.meshes.size();
+        std::vector<uint32_t> rigid;
+        if (count >= minPageMeshes) rigid.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto slot = asset.firstMesh + static_cast<uint32_t>(i);
+            auto& mesh = mModel.meshes[slot];
+            mesh = asset.model.meshes[i];
+            mesh.materialIndex += asset.firstMaterial;
+            const auto vertices = mesh.positions.size();
+            if (count >= minPageMeshes && vertices && !mesh.indices.empty() &&
+                mesh.texcoords.size() == vertices && mesh.normals.size() == vertices &&
+                mesh.indices.size() <= maxIndices / sizeof(uint32_t) &&
+                vertices <= (maxPage - mesh.indices.size() * sizeof(uint32_t)) / vertexStride) {
+                rigid.push_back(slot);
+            } else {
+                UploadSingleMesh(uploads, mesh, slot);
+            }
+            // Even meshes with skin attributes can be used as rigid props.
+            // Animated draws bind the shared base slices and their own skin streams.
+            if (mesh.isSkinned) UploadSkinningBuffers(uploads, mesh, slot);
+            if (i % 32 == 0) glfwPollEvents();
+        }
+
+        // Group related materials without changing any externally visible slot.
+        std::stable_sort(rigid.begin(), rigid.end(), [&](uint32_t a, uint32_t b) {
+            return mModel.meshes[a].materialIndex < mModel.meshes[b].materialIndex;
+        });
+        for (std::size_t first = 0; first < rigid.size();) {
+            std::size_t end = first;
+            VkDeviceSize bytes = 0, indices = 0;
+            // Each stream fits the staging budget and all firstIndex and
+            // signed vertexOffset values are well inside the Vulkan limits.
+            for (; end < rigid.size(); ++end) {
+                const auto& mesh = mModel.meshes[rigid[end]];
+                indices += mesh.indices.size() * sizeof(uint32_t);
+                bytes += mesh.positions.size() * vertexStride;
+                if (bytes + indices > maxPage || indices > maxIndices) break;
+            }
+            UploadGeometryPage(uploads, std::span(rigid).subspan(first, end - first));
+            first = end;
+            glfwPollEvents();
+        }
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto slot = asset.firstMesh + static_cast<uint32_t>(i);
+            for (auto* buffer : {&mMeshPositions[slot], &mMeshTexCoords[slot], &mMeshNormals[slot], &mMeshIndices[slot]})
+                asset.gpuBytes += ModelAllocationBytes(buffer->allocation);
+            if (mModel.meshes[slot].isSkinned) {
+                asset.gpuBytes += ModelAllocationBytes(mMeshJointIndices.at(slot).allocation);
+                asset.gpuBytes += ModelAllocationBytes(mMeshJointWeights.at(slot).allocation);
+            }
+        }
     }
 
     std::shared_ptr<const ModelAsset> UploadModelAsset(std::string key, EngineModel model) {
@@ -137,21 +222,7 @@ private:
                 AddOneMaterialDescriptor(mDebugSampler.handle, mDebugMaterialDescriptors, material,
                     position->second.descriptors.handle, slot);
             }
-            for (std::size_t i = 0; i < meshes; ++i) {
-                auto mesh = asset->model.meshes[i];
-                mesh.materialIndex += asset->firstMaterial;
-                const auto slot = asset->firstMesh + static_cast<uint32_t>(i);
-                mModel.meshes[slot] = mesh;
-                UploadSingleMesh(uploads, mesh, slot);
-                if (mesh.isSkinned) UploadSkinningBuffers(uploads, mesh, slot);
-                for (auto* buffer : {&mMeshPositions[slot], &mMeshTexCoords[slot], &mMeshNormals[slot], &mMeshIndices[slot]})
-                    asset->gpuBytes += ModelAllocationBytes(buffer->allocation);
-                if (mesh.isSkinned) {
-                    asset->gpuBytes += ModelAllocationBytes(mMeshJointIndices.at(slot).allocation);
-                    asset->gpuBytes += ModelAllocationBytes(mMeshJointWeights.at(slot).allocation);
-                }
-                if (i % 32 == 0) glfwPollEvents();
-            }
+            UploadModelGeometry(uploads, *asset);
             uploads.Finish();
             ++mModelUploads;
             ResetPerformanceHistory();

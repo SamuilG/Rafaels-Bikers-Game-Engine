@@ -21,6 +21,8 @@
 #include "ViewMode.hpp"
 #include "PortalGroundSlabs.hpp"
 #include "frustum.hpp"
+#include "DirectionalShadowCulling.hpp"
+#include "RigidDrawStream.hpp"
 #include "../FrameGraphCapture.hpp"
 #include "../FrameGraphProfiling.hpp"
 
@@ -33,6 +35,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <ranges>
 
 struct alignas(16) PortalSurfacePC {
 	glm::mat4 transform;
@@ -181,7 +184,7 @@ void record_commands(
 	VkDescriptorSet aPostProcDescriptors,
 	VkPipelineLayout aPostProcLayout,
 	VkPipeline aShadowPipe,
-	ShadowMapResources const& aShadows,
+	ShadowMapResources& aShadows,
 	bool particlesEnabled,
 	VkPipeline particlePipe,
 	const std::vector<std::unique_ptr<ParticleSystem>>& allParticles,
@@ -252,7 +255,8 @@ void record_commands(
 	const engine::SsrDepthHierarchy* aSsrDepthHierarchy,
 	const SceneScanFrame* aSceneScan,
 	const RestrictedPlayerView* aRestrictedView,
-	const RestrictedViewDepthCapture* aRevealCapture
+	const RestrictedViewDepthCapture* aRevealCapture,
+	const engine::RigidInstancing* aInstancing
 )
 {
 	// Begin command buffer
@@ -286,6 +290,7 @@ void record_commands(
 	graph.Pass("Frame setup / uploads", "Setup");
 	using GraphAccess = engine::FrameGraph::Access;
 	const auto& aShadowMap = aShadows.mainArray;
+	const engine::RigidGeometry geometry{aMeshPositions, aMeshTexCoords, aMeshNormals, aMeshIndices, aMeshInfos};
 	const uint32_t layerResolution = aShadows.resolution;
 	const uint32_t cacheResolution = PortalShadowCacheResolution(layerResolution);
 	constexpr uint32_t kSpotShadowLayer = kCascadeCount - 1;
@@ -452,6 +457,14 @@ void record_commands(
         vkCmdEndRendering(aCmdBuff);
     };
 
+    // Non-instanced passes (including diagnostics, portals, transparency and
+    // scans) use mesh-local indices and must bind the corresponding page slices.
+    const auto bindDirectMesh = [&](uint32_t mesh) {
+        const VkBuffer buffers[]{aMeshPositions[mesh].buffer, aMeshTexCoords[mesh].buffer, aMeshNormals[mesh].buffer};
+        const VkDeviceSize offsets[]{aMeshPositions[mesh].offset, aMeshTexCoords[mesh].offset, aMeshNormals[mesh].offset};
+        vkCmdBindVertexBuffers(aCmdBuff, 0, 3, buffers, offsets);
+        vkCmdBindIndexBuffer(aCmdBuff, aMeshIndices[mesh].buffer, aMeshIndices[mesh].offset, VK_INDEX_TYPE_UINT32);
+    };
     auto drawGeometryBatches = [&](std::span<const RenderBatch> batches, bool skinned, VkPipeline pipeline, bool opaqueOnly) {
         const VkPipelineLayout layout = skinned ? aSkinnedPipeLayout : aGraphicsLayout;
         if (pipeline == VK_NULL_HANDLE) return;
@@ -480,10 +493,7 @@ void record_commands(
             pc.alphaCutoff = material < aMaterials.size() ? aMaterials[material].alphaCutoff : 0.5f;
             vkCmdPushConstants(aCmdBuff, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
             vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 1, &aMaterialDescriptors[material], 0, nullptr);
-            vkCmdBindVertexBuffers(aCmdBuff, 0, 1, &aMeshPositions[mesh].buffer, &offset);
-            vkCmdBindVertexBuffers(aCmdBuff, 1, 1, &aMeshTexCoords[mesh].buffer, &offset);
-            vkCmdBindVertexBuffers(aCmdBuff, 2, 1, &aMeshNormals[mesh].buffer, &offset);
-            vkCmdBindIndexBuffer(aCmdBuff, aMeshIndices[mesh].buffer, 0, VK_INDEX_TYPE_UINT32);
+            bindDirectMesh(mesh);
             vkCmdDrawIndexed(aCmdBuff, static_cast<uint32_t>(aMeshInfos[mesh].indices.size()), 1, 0, 0, 0);
         }
     };
@@ -770,14 +780,11 @@ void record_commands(
             if (batch.mainViewOnly && aSceneUniform.checkpointWave.Active()) pc.boneBaseIndex |= glsl::kCheckpointWaveDrawBit;
             vkCmdPushConstants(aCmdBuff, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
             const VkDeviceSize zero = 0;
-            vkCmdBindVertexBuffers(aCmdBuff, 0, 1, &aMeshPositions[mesh].buffer, &zero);
-            vkCmdBindVertexBuffers(aCmdBuff, 1, 1, &aMeshTexCoords[mesh].buffer, &zero);
-            vkCmdBindVertexBuffers(aCmdBuff, 2, 1, &aMeshNormals[mesh].buffer, &zero);
+            bindDirectMesh(mesh);
             if (draw.skinned) {
                 vkCmdBindVertexBuffers(aCmdBuff, 3, 1, &aMeshJoints->at(mesh).buffer, &zero);
                 vkCmdBindVertexBuffers(aCmdBuff, 4, 1, &aMeshWeights->at(mesh).buffer, &zero);
             }
-            vkCmdBindIndexBuffer(aCmdBuff, aMeshIndices[mesh].buffer, 0, VK_INDEX_TYPE_UINT32);
             vkCmdDrawIndexed(aCmdBuff, uint32_t(aMeshInfos[mesh].indices.size()), 1, 0, 0, 0);
         }
         vkCmdEndRendering(aCmdBuff);
@@ -797,12 +804,19 @@ void record_commands(
 			batch.materialIndex < aMaterialDescriptors.size() &&
 			(!aComposition || !engine::IsBlendMaterial(batch.materialIndex, aMaterials));
 	};
-	const auto rigidIntersectsShadow = [&](const RenderBatch& batch, const engine::Frustum& frustum) {
-		if (!isShadowCaster(batch)) return false;
+	const auto shadowBounds = [&](const RenderBatch& batch) {
 		const auto& mesh = aMeshInfos[batch.meshIndex];
-		const auto bounds = batch.bounds.Valid() ? batch.bounds :
+		return batch.bounds.Valid() ? batch.bounds :
 			engine::MakeRenderBounds(mesh.localAabbMin, mesh.localAabbMax, batch.transform);
-		return engine::IntersectsBounds(frustum, bounds, 0.05f);
+	};
+	const auto rigidIntersectsShadow = [&](const RenderBatch& batch, const engine::Frustum& frustum) {
+		return isShadowCaster(batch) && engine::IntersectsBounds(frustum, shadowBounds(batch), 0.05f);
+	};
+	const auto rigidShadowDraw = [&](const RenderBatch& batch) {
+		const auto mesh = batch.meshIndex;
+		return ShadowLayerHistory::Caster{batch.transform, aMeshPositions[mesh].buffer,
+			aMeshTexCoords[mesh].buffer, aMeshIndices[mesh].buffer, aMaterialDescriptors[batch.materialIndex],
+			static_cast<uint32_t>(aMeshInfos[mesh].indices.size()), mesh, batch.materialIndex};
 	};
 	const bool skinnedShadowAvailable = aSkinnedShadowPipe && aSkinnedBatches && !aSkinnedBatches->empty() &&
 		aSkinnedPipeLayout && aBoneDescriptorSet && aMeshJoints && aMeshWeights;
@@ -814,7 +828,7 @@ void record_commands(
 			VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, range);
 	};
 	auto renderShadowLayers = [&](const glsl::SceneUniform& shadowSceneUniform,
-		VkImageSubresourceRange range, VkImageLayout previousLayout) {
+		VkImageSubresourceRange range, VkImageLayout previousLayout, const ShadowLayerHistory* selected = nullptr) {
 		const VkPipelineStageFlags2 shadowOldStage =
 			(previousLayout == VK_IMAGE_LAYOUT_UNDEFINED)
 			? VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT
@@ -836,7 +850,6 @@ void record_commands(
 
 		for (uint32_t i = range.baseArrayLayer; i < range.baseArrayLayer + range.layerCount; ++i)
 		{
-			const auto lightFrustum = engine::BuildFrustum(shadowSceneUniform.lightVP[i]);
 			const uint32_t shadowResolution = shadowResolutionFor(shadowSceneUniform, i);
 			const VkExtent2D shadowExtent{ shadowResolution, shadowResolution };
 			VkImageView currentLayerView = aShadows.layerViews[i].handle;
@@ -876,32 +889,41 @@ void record_commands(
 
 			vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 0, 1, &aSceneDescriptors, 0, nullptr);
 
-			VkDeviceSize kZeroOffset = 0;
-			for (const auto& batch : aShadowBatches) {
-				// 銆愭柊澧炪€戯細濡傛灉杩欎釜鎵规琚爣璁颁负涓嶆姇灏勯槾褰憋紙姣斿瀹冩槸鍙戝厜浣擄級锛岀洿鎺ヨ烦杩囧畠鐨勯槾褰辩粯鍒讹紒
-				if (!rigidIntersectsShadow(batch, lightFrustum)) continue;
-				uint32_t meshIdx = batch.meshIndex;
-				uint32_t matIdx = batch.materialIndex;
-				// 銆愬叧閿€戯細杩欓噷涓€瀹氳涔樹笂 lightVP锛岀畻鍑烘姇褰辩┖闂寸煩闃碉紒
-				glm::mat4 lightModel = shadowSceneUniform.lightVP[i] * batch.transform;
-
-				// 銆愬叧閿€戯細杩欓噷鍙帹閫?64 瀛楄妭 (sizeof(glm::mat4))锛佷笉瑕佷紶鏁翠釜 128 瀛楄妭锛?
-				vkCmdPushConstants(aCmdBuff, aGraphicsLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(glm::mat4), &lightModel);
-
-
-				vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 1, 1, &aMaterialDescriptors[matIdx], 0, nullptr);
-
-				vkCmdBindVertexBuffers(aCmdBuff, 0, 1, &aMeshPositions[meshIdx].buffer, &kZeroOffset);
-				vkCmdBindVertexBuffers(aCmdBuff, 1, 1, &aMeshTexCoords[meshIdx].buffer, &kZeroOffset);
-				vkCmdBindIndexBuffer(aCmdBuff, aMeshIndices[meshIdx].buffer, 0, VK_INDEX_TYPE_UINT32);
-
-				vkCmdDrawIndexed(aCmdBuff, static_cast<uint32_t>(aMeshInfos[meshIdx].indices.size()), 1, 0, 0, 0);
+			VkDescriptorSet boundMaterial = VK_NULL_HANDLE;
+			const auto drawRigid = [&](const ShadowLayerHistory::Caster& draw) {
+				const auto lightModel = shadowSceneUniform.lightVP[i] * draw.transform;
+				vkCmdPushConstants(aCmdBuff, aGraphicsLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+					0, sizeof(glm::mat4), &lightModel);
+				if (boundMaterial != draw.material) {
+					boundMaterial = draw.material;
+					vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 1, 1, &boundMaterial, 0, nullptr);
+				}
+				const VkBuffer buffers[]{draw.positions, draw.texCoords};
+				const VkDeviceSize offsets[]{aMeshPositions[draw.meshIndex].offset, aMeshTexCoords[draw.meshIndex].offset};
+				vkCmdBindVertexBuffers(aCmdBuff, 0, 2, buffers, offsets);
+				vkCmdBindIndexBuffer(aCmdBuff, draw.indices, aMeshIndices[draw.meshIndex].offset, VK_INDEX_TYPE_UINT32);
+				vkCmdDrawIndexed(aCmdBuff, draw.indexCount, 1, 0, 0, 0);
+			};
+			if (selected && aInstancing && aInstancing->shadow && aInstancing->stream.Fits(selected->casters.size())) {
+				aInstancing->stream.Draw<true>(aCmdBuff, aInstancing->shadow, geometry, selected->casters,
+					[&](const auto& draw) { return shadowSceneUniform.lightVP[i] * draw.transform; },
+					[&](uint32_t material) {
+						vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout,
+							1, 1, &aMaterialDescriptors[material], 0, nullptr);
+					});
+			} else if (selected) {
+				for (const auto& draw : selected->casters) drawRigid(draw);
+			} else {
+				const auto lightFrustum = engine::BuildFrustum(shadowSceneUniform.lightVP[i]);
+				for (const auto& batch : aShadowBatches)
+					if (rigidIntersectsShadow(batch, lightFrustum)) drawRigid(rigidShadowDraw(batch));
 			}
 
 			// Skinned preparation is unculled and reuses the uploaded bone slices.
 			// Portal clones are visual duplicates and do not cast a second shadow.
 			if (skinnedShadowAvailable)
 			{
+				const VkDeviceSize kZeroOffset = 0;
 				struct ShadowSkinnedPC {
 					glm::mat4 lightModel;    // = lightVP[cascade] * model (64 bytes)
 					uint32_t  boneBaseIndex; // (4 bytes)
@@ -934,12 +956,9 @@ void record_commands(
 					vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSkinnedPipeLayout,
 						1, 1, &aMaterialDescriptors[matIdx], 0, nullptr);
 
-					vkCmdBindVertexBuffers(aCmdBuff, 0, 1, &aMeshPositions[meshIdx].buffer, &kZeroOffset);
-					vkCmdBindVertexBuffers(aCmdBuff, 1, 1, &aMeshTexCoords[meshIdx].buffer, &kZeroOffset);
-					vkCmdBindVertexBuffers(aCmdBuff, 2, 1, &aMeshNormals[meshIdx].buffer, &kZeroOffset);
+					bindDirectMesh(meshIdx);
 					vkCmdBindVertexBuffers(aCmdBuff, 3, 1, &jIt->second.buffer, &kZeroOffset);
 					vkCmdBindVertexBuffers(aCmdBuff, 4, 1, &wIt->second.buffer, &kZeroOffset);
-					vkCmdBindIndexBuffer(aCmdBuff, aMeshIndices[meshIdx].buffer, 0, VK_INDEX_TYPE_UINT32);
 					vkCmdDrawIndexed(aCmdBuff, static_cast<uint32_t>(aMeshInfos[meshIdx].indices.size()), 1, 0, 0, 0);
 				}
 			}
@@ -1272,7 +1291,6 @@ void record_commands(
 		vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsPipe);
 		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 0, 1, &aSceneDescriptors, 0, nullptr);
 
-		VkDeviceSize portalZeroOffset = 0;
 		const std::vector<RenderBatch>& batchesForPortal = portalBatches ? *portalBatches : aBatches;
 		for (const auto& batch : batchesForPortal)
 		{
@@ -1306,10 +1324,7 @@ void record_commands(
 
 			vkCmdPushConstants(aCmdBuff, aGraphicsLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(ObjectPC), &pcData);
 			vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 1, 1, &aMaterialDescriptors[matIdx], 0, nullptr);
-			vkCmdBindVertexBuffers(aCmdBuff, 0, 1, &aMeshPositions[meshIdx].buffer, &portalZeroOffset);
-			vkCmdBindVertexBuffers(aCmdBuff, 1, 1, &aMeshTexCoords[meshIdx].buffer, &portalZeroOffset);
-			vkCmdBindVertexBuffers(aCmdBuff, 2, 1, &aMeshNormals[meshIdx].buffer, &portalZeroOffset);
-			vkCmdBindIndexBuffer(aCmdBuff, aMeshIndices[meshIdx].buffer, 0, VK_INDEX_TYPE_UINT32);
+			bindDirectMesh(meshIdx);
 			vkCmdDrawIndexed(aCmdBuff, static_cast<uint32_t>(aMeshInfos[meshIdx].indices.size()), 1, 0, 0, 0);
 		}
 
@@ -1370,12 +1385,9 @@ void record_commands(
 				vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSkinnedPipeLayout, 1, 1, &aMaterialDescriptors[matIdx], 0, nullptr);
 
 				VkDeviceSize z = 0;
-				vkCmdBindVertexBuffers(aCmdBuff, 0, 1, &aMeshPositions[meshIdx].buffer, &z);
-				vkCmdBindVertexBuffers(aCmdBuff, 1, 1, &aMeshTexCoords[meshIdx].buffer, &z);
-				vkCmdBindVertexBuffers(aCmdBuff, 2, 1, &aMeshNormals[meshIdx].buffer, &z);
+				bindDirectMesh(meshIdx);
 				vkCmdBindVertexBuffers(aCmdBuff, 3, 1, &jIt->second.buffer, &z);
 				vkCmdBindVertexBuffers(aCmdBuff, 4, 1, &wIt->second.buffer, &z);
-				vkCmdBindIndexBuffer(aCmdBuff, aMeshIndices[meshIdx].buffer, 0, VK_INDEX_TYPE_UINT32);
 				vkCmdDrawIndexed(aCmdBuff, static_cast<uint32_t>(aMeshInfos[meshIdx].indices.size()), 1, 0, 0, 0);
 			}
 		}
@@ -1398,10 +1410,7 @@ void record_commands(
 			vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 0, 1, &aSceneDescriptors, 0, nullptr);
 			vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 1, 1, &nestedPortal.surfaceDesc, 0, nullptr);
 			vkCmdPushConstants(aCmdBuff, aGraphicsLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(portalPc), &portalPc);
-			vkCmdBindVertexBuffers(aCmdBuff, 0, 1, &aMeshPositions[meshIdx].buffer, &portalZeroOffset);
-			vkCmdBindVertexBuffers(aCmdBuff, 1, 1, &aMeshTexCoords[meshIdx].buffer, &portalZeroOffset);
-			vkCmdBindVertexBuffers(aCmdBuff, 2, 1, &aMeshNormals[meshIdx].buffer, &portalZeroOffset);
-			vkCmdBindIndexBuffer(aCmdBuff, aMeshIndices[meshIdx].buffer, 0, VK_INDEX_TYPE_UINT32);
+			bindDirectMesh(meshIdx);
 			vkCmdDrawIndexed(aCmdBuff, static_cast<uint32_t>(aMeshInfos[meshIdx].indices.size()), 1, 0, 0, 0);
 		};
 		drawNestedPortalSurface(nestedPortalA);
@@ -1556,7 +1565,53 @@ void record_commands(
         }
     }
     graphView = "Main";
-	renderDirectionalShadows(aSceneUniform);
+	const auto& shadow = aSceneUniform.directionalShadow;
+	if (shadow.raster.z < 0.5f) {
+		for (auto& layer : aShadows.mainHistory) layer.valid = false;
+		renderDirectionalShadows(aSceneUniform);
+	} else {
+		// Portal cameras write to this same array. A prior main frame may only
+		// be imported when no linked view has touched it in the meantime.
+		const bool intact = directionalShadowLayout == VK_IMAGE_LAYOUT_UNDEFINED;
+		const bool cacheable = aPortalShadows && !skinnedShadowAvailable;
+		for (uint32_t i = 0; i < kSpotShadowLayer; ++i) {
+			auto& layer = aShadows.mainHistory[i];
+			const auto& lightVP = aSceneUniform.lightVP[i];
+			const auto volume = engine::BuildDirectionalCasterVolume(lightVP, aSceneUniform.camera,
+				aSceneUniform.projection, i ? aSceneUniform.cascadeSplits[i - 1] : 0.0f, aSceneUniform.cascadeSplits[i],
+				shadow.sampling.z, shadow.sampling.y, layerResolution, {aImageExtent.width, aImageExtent.height});
+			const ShadowLayerHistory::Key key{lightVP, glm::vec2(shadow.raster),
+				aPortalShadows ? aPortalShadows->resourceRevision : 0, aPortalShadows ? aPortalShadows->lightEntityId : 0};
+			bool reuse = intact && cacheable && layer.valid && layer.key == key;
+			layer.valid = false;
+			// Recompute membership even on a snapped light matrix. A camera,
+			// filter or split change may bring additional casters into the slice.
+			size_t count = 0;
+			for (const auto& batch : aShadowBatches) {
+				if (!isShadowCaster(batch) || !volume.Intersects(shadowBounds(batch))) continue;
+				const auto draw = rigidShadowDraw(batch);
+				if (count == layer.casters.size()) {
+					layer.casters.push_back(draw);
+					reuse = false;
+				} else if (!reuse || layer.casters[count] != draw) {
+					layer.casters[count] = draw;
+					reuse = false;
+				}
+				++count;
+			}
+			if (reuse && count == layer.casters.size()) {
+				// The producing pass already transitioned this layer to sampled
+				// depth on the same graphics queue. No discard, clear or copy.
+				graph.ImportContents(aShadowMap.image, i);
+			} else {
+				layer.casters.resize(count);
+				renderShadowLayers(aSceneUniform, {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, i, 1},
+					directionalShadowLayout, &layer);
+			}
+			layer.key = key;
+			layer.valid = cacheable;
+		}
+	}
 	uploadSceneUniform(aSceneUniform);
     if (aSceneUniform.renderMode == engine::view_mode::Shadow) {
         renderGeometryView();
@@ -1652,10 +1707,6 @@ void record_commands(
 		vkCmdBeginRendering(aCmdBuff, &mrtInfo);
 	}
 
-	// Bind pipelines / descriptors and draw scene as before (render to offscreen + bright)
-	vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, mainOpaquePipeline);
-	vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 0, 1, &aSceneDescriptors, 0, nullptr);
-
 	// Viewport / scissor
 	VkViewport vp{};
 	vp.x = 0.f; vp.y = 0.f;
@@ -1665,57 +1716,82 @@ void record_commands(
 	VkRect2D scissor{ {0,0}, aImageExtent };
 	vkCmdSetScissor(aCmdBuff, 0, 1, &scissor);
 
-	VkPipeline currentPipeline = mainOpaquePipeline;
-	VkDeviceSize kZeroOffset = 0;
-	// 闃舵 1锛氬厛鐢汇€愬疄蹇冦€戠墿浣?(鍖呮嫭鏍戝彾 Mask)
-	vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, mainOpaquePipeline);
 	vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 0, 1, &aSceneDescriptors, 0, nullptr);
-
-	for (const auto& batch : aBatches)
-	{
-		uint32_t matIdx = batch.materialIndex;
-		if (aComposition && engine::IsBlendMaterial(matIdx, aMaterials)) continue;
-		uint32_t meshIdx = batch.meshIndex;
-
-		vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, mainOpaquePipeline);
-		auto const& meshInfo = aMeshInfos[meshIdx];
-
-		// --- 瀹屽叏銆佸共鍑€鍦板垵濮嬪寲 ObjectPC ---
-		ObjectPC pcData{};
-		pcData.transform = batch.transform;
-		pcData.clipPlane = batch.clipPlane;
-		if (batch.mainViewOnly && aSceneUniform.checkpointWave.Active())
-			pcData.boneBaseIndex = glsl::kCheckpointWaveDrawBit;
-
-		if (matIdx < aMaterials.size()) {
-			pcData.baseColorFactor = aMaterials[matIdx].baseColorFactor;
-			pcData.emissiveFactor = aMaterials[matIdx].emissiveFactor;
-			pcData.metallicFactor = aMaterials[matIdx].metallicFactor;
-			pcData.roughnessFactor = aMaterials[matIdx].roughnessFactor;
-			pcData.alphaCutoff = aMaterials[matIdx].alphaCutoff;
+	const VkPipeline instancePipe = !aInstancing || aSceneUniform.renderMode != engine::view_mode::Default
+		? VK_NULL_HANDLE : deferred ? aDeferred->InstancedGeometryPipeline() : aInstancing->forward;
+	const auto bindOpaqueMaterial = [&](uint32_t material, const RenderBatch* single) {
+		ObjectPC pc{};
+		if (single) {
+			pc.transform = single->transform;
+			pc.clipPlane = single->clipPlane;
+			if (single->mainViewOnly && aSceneUniform.checkpointWave.Active())
+				pc.boneBaseIndex = glsl::kCheckpointWaveDrawBit;
 		}
-		else {
-			// 瀹夊叏鍥為€€锛氶粯璁ら潪閲戝睘銆佺矖绯欍€佹棤鑷彂鍏?
-			pcData.baseColorFactor = glm::vec4(1.0f);
-			pcData.emissiveFactor = glm::vec4(0.0f);
-			pcData.metallicFactor = 0.0f;
-			pcData.roughnessFactor = 0.8f;
-			pcData.alphaCutoff = 0.5f;
+		if (material < aMaterials.size()) {
+			const auto& mat = aMaterials[material];
+			pc.baseColorFactor = mat.baseColorFactor;
+			pc.emissiveFactor = mat.emissiveFactor;
+			pc.metallicFactor = mat.metallicFactor;
+			pc.roughnessFactor = mat.roughnessFactor;
+			pc.alphaCutoff = mat.alphaCutoff;
+		} else {
+			pc.baseColorFactor = glm::vec4(1.0f);
+			pc.roughnessFactor = 0.8f;
+			pc.alphaCutoff = 0.5f;
 		}
-
-		pcData.emissiveFactor.a = batch.ditherFade;
-
-		// 鍘嬪叆绠＄嚎
-		vkCmdPushConstants(aCmdBuff, aGraphicsLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(ObjectPC), &pcData);
-
-		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 1, 1, &aMaterialDescriptors[matIdx], 0, nullptr);
-		vkCmdBindVertexBuffers(aCmdBuff, 0, 1, &aMeshPositions[meshIdx].buffer, &kZeroOffset);
-		vkCmdBindVertexBuffers(aCmdBuff, 1, 1, &aMeshTexCoords[meshIdx].buffer, &kZeroOffset);
-		vkCmdBindVertexBuffers(aCmdBuff, 2, 1, &aMeshNormals[meshIdx].buffer, &kZeroOffset);
-
-		vkCmdBindIndexBuffer(aCmdBuff, aMeshIndices[meshIdx].buffer, 0, VK_INDEX_TYPE_UINT32);
-		vkCmdDrawIndexed(aCmdBuff, static_cast<uint32_t>(meshInfo.indices.size()), 1, 0, 0, 0);
+		pc.emissiveFactor.a = single ? single->ditherFade : 1.0f;
+		vkCmdPushConstants(aCmdBuff, aGraphicsLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 1, 1,
+			&aMaterialDescriptors[material], 0, nullptr);
+	};
+	bool directBound = false;
+	const auto drawSingle = [&](const RenderBatch& batch) {
+		if (!directBound) vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, mainOpaquePipeline);
+		directBound = true;
+		bindOpaqueMaterial(batch.materialIndex, &batch);
+		bindDirectMesh(batch.meshIndex);
+		vkCmdDrawIndexed(aCmdBuff, static_cast<uint32_t>(aMeshInfos[batch.meshIndex].indices.size()), 1, 0, 0, 0);
+	};
+	// Keep draws with per-object fragment constants in their original place.
+	// The material table has already assigned distinct slots to overrides.
+	const auto drawOpaqueRun = [&](const auto& draws) {
+		if (instancePipe && aInstancing->stream.Fits(draws.size())) {
+			aInstancing->stream.Draw<false>(aCmdBuff, instancePipe, geometry, draws,
+				[](const auto& draw) -> const glm::mat4& { return draw.transform; },
+				[&](uint32_t material) { bindOpaqueMaterial(material, nullptr); });
+			directBound = false;
+		} else {
+			for (const auto& draw : draws) drawSingle(draw);
+		}
+	};
+	// Blended objects render in a separate sorted pass. They must not split
+	// otherwise compatible opaque groups. Keep the all-opaque path zero-copy.
+	size_t firstOpaque = 0;
+	std::vector<const RenderBatch*> mixed;
+	const auto appendOpaque = [&](size_t end) {
+		for (; firstOpaque < end; ++firstOpaque) mixed.push_back(&aBatches[firstOpaque]);
+	};
+	const auto flushOpaque = [&](size_t end) {
+		if (!mixed.empty()) {
+			appendOpaque(end);
+			drawOpaqueRun(mixed | std::views::transform([](const RenderBatch* draw) -> const RenderBatch& { return *draw; }));
+			mixed.clear();
+		} else if (end > firstOpaque) {
+			drawOpaqueRun(std::span<const RenderBatch>(aBatches).subspan(firstOpaque, end - firstOpaque));
+		}
+	};
+	for (size_t i = 0; i < aBatches.size(); ++i) {
+		const auto& batch = aBatches[i];
+		if (aComposition && engine::IsBlendMaterial(batch.materialIndex, aMaterials)) {
+			appendOpaque(i);
+			firstOpaque = i + 1;
+		} else if (batch.ditherFade != 1.0f || batch.clipPlane != glm::vec4(0.0f) || batch.mainViewOnly || batch.isPortalClone) {
+			flushOpaque(i);
+			drawSingle(batch);
+			firstOpaque = i + 1;
+		}
 	}
+	flushOpaque(aBatches.size());
 
 	auto drawForwardSurfaces = [&]() {
 		if (portalReady)
@@ -1728,10 +1804,7 @@ void record_commands(
 			vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 0, 1, &aSceneDescriptors, 0, nullptr);
 			vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 1, 1, &aPortalSurfaceDesc, 0, nullptr);
 			vkCmdPushConstants(aCmdBuff, aGraphicsLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(portalPc), &portalPc);
-			vkCmdBindVertexBuffers(aCmdBuff, 0, 1, &aMeshPositions[meshIdx].buffer, &kZeroOffset);
-			vkCmdBindVertexBuffers(aCmdBuff, 1, 1, &aMeshTexCoords[meshIdx].buffer, &kZeroOffset);
-			vkCmdBindVertexBuffers(aCmdBuff, 2, 1, &aMeshNormals[meshIdx].buffer, &kZeroOffset);
-			vkCmdBindIndexBuffer(aCmdBuff, aMeshIndices[meshIdx].buffer, 0, VK_INDEX_TYPE_UINT32);
+			bindDirectMesh(meshIdx);
 			vkCmdDrawIndexed(aCmdBuff, static_cast<uint32_t>(aMeshInfos[meshIdx].indices.size()), 1, 0, 0, 0);
 		}
 		if (portal2Ready)
@@ -1744,10 +1817,7 @@ void record_commands(
 			vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 0, 1, &aSceneDescriptors, 0, nullptr);
 			vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 1, 1, &aPortal2SurfaceDesc, 0, nullptr);
 			vkCmdPushConstants(aCmdBuff, aGraphicsLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(portalPc), &portalPc);
-			vkCmdBindVertexBuffers(aCmdBuff, 0, 1, &aMeshPositions[meshIdx].buffer, &kZeroOffset);
-			vkCmdBindVertexBuffers(aCmdBuff, 1, 1, &aMeshTexCoords[meshIdx].buffer, &kZeroOffset);
-			vkCmdBindVertexBuffers(aCmdBuff, 2, 1, &aMeshNormals[meshIdx].buffer, &kZeroOffset);
-			vkCmdBindIndexBuffer(aCmdBuff, aMeshIndices[meshIdx].buffer, 0, VK_INDEX_TYPE_UINT32);
+			bindDirectMesh(meshIdx);
 			vkCmdDrawIndexed(aCmdBuff, static_cast<uint32_t>(aMeshInfos[meshIdx].indices.size()), 1, 0, 0, 0);
 		}
 
@@ -1829,9 +1899,7 @@ void record_commands(
 			vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSkinnedPipeLayout, 1, 1, &aMaterialDescriptors[matIdx], 0, nullptr);
 
 			VkDeviceSize z = 0;
-			vkCmdBindVertexBuffers(aCmdBuff, 0, 1, &aMeshPositions[meshIdx].buffer, &z); vkCmdBindVertexBuffers(aCmdBuff, 1, 1, &aMeshTexCoords[meshIdx].buffer, &z);
-			vkCmdBindVertexBuffers(aCmdBuff, 2, 1, &aMeshNormals[meshIdx].buffer, &z); vkCmdBindVertexBuffers(aCmdBuff, 3, 1, &jIt->second.buffer, &z); vkCmdBindVertexBuffers(aCmdBuff, 4, 1, &wIt->second.buffer, &z);
-			vkCmdBindIndexBuffer(aCmdBuff, aMeshIndices[meshIdx].buffer, 0, VK_INDEX_TYPE_UINT32);
+			bindDirectMesh(meshIdx); vkCmdBindVertexBuffers(aCmdBuff, 3, 1, &jIt->second.buffer, &z); vkCmdBindVertexBuffers(aCmdBuff, 4, 1, &wIt->second.buffer, &z);
 			vkCmdDrawIndexed(aCmdBuff, static_cast<uint32_t>(aMeshInfos[meshIdx].indices.size()), 1, 0, 0, 0);
 		}
 	}

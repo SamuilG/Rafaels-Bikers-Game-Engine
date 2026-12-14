@@ -444,6 +444,8 @@ workspace "EngineWorkspace"
             buildinputs { "Assets/Shaders/environment.glsl" }
         filter "files:Assets/Shaders/taa_motion.vert or files:Assets/Shaders/taa_motion_skinned.vert"
             buildinputs { "Assets/Shaders/taa_common.glsl", "Assets/Shaders/checkpoint_wave.glsl" }
-        filter "files:Assets/Shaders/default.vert or files:Assets/Shaders/skinned.vert or files:Assets/Shaders/default.frag or files:Assets/Shaders/checkpoint_surface.vert"
+        filter "files:Assets/Shaders/default.vert or files:Assets/Shaders/default_instanced.vert"
+            buildinputs { "Assets/Shaders/rigid_vertex.glsl", "Assets/Shaders/checkpoint_wave.glsl" }
+        filter "files:Assets/Shaders/skinned.vert or files:Assets/Shaders/default.frag or files:Assets/Shaders/checkpoint_surface.vert"
             buildinputs { "Assets/Shaders/checkpoint_wave.glsl" }
         filter "*"

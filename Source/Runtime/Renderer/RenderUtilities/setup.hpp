@@ -9,6 +9,7 @@
 #include "RenderParameters.hpp"
 #include <array>
 #include <cstddef>
+#include <vector>
 #include "light.hpp"
 #include <string>
 
@@ -22,10 +23,34 @@ namespace engine {
 }
 
 
+// A snapshot of exactly what the rigid depth pass consumes. Vulkan handles are
+// borrowed, never dereferenced on a cache hit and never used to own resources.
+struct ShadowLayerHistory {
+	struct Caster {
+		glm::mat4 transform;
+		VkBuffer positions, texCoords, indices;
+		VkDescriptorSet material;
+		uint32_t indexCount;
+		uint32_t meshIndex, materialIndex;
+		bool operator==(const Caster&) const = default;
+	};
+	struct Key {
+		glm::mat4 lightVP;
+		glm::vec2 bias;
+		uint64_t resourceRevision, lightEntityId;
+		bool operator==(const Key&) const = default;
+	};
+	Key key{};
+	std::vector<Caster> casters;
+	bool valid = false;
+};
+
 struct ShadowMapResources {
 	lut::ImageWithView mainArray;
 	std::array<lut::ImageView, kCascadeCount> layerViews;
 	uint32_t resolution = 0;
+	// One history per directional layer. Replacing the backing image resets all three.
+	std::array<ShadowLayerHistory, kCascadeCount - 1> mainHistory;
 };
 
 
@@ -68,6 +93,7 @@ namespace cfg
 	// See sources in a12/shaders/*. 
 #	define SHADERDIR_ "Assets/Shaders/spirv/"
 	constexpr char const* kVertShaderPath = SHADERDIR_ "default.vert.spv";
+	constexpr char const* kInstancedVertShaderPath = SHADERDIR_ "default_instanced.vert.spv";
 	constexpr char const* kFragShaderPath = SHADERDIR_ "default.frag.spv";
 	
 	constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
@@ -91,6 +117,7 @@ namespace cfg
 
 	// p2_1.5 shadow mapping
 	constexpr char const* kShadowVertShaderPath = SHADERDIR_ "shadowmap.vert.spv";
+	constexpr char const* kShadowInstancedVertShaderPath = SHADERDIR_ "shadowmap_instanced.vert.spv";
 	constexpr char const* kShadowFragShaderPath = SHADERDIR_ "shadowmap.frag.spv";
 	constexpr char const* kShadowSkinnedVertShaderPath = SHADERDIR_ "shadowmap_skinned.vert.spv";
 	constexpr VkFormat kShadowMapFormat = VK_FORMAT_D32_SFLOAT;
@@ -200,7 +227,10 @@ lut::DescriptorSetLayout create_restricted_view_input_layout(lut::VulkanContext 
 lut::DescriptorSetLayout create_restricted_view_snapshot_layout(lut::VulkanContext const& context);
 
 lut::Pipeline create_triangle_pipeline( lut::VulkanWindow const&, VkPipelineLayout, VkFormat = VK_FORMAT_B8G8R8A8_SRGB, VkSampleCountFlagBits = VK_SAMPLE_COUNT_1_BIT );
+lut::Pipeline create_instanced_triangle_pipeline(lut::VulkanWindow const&, VkPipelineLayout, VkFormat,
+	VkSampleCountFlagBits = VK_SAMPLE_COUNT_1_BIT);
 lut::Pipeline create_gbuffer_pipeline(lut::VulkanWindow const&, VkPipelineLayout);
+lut::Pipeline create_instanced_gbuffer_pipeline(lut::VulkanWindow const&, VkPipelineLayout);
 lut::Pipeline create_gbuffer_skinned_pipeline(lut::VulkanWindow const&, VkPipelineLayout);
 lut::Pipeline create_gbuffer_checkpoint_pipeline(lut::VulkanWindow const&, VkPipelineLayout);
 lut::Pipeline create_transparent_pipeline(lut::VulkanWindow const&, VkPipelineLayout);
@@ -232,6 +262,7 @@ lut::Pipeline create_checkpoint_surface_pipeline(lut::VulkanWindow const& window
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT);
 // p2_1.5 shadow mapping
 lut::Pipeline create_shadow_pipeline( lut::VulkanWindow const&, VkPipelineLayout );
+lut::Pipeline create_instanced_shadow_pipeline(lut::VulkanWindow const&, VkPipelineLayout);
 // Skinned shadow pipeline (uses shadowmap_skinned.vert + shadowmap.frag, 5 vertex bindings)
 lut::Pipeline create_shadow_skinned_pipeline( lut::VulkanWindow const&, VkPipelineLayout );
 

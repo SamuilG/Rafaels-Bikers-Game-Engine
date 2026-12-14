@@ -1,5 +1,6 @@
 // Regression against the real Flecs scene extraction and production CSM math.
 #include "Runtime/Renderer/RenderUtilities/PortalShadowCache.hpp"
+#include "Runtime/Renderer/RenderUtilities/RigidDrawStream.hpp"
 #include "Runtime/Scene/SceneRenderer.hpp"
 #include "Runtime/Scene/SceneManager.hpp"
 #include "Runtime/Scene/SceneHierarchy.hpp"
@@ -23,6 +24,25 @@ static flecs::entity Import(SceneManager& scene, const char* name, glm::vec3 pos
     model.meshes.push_back(mesh);
     model.scenes.push_back({0, glm::translate(glm::mat4(1), position), name});
     return scene.load_static_model(model, meshIndex, 0, RenderLayer::Default);
+}
+
+static void TestRigidDrawOrder() {
+    struct Draw { uint32_t meshIndex, materialIndex; };
+    RigidDrawOrder order;
+    for (uint32_t gap : {0u, 1000000u}) {
+        // Include a material override of the same mesh and several disjoint
+        // runs of the same instance group. The two sorting paths must agree.
+        const std::vector<Draw> input{{2 + gap, 1}, {0, 2}, {0, 1}, {2 + gap, 1}, {1, 2}, {2 + gap, 1}};
+        const auto sorted = order.Sort(input);
+        constexpr uint32_t expected[]{2, 0, 3, 5, 1, 4};
+        Require(sorted.size() == std::size(expected), "Batching must preserve all visible instances");
+        for (size_t i = 0; i < sorted.size(); ++i) {
+            const auto item = sorted[i];
+            Require(item.source == expected[i] && item.material == input[item.source].materialIndex &&
+                item.mesh == input[item.source].meshIndex, "Rigid draw order lost a mesh, material or source transform");
+        }
+    }
+    Require(order.Sort(std::vector<Draw>{}).empty(), "An empty view retained a previous instance group");
 }
 
 static void TestFrustumPlanes() {
@@ -102,6 +122,8 @@ static void TestPortalShadowCache() {
 
 int main() {
     try {
+        TestRigidDrawOrder();
+        std::puts("PASS dense and sparse instance groups, overrides and stable source ordering");
         TestFrustumPlanes();
         std::puts("PASS Vulkan near/far planes, padding, jitter, portal clip, and conservative bounds");
         TestPortalShadowCache();
@@ -124,11 +146,11 @@ int main() {
 
         const auto projection = glm::perspectiveRH_ZO(glm::radians(60.0f), 1.0f, 0.1f, 100.0f);
         const auto cameraFrustum = BuildFrustum(projection);
-        const auto visible = renderer.BuildOpaque({&cameraFrustum, 0, {0, 0, 0}});
+        const auto visible = renderer.BuildOpaque({&cameraFrustum});
         Require(Contains(visible, receiver) && !Contains(visible, caster), "fixture must cull the offscreen caster but retain its receiver");
         const auto candidates = renderer.LastFrustumCandidates(), count = renderer.LastFrustumVisible();
         Require(candidates == 3 && count == 1, "main camera statistics must describe camera-visible geometry");
-        const auto shadow = renderer.BuildShadowCasters({0, 0, 0});
+        const auto shadow = renderer.BuildShadowCasters();
         Require(Contains(shadow, caster) && Contains(shadow, receiver), "offscreen casters must survive camera culling");
         Require(!Contains(shadow, hidden) && !Contains(shadow, child) && !Contains(shadow, emissive), "hidden entities, hidden descendants and non-casting layers stay excluded");
         Require(renderer.LastFrustumCandidates() == candidates && renderer.LastFrustumVisible() == count, "shadow extraction must not overwrite camera statistics");
@@ -152,19 +174,19 @@ int main() {
             "the same offscreen caster must also occlude the receiver in the production spotlight projection");
         auto otherCamera = glm::lookAt(glm::vec3(0, 0, -10), receiverPosition, glm::vec3(0, 1, 0));
         const auto portalFrustum = BuildFrustum(projection * otherCamera);
-        Require(!Contains(renderer.BuildOpaque({&portalFrustum, 0, {0, 0, -10}}), caster), "portal camera must independently cull the caster");
-        Require(Contains(renderer.BuildShadowCasters({0, 0, 0}), caster), "portal shadows must have the same unculled caster source");
-        std::vector<RigidRenderCandidate> frameCandidates;
+        Require(!Contains(renderer.BuildOpaque({&portalFrustum}), caster), "portal camera must independently cull the caster");
+        Require(Contains(renderer.BuildShadowCasters(), caster), "portal shadows must have the same unculled caster source");
+        std::vector<RenderBatch> frameCandidates;
         std::vector<RenderBatch> frameCasters;
         scene.CollectRigidRenderCandidates(frameCandidates, true);
         const auto mainDraws = scene.SelectRigidRenderBatches(frameCandidates, {&cameraFrustum}, &frameCasters);
-        const auto portalDraws = scene.SelectRigidRenderBatches(frameCandidates, {&portalFrustum, 0, {0, 0, -10}, false});
+        const auto portalDraws = scene.SelectRigidRenderBatches(frameCandidates, {&portalFrustum, 0, false});
         Require(Contains(mainDraws, receiver) && Contains(frameCasters, caster) &&
             !Contains(mainDraws, caster) && !Contains(portalDraws, caster),
             "shared candidates must preserve independent camera and shadow visibility");
         Require(scene.LastFrustumCandidates() == candidates && scene.LastFrustumVisible() == count,
             "portal selection from a shared snapshot must retain main view statistics");
-        const auto unculled = renderer.BuildOpaque({nullptr, 0, {0, 0, 0}});
+        const auto unculled = renderer.BuildOpaque({});
         auto expected = unculled;
         std::erase_if(expected, [](const auto& batch) { return !batch.castShadow; });
         Require(shadow.size() == expected.size(), "caster set must match the culling-disabled reference");
@@ -173,11 +195,9 @@ int main() {
         }), "shadow geometry must remain identical with camera culling on or off");
         std::puts("PASS real scene: offscreen directional/spot caster, independent portal views, visibility rules and unchanged view statistics");
 
-        state.render.lodEnabled = true;
-        scene.SetupEntityLOD(caster, {0}, {2});
-        const auto lodCasters = renderer.BuildShadowCasters({0, 0, 0});
-        const auto lod = std::ranges::find_if(lodCasters, [&](const auto& batch) { return batch.entityId == caster.id(); });
-        Require(lod != lodCasters.end() && lod->meshIndex == 0, "shadow preparation must retain authored distance-based LOD");
+        Require(std::ranges::any_of(frameCasters, [&](const auto& batch) {
+            return batch.entityId == caster.id() && batch.meshIndex == 1;
+        }), "shared shadow preparation must retain the original mesh");
         const auto animated = Import(scene, "offscreen-skinned", casterPosition, 5);
         SkinComponent skin;
         skin.boneMatrices = {glm::translate(glm::mat4(1), glm::vec3(0, 1, 0))};
@@ -186,22 +206,19 @@ int main() {
         auto skinned = renderer.BuildSkinned(bones, 8, boneCount);
         Require(Contains(skinned, animated) && boneCount == 1 && skinned[0].boneBaseIndex == 0 && bones[0] == skin.boneMatrices[0],
             "offscreen animated casters must retain the matching uploaded bone slice");
-        Require(!Contains(renderer.BuildShadowCasters({0, 0, 0}), animated), "animated casters must not be duplicated in the static shadow list");
+        Require(!Contains(renderer.BuildShadowCasters(), animated), "animated casters must not be duplicated in the static shadow list");
         animated.set<EntityStatus>({false, false});
         Require(renderer.BuildSkinned(bones, 8, boneCount).empty(), "hidden animated geometry must remain excluded");
-        Require(SceneRenderer{}.BuildShadowCasters({0, 0, 0}).empty(), "empty scene has no shadow casters");
-        std::puts("PASS real scene: shadow LOD and offscreen skinning preserve mesh and bone contracts");
-        const auto lodSource = Import(scene, "lod-bounds-source", {5, 0, -5}, 6);
-        const auto lodMesh = Import(scene, "lod-bounds-section", {0, 0, -5}, 7, {-5.25f, -0.25f, -0.25f},
+        Require(SceneRenderer{}.BuildShadowCasters().empty(), "empty scene has no shadow casters");
+        std::puts("PASS real scene: shadow preparation and offscreen skinning preserve mesh and bone contracts");
+        const auto shifted = Import(scene, "offset-bounds", {5, 0, -5}, 6, {-5.25f, -0.25f, -0.25f},
             {-4.75f, 0.25f, 0.25f});
-        lodMesh.set<EntityStatus>({false, false});
-        scene.SetupEntityLOD(lodSource, {7}, {2});
         scene.CollectRigidRenderCandidates(frameCandidates, true);
-        const auto lodDraws = scene.SelectRigidRenderBatches(frameCandidates, {&cameraFrustum}, &frameCasters);
-        const auto selected = std::ranges::find_if(lodDraws, [&](const auto& batch) { return batch.entityId == lodSource.id(); });
-        Require(selected != lodDraws.end() && selected->meshIndex == 7 && std::abs(selected->bounds.center.x) < 0.001f,
-            "a visible LOD extending beyond its original mesh must survive culling and use its own bounds");
-        std::puts("PASS shared candidates select LOD before camera culling");
+        const auto draws = scene.SelectRigidRenderBatches(frameCandidates, {&cameraFrustum}, &frameCasters);
+        const auto selected = std::ranges::find_if(draws, [&](const auto& batch) { return batch.entityId == shifted.id(); });
+        Require(selected != draws.end() && selected->meshIndex == 6 && std::abs(selected->bounds.center.x) < 0.001f,
+            "visible geometry must use its transformed mesh bounds even with an offscreen origin");
+        std::puts("PASS shared candidates cull against transformed mesh bounds");
         return 0;
     } catch (const std::exception& error) { std::fprintf(stderr, "FAIL: %s\n", error.what()); return 1; }
 }

@@ -22,9 +22,14 @@ namespace labut2
 			Buffer( Buffer&& ) noexcept;
 			Buffer& operator = (Buffer&&) noexcept;
 
+			// Non-owning view into a page. The page owner must be retained
+			// through the last submission using any of its slices.
+			[[nodiscard]] Buffer BorrowSlice(VkDeviceSize byteOffset) const noexcept;
+
 		public:
 			VkBuffer buffer = VK_NULL_HANDLE;
 			VmaAllocation allocation = VK_NULL_HANDLE;
+			VkDeviceSize offset = 0;
 
 		private:
 			VmaAllocator mAllocator = VK_NULL_HANDLE;

@@ -43,6 +43,12 @@ public:
         mGraph->passes[mPass].viewportWidth = extent.width;
         mGraph->passes[mPass].viewportHeight = extent.height;
     }
+    void ImportContents(VkImage image, uint32_t layer) {
+        if (!mGraph || !image) return;
+        const auto texture = mGraph->FindTexture(Key(image), layer);
+        if (texture == FrameGraph::Invalid) throw std::logic_error("Frame graph RT was not registered");
+        mGraph->textures[texture].desc.importedContents = true;
+    }
     void Use(VkImage image, Access access, uint32_t layer = 0) {
         if (!mGraph || !image) return;
         const auto texture = mGraph->FindTexture(Key(image), layer);

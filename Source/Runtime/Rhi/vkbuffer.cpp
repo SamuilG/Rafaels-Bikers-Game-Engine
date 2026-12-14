@@ -16,12 +16,21 @@ namespace labut2
 
 	Buffer::~Buffer()
 	{
-		if( VK_NULL_HANDLE != buffer )
+		if( VK_NULL_HANDLE != allocation )
 		{
 			assert( VK_NULL_HANDLE != mAllocator );
-			assert( VK_NULL_HANDLE != allocation );
+			assert( VK_NULL_HANDLE != buffer );
 			vmaDestroyBuffer( mAllocator, buffer, allocation );
 		}
+	}
+
+	Buffer Buffer::BorrowSlice(VkDeviceSize byteOffset) const noexcept
+	{
+		assert(buffer && allocation && offset == 0);
+		Buffer view;
+		view.buffer = buffer;
+		view.offset = byteOffset;
+		return view;
 	}
 
 	Buffer::Buffer( VmaAllocator aAllocator, VkBuffer aBuffer, VmaAllocation aAllocation ) noexcept
@@ -33,12 +42,14 @@ namespace labut2
 	Buffer::Buffer( Buffer&& aOther ) noexcept
 		: buffer( std::exchange( aOther.buffer, VK_NULL_HANDLE ) )
 		, allocation( std::exchange( aOther.allocation, VK_NULL_HANDLE ) )
+		, offset( std::exchange( aOther.offset, 0 ) )
 		, mAllocator( std::exchange( aOther.mAllocator, VK_NULL_HANDLE ) )
 	{}
 	Buffer& Buffer::operator=( Buffer&& aOther ) noexcept
 	{
 		std::swap( buffer, aOther.buffer );
 		std::swap( allocation, aOther.allocation );
+		std::swap( offset, aOther.offset );
 		std::swap( mAllocator, aOther.mAllocator );
 		return *this;
 	}

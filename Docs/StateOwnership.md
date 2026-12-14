@@ -148,7 +148,6 @@
 | `frustumCullingEnabled`, `frustumCullingPadding` | Renderer 主视图/Portal 批次获取；Scene 静态网格裁剪 | Editor UI 1251–1253 | 渲染设置；padding 应经范围校验，统计是另一组只读数据 | R |
 | `frustumCullingOffFps`, `frustumCullingOnFps` | Renderer 各自平滑计算读取上一值；当前 UI 不再展示二者 | Renderer 1639–1643 | 性能统计，非用户设置；不能把非同场景/同负载样本当严格性能对照 | D |
 | `frustumCullingTotalCandidates`, `frustumCullingVisibleCandidates` | Editor UI Debug 1696 | Renderer 1734–1735 从 Scene 结果复制 | 只读渲染统计，当前含义为静态批次候选/可见量 | D |
-| `lodEnabled`, `lodDebugDistance` | Scene 557、584–585 | 无业务写者，也没有当前 UI 控件 | `lodEnabled` 是渲染设置；`lodDebugDistance` 是调试覆盖。基线没有 SetupEntityLOD 调用/对象 LOD 配置，故不能宣称当前场景已有可观察效果 | 前者 R；后者 E，重建场景可清调试覆盖 |
 | `activeParticleIndex` | Editor UI 粒子列表/Inspector/Gizmo | Editor UI 选择/删除；Renderer 点击选中其他对象时清除 1184、1189 | 编辑器场景选择；删除、清场或重载时检查/修正，不能把旧索引沿用到新容器 | S |
 | `isSceneViewportHovered` | Camera 捕获与滚轮 | Editor UI 702、906；Renderer 1094 | 当帧视口输入上下文，单点生成后供输入仲裁使用，不是持久编辑器偏好 | I |
 | `mosaicEnabled` | Renderer 1706 上传 mosaic uniform；合成 shader | Editor UI 1248；Renderer 调试快捷键 1592 | 后处理/调试设置，统一设置入口 | R/调试偏好 |

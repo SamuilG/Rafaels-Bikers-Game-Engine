@@ -36,7 +36,6 @@ struct EditorState {
     bool inputCapturesMouse = false;
     bool debugSelectionBounds = false;
     bool debugCollisionShapes = true;
-    float lodDebugDistance = -1.0f;   // -1 = inactive; positive value overrides distance for testing
     int activeParticleIndex = -1;
     bool isSceneViewportHovered = false;
     bool isSceneViewportFocused = false;

@@ -833,7 +833,7 @@ void TestSceneSourceContract() {
     oldClone.isPortalClone = true;
     source.batches = {Batch(11, 7, 1), Batch(12, 8, 2), oldClone};
     SceneRenderer renderer(&source);
-    const auto sources = renderer.PortalCloneSources(Visual(), glm::vec3(0));
+    const auto sources = renderer.PortalCloneSources(Visual());
     Require(source.requestedUnculled, "clone preparation bypasses real-view frustum culling");
     Require(!source.updatesViewStats, "auxiliary clone queries preserve view statistics");
     Require(sources.size() == 1 && sources[0].entityId == 11 && !sources[0].isPortalClone,
@@ -841,11 +841,11 @@ void TestSceneSourceContract() {
     auto noShadow = Batch(13, 9, 0);
     noShadow.castShadow = false;
     source.batches.push_back(noShadow);
-    const auto casters = renderer.BuildShadowCasters(glm::vec3(0));
+    const auto casters = renderer.BuildShadowCasters();
     Require(source.requestedUnculled && !source.updatesViewStats && casters.size() == 2,
         "shadow preparation is unculled, preserves statistics and excludes non-casters and portal clones");
     SceneRenderer noScene;
-    Require(noScene.PortalCloneSources(Visual(), glm::vec3(0)).empty(), "empty host safely has no clone sources");
+    Require(noScene.PortalCloneSources(Visual()).empty(), "empty host safely has no clone sources");
 }
 } // namespace
 

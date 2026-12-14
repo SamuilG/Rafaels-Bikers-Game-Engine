@@ -11,6 +11,36 @@
 
 using namespace engine;
 void Require(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
+
+// Count only draws with this fixture's index count. The same repeated mesh
+// must either be instanced, or use the direct fallback on older devices.
+struct ObserveRigidDraws {
+    inline static PFN_vkCmdDrawIndexed direct;
+    inline static PFN_vkCmdDrawIndexedIndirect indirect;
+    inline static uint32_t apiCalls, commands, singles, expectedIndices;
+    explicit ObserveRigidDraws(uint32_t indices) {
+        direct = vkCmdDrawIndexed;
+        indirect = vkCmdDrawIndexedIndirect;
+        expectedIndices = indices;
+        vkCmdDrawIndexed = [](VkCommandBuffer cmd, uint32_t n, uint32_t instances, uint32_t first,
+                              int32_t vertex, uint32_t start) {
+            if (n == expectedIndices) singles += instances;
+            direct(cmd, n, instances, first, vertex, start);
+        };
+        vkCmdDrawIndexedIndirect = [](VkCommandBuffer cmd, VkBuffer buffer, VkDeviceSize offset,
+                                      uint32_t n, uint32_t stride) {
+            ++apiCalls;
+            commands += n;
+            indirect(cmd, buffer, offset, n, stride);
+        };
+    }
+    ~ObserveRigidDraws() {
+        vkCmdDrawIndexed = direct;
+        vkCmdDrawIndexedIndirect = indirect;
+    }
+    void Reset() { apiCalls = commands = singles = 0; }
+};
+
 void RunEditorRegression() {
         bool running=true;
         UserState state;
@@ -94,6 +124,48 @@ void RunEditorRegression() {
         Require(!object.get<MaterialComponent>().instance && !transparent.get<MaterialComponent>().instance,
             "Restoring source materials retained an instance");
         std::cout << "PASS opaque and transparent instance updates and restore across in-flight frames\n";
+
+        {
+            std::vector<flecs::entity> repeated;
+            for (int i = 0; i < 48; ++i) {
+                const auto model = glm::scale(glm::translate(glm::mat4(1),
+                    glm::vec3(float(i % 8 - 4) * .2f, float(i / 8 - 3) * .2f, -1)), glm::vec3(.06f));
+                repeated.push_back(scene.get_world().entity().set<LocalTransform>({model})
+                    .set<WorldTransform>({model}).set<MeshComponent>({index})
+                    .set<MaterialComponent>(original).set<EntityStatus>({true, false}));
+            }
+            ObserveRigidDraws observe(static_cast<uint32_t>(mesh.indices.size()));
+            for (const auto path : {RenderPath::Deferred, RenderPath::Forward}) {
+                state.render.path = path;
+                state.render.msaaSamples = path == RenderPath::Forward ? SelectMsaaSamples(4, state.capabilities.msaaSampleCounts) : 1;
+                frame();
+                for (int i = 0; i < 4; ++i) {
+                    repeated.front().set<LocalTransform>({glm::translate(glm::mat4(1), glm::vec3(i * .05f, 0, 0))});
+                    observe.Reset();
+                    frame();
+                    Require(observe.apiCalls == state.renderStats.indirectCalls &&
+                        observe.commands == state.renderStats.indirectCommands, "Diagnostics disagree with Vulkan");
+                    if (observe.apiCalls)
+                        Require(observe.commands == 1 && observe.singles < repeated.size() &&
+                            state.renderStats.indirectInstances == repeated.size() + 1,
+                            "Repeated opaque geometry must use one indirect instance command");
+                    else
+                        Require(observe.singles >= repeated.size(), "The direct fallback lost rigid draws");
+                }
+                const auto instancedCalls = observe.apiCalls;
+                state.render.gpuInstancingEnabled = false;
+                observe.Reset();
+                frame();
+                Require(!observe.apiCalls && !state.renderStats.indirectInstances && observe.singles >= repeated.size(),
+                    "Disabling batching must restore direct draws and clear the statistics");
+                state.render.gpuInstancingEnabled = true;
+                observe.Reset();
+                frame();
+                Require(observe.apiCalls == instancedCalls, "Could not resume indirect drawing after a live toggle");
+            }
+            std::cout << "PASS repeated rigid draws, Forward MSAA and Deferred, indirect calls " << observe.apiCalls << '\n';
+            for (auto entity : repeated) entity.destruct();
+        }
 
         state.render.path = RenderPath::Forward;
         glfwSetWindowSize(renderer.GetGLFWWindow(),640,480); glfwPollEvents();
@@ -277,6 +349,50 @@ void RunEditorRegression() {
             return pass.category != "Shadow" || (pass.viewportWidth == 1024 && pass.viewportHeight == 1024);
         }), "Recursive portal shadows must respect a reduced physical layer size");
         state.render.shadowMapResolution = kDefaultShadowMapResolution;
+        renderer.DisablePortalPreview();
+        const auto mainShadowWrites = [&]() {
+            frame();
+            const auto& graph = renderer.GetFrameGraph();
+            return std::count_if(graph.passes.begin(), graph.passes.end(), [](const auto& pass) {
+                return pass.name.starts_with("Main shadow layer ");
+            });
+        };
+        Require(mainShadowWrites() == 3, "Replacing the shadow image must regenerate all main layers");
+        Require(mainShadowWrites() == 0, "TAA jitter invalidated stationary directional shadows");
+        const auto& cachedGraph = renderer.GetFrameGraph();
+        Require(std::count_if(cachedGraph.textures.begin(), cachedGraph.textures.end(), [](const auto& texture) {
+            return texture.name.starts_with("Shadow layer ") && texture.desc.importedContents;
+        }) == 3, "Cached cascades must be imported independently of the spotlight");
+        const auto originalPose = object.get<LocalTransform>();
+        object.set<LocalTransform>({glm::translate(glm::mat4(1), glm::vec3(0.5f, 0, 0))});
+        const auto changedLayers = mainShadowWrites();
+        Require(changedLayers > 0 && changedLayers < 3 && mainShadowWrites() == 0,
+            "Moving a nearby caster should only refresh the affected cascades");
+        object.set<LocalTransform>(originalPose);
+        Require(mainShadowWrites() > 0, "Restoring a rigid caster must refresh its shadow");
+        const auto originalStatus = object.get<EntityStatus>();
+        object.set<EntityStatus>({false, false});
+        Require(mainShadowWrites() > 0 && mainShadowWrites() == 0, "Hiding the last caster left a stale shadow");
+        object.set<EntityStatus>(originalStatus);
+        Require(mainShadowWrites() > 0, "A restored caster was missing from the cache");
+        Require(state.editor.sceneCamera.SetFreeTransform(glm::translate(glm::mat4(1), glm::vec3(2,0,4))),
+            "Cannot move shadow test camera");
+        Require(mainShadowWrites() == 3 && mainShadowWrites() == 0, "Camera change did not refresh the shadow cache");
+        changedSun.direction = {0.8f, -1.0f, 0.2f};
+        portalSun.set<LightComponent>(changedSun);
+        Require(mainShadowWrites() == 3 && mainShadowWrites() == 0, "Sun change did not refresh the shadow cache");
+        changedSun.castsShadows = false;
+        portalSun.set<LightComponent>(changedSun);
+        Require(mainShadowWrites() == 0, "Disabled shadows must have no main depth passes");
+        changedSun.castsShadows = true;
+        portalSun.set<LightComponent>(changedSun);
+        Require(mainShadowWrites() == 3, "Restoring shadows reused discarded layer contents");
+        Require(state.editor.sceneCamera.SetFreeTransform(glm::translate(glm::mat4(1), glm::vec3(0,0,4))),
+            "Cannot restore shadow test camera");
+        frame(); frame();
+        renderer.SetPortalPreviewPair(visiblePortal, {0,0,4}, {0,0,0}, nestedPortal, {0,0,-4}, {0,0,0});
+        Require(mainShadowWrites() == 3, "A portal overwrote the cached main layers without regenerating them");
+        std::cout << "PASS main shadow reuse, TAA, image, caster, camera, light and portal invalidation\n";
         sharedSpot.destruct();
         portalSun.destruct();
         state.camera.RequestFree();
@@ -1262,7 +1378,8 @@ int main(int argc, char** argv) {
             "Legacy fixture unexpectedly contains TAA shaders");
         Require(!std::filesystem::exists(std::filesystem::path("Assets") / cfg::kPortalWaveMaskPath),
             "Legacy fixture unexpectedly contains the engine's portal wave mask");
-        for (const char* file : {"default.vert.spv", "composite.frag.spv", "taa_motion.vert.spv",
+        for (const char* file : {"default.vert.spv", "default_instanced.vert.spv", "shadowmap_instanced.vert.spv",
+            "composite.frag.spv", "taa_motion.vert.spv",
             "taa_motion_skinned.vert.spv", "taa_motion.frag.spv", "taa.frag.spv"}) {
             const auto relative = std::filesystem::path("Assets/Shaders/spirv") / file;
             const auto expected = labut2::load_file_u32((project.engineRoot / relative).string().c_str());

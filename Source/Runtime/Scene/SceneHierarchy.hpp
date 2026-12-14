@@ -63,11 +63,9 @@ inline std::string UniqueName(flecs::world& world, flecs::entity parent, std::st
     if (desired.empty() || desired.find("::") != std::string::npos) desired = "Group";
     std::string candidate = desired;
     const auto exists = [&](const std::string& name) {
-        bool used = false;
-        world.each([&](flecs::entity entity, const LocalTransform&) {
-            if (entity.id() != self && entity.parent().id() == parent.id() && entity.name() == name.c_str()) used = true;
-        });
-        return used;
+        // Reparenting a large model performs this lookup once per primitive.
+        const auto sibling = ecs_lookup_child(world.c_ptr(), parent.id(), name.c_str());
+        return sibling && sibling != self;
     };
     for (unsigned i = 1; exists(candidate); ++i) candidate = desired + "_" + std::to_string(i);
     return candidate;

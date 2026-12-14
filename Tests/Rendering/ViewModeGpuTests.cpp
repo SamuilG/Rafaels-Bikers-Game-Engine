@@ -702,7 +702,7 @@ int main(int argc, char** argv) {
         const auto viewFrustum = engine::BuildFrustum(shadowScene.projCam);
         const auto cameraCasters = preparation.BuildOpaque({&viewFrustum});
         Require(cameraCasters.empty(), "regression caster is wholly outside the camera frustum");
-        const auto shadowCasters = preparation.BuildShadowCasters({0, 0, 0});
+        const auto shadowCasters = preparation.BuildShadowCasters();
         Require(shadowCasters.size() == 1, "independent shadow preparation retains the offscreen caster");
         const auto casterDraws = [&](const std::vector<RenderBatch>& batches) {
             std::vector<Draw> draws;

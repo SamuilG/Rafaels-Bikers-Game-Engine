@@ -76,6 +76,7 @@ void DeferredRendering::Configure(const lut::VulkanWindow& window, const lut::Al
         layoutInfo.pushConstantRangeCount = 1; layoutInfo.pPushConstantRanges = &push;
         VkPipelineLayout layout{}; Check(vkCreatePipelineLayout(window.device, &layoutInfo, nullptr, &layout), "Deferred lighting layout"); mLightLayout = lut::PipelineLayout(window.device, layout);
         mGeometry = create_gbuffer_pipeline(window, geometryLayout);
+        mInstancedGeometry = create_instanced_gbuffer_pipeline(window, geometryLayout);
         mSkinned = create_gbuffer_skinned_pipeline(window, skinnedLayout);
         mCheckpoint = create_gbuffer_checkpoint_pipeline(window, skinnedLayout);
         mLighting = LightingPipeline(window, layout);
@@ -110,7 +111,8 @@ void DeferredRendering::Configure(const lut::VulkanWindow& window, const lut::Al
 }
 void DeferredRendering::Shutdown() {
     mPool = {}; mSet = VK_NULL_HANDLE; for (auto& image : mImages) image = {};
-    mGeometry = {}; mSkinned = {}; mCheckpoint = {}; mLighting = {}; mGiLighting = {}; mLightLayout = {}; mSetLayout = {}; mSampler = {};
+    mGeometry = {}; mInstancedGeometry = {}; mSkinned = {}; mCheckpoint = {};
+    mLighting = {}; mGiLighting = {}; mLightLayout = {}; mSetLayout = {}; mSampler = {};
     mReflections = {}; mReflectionLayout = {};
     mExtent = {}; mNormal = mDepth = VK_NULL_HANDLE;
 }

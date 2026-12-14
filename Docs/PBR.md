@@ -15,6 +15,31 @@ The RGB dielectric reflectance is `clamp(((ior-1)/(ior+1))² * tint, 0, 1)`.
 Scale both that reflectance and the grazing endpoint by specular weight before
 mixing with the conductor endpoints (base color and 1) using metallic.
 
+## Rigid draw submission
+
+`Render Settings → Visibility & detail → GPU Instancing + Indirect Draw`
+is enabled by default and saved with the scene. The CPU builds indexed indirect
+commands from visible rigid objects. The main Forward and Deferred passes and
+dirty main directional cascades consume these commands. Each compatible run
+of at least 16 objects is grouped by resolved material and mesh. One indexed
+command can draw many transforms. Commands sharing a material and geometry
+page use one Vulkan call, split at the device's maximum indirect draw count.
+Diagnostics shows API calls, commands and instances for these indirect passes
+only. Direct draws, including UI, are excluded from these counters.
+
+Grouping changes the order of opaque draws. At equal depth a different surface
+can win. Disable the setting for scenes relying on the original order. The
+renderer also uses direct draws when the device lacks multi-draw indirect or
+indirect first-instance support, or the corresponding shader is missing.
+Blended, skinned, per-object clipping and fade draws keep their own paths.
+Portal views, diagnostic modes and motion vectors use mesh-local offsets.
+
+Assets with at least 32 meshes can share position, UV, normal and index buffers
+in pages of up to 128 MiB. Mesh indices stay local. Skin attributes have their
+own streams. One slot per page owns each allocation. All slices retire with
+the asset after the last submission completes. Each in-flight frame has a
+separate mapped transform and command stream reused after its fence signals.
+
 ## 1. Direct lighting
 
 Directional entities use an affine transform and a local ray-travel direction.
@@ -27,15 +52,21 @@ the light/settings and fit their own cascades. Shadow distance/splits, receiver
 bias, filtering, blending, strength, raster bias and depth padding are editable
 entity data and are persisted in both scene documents and native snapshots.
 
-Shadow passes use a separate unculled opaque caster list, collected once per
-frame and shared by the main view, both portal views and recursive portal layers.
-Directional cascades and the spotlight never reuse camera-frustum-culled draws:
-an offscreen object may cast onto an onscreen receiver. Entity/ancestor visibility
-and non-casting layers still apply, and LOD uses the main camera position.
-Skinned casters already bypass camera culling and share the uploaded bone slices;
-portal clones do not cast duplicate shadows. Auxiliary queries preserve camera
-culling statistics. This conservative list prioritizes correctness; large scenes
-may submit more shadow draws until independent light-volume culling is added.
+All shadow views start from the same caster list, collected before camera
+culling. Entity and ancestor visibility and non-casting layers still apply.
+Portal clones never cast duplicate shadows. Each main directional cascade tests
+rigid bounds against the light frustum and the camera slice swept towards the
+sun. This retains offscreen casters that can shadow visible receivers. The
+slice includes cascade blending, projection jitter and PCF neighbours. Missing
+bounds pass through. Portal and spotlight views keep their own light frusta.
+
+The main view recomputes membership per cascade each frame. A layer can be
+sampled directly from the previous frame if its light matrix, raster bias,
+light identity, model upload revision and ordered rigid depth draws match.
+Frame Graph marks these layers as imported. Replacing the image or disabling
+shadows invalidates the history. Portal writes to the shared array force a
+main redraw. Skinned draws use the uploaded bone slices and prevent main
+layer reuse while active.
 
 `Assets/Shaders/pbr_common.glsl` supplies GGX and Smith functions shared by
 runtime shading and IBL baking. Material roughness is perceptual roughness:
@@ -271,8 +302,11 @@ layers are enabled when available; an unavailable layer is reported explicitly.
 The suite and existing view-mode GPU regressions passed on an NVIDIA GeForce RTX
 2060 SUPER. This environment did not expose the Khronos validation layer.
 
+The directional-lighting tests cover receiver-to-light rays, blend bands and
+filter padding. The Vulkan integration suite checks layer reuse under TAA and
+invalidation by camera, sun, caster, resolution and portal changes.
 The caster regression exercises real ECS extraction with offscreen casters,
-independent main/portal frusta, inherited visibility, non-casting layers, LOD,
+independent main/portal frusta, inherited visibility, non-casting layers, transformed mesh bounds,
 bone slices and unchanged camera statistics. The view-mode GPU suite also renders
 an offscreen caster with the production depth shaders: the old culled list loses
 the shadow, and the separate caster list matches culling-disabled pixels exactly.

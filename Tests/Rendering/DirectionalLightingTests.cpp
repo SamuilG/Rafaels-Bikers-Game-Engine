@@ -1,6 +1,7 @@
 #include "Runtime/Scene/SceneLighting.hpp"
 #include "Runtime/Scene/LightSerialization.hpp"
 #include "Runtime/Project/SceneSnapshotValidation.hpp"
+#include "Runtime/Renderer/RenderUtilities/DirectionalShadowCulling.hpp"
 #include <glm/gtc/matrix_transform.hpp>
 #include <cstdio>
 #include <cstdlib>
@@ -13,7 +14,43 @@ static void Finite(const ShadowData& shadow) {
     for (const auto& m : shadow.lightVP) for (int c = 0; c < 4; ++c) for (int r = 0; r < 4; ++r)
         Require(std::isfinite(m[c][r]), "cascade matrix remains finite");
 }
+static void TestDirectionalCasterVolume() {
+    const glm::mat4 view(1.0f);
+    const auto projection = glm::perspectiveRH_ZO(glm::radians(90.0f), 1.0f, 0.1f, 1000.0f);
+    const auto overhead = glm::orthoRH_ZO(-100.f, 100.f, -100.f, 100.f, -100.f, 100.f) *
+        glm::lookAt(glm::vec3(0), glm::vec3(0, -1, 0), glm::vec3(0, 0, -1));
+    const auto volume = BuildDirectionalCasterVolume(overhead, view, projection, 10, 30, 0.2f, 3, 1024, {1000, 1000});
+    auto point = [](glm::vec3 p) { return RenderBounds{p, glm::vec3(0.01f)}; };
+    Require(volume.Intersects({}), "Missing bounds must fail open");
+    Require(volume.Intersects(point({0, 65, -9})), "Retain off-screen casters above the cascade blend band");
+    Require(volume.Intersects(point({0, 65, -30.45f})), "Keep PCF neighbours at the far boundary");
+    Require(volume.Intersects({{25, 0, -10}, {17, 1, 1}}), "Keep a building straddling a silhouette plane");
+    for (glm::vec3 p : {glm::vec3(0, 0, -4), glm::vec3(0, 0, -50), glm::vec3(0, -40, -12), glm::vec3(23, 0, -12)}) {
+        Require(IntersectsBounds(volume.light, point(p)), "Test caster must start inside the light frustum");
+        Require(!volume.Intersects(point(p)), "Reject irrelevant casters inside the old orthographic box");
+    }
+    Require(!volume.Intersects(point({0, 120, -20})), "Keep the original light depth limit");
+    // Sample the entire penumbra-facing silhouette, for oblique and axial lights.
+    for (auto sun : {glm::vec3(0, 1, 0), glm::vec3(0, 0, -1), glm::vec3(1, -2, 3), glm::vec3(-4, 1, -2)}) {
+        sun = glm::normalize(sun);
+        const auto cascades = compute_csm_matrices(sun, view, glm::radians(90.f), 1.f, 0.1f, 1000.f, {}, 4096);
+        for (int layer = 0; layer < 3; ++layer) {
+            const float previous = layer ? cascades.cascadeSplits[layer - 1] : 0.0f;
+            const float end = cascades.cascadeSplits[layer];
+            const auto v = BuildDirectionalCasterVolume(cascades.lightVP[layer], view, projection,
+                previous, end, 0.12f, 2.5f, 4096, {1279, 719});
+            for (float depth : {previous * 0.88f, (previous + end) * 0.5f, end})
+                for (float x : {-1.f, 0.f, 1.f}) for (float y : {-1.f, 0.f, 1.f})
+                    for (float t : {0.f, 10.f, 1000.f}) {
+                        const auto box = point(glm::vec3(x, y, -1) * depth + t * sun);
+                        if (IntersectsBounds(v.light, box))
+                            Require(v.Intersects(box), "Culling removed a caster on a receiver-to-light ray");
+                    }
+        }
+    }
+}
 int main() {
+    TestDirectionalCasterVolume();
     LightComponent sun;
     sun.type = LightType::Directional; sun.range = 0; sun.primaryDirectional = true;
     sun.direction = NormalizeLightDirection({0.5f, -1, 0.3f});

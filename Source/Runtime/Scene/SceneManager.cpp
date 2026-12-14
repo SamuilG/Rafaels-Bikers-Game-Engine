@@ -2,12 +2,14 @@
 #include "SceneFrameUpdate.hpp"
 #include "SceneHierarchy.hpp"
 #include <flecs.h>
+#include <algorithm>
 #include <print>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <functional>
 #include <limits>
+#include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -71,6 +73,30 @@ namespace engine {
             const auto value = path.generic_u8string();
             return {reinterpret_cast<const char*>(value.data()), value.size()};
         }
+
+        flecs::entity CreateModelPart(flecs::world& world, std::string base,
+            const char* fallback, uint32_t& counter) {
+            // GLB labels are literal names. Flecs paths reserve leading IDs (#),
+            // scope separators (::), escape characters and template brackets.
+            if (base.empty()) base = fallback;
+            if (base.front() == '#') base.insert(base.begin(), '_');
+            if (base.find("::") != std::string::npos)
+                std::replace(base.begin(), base.end(), ':', '_');
+            for (char& ch : base)
+                if (ch == '\0' || ch == '\\' || ch == '<' || ch == '>') ch = '_';
+
+            const auto scope = world.get_scope().id();
+            std::string name;
+            do {
+                name = base + "_" + std::to_string(counter++);
+            } while (ecs_lookup_child(world.c_ptr(), scope, name.c_str()));
+
+            auto entity = world.entity();
+            if (!IsEntityAlive(entity))
+                throw std::runtime_error("Could not create model part: " + name);
+            entity.set_name(name.c_str());
+            return entity;
+        }
     }
 
     SceneManager::SceneManager(PhysicsSystem* physics_system)
@@ -91,9 +117,8 @@ namespace engine {
         mCustomEntityCounter = mAnimatedEntityCounter = 0;
         m_world = new flecs::world();
 
-        m_world->component<LODComponent>();
         mRigidRenderQuery = m_world->query_builder<const WorldTransform, const MeshComponent, const MaterialComponent,
-            const EntityStatus, const OpacityComponent*, const LODComponent*, const LayerComponent*,
+            const EntityStatus, const OpacityComponent*, const LayerComponent*,
             const CompoundParent*, const PhysicsBody*>().without<SkinComponent>().cached().build();
 
         // Robust hierarchical transform system
@@ -243,12 +268,7 @@ namespace engine {
         flecs::entity firstEntity = flecs::entity::null();
 
         for (const auto& instance : model.scenes) {
-            std::string name = instance.name.empty() ? "StaticObject" : instance.name;
-            name += "_" + std::to_string(mStaticEntityCounter++);
-            while (m_world->lookup(name.c_str()).is_alive())
-                name = (instance.name.empty() ? "StaticObject" : instance.name) + "_" + std::to_string(mStaticEntityCounter++);
-
-            auto e = m_world->entity(name.c_str())
+            auto e = CreateModelPart(*m_world, instance.name, "StaticObject", mStaticEntityCounter)
                 .add<StaticObject>()
                 .set<EntityStatus>({ true, true })
                 .set<LayerComponent>({ layer })
@@ -280,12 +300,7 @@ namespace engine {
         flecs::entity firstEntity = flecs::entity::null();
 
         for (const auto& instance : model.scenes) {
-            std::string name = instance.name.empty() ? "DynamicObject" : instance.name;
-            name += "_" + std::to_string(mDynamicEntityCounter++);
-            while (m_world->lookup(name.c_str()).is_alive())
-                name = (instance.name.empty() ? "DynamicObject" : instance.name) + "_" + std::to_string(mDynamicEntityCounter++);
-
-            auto e = m_world->entity(name.c_str())
+            auto e = CreateModelPart(*m_world, instance.name, "DynamicObject", mDynamicEntityCounter)
                 .add<DynamicObject>()
                 // 【核心修改 1】：如果 mass 是负数，说明我们不需要物理，关闭物理标记
                 .set<EntityStatus>({ true, mass >= 0.0f })
@@ -335,16 +350,10 @@ namespace engine {
 
         glm::mat4 invBody = glm::inverse(bodyWorldTransform);
 
-        ;
         for (const auto& instance : model.scenes) {
-            std::string name = instance.name.empty() ? "CompoundPart" : instance.name;
-            name += "_" + std::to_string(mCompoundEntityCounter++);
-            while (m_world->lookup(name.c_str()).is_alive())
-                name = (instance.name.empty() ? "CompoundPart" : instance.name) + "_" + std::to_string(mCompoundEntityCounter++);
-
             glm::mat4 localOffset = invBody * instance.transform;
 
-            auto e = m_world->entity(name.c_str())
+            auto e = CreateModelPart(*m_world, instance.name, "CompoundPart", mCompoundEntityCounter)
                 .add<DynamicObject>()
                 .set<EntityStatus>({ true, false })
                 .set<LayerComponent>({ layer })
@@ -398,14 +407,9 @@ namespace engine {
         glm::mat4 invBody = glm::inverse(bodyWorldTransform);
 
         for (const auto& instance : model.scenes) {
-            std::string name = instance.name.empty() ? "CPart" : instance.name;
-            name += "_" + std::to_string(mCustomEntityCounter++);
-            while (m_world->lookup(name.c_str()).is_alive())
-                name = (instance.name.empty() ? "CPart" : instance.name) + "_" + std::to_string(mCustomEntityCounter++);
-
             glm::mat4 localOffset = invBody * instance.transform;
 
-            auto e = m_world->entity(name.c_str())
+            auto e = CreateModelPart(*m_world, instance.name, "CPart", mCustomEntityCounter)
                 .add<DynamicObject>()
                 .set<EntityStatus>({ true, true })
                 .set<LayerComponent>({ layer })
@@ -509,11 +513,8 @@ namespace engine {
         cache_model_for_culling(model, baseMeshIdx, baseMatIdx);
 
         for (const auto& instance : model.scenes) {
-            std::string name = instance.name.empty() ? "AnimatedObject" : instance.name;
-            name += "_" + std::to_string(mAnimatedEntityCounter++);
-
             uint32_t globalMeshIdx = instance.meshIndex + baseMeshIdx;
-            auto e = m_world->entity(name.c_str())
+            auto e = CreateModelPart(*m_world, instance.name, "AnimatedObject", mAnimatedEntityCounter)
                 .add<DynamicObject>()
                 .set<EntityStatus>({ true, false })  // no individual physics by default
                 .set<LocalTransform>({ instance.transform })
@@ -525,7 +526,7 @@ namespace engine {
             if (asset) e.set<ModelAssetReference>({asset});
 
             std::print("  entity '{}': globalMesh={}, mat={}, skinIdx={}\n",
-                name, globalMeshIdx, matIdx, instance.skinIndex);
+                e.name().c_str(), globalMeshIdx, matIdx, instance.skinIndex);
 
             if (instance.skinIndex >= 0) {
                 SkinComponent sc{};
@@ -649,7 +650,7 @@ namespace engine {
                 surface.push_back({positionAt(a), positionAt(b), positionAt(c), uvAt(a), uvAt(b), uvAt(c), materialIndex});
             }
         };
-        for (const auto& batch : get_render_batches(nullptr, 0.0f, sourcePosition, false)) {
+        for (const auto& batch : get_render_batches(nullptr, 0.0f, false)) {
             if (batch.compoundBodyID != bodyId && !scene_hierarchy::IsDescendant(m_world->entity(batch.entityId), bike))
                 continue;
             const auto frozen = freeze(batch);
@@ -762,16 +763,16 @@ namespace engine {
         return MakeRenderBounds(mesh.localAabbMin, mesh.localAabbMax, transform);
     }
 
-    void SceneManager::CollectRigidRenderCandidates(std::vector<RigidRenderCandidate>& candidates,
+    void SceneManager::CollectRigidRenderCandidates(std::vector<RenderBatch>& candidates,
         bool prepareBounds) const {
         candidates.clear();
         mRigidRenderQuery.each([&](flecs::entity entity, const WorldTransform& transform,
             const MeshComponent& mesh, const MaterialComponent& material, const EntityStatus& status,
-            const OpacityComponent* opacity, const LODComponent* lod, const LayerComponent* layer,
+            const OpacityComponent* opacity, const LayerComponent* layer,
             const CompoundParent* compound, const PhysicsBody* body) {
             if (!status.should_render || !scene_hierarchy::Visible(entity.parent())) return;
 
-            RenderBatch batch{};
+            auto& batch = candidates.emplace_back();
             batch.meshIndex = mesh.meshIndex;
             batch.materialIndex = material.materialIndex;
             batch.materialInstance = material.instance;
@@ -782,12 +783,11 @@ namespace engine {
             if (compound) batch.compoundBodyID = compound->bodyID;
             else if (body) batch.compoundBodyID = body->bodyID;
             if (prepareBounds) batch.bounds = RigidBounds(batch.meshIndex, batch.transform);
-            candidates.push_back({batch, lod ? *lod : LODComponent{}});
         });
     }
 
     std::vector<RenderBatch> SceneManager::SelectRigidRenderBatches(
-        std::span<const RigidRenderCandidate> candidates, const SceneRenderRequest& request,
+        std::span<const RenderBatch> candidates, const SceneRenderRequest& request,
         std::vector<RenderBatch>* shadowCasters) {
         std::vector<RenderBatch> visible;
         visible.reserve(candidates.size());
@@ -796,24 +796,8 @@ namespace engine {
             shadowCasters->reserve(candidates.size());
         }
 
-        const bool useLod = mState && mState->render.lodEnabled;
-        for (const auto& candidate : candidates) {
-            const auto& lod = candidate.lod;
-            auto batch = candidate.batch;
-            if (useLod && lod.levelCount > 0) {
-                const auto offset = glm::vec3(batch.transform[3]) - request.cameraPosition;
-                const float debugDistance = mState->editor.lodDebugDistance;
-                const float distanceSq = debugDistance >= 0.0f ? debugDistance * debugDistance : glm::dot(offset, offset);
-                const float biasSq = lod.lodBias * lod.lodBias;
-                for (int level = 0; level < std::min(lod.levelCount, LODComponent::kMaxLevels); ++level) {
-                    if (distanceSq > lod.levels[level].maxDistSq * biasSq)
-                        batch.meshIndex = lod.levels[level].meshIndex;
-                }
-            }
-            if (batch.meshIndex != candidate.batch.meshIndex && (request.frustum || shadowCasters))
-                batch.bounds = RigidBounds(batch.meshIndex, batch.transform);
-
-            // Shadows use the main view's LOD but an independent light volume.
+        for (const auto& batch : candidates) {
+            // Light-space visibility is independent of the viewer's frustum.
             if (shadowCasters && batch.castShadow) shadowCasters->push_back(batch);
             if (!request.frustum || IntersectsBounds(*request.frustum, batch.bounds, request.frustumPadding))
                 visible.push_back(batch);
@@ -827,37 +811,14 @@ namespace engine {
     }
 
     std::vector<RenderBatch> SceneManager::get_render_batches(const Frustum* frustum, float frustumPadding,
-        glm::vec3 cameraPos, bool updateFrustumStats) {
-        std::vector<RigidRenderCandidate> candidates;
+        bool updateFrustumStats) {
+        std::vector<RenderBatch> candidates;
         CollectRigidRenderCandidates(candidates, frustum != nullptr);
-        return SelectRigidRenderBatches(candidates, {frustum, frustumPadding, cameraPos, updateFrustumStats});
+        return SelectRigidRenderBatches(candidates, {frustum, frustumPadding, updateFrustumStats});
     }
 
     std::vector<::RenderBatch> SceneManager::BuildRenderBatches(const SceneRenderRequest& request) {
-        return get_render_batches(request.frustum, request.frustumPadding, request.cameraPosition, request.updateFrustumStats);
-    }
-
-    void SceneManager::SetupEntityLOD(flecs::entity e,
-                                       std::initializer_list<uint32_t> lodMeshIndices,
-                                       std::initializer_list<float>    distanceThresholds)
-    {
-        if (!e.is_valid()) return;
-
-        const size_t count = lodMeshIndices.size();
-        if (count == 0 || count != distanceThresholds.size()) return;
-        if (count > static_cast<size_t>(LODComponent::kMaxLevels)) return;
-
-        LODComponent lod{};
-        lod.levelCount = static_cast<int>(count);
-
-        auto meshIt = lodMeshIndices.begin();
-        auto distIt = distanceThresholds.begin();
-        for (int i = 0; i < lod.levelCount; ++i, ++meshIt, ++distIt) {
-            lod.levels[i].meshIndex = *meshIt;
-            lod.levels[i].maxDistSq = (*distIt) * (*distIt);
-        }
-
-        e.set<LODComponent>(lod);
+        return get_render_batches(request.frustum, request.frustumPadding, request.updateFrustumStats);
     }
 
 

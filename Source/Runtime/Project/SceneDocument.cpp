@@ -171,8 +171,8 @@ Json CaptureSceneDocument(SceneManager& scene, RenderSystem& renderer) {
     for (auto entity : entities) {
         const std::string name = entity.name().c_str() ? entity.name().c_str() : "";
         if (entity.has<CompoundParent>() || entity.has<SkinComponent>() || entity.has<AnimationComponent>() ||
-            entity.has<RiderBinding>() || entity.has<LODComponent>())
-            throw std::runtime_error("Entity '" + name + "' has native animation/compound/LOD behavior; save it through its native project, not as a generic scene.");
+            entity.has<RiderBinding>())
+            throw std::runtime_error("Entity '" + name + "' uses native animation or compound physics. Save it through its native project.");
         const auto parent = entity.parent();
         if (parent.is_valid() && parent.is_alive() && !captured.contains(parent.id()))
             throw std::runtime_error("Entity '" + name + "' has a parent without an authored transform.");

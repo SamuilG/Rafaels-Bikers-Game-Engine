@@ -79,8 +79,8 @@ namespace labut2
 		return mCommands;
 	}
 
-	UploadBatch::Slice UploadBatch::Stage(const void* data, VkDeviceSize size) {
-		if (!data || !size || size > std::numeric_limits<std::size_t>::max() - 3)
+	UploadBatch::Slice UploadBatch::ReserveStage(VkDeviceSize size) {
+		if (!size || size > std::numeric_limits<std::size_t>::max() - 3)
 			throw Error("Invalid upload data size {}", size);
 		const VkDeviceSize aligned = (size + 3) & ~VkDeviceSize{3};
 		if (mPages.empty() || aligned > mPages.back().capacity - mPages.back().used) {
@@ -98,13 +98,37 @@ namespace labut2
 		}
 		auto& page = mPages.back();
 		const auto offset = page.used;
-		std::memcpy(page.mapped + offset, data, static_cast<std::size_t>(size));
 		page.used += aligned;
-		return {page.buffer.buffer, offset};
+		return {page.buffer.buffer, offset, page.mapped + offset};
+	}
+
+	UploadBatch::Slice UploadBatch::Stage(const void* data, VkDeviceSize size) {
+		if (!data) throw Error("Missing upload data");
+		const auto slice = ReserveStage(size);
+		std::memcpy(slice.mapped, data, static_cast<std::size_t>(size));
+		return slice;
 	}
 
 	Buffer UploadBatch::UploadBuffer(const void* data, VkDeviceSize size, VkBufferUsageFlags usage) {
-		const auto source = Stage(data, size);
+		if (!data || size > std::numeric_limits<std::size_t>::max()) throw Error("Invalid buffer upload");
+		const Segment segment{static_cast<const std::byte*>(data), static_cast<std::size_t>(size)};
+		return UploadBuffer(std::span{&segment, 1}, usage);
+	}
+
+	Buffer UploadBatch::UploadBuffer(std::span<const Segment> segments, VkBufferUsageFlags usage) {
+		VkDeviceSize size = 0;
+		for (auto segment : segments) {
+			if (segment.size() > std::numeric_limits<VkDeviceSize>::max() - size)
+				throw Error("Buffer upload size overflow");
+			size += segment.size();
+		}
+		const auto source = ReserveStage(size);
+		auto* dst = source.mapped;
+		for (auto segment : segments) {
+			if (segment.empty()) continue;
+			std::memcpy(dst, segment.data(), segment.size());
+			dst += segment.size();
+		}
 		auto buffer = create_buffer(mAllocator, size, usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0,
 			VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
 		const auto command = Commands();

@@ -82,6 +82,7 @@ static void ValidateDocuments() {
     bad([](Json& j) { j[kSceneRenderSettings]["shadowMapResolution"] = 3072; }, "accepted an invalid shadow map tier");
     bad([](Json& j) { j[kSceneRenderSettings]["shadowMapResolution"] = 2048.5; }, "accepted a fractional shadow map size");
     bad([](Json& j) { j[kSceneRenderSettings]["superResolution"] = 3; }, "accepted an unknown super-resolution mode");
+    bad([](Json& j) { j[kSceneRenderSettings]["gpuInstancingEnabled"] = 1; }, "accepted a non-boolean instancing flag");
     bad([](Json& j) { j[kSceneRenderSettings]["ambientOcclusionMode"] = 2; }, "accepted an unknown AO mode");
     bad([](Json& j) { j[kSceneRenderSettings]["ssaoRadius"] = 0; }, "accepted an out-of-range SSAO radius");
     bad([](Json& j) { j[kSceneRenderSettings]["ssaoPower"] = 0.5; }, "accepted an out-of-range SSAO power");
@@ -105,6 +106,16 @@ static void ValidateDocuments() {
     auto legacyRendering = valid;
     legacyRendering[kSceneRenderSettings] = {{"bloomExposure", 1.0}};
     const auto legacySettings = ReadSceneRenderSettings(legacyRendering);
+    Require(legacySettings && legacySettings->gpuInstancingEnabled, "Existing scenes should enable rigid instancing by default");
+    auto direct = *legacySettings;
+    direct.gpuInstancingEnabled = false;
+    Require(DeserializeRenderSettings(SerializeRenderSettings(direct)) == direct, "Direct draw override was not saved");
+    for (bool enabled : {false, true}) {
+        legacyRendering[kSceneRenderSettings]["lodEnabled"] = enabled;
+        const auto migrated = ReadSceneRenderSettings(legacyRendering);
+        Require(migrated && migrated == legacySettings && !SerializeRenderSettings(*migrated).contains("lodEnabled"),
+            "legacy mesh LOD flags must be ignored on load and omitted on save");
+    }
     Require(legacySettings && !legacySettings->ssgi.enabled &&
         legacySettings->ssgi.method == ScreenSpaceGiMethod::VisibilitySlices, "changed the default GI mode");
     const auto slices = DeserializeRenderSettings({{"ssgi", {{"enabled", true}, {"method", 0}}}}).ssgi;

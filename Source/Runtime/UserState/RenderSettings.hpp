@@ -175,8 +175,8 @@ struct RenderSettings {
     GtaoSettings gtao;
     bool particlesEnabled = true; // Shared simulation/rendering switch.
     bool frustumCullingEnabled = false; //frustum culling
+    bool gpuInstancingEnabled = true;
     float frustumCullingPadding = 0.5f; // new frustum culling
-    bool  lodEnabled = true;    // distance-based LOD selection
     bool mosaicEnabled = false; // key 5 toggle
     float bloomExposure = 4.5f;      // 合成阶段曝光（传给 composite shader）。
     float bloomStrength = 3.63f;
@@ -214,6 +214,7 @@ struct RenderStatistics {
     float frustumCullingOnFps = 0.0f; // On frustum culling fps
     uint32_t frustumCullingTotalCandidates = 0; // new frustum culling
     uint32_t frustumCullingVisibleCandidates = 0; // new frustum culling
+    uint32_t indirectCalls = 0, indirectCommands = 0, indirectInstances = 0;
 };
 // A level may override its environment without changing the user preference.
 struct RenderOverrides {

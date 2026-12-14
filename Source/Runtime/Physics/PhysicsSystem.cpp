@@ -201,7 +201,8 @@ void PhysicsSystem::Init()
 	m_tempAllocator = std::make_unique<JPH::TempAllocatorImpl>(10 * 1024 * 1024);
 	m_jobSystem = std::make_unique<JPH::JobSystemThreadPool>(JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers, std::thread::hardware_concurrency() - 1);
 
-	const JPH::uint cMaxBodies = 10240;
+	// Each imported static primitive can own a body, even on an instanced mesh.
+	const JPH::uint cMaxBodies = 65536;
 	const JPH::uint cNumBodyMutexes = 0;
 	const JPH::uint cMaxBodyPairs = 10240;
 	const JPH::uint cMaxContactConstraints = 10240;

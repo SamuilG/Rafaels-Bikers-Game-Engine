@@ -25,8 +25,6 @@ struct SceneStateView {
     const FrameExecution& frame;
     const PlayerController& player;
     const CameraController& camera;
-    const RenderSettings& render;
-    const EditorState& editor;
 };
 
 // Rendering consumes immutable game presentation outputs.

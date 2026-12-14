@@ -101,11 +101,58 @@ lut::PipelineLayout create_composite_pipeline_layout(lut::VulkanContext const& a
 
 	return lut::PipelineLayout(aContext.device, layout);
 }
+namespace {
+enum class RigidVertices { Mesh, Instanced, Checkpoint };
+
+// The depth pass consumes positions and UVs. PBR also consumes normals.
+// An optional per-instance matrix occupies the next binding and four locations.
+struct RigidVertexInputs {
+	VkVertexInputBindingDescription bindings[4]{
+		{0, 3 * sizeof(float), VK_VERTEX_INPUT_RATE_VERTEX},
+		{1, 2 * sizeof(float), VK_VERTEX_INPUT_RATE_VERTEX},
+		{2, 3 * sizeof(float), VK_VERTEX_INPUT_RATE_VERTEX}
+	};
+	VkVertexInputAttributeDescription attributes[7]{
+		{0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},
+		{1, 1, VK_FORMAT_R32G32_SFLOAT, 0},
+		{2, 2, VK_FORMAT_R32G32B32_SFLOAT, 0}
+	};
+
+	VkPipelineVertexInputStateCreateInfo Describe(uint32_t streams, bool instanced) {
+		VkPipelineVertexInputStateCreateInfo info{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+		info.vertexBindingDescriptionCount = streams;
+		info.pVertexBindingDescriptions = bindings;
+		info.vertexAttributeDescriptionCount = streams;
+		info.pVertexAttributeDescriptions = attributes;
+		if (instanced) {
+			static_assert(sizeof(glm::mat4) == 4 * sizeof(glm::vec4) && sizeof(glm::vec4) == 16);
+			bindings[streams] = {streams, sizeof(glm::mat4), VK_VERTEX_INPUT_RATE_INSTANCE};
+			for (uint32_t col = 0; col < 4; ++col)
+				attributes[streams + col] = {streams + col, streams, VK_FORMAT_R32G32B32A32_SFLOAT,
+					col * uint32_t(sizeof(glm::vec4))};
+			++info.vertexBindingDescriptionCount;
+			info.vertexAttributeDescriptionCount += 4;
+		}
+		return info;
+	}
+};
+
+// Older engine asset bundles can still use direct drawing. Match load_file_u32
+// by looking in the installed engine directory even when a project is mounted.
+bool has_instanced_shader(const char* shader) {
+	const auto relative = std::filesystem::path(shader).lexically_relative("Assets");
+	return std::filesystem::is_regular_file(lut::engine_asset_path(relative));
+}
+}
+
 static lut::Pipeline create_pbr_pipeline(lut::VulkanWindow const& aWindow, VkPipelineLayout aPipelineLayout,
-	VkFormat aColorFormat, VkSampleCountFlagBits samples, const char* vertexPath, bool useMeshBuffers,
+	VkFormat aColorFormat, VkSampleCountFlagBits samples, RigidVertices vertices,
 	const char* fragmentPath = cfg::kFragShaderPath, uint32_t attachmentCount = 3, bool transparent = false)
 {
-	// Load shader code
+	const bool instanced = vertices == RigidVertices::Instanced;
+	const auto* vertexPath = instanced ? cfg::kInstancedVertShaderPath :
+		vertices == RigidVertices::Checkpoint ? "Assets/Shaders/spirv/checkpoint_surface.vert.spv" : cfg::kVertShaderPath;
+	if (instanced && !has_instanced_shader(vertexPath)) return {};
 	auto const vertSpirV = lut::load_file_u32(vertexPath);
 	auto const fragSpirV = lut::load_file_u32(fragmentPath);
 
@@ -130,41 +177,8 @@ static lut::Pipeline create_pbr_pipeline(lut::VulkanWindow const& aWindow, VkPip
 	stages[1].pName = "main";
 	stages[1].pNext = &code[1];
 
-	VkVertexInputBindingDescription vertexInputs[3]{};
-	vertexInputs[0].binding = 0;
-	vertexInputs[0].stride = sizeof(float) * 3;
-	vertexInputs[0].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
-
-	vertexInputs[1].binding = 1;
-	vertexInputs[1].stride = sizeof(float) * 2;
-	vertexInputs[1].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
-
-	vertexInputs[2].binding = 2;
-	vertexInputs[2].stride = sizeof(float) * 3;
-	vertexInputs[2].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
-
-	VkVertexInputAttributeDescription vertexAttributes[3]{};
-	vertexAttributes[0].binding = 0;
-	vertexAttributes[0].location = 0;
-	vertexAttributes[0].format = VK_FORMAT_R32G32B32_SFLOAT;
-	vertexAttributes[0].offset = 0;
-
-	vertexAttributes[1].binding = 1;
-	vertexAttributes[1].location = 1;
-	vertexAttributes[1].format = VK_FORMAT_R32G32_SFLOAT;
-	vertexAttributes[1].offset = 0;
-
-	vertexAttributes[2].binding = 2;
-	vertexAttributes[2].location = 2;
-	vertexAttributes[2].format = VK_FORMAT_R32G32B32_SFLOAT;
-	vertexAttributes[2].offset = 0;
-
-	VkPipelineVertexInputStateCreateInfo inputInfo{};
-	inputInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-	inputInfo.vertexBindingDescriptionCount = useMeshBuffers ? 3 : 0;
-	inputInfo.pVertexBindingDescriptions = vertexInputs;
-	inputInfo.vertexAttributeDescriptionCount = useMeshBuffers ? 3 : 0;
-	inputInfo.pVertexAttributeDescriptions = vertexAttributes;
+	RigidVertexInputs inputs;
+	const auto inputInfo = inputs.Describe(vertices == RigidVertices::Checkpoint ? 0 : 3, instanced);
 
 	// Define which primitive (point, line, triangle, ...) the input is assembled into for rasterization.
 	VkPipelineInputAssemblyStateCreateInfo assemblyInfo{};
@@ -317,23 +331,33 @@ static lut::Pipeline create_pbr_pipeline(lut::VulkanWindow const& aWindow, VkPip
 lut::Pipeline create_triangle_pipeline(lut::VulkanWindow const& aWindow, VkPipelineLayout layout, VkFormat colorFormat,
 	VkSampleCountFlagBits samples)
 {
-	return create_pbr_pipeline(aWindow, layout, colorFormat, samples, cfg::kVertShaderPath, true);
+	return create_pbr_pipeline(aWindow, layout, colorFormat, samples, RigidVertices::Mesh);
+}
+
+lut::Pipeline create_instanced_triangle_pipeline(lut::VulkanWindow const& window, VkPipelineLayout layout,
+	VkFormat colorFormat, VkSampleCountFlagBits samples)
+{
+	return create_pbr_pipeline(window, layout, colorFormat, samples, RigidVertices::Instanced);
 }
 
 lut::Pipeline create_checkpoint_surface_pipeline(lut::VulkanWindow const& window, VkPipelineLayout layout,
 	VkSampleCountFlagBits samples)
 {
 	return create_pbr_pipeline(window, layout, VK_FORMAT_R16G16B16A16_SFLOAT, samples,
-		"Assets/Shaders/spirv/checkpoint_surface.vert.spv", false);
+		RigidVertices::Checkpoint);
 }
 
 lut::Pipeline create_gbuffer_pipeline(lut::VulkanWindow const& window, VkPipelineLayout layout) {
 	return create_pbr_pipeline(window, layout, VK_FORMAT_R16G16B16A16_SFLOAT, VK_SAMPLE_COUNT_1_BIT,
-		cfg::kVertShaderPath, true, "Assets/Shaders/spirv/gbuffer.frag.spv", 4);
+		RigidVertices::Mesh, "Assets/Shaders/spirv/gbuffer.frag.spv", 4);
+}
+lut::Pipeline create_instanced_gbuffer_pipeline(lut::VulkanWindow const& window, VkPipelineLayout layout) {
+	return create_pbr_pipeline(window, layout, VK_FORMAT_R16G16B16A16_SFLOAT, VK_SAMPLE_COUNT_1_BIT,
+		RigidVertices::Instanced, "Assets/Shaders/spirv/gbuffer.frag.spv", 4);
 }
 lut::Pipeline create_gbuffer_checkpoint_pipeline(lut::VulkanWindow const& window, VkPipelineLayout layout) {
 	return create_pbr_pipeline(window, layout, VK_FORMAT_R16G16B16A16_SFLOAT, VK_SAMPLE_COUNT_1_BIT,
-		"Assets/Shaders/spirv/checkpoint_surface.vert.spv", false, "Assets/Shaders/spirv/gbuffer.frag.spv", 4);
+		RigidVertices::Checkpoint, "Assets/Shaders/spirv/gbuffer.frag.spv", 4);
 }
 
 lut::Pipeline create_portal_surface_pipeline(lut::VulkanWindow const& aWindow, VkPipelineLayout aPipelineLayout, VkFormat aColorFormat, VkSampleCountFlagBits samples)
@@ -1833,10 +1857,11 @@ ShadowMapResources create_shadow_map(lut::VulkanWindow const& aWindow, lut::Allo
 	}
 	return result;
 }
-lut::Pipeline create_shadow_pipeline(lut::VulkanWindow const& aWindow, VkPipelineLayout aPipelineLayout)
+static lut::Pipeline create_rigid_shadow_pipeline(lut::VulkanWindow const& aWindow, VkPipelineLayout aPipelineLayout, bool instanced)
 {
-	// Load shader code
-	auto const vertSpirV = lut::load_file_u32(cfg::kShadowVertShaderPath);
+	const auto* vertexPath = instanced ? cfg::kShadowInstancedVertShaderPath : cfg::kShadowVertShaderPath;
+	if (instanced && !has_instanced_shader(vertexPath)) return {};
+	auto const vertSpirV = lut::load_file_u32(vertexPath);
 	auto const fragSpirV = lut::load_file_u32(cfg::kShadowFragShaderPath);
 
 	VkShaderModuleCreateInfo code[2]{};
@@ -1859,38 +1884,8 @@ lut::Pipeline create_shadow_pipeline(lut::VulkanWindow const& aWindow, VkPipelin
 	stages[1].pName = "main";
 	stages[1].pNext = &code[1];
 
-	// reuse generic vertex inputs
-	// remove Normals from shadow pipeline
-	VkVertexInputBindingDescription vertexInputs[2]{}; // 2 bindings
-	vertexInputs[0].binding = 0;
-	vertexInputs[0].stride = sizeof(float) * 3;
-	vertexInputs[0].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
-
-	vertexInputs[1].binding = 1;
-	vertexInputs[1].stride = sizeof(float) * 2;
-	vertexInputs[1].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
-
-	// No binding 2
-
-	VkVertexInputAttributeDescription vertexAttributes[2]{}; // 2 attributes
-	vertexAttributes[0].binding = 0;
-	vertexAttributes[0].location = 0;
-	vertexAttributes[0].format = VK_FORMAT_R32G32B32_SFLOAT;
-	vertexAttributes[0].offset = 0;
-
-	vertexAttributes[1].binding = 1;
-	vertexAttributes[1].location = 1;
-	vertexAttributes[1].format = VK_FORMAT_R32G32_SFLOAT;
-	vertexAttributes[1].offset = 0;
-
-	// No location 2
-
-	VkPipelineVertexInputStateCreateInfo inputInfo{};
-	inputInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-	inputInfo.vertexBindingDescriptionCount = 2; // Reduced
-	inputInfo.pVertexBindingDescriptions = vertexInputs;
-	inputInfo.vertexAttributeDescriptionCount = 2; // Reduced
-	inputInfo.pVertexAttributeDescriptions = vertexAttributes;
+	RigidVertexInputs inputs;
+	const auto inputInfo = inputs.Describe(2, instanced);
 
 	VkPipelineInputAssemblyStateCreateInfo assemblyInfo{};
 	assemblyInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
@@ -1982,6 +1977,14 @@ lut::Pipeline create_shadow_pipeline(lut::VulkanWindow const& aWindow, VkPipelin
 	}
 
 	return lut::Pipeline(aWindow.device, pipe);
+}
+
+lut::Pipeline create_shadow_pipeline(lut::VulkanWindow const& window, VkPipelineLayout layout) {
+	return create_rigid_shadow_pipeline(window, layout, false);
+}
+
+lut::Pipeline create_instanced_shadow_pipeline(lut::VulkanWindow const& window, VkPipelineLayout layout) {
+	return create_rigid_shadow_pipeline(window, layout, true);
 }
 
 lut::Pipeline create_shadow_skinned_pipeline(lut::VulkanWindow const& aWindow, VkPipelineLayout aPipelineLayout)
@@ -3574,7 +3577,7 @@ lut::Pipeline create_gbuffer_skinned_pipeline(lut::VulkanWindow const& window, V
 }
 lut::Pipeline create_transparent_pipeline(lut::VulkanWindow const& window, VkPipelineLayout layout) {
     return create_pbr_pipeline(window, layout, VK_FORMAT_R16G16B16A16_SFLOAT, VK_SAMPLE_COUNT_1_BIT,
-        cfg::kVertShaderPath, true, "Assets/Shaders/spirv/transparent.frag.spv", 3, true);
+        RigidVertices::Mesh, "Assets/Shaders/spirv/transparent.frag.spv", 3, true);
 }
 lut::Pipeline create_transparent_skinned_pipeline(lut::VulkanWindow const& window, VkPipelineLayout layout) {
     return make_skinned_pipeline(window, layout, true, VK_FORMAT_R16G16B16A16_SFLOAT, VK_SAMPLE_COUNT_1_BIT,

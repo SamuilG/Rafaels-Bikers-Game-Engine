@@ -367,13 +367,13 @@ void TemporalAntiAliasing::RecordMotion(VkCommandBuffer cmd, size_t slot, const 
         if (draw.mesh >= geometry.positions.size() || draw.mesh >= geometry.indices.size() || draw.mesh >= geometry.indexCounts.size()) continue;
         const VkDeviceSize zero = 0;
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, draw.skinned ? mSkinnedMotionPipe.handle : mMotionPipe.handle);
-        vkCmdBindVertexBuffers(cmd, 0, 1, &geometry.positions[draw.mesh].buffer, &zero);
+        vkCmdBindVertexBuffers(cmd, 0, 1, &geometry.positions[draw.mesh].buffer, &geometry.positions[draw.mesh].offset);
         if (draw.skinned) {
             const auto j = geometry.joints.find(draw.mesh), w = geometry.weights.find(draw.mesh);
             if (j == geometry.joints.end() || w == geometry.weights.end()) continue;
             vkCmdBindVertexBuffers(cmd, 1, 1, &j->second.buffer, &zero); vkCmdBindVertexBuffers(cmd, 2, 1, &w->second.buffer, &zero);
         }
-        vkCmdBindIndexBuffer(cmd, geometry.indices[draw.mesh].buffer, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdBindIndexBuffer(cmd, geometry.indices[draw.mesh].buffer, geometry.indices[draw.mesh].offset, VK_INDEX_TYPE_UINT32);
         vkCmdDrawIndexed(cmd, geometry.indexCounts[draw.mesh], 1, 0, 0, draw.object);
     }
     vkCmdEndRendering(cmd);

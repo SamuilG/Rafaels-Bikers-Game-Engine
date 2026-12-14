@@ -677,7 +677,8 @@ namespace
 		// Wireframe diagnostics remain optional on hardware without non-solid fill.
 		deviceFeatures.fillModeNonSolid = supportedFeatures.fillModeNonSolid;
 		deviceFeatures.independentBlend = VK_TRUE; // 开启独立混合特性
-		// No extra Vulkan 1.0 features for now.
+		deviceFeatures.multiDrawIndirect = supportedFeatures.multiDrawIndirect;
+		deviceFeatures.drawIndirectFirstInstance = supportedFeatures.drawIndirectFirstInstance;
 
 		VkPhysicalDeviceVulkan12Features vk12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
 		if (dlss) {

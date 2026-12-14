@@ -17,7 +17,9 @@
 #include <glm/gtx/matrix_decompose.hpp>
 #include <algorithm>
 #include <filesystem>
+#include <memory>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace engine {
 
@@ -35,6 +37,64 @@ struct EditorEntitySnapshot {
     bool group = false;
 };
 
+// Keep only hierarchy metadata. Reading inspector data (especially world
+// matrices) for every entity is unnecessary even when the tree changes.
+struct EditorHierarchyIndex {
+    using Id = flecs::entity_t;
+    struct Storage { std::shared_ptr<EditorHierarchyIndex> index; };
+    std::unordered_map<Id, std::vector<Id>> children;
+    size_t count = 0;
+    uint64_t revision = 0;
+    bool dirty = true;
+
+    static std::shared_ptr<const EditorHierarchyIndex> Get(flecs::world& world) {
+        // Flecs owns the cache and observers. A newly created world gets a new
+        // identity even if it reuses the old SceneManager/world address.
+        auto index = world.ensure<Storage>().index;
+        if (!index) {
+            index = std::make_shared<EditorHierarchyIndex>();
+            world.ensure<Storage>().index = index;
+            const auto invalidate = [index](flecs::entity) { index->dirty = true; };
+            const auto watch = [&](Id component) {
+                world.observer().with(component).query_flags(EcsQueryMatchDisabled | EcsQueryMatchPrefab)
+                    .event(flecs::OnAdd).event(flecs::OnRemove).each(invalidate);
+            };
+            // Deliberately skip OnSet for transforms and visibility. Neither
+            // changes row membership or order during simulation.
+            watch(world.id<LocalTransform>());
+            watch(ecs_pair(EcsChildOf, EcsWildcard));
+            watch(EcsDisabled);
+            watch(EcsPrefab);
+            // These component types also affect the Group command.
+            watch(world.id<GameCameraComponent>());
+            watch(world.id<CompoundParent>());
+            watch(world.id<RiderBinding>());
+            // Preview_Object is filtered by name, including external renames.
+            world.observer().with(ecs_pair(ecs_id(EcsIdentifier), EcsName))
+                .event(flecs::OnSet).event(flecs::OnRemove).each(invalidate);
+        }
+        if (index->dirty) {
+            std::vector<std::pair<Id, Id>> rows;
+            std::unordered_set<Id> available;
+            rows.reserve(index->count);
+            available.reserve(index->count);
+            world.each([&](flecs::entity e, const LocalTransform&) {
+                if (e.name() == "Preview_Object") return;
+                rows.emplace_back(e.id(), e.parent().id());
+                available.insert(e.id());
+            });
+            std::sort(rows.begin(), rows.end());
+            index->children.clear();
+            for (auto [id, parent] : rows)
+                index->children[available.contains(parent) ? parent : 0].push_back(id);
+            index->count = rows.size();
+            ++index->revision;
+            index->dirty = false;
+        }
+        return index;
+    }
+};
+
 // Editor-only scene operations. Runtime gameplay and SceneManager remain the
 // owners of the world; this adapter owns only editor selection and picking.
 class EditorSceneAdapter final {
@@ -44,7 +104,10 @@ public:
     void SetScene(SceneManager* scene) { if (scene != mScene) ClearSelection(); mScene = scene; }
     SceneManager* Scene() const { return mScene; }
 
-    int EntityCount() const { return static_cast<int>(ListEntities().size()); }
+    std::shared_ptr<const EditorHierarchyIndex> Hierarchy() const {
+        return mScene ? EditorHierarchyIndex::Get(mScene->get_world()) : nullptr;
+    }
+    int EntityCount() const { return mScene ? static_cast<int>(Hierarchy()->count) : 0; }
 
     EditorEntitySnapshot Inspect(flecs::entity_t id) const {
         EditorEntitySnapshot snapshot;
@@ -109,8 +172,10 @@ public:
         if (anchor == visibleOrder.end()) { anchor = target; mRangeAnchor = id; }
         if (!additive) mSelectedEntities.clear();
         const auto first = std::min(anchor, target), last = std::max(anchor, target);
+        std::unordered_set<flecs::entity_t> seen(mSelectedEntities.begin(), mSelectedEntities.end());
+        seen.reserve(seen.size() + (last - first + 1));
         for (auto item = first; item != last + 1; ++item)
-            if (IsAlive(*item) && std::find(mSelectedEntities.begin(), mSelectedEntities.end(), *item) == mSelectedEntities.end())
+            if (IsAlive(*item) && seen.insert(*item).second)
                 mSelectedEntities.push_back(*item);
         // Shift extends from the original anchor, even when repeated backwards.
         mSelectedEntityId = mLastSelection = id;
@@ -182,17 +247,16 @@ public:
         auto target = parent ? mScene->get_world().entity(parent) : flecs::entity::null();
         if (parent && (!target.has<LocalTransform>() || !scene_hierarchy::Invertible(scene_hierarchy::World(target))))
             return Fail("The parent needs an invertible transform.");
+        unsigned parentDepth = 0;
+        for (auto ancestor = target; IsEntityAlive(ancestor); ancestor = ancestor.parent()) ++parentDepth;
         for (auto id : ids) {
             if (!IsAlive(id)) return Fail("The selection contains a deleted entity.");
             auto entity = mScene->get_world().entity(id);
             if (!entity.has<LocalTransform>() || (parent && scene_hierarchy::IsDescendant(target, entity)))
                 return Fail("An entity cannot be parented to itself or its descendants.");
-            for (auto node : scene_hierarchy::Subtree(entity))
+            for (auto node : scene_hierarchy::Subtree(entity)) {
                 if (node.has<GameCameraComponent>() || node.has<CompoundParent>() || node.has<RiderBinding>())
                     return Fail("PlayerCamera and native vehicle attachments must keep their existing hierarchy.");
-            unsigned parentDepth = 0;
-            for (auto ancestor = target; IsEntityAlive(ancestor); ancestor = ancestor.parent()) ++parentDepth;
-            for (auto node : scene_hierarchy::Subtree(entity)) {
                 unsigned depth = parentDepth;
                 for (auto ancestor = node; ancestor != entity && IsEntityAlive(ancestor); ancestor = ancestor.parent()) ++depth;
                 if (depth >= 256) return Fail("The hierarchy would exceed 256 levels.");
@@ -371,11 +435,17 @@ public:
 private:
     bool Fail(const std::string& message) { mError = message; return false; }
     std::vector<flecs::entity_t> Roots(const std::vector<flecs::entity_t>& ids) const {
+        const std::unordered_set<flecs::entity_t> selected(ids.begin(), ids.end());
+        std::unordered_set<flecs::entity_t> visited;
         std::vector<flecs::entity_t> roots;
+        roots.reserve(selected.size());
         for (auto id : ids) {
+            if (!visited.insert(id).second) continue;
             bool nested = false;
-            for (auto other : ids) if (other != id && scene_hierarchy::IsDescendant(mScene->get_world().entity(id), mScene->get_world().entity(other))) { nested = true; break; }
-            if (!nested && std::find(roots.begin(), roots.end(), id) == roots.end()) roots.push_back(id);
+            for (auto parent = mScene->get_world().entity(id).parent(); IsEntityAlive(parent); parent = parent.parent()) {
+                if (selected.contains(parent.id())) { nested = true; break; }
+            }
+            if (!nested) roots.push_back(id);
         }
         return roots;
     }

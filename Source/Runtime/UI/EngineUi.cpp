@@ -1923,6 +1923,9 @@ namespace engine {
             ImGui::Checkbox(_SL("Enable Mosaic Post-Process"), &render.mosaicEnabled);
             ImGui::EndDisabled();
             ImGui::SeparatorText("Visibility & detail");
+            ImGui::Checkbox("GPU Instancing + Indirect Draw", &render.gpuInstancingEnabled);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Groups rigid meshes by material. Disable to preserve the original draw order for overlapping surfaces.");
             ImGui::Checkbox("Frustum Culling", &render.frustumCullingEnabled);
             ImGui::BeginDisabled(!render.frustumCullingEnabled);
             ImGui::SliderFloat("Frustum Padding", &render.frustumCullingPadding, 0.0f, 10.0f, "%.2f",
@@ -2330,6 +2333,10 @@ namespace engine {
 
         ImGui::SeparatorText("Visibility");
         ImGui::Text("Visible static batches: %u / %u", statistics.frustumCullingVisibleCandidates, statistics.frustumCullingTotalCandidates);
+        ImGui::TextWrapped("Indirect draws (main + sun)");
+        ImGui::Text("API calls: %u", statistics.indirectCalls);
+        ImGui::Text("Commands: %u", statistics.indirectCommands);
+        ImGui::Text("Instances: %u", statistics.indirectInstances);
         const auto& resources = statistics.modelResources;
         ImGui::SeparatorText("Model resources");
         ImGui::Text("Assets: %u / meshes: %u / textures: %u", resources.assets, resources.meshes, resources.textures);
