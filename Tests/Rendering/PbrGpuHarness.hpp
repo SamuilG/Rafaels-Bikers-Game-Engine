@@ -2,6 +2,7 @@
 #include "Runtime/Renderer/RenderUtilities/TransparencyAttachments.hpp"
 // Headless tests execute the production IBL baker and PBR/composite shaders.
 #include "Runtime/Renderer/RenderUtilities/Ibl.hpp"
+#include "Runtime/Renderer/RenderUtilities/MaterialUniform.hpp"
 #include "Runtime/Renderer/RenderUtilities/SkyboxAttachments.hpp"
 #include "Runtime/Renderer/RenderUtilities/RenderParameters.hpp"
 #include "Runtime/Rhi/vkbuffer.hpp"
@@ -131,6 +132,30 @@ public:
         auto& b = buffers.back();
         if (data) { void* mapped{}; VK_CHECK(vmaMapMemory(allocator.allocator, b.allocation, &mapped)); std::memcpy(mapped, data, size); vmaFlushAllocation(allocator.allocator, b.allocation, 0, size); vmaUnmapMemory(allocator.allocator, b.allocation); }
         return b;
+    }
+    labut2::DescriptorSetLayout MaterialLayout() {
+        std::array<VkDescriptorSetLayoutBinding, engine::kMaterialTextureCount + 1> bindings{};
+        for (uint32_t i = 0; i < engine::kMaterialTextureCount; ++i)
+            bindings[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+        bindings.back() = {engine::kMaterialTextureCount, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+        VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        info.bindingCount = uint32_t(bindings.size());
+        info.pBindings = bindings.data();
+        VkDescriptorSetLayout raw{};
+        VK_CHECK(vkCreateDescriptorSetLayout(context.device, &info, nullptr, &raw));
+        return labut2::DescriptorSetLayout(context.device, raw);
+    }
+    void BindMaterialProperties(VkDescriptorSet set, const MaterialProperties& properties = MaterialProperties::Legacy()) {
+        const engine::MaterialUniform uniform(properties);
+        const auto buffer = Buffer(sizeof(uniform), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &uniform).buffer;
+        const VkDescriptorBufferInfo info{buffer, 0, sizeof(uniform)};
+        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        write.dstSet = set;
+        write.dstBinding = engine::kMaterialTextureCount;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        write.pBufferInfo = &info;
+        vkUpdateDescriptorSets(context.device, 1, &write, 0, nullptr);
     }
     labut2::ImageWithView& Image(uint32_t size, VkFormat format, uint32_t layers = 1, bool cube = false) {
         VkImageCreateInfo i{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO}; i.flags = cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;

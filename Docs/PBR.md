@@ -2,7 +2,18 @@
 
 The default material combines Disney diffuse, isotropic GGX specular,
 height-correlated Smith visibility and Schlick Fresnel. Static meshes, skinned
-meshes, portal views and model thumbnails share `default.frag`.
+meshes, portal views and model thumbnails share the material sampler in
+`pbr_fragment.glsl`. See [Phase 1 material instances and visual changes](PBR-MaterialInstances.md)
+for the Inspector workflow, glTF import policy and regression cases.
+
+The original material keeps a 2.5 normal scale, full texture AO, 5× mapped
+emission, white dielectric specular of unit weight, and IOR 1.5. The Inspector
+can apply glTF factors explicitly to individual entities. Material set 1 uses
+bindings 0–5 for the original maps, 6 for linear specular weight in alpha,
+7 for sRGB specular color, and 8 for the 32-byte material uniform.
+The RGB dielectric reflectance is `clamp(((ior-1)/(ior+1))² * tint, 0, 1)`.
+Scale both that reflectance and the grazing endpoint by specular weight before
+mixing with the conductor endpoints (base color and 1) using metallic.
 
 ## 1. Direct lighting
 
@@ -71,7 +82,7 @@ Runtime specular IBL uses the split-sum approximation:
 
 ```text
 lod      = roughness * (prefilterMipCount - 1)
-specular = prefilteredEnvironment(R, lod) * (F0 * DFG.x + DFG.y)
+specular = prefilteredEnvironment(R, lod) * (F0 * DFG.x + F90 * DFG.y)
 ```
 
 The former roughness fade, nonmetal reflection multiplier and black-environment

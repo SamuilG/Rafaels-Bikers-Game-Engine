@@ -68,6 +68,9 @@ void main() {
 
     vec4 low = current;
     vec4 high = current;
+    vec4 sum = current;
+    vec4 sumSquares = current * current;
+    float samples = 1.0;
     // Adjacent half pixels usually share the same probes. Bound the history
     // against neighboring probes so a single missed ray cannot erase it.
     int stride = usesRc() ? rcSpacing(0) / 2 : 1;
@@ -78,14 +81,36 @@ void main() {
         vec4 sampleValue = texelFetch(rawIndirect, tap, 0);
         low = min(low, sampleValue);
         high = max(high, sampleValue);
+        if (usesRc()) {
+            sum += sampleValue;
+            sumSquares += sampleValue * sampleValue;
+            samples += 1.0;
+        }
     }
     vec4 previousValue = clamp(previousSignal, low, high);
     float speedSquared = motionPixelsSquared(motion);
     if (usesRc()) {
-        // A stable receiver still sees noisy long-distance angular bins. Ease
-        // the clamp there, restoring it fully for moving/disoccluding edges.
-        float clipWeight = mix(0.12, 1.0, smoothstep(1.0, 16.0, speedSquared));
-        previousValue = mix(previousSignal, previousValue, clipWeight);
+        // A single bright probe can give the entire neighborhood a large
+        // min/max range. Limit moving history to the local distribution.
+        vec4 mean = sum / samples;
+        vec4 sigma = sqrt(max(sumSquares / samples - mean * mean, vec4(0.0)));
+        vec4 upper = max(current, min(high, mean + 1.25 * sigma));
+        vec3 lower = min(current.rgb, max(low.rgb, mean.rgb - 1.25 * sigma.rgb));
+        vec3 delta = previousSignal.rgb - current.rgb;
+        vec3 room = mix(current.rgb - lower, upper.rgb - current.rgb, greaterThan(delta, vec3(0.0)));
+        // Clip along the segment from current to history. Independent channel
+        // clamps can turn a moving colored bounce into a different hue.
+        vec3 ratios = (room + 1e-5) / (abs(delta) + 1e-5);
+        float retained = min(1.0, min(ratios.r, min(ratios.g, ratios.b)));
+        vec3 clipped = current.rgb + delta * retained;
+
+        // Alpha measures blocked solid angle. A disappearing hit can leave
+        // the receiver's depth, normal and motion completely unchanged.
+        float lostHits = smoothstep(0.08, 0.40, previousSignal.a - upper.a);
+        float moving = smoothstep(1.0, 16.0, speedSquared);
+        previousValue = mix(previousSignal, previousValue, mix(0.12, 1.0, moving));
+        previousValue.rgb = mix(previousValue.rgb, clipped, max(moving, lostHits));
+        confidence *= 1.0 - 0.9 * lostHits;
     }
     float stableWeight = usesRc() ? ssgi.viewAxes[1].w : 0.85;
     float weight = mix(stableWeight, min(stableWeight, 0.50), clamp(sqrt(speedSquared) / 20.0, 0.0, 1.0));

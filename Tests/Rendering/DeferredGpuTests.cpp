@@ -370,7 +370,7 @@ Pixel TestParity(Gpu& gpu) {
         VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO}; info.bindingCount=count; info.pBindings=bindings.data();
         VkDescriptorSetLayout result{}; VK_CHECK(vkCreateDescriptorSetLayout(device,&info,nullptr,&result)); return labut2::DescriptorSetLayout(device,result);
     };
-    auto sceneLayout=layout(5,true), materialLayout=layout(6,false), gbufferLayout=layout(5,false);
+    auto sceneLayout=layout(5,true), materialLayout=gpu.MaterialLayout(), gbufferLayout=layout(5,false);
     auto pipelineLayout = [&](VkDescriptorSetLayout second,uint32_t bytes,VkShaderStageFlags stages) {
         const VkDescriptorSetLayout sets[]{sceneLayout.handle,second}; const VkPushConstantRange push{stages,0,bytes};
         VkPipelineLayoutCreateInfo info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO}; info.setLayoutCount=2;info.pSetLayouts=sets;info.pushConstantRangeCount=1;info.pPushConstantRanges=&push;
@@ -378,7 +378,7 @@ Pixel TestParity(Gpu& gpu) {
     };
     auto geometryLayout=pipelineLayout(materialLayout.handle,128,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT);
     auto lightingLayout=pipelineLayout(gbufferLayout.handle,80,VK_SHADER_STAGE_FRAGMENT_BIT);
-    VkDescriptorPoolSize sizes[]{{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,1},{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,20}};
+    VkDescriptorPoolSize sizes[]{{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,2},{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,20}};
     VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};poolInfo.maxSets=3;poolInfo.poolSizeCount=2;poolInfo.pPoolSizes=sizes;
     VkDescriptorPool rawPool{};VK_CHECK(vkCreateDescriptorPool(device,&poolInfo,nullptr,&rawPool));labut2::DescriptorPool pool(device,rawPool);
     auto allocate=[&](VkDescriptorSetLayout layout){VkDescriptorSetAllocateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};info.descriptorPool=rawPool;info.descriptorSetCount=1;info.pSetLayouts=&layout;VkDescriptorSet set{};VK_CHECK(vkAllocateDescriptorSets(device,&info,&set));return set;};
@@ -392,6 +392,10 @@ Pixel TestParity(Gpu& gpu) {
     VkDescriptorBufferInfo bufferInfo{ubo,0,sizeof(Scene)};VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};write.dstSet=sceneSet;write.descriptorCount=1;write.descriptorType=VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;write.pBufferInfo=&bufferInfo;vkUpdateDescriptorSets(device,1,&write,0,nullptr);
     bind(sceneSet,1,shadow.view,comparison);bind(sceneSet,2,ibl.prefilteredEnvMap.view,ibl.sampler.handle);bind(sceneSet,3,ibl.irradianceMap.view,ibl.sampler.handle);bind(sceneSet,4,ibl.brdfLut.view,ibl.sampler.handle);
     bind(materialSet,0,base,sampler);bind(materialSet,1,orm,sampler);bind(materialSet,2,orm,sampler);bind(materialSet,3,emission,sampler);bind(materialSet,4,normal,sampler);bind(materialSet,5,ao,sampler);
+    const auto white = texture({1,1,1,1});
+    bind(materialSet,6,white,sampler);
+    bind(materialSet,7,white,sampler);
+    gpu.BindMaterialProperties(materialSet);
     const float vertices[]{-1,-1,.5f,0,0,0,0,1, -1,3,.5f,0,2,0,0,1, 3,-1,.5f,2,0,0,0,1};
     const auto vbo=gpu.Buffer(sizeof(vertices),VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,vertices).buffer;
     auto forwardPipeline=gpu.Pipeline(geometryLayout.handle,true,false,false,false,false,false,true);
@@ -437,9 +441,11 @@ Pixel TestParity(Gpu& gpu) {
     constexpr int disabledCutout = 16;
     constexpr int behindTarget = 17;
     constexpr int partialCutout = 18;
-    for(int test=0;test<=partialCutout;++test){
+    constexpr int weightedMaterial = 19;
+    constexpr int tintedWall = 20;
+    for(int test=0;test<=tintedWall;++test){
         Scene scene;Object object;scene.cameraPos={.1f,-.15f,3,1};scene.camera=glm::lookAt(glm::vec3(scene.cameraPos),glm::vec3(.2f,.1f,0),glm::vec3(0,1,0));
-        const bool occlusionTest = test == localizedCutout || test >= disabledCutout;
+        const bool occlusionTest = test == localizedCutout || (test >= disabledCutout && test <= partialCutout);
         if (occlusionTest) {
             scene.cameraPos = {0, 0, 18, 1};
             scene.camera = glm::lookAt(glm::vec3(scene.cameraPos), glm::vec3(0), glm::vec3(0, 1, 0));
@@ -463,15 +469,37 @@ Pixel TestParity(Gpu& gpu) {
         if(test==10)object.clip={-1,0,0,0};
         if(test==11){scene.environment.scalesRotation={.4f,.2f,.7f,1.1f};scene.environment.tintSaturation={.7f,1,.6f,.3f};}
         if(test==12){const float dark[]{0,0,0,0};gpu.Upload(shadow.image,1,4,dark,sizeof(dark),VK_IMAGE_ASPECT_DEPTH_BIT);}
-        const bool wallTest = test == 14 || test == 15;
+        const bool wallTest = test == 14 || test == 15 || test == tintedWall;
         if (wallTest) {
             scene.lightCount = 0;
-            scene.iblEnabled = test == 14;
+            scene.iblEnabled = test != 15;
             object.base = {1, .12f, .1f, 1};
             object.emissive = glm::vec4(0.f, 0.f, 0.f, 1.f);
             object.metallic = 0;
         }
-        bind(materialSet,0,test==8?cutout:base,sampler);bind(materialSet,4,test==5?bumped:normal,sampler);
+        bind(materialSet,0,test==8?cutout:base,sampler);
+        bind(materialSet,4,test==5||test==weightedMaterial?bumped:normal,sampler);
+        if (test == weightedMaterial) {
+            MaterialProperties properties;
+            properties.normalScale = 0;
+            properties.occlusionStrength = .25f;
+            properties.emissiveStrength = .5f;
+            properties.ior = 2;
+            properties.specularFactor = .63f;
+            properties.specularColorFactor = {1,.25f,.64f};
+            gpu.BindMaterialProperties(materialSet, properties);
+            bind(materialSet,6,texture({0,0,0,.5f}),sampler);
+            bind(materialSet,7,texture({.36f,.16f,1,1}),sampler);
+            object.metallic = 0;
+        }
+        if (test == tintedWall) {
+            auto properties = MaterialProperties::Legacy();
+            properties.ior = 2.5f;
+            properties.specularColorFactor = {1,0,.5f};
+            gpu.BindMaterialProperties(materialSet, properties);
+            bind(materialSet,6,white,sampler);
+            bind(materialSet,7,white,sampler);
+        }
         auto buffer=std::find_if(gpu.buffers.begin(),gpu.buffers.end(),[&](const auto& value){return value.buffer==ubo;});void* mapped{};VK_CHECK(vmaMapMemory(gpu.allocator.allocator,buffer->allocation,&mapped));std::memcpy(mapped,&scene,sizeof(scene));vmaFlushAllocation(gpu.allocator.allocator,buffer->allocation,0,sizeof(scene));vmaUnmapMemory(gpu.allocator.allocator,buffer->allocation);
         const VkClearColorValue clear=test==13?VkClearColorValue{.12f,.22f,.32f,0}:VkClearColorValue{};
         gpu.Begin();begin(forward,&forwardDepth,clear,{0,0,0,1});drawGeometry(forwardPipeline.handle,object,test!=13);
@@ -563,12 +591,28 @@ Pixel TestParity(Gpu& gpu) {
             Require(std::all_of(ad.begin(), ad.end(), [](float depth) { return depth < 1.0f; }),
                 test == disabledCutout ? "Disabled camera cutout removed geometry" : "Camera cutout removed geometry behind the target");
         }
+        if (test == weightedMaterial) {
+            const auto data = gpu.Read(gbuffer[3].image,size);
+            const auto emission = gpu.Read(gbuffer[2].image,size);
+            const auto i = size / 2 * size + size / 2;
+            Require(std::abs(data[i][0] - .925f) < .001f && std::abs(emission[i][0] - .01f) < .0001f,
+                "Deferred material AO or emissive strength differs from the imported value");
+            Require(bn[i][0] == 0 && bn[i][1] == 0 && bn[i][2] == 1,
+                "Zero normal scale did not recover the geometric normal");
+            // sqrt(F0) * 255 = (51,17,68), weight = round(.63*.5*511) = 161 (octal 241).
+            Require(data[i][1] == -308 && data[i][2] == -1042 && data[i][3] == -581,
+                "RGBA16F did not retain all three weight chunks and the dielectric tint");
+        }
         if (wallTest) {
             const auto source = gpu.Read(giLit[2].image, size, 0, 1, 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
             const auto wall = std::find_if(source.begin(), source.end(), [](const auto& pixel) { return pixel[3] > .5f; });
             Require(wall != source.end(), "Sky-lit wall fixture did not rasterize");
             const auto sample = *wall;
-            if (scene.iblEnabled) {
+            if (test == tintedWall) {
+                Require(std::abs(sample[0] - skyLitWall[0] * (1.f - 9.f / 49.f) / .96f) < .001f &&
+                    std::abs(sample[1] - skyLitWall[1] / .96f) < .0001f,
+                    "GI source did not subtract the tinted dielectric energy from diffuse IBL");
+            } else if (scene.iblEnabled) {
                 Require(sample[0] > .10f && sample[0] > 4.f * sample[1], "Sky-lit red wall lost its diffuse bounce radiance");
                 skyLitWall = sample;
                 std::cout << "PASS sky-only red wall supplies SSGI radiance " << sample[0] << ", " << sample[1] << ", " << sample[2] << '\n';
@@ -596,18 +640,25 @@ Pixel TestParity(Gpu& gpu) {
         vkCmdDraw(gpu.command,3,1,0,0);
     };
     const size_t center=8*size+8;
-    for(int occlusion=0;occlusion<3;++occlusion){
+    struct AlphaCase { float depth; Pixel expected; float coverage; MaterialProperties properties; };
+    const AlphaCase cases[]{
+        {.75f, {.625f,.375f,1.375f,1}, .625f, MaterialProperties::Legacy()},
+        {.55f, {.5f,.5f,1.5f,1}, .5f, MaterialProperties::Legacy()},
+        {.25f, {1,1,1,1}, 0.f, MaterialProperties::Legacy()},
+        {.75f, {.425f,.375f,.575f,1}, .625f, MaterialProperties{}},
+    };
+    for (const auto& [depth, expected, coverage, properties] : cases) {
+        gpu.BindMaterialProperties(materialSet, properties);
         gpu.Begin();begin(targets,&forwardDepth,{1,1,1,1},{0,0,0,1});
-        VkClearAttachment depthClear{};depthClear.aspectMask=VK_IMAGE_ASPECT_DEPTH_BIT;depthClear.clearValue.depthStencil={occlusion==0?.75f:occlusion==1?.55f:.25f,0};
+        VkClearAttachment depthClear{};depthClear.aspectMask=VK_IMAGE_ASPECT_DEPTH_BIT;depthClear.clearValue.depthStencil={depth,0};
         VkClearRect rect{{{0,0},{size,size}},0,1};vkCmdClearAttachments(gpu.command,1,&depthClear,1,&rect);
         Object far,near;far.cutoff=near.cutoff=0;far.transform[3][2]=.1f;far.base.a=.25f;near.base.a=.5f;
         far.emissive={4,0,0,1};near.emissive={0,0,20,1};
         drawAlpha(far);drawAlpha(near);vkCmdEndRendering(gpu.command);gpu.Submit();
         const auto pixels=gpu.Read(targets[0].image,size,0,1,1,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-        const Pixel expected=occlusion==0?Pixel{.625f,.375f,1.375f,1}:occlusion==1?Pixel{.5f,.5f,1.5f,1}:Pixel{1,1,1,1};
         for(int c=0;c<4;++c)Require(std::abs(pixels[center][c]-expected[c])<.004f,"Premultiplied HDR transparency or opaque occlusion is incorrect");
         const auto sceneMask = gpu.Read(targets[1].image, size, 0, 1, 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-        const Pixel expectedMask{occlusion == 0 ? .625f : occlusion == 1 ? .5f : 0.0f, 0.0f, 0.0f, 1.0f};
+        const Pixel expectedMask{coverage, 0.0f, 0.0f, 1.0f};
         Require(sceneMask[center] == expectedMask, "Transparent geometry did not accumulate Bloom coverage and preserve neutral portal alpha");
         const auto depths=readDepth(forwardDepth,VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
         Require(std::abs(depths[center]-depthClear.clearValue.depthStencil.depth)<1e-7f,"Transparent draws changed opaque depth");
@@ -616,7 +667,7 @@ Pixel TestParity(Gpu& gpu) {
         VkBufferImageCopy copy{};copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};copy.imageExtent={size,size,1};
         vkCmdCopyImageToBuffer(gpu.command,targets[2].image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,readback.buffer,1,&copy);gpu.Submit();
         VK_CHECK(vmaMapMemory(gpu.allocator.allocator,readback.allocation,&mapped));vmaInvalidateAllocation(gpu.allocator.allocator,readback.allocation,0,VK_WHOLE_SIZE);
-        Require(static_cast<uint8_t*>(mapped)[center]==(occlusion<2?255:0),"Transparent reactivity does not match visible depth coverage");
+        Require(static_cast<uint8_t*>(mapped)[center]==(coverage > 0 ? 255 : 0),"Transparent reactivity does not match visible depth coverage");
         vmaUnmapMemory(gpu.allocator.allocator,readback.allocation);
     }
     std::vector<EngineMaterial> materials(2);materials[0].alphaBlend=true;
@@ -958,6 +1009,7 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
     const auto scene = texture({1.5f,1.5f,1.5f,1});
     const auto ssr = texture({0,0,0,0});
     const auto ao = texture({.5f,0,0,0});
+    const auto material = texture({.75f,1,1,1});
     const auto raw = image(half, format);
     const auto history = image(half, format);
     const auto guide = image(half, format);
@@ -984,7 +1036,7 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
     gpu.Upload(normal.image, size, 1, normals.data(), normals.size() * sizeof(Pixel));
     gpu.Upload(source.image, size, 1, emission.data(), emission.size() * sizeof(Pixel));
 
-    std::array<VkDescriptorSetLayoutBinding, 14> bindings{};
+    std::array<VkDescriptorSetLayoutBinding, 15> bindings{};
     for (uint32_t i = 0; i < bindings.size(); ++i)
         bindings[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
@@ -1044,7 +1096,7 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
     gpu.Upload(previousGuide.image, half, 1, priorGeometry.data(), priorGeometry.size() * sizeof(Pixel));
 
     const std::array images{depth, normal, bright, source, raw, motion, previousSignal, previousGuide,
-        filtered, albedo, metal, scene, ssr, ao};
+        filtered, albedo, metal, scene, ssr, ao, material};
     for (uint32_t i = 0; i < images.size(); ++i) bind(i, images[i]);
     auto pipeline = [&](const char* shader, uint32_t outputs = 1) {
         return gpu.Pipeline(rawLayout, false, false, false, false, false, false, false,
@@ -1097,6 +1149,14 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
         peak = std::max(peak, pixel[0]);
     }
     Require(peak > .5f, "SSGI did not transfer emissive light to the receiver");
+    // Red F0 = .25 (6.25 times the legacy .04), with the same incident light.
+    bind(14, texture({.75f,6.25f,0,0}));
+    draw(compose.handle, size, {output});
+    const auto tintedReceiver = gpu.Read(output.image, size);
+    for (size_t i = 0; i < result.size(); ++i)
+        Require(std::abs(tintedReceiver[i][0] - result[i][0] * .75f / .96f) < .002f,
+            "GI composite ignored the receiver dielectric tint");
+    bind(14, material);
     const std::vector<Pixel> metalPixels(size * size, Pixel{0,0,0,1});
     gpu.Upload(metal.image, size, 1, metalPixels.data(), metalPixels.size() * sizeof(Pixel));
     draw(compose.handle, size, {output});
@@ -1510,9 +1570,34 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
     disjoint[impulse][2] = -1.f;
     gpu.Upload(previousGuide.image, half, 1, disjoint.data(), disjoint.size() * sizeof(Pixel));
     Require(jitteredRc(-.75f)[impulse + 1][2] == 0.f, "RC history crossed a reversed normal");
+    gpu.Upload(previousGuide.image, half, 1, priorGeometry.data(), priorGeometry.size() * sizeof(Pixel));
+
+    // Keep depth and normals constant. One bright neighbor spans the entire
+    // min/max range but should not preserve a moving orange trail at full
+    // weight. Clip the RGB vector together so its hue survives attenuation.
+    const auto currentRc = image(half, VK_FORMAT_R32G32B32A32_SFLOAT);
+    bind(4, currentRc);
+    std::vector<Pixel> localLight(half * half, Pixel{0,0,0,.5f});
+    std::vector<Pixel> oldLight(half * half, Pixel{1,.5f,0,.5f});
+    localLight[impulse + 2] = {1,1,0,.5f};
+    const auto compareHistory = [&](float offset) {
+        gpu.Upload(currentRc.image, half, 1, localLight.data(), localLight.size() * sizeof(Pixel));
+        gpu.Upload(previousSignal.image, half, 1, oldLight.data(), oldLight.size() * sizeof(Pixel));
+        return jitteredRc(offset)[impulse];
+    };
+    const auto movingColor = compareHistory(4.f);
+    std::fill(localLight.begin(), localLight.end(), Pixel{});
+    std::fill(oldLight.begin(), oldLight.end(), Pixel{0,1,0,1});
+    const auto lostHit = compareHistory(0.f);
+    std::cout << "RC moving history red/green " << movingColor[0] << '/' << movingColor[1]
+              << ", lost-hit green " << lostHit[1] << '\n';
+    Require(movingColor[0] > .2f && movingColor[0] < .5f &&
+        std::abs(movingColor[0] - 2.f * movingColor[1]) < .002f,
+        "RC motion clamp retained an outlier or shifted the history hue");
+    Require(lostHit[1] < .05f, "RC retained a disappearing hit on a stationary receiver");
+    bind(4, raw);
     for (auto& m : motionPixels) m[0] = 0.f;
     gpu.Upload(motion.image, size, 1, motionPixels.data(), motionPixels.size() * sizeof(Pixel));
-    gpu.Upload(previousGuide.image, half, 1, priorGeometry.data(), priorGeometry.size() * sizeof(Pixel));
     gpu.Upload(previousSignal.image, half, 1, confident.data(), confident.size() * sizeof(Pixel));
     std::cout << "PASS stationary RC rays and subpixel history with depth and normal rejection\n";
     runRc(source);
@@ -1537,6 +1622,18 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
         return p[0] > .01f && p[2] < .01f && p[3] < .01f;
     }), "RC did not block the far interval at an opaque near hit");
 
+    // With C0 spanning the width of the orthographic fixture, both leftward
+    // upper-hemisphere bins at the leftmost probe exit the screen over empty
+    // space. They stay open but cannot borrow the injected far field.
+    rc.radius = 32.f;
+    traceInterval(0, farBlue);
+    rc.radius = 3.f;
+    const auto clipped = gpu.Read(atlases[0].image, atlasSize[0]);
+    for (uint32_t x : {1u, 2u}) {
+        const auto& ray = clipped[atlasSize[0] + x];
+        Require(ray[2] < .001f && ray[3] > .99f, "Off-screen RC ray inherited a neighboring interval");
+    }
+
     auto reversed = flatNormals;
     for (size_t i = 0; i < reversed.size(); ++i)
         if (flatEmission[i][0] > 0.f) reversed[i] = {1,0,0,1};
@@ -1552,6 +1649,87 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
     for (auto& value : receiverMask) value[3] = value[3] == 2.f ? 1.f : 2.f;
     gpu.Upload(bright.image, size, 1, receiverMask.data(), receiverMask.size() * sizeof(Pixel));
     Require(receiverPeak(runRc(source)) == 0.f, "RC lit the Portal surface");
+
+    // Two coplanar receivers with identical endpoint guides. Feed C1 blue
+    // radiance only at probe x=20. C0 x=14 normally gets 25% from x=20
+    // and 75% from x=12. Neither probe lies on the two-pixel divider.
+    // A one-pixel C0 ray cannot hit the divider from x=14, so any blue
+    // arriving there must have crossed it during inter-probe interpolation.
+    const auto blueC1 = texture({0,0,0,1});
+    std::vector<Pixel> intervals(size * size, Pixel{0,0,0,1});
+    for (uint32_t y = 0; y < size; ++y) for (uint32_t x = 16; x < 24; ++x)
+        intervals[y * size + x] = {0,0,4,0}; // 8 azimuth bins for C1 probe 2.
+    gpu.Upload(blueC1.image, size, 1, intervals.data(), intervals.size() * sizeof(Pixel));
+    auto dividedDepths = flatDepths;
+    auto dividedMask = clearMask;
+    const auto front = projection * glm::vec4(0, 0, -2, 1);
+    for (uint32_t y = 0; y < size; ++y) for (uint32_t x = 16; x <= 17; ++x) {
+        dividedDepths[y * size + x] = front.z / front.w;
+        dividedMask[y * size + x][3] = 2.f;
+    }
+    struct Seam { float merged, resolved, filtered, litSide; };
+    const auto measureSeam = [&](const std::vector<float>& z, const std::vector<Pixel>& mask) {
+        gpu.Upload(depth.image, size, 1, z.data(), z.size() * sizeof(float), VK_IMAGE_ASPECT_DEPTH_BIT);
+        gpu.Upload(bright.image, size, 1, mask.data(), mask.size() * sizeof(Pixel));
+        rc.radius = .5f;
+        bind(5, source);
+        traceInterval(0, blueC1);
+        const auto c0 = gpu.Read(atlases[0].image, atlasSize[0]);
+        float blue = 0;
+        for (uint32_t y = 6; y < 8; ++y) for (uint32_t x = 12; x < 16; ++x)
+            blue = std::max(blue, c0[y * atlasSize[0] + x][2]); // C0 (14,14), all 4x2 bins.
+        const auto resolved = resolveRc(0, 0);
+        bind(4, raw);
+        bind(5, motion);
+        bind(6, previousSignal);
+        bind(7, previousGuide);
+        // No history. Let the temporal pass produce the real half-resolution
+        // guide, including the wall or invalid Portal sample at native x=17.
+        DrawFullscreen(gpu, temporal.handle, half, {history, guide}, rawLayout, std::span(&set, 1), &rc, sizeof(rc));
+        bind(6, history);
+        bind(7, guide);
+        DrawFullscreen(gpu, spatial.handle, half, {filtered}, rawLayout, std::span(&set, 1), &rc, sizeof(rc));
+        const auto denoised = gpu.Read(filtered.image, half);
+        constexpr size_t left = 7 * half + 7; // Native x=15, right sample x=19.
+        return Seam{blue, resolved[left][2], denoised[left][2], denoised[left + 2][2]};
+    };
+    const auto open = measureSeam(flatDepths, clearMask);
+    const auto wall = measureSeam(dividedDepths, clearMask);
+    const auto aperture = measureSeam(flatDepths, dividedMask);
+    std::cout << "RC blue across seam (merge/resolve/filter), open " << open.merged << '/' << open.resolved
+              << '/' << open.filtered << ", wall " << wall.merged << '/' << wall.resolved << '/' << wall.filtered
+              << ", Portal " << aperture.merged << '/' << aperture.resolved << '/' << aperture.filtered << '\n';
+    Require(open.merged > .5f && open.resolved > .5f && open.filtered > .5f,
+        "RC seam fixture did not transport the injected radiance on a continuous plane");
+    for (const auto& result : {wall, aperture}) {
+        Require(result.litSide > .5f, "RC divider removed radiance on the illuminated side");
+        Require(result.merged < .001f, "RC cross-cascade interpolation bridged a divider");
+        Require(result.resolved < .001f, "RC probe resolve bridged a divider");
+        Require(result.filtered < .001f, "RC spatial filter bridged a divider");
+    }
+    // Alternating patches of red and blue on an uninterrupted surface should
+    // converge toward their mean without attenuating uniform green irradiance.
+    std::vector<Pixel> patches(half * half);
+    for (uint32_t y = 0; y < half; ++y) for (uint32_t x = 0; x < half; ++x) {
+        const float r = float(((x / 4) ^ (y / 4)) & 1u);
+        patches[y * half + x] = {r, .25f, 1.f - r, .5f};
+    }
+    gpu.Upload(currentRc.image, half, 1, patches.data(), patches.size() * sizeof(Pixel));
+    std::fill(priorGeometry.begin(), priorGeometry.end(), Pixel{0,0,1,4});
+    gpu.Upload(previousGuide.image, half, 1, priorGeometry.data(), priorGeometry.size() * sizeof(Pixel));
+    bind(6, currentRc);
+    bind(7, previousGuide);
+    DrawFullscreen(gpu, spatial.handle, half, {filtered}, rawLayout, std::span(&set, 1), &rc, sizeof(rc));
+    const auto smoothed = gpu.Read(filtered.image, half);
+    float peakChroma = 0.f;
+    for (uint32_t y = 8; y < half - 8; ++y) for (uint32_t x = 8; x < half - 8; ++x) {
+        const auto& p = smoothed[y * half + x];
+        Require(std::abs(p[0] + p[2] - 1.f) < .002f && std::abs(p[1] - .25f) < .001f,
+            "RC filter lost energy on a flat surface");
+        peakChroma = std::max(peakChroma, std::abs(p[0] - p[2]));
+    }
+    std::cout << "RC patch peak red-blue contrast 1 -> " << peakChroma << '\n';
+    Require(peakChroma < .35f, "RC filter left prominent color blotches");
     std::cout << "PASS four-level RC, interval occlusion, hierarchy parity, diagnostics, backfaces and Portal isolation"
               << ", floor chroma=" << rcChroma << ", sloped emitter peak=" << rcPeak << '\n';
 
@@ -1563,7 +1741,6 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
     for (auto& normal : normals) normal[3] = .10f;
     gpu.Upload(normal.image, size, 1, normals.data(), normals.size() * sizeof(Pixel));
     const auto hitScene = texture({6,4,2,1});
-    const auto materialAo = texture({.75f,0,0,0});
     const auto brdf = texture({.92f,.02f,0,1});
     const auto reflectionTarget = image(size, format);
     auto& cube = gpu.Image(1, VK_FORMAT_R32G32B32A32_SFLOAT, 6, true);
@@ -1604,7 +1781,7 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
     bindImage(reflectionSets[0], 4, brdf);
     bindImage(reflectionSets[1], 0, albedo);
     bindImage(reflectionSets[1], 2, metal);
-    bindImage(reflectionSets[1], 3, materialAo);
+    bindImage(reflectionSets[1], 3, material);
     bindImage(reflectionSets[2], 0, hitScene);
     bindImage(reflectionSets[2], 1, depth);
     bindImage(reflectionSets[2], 2, normal);
@@ -1661,6 +1838,14 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
     gpu.Upload(metal.image, size, 1, metalPixels.data(), metalPixels.size() * sizeof(Pixel));
     const auto metallic = renderReflections(true);
     Require(metallic[hitPixel][0] > dielectric[hitPixel][0] * 6.f, "SSR lost the stronger reflection of a metallic receiver");
+    // All weight chunks zero, RGB sqrt(.04) * 255 = 51.
+    bindImage(reflectionSets[1], 3, texture({.75f,-52,-52,-52}));
+    Require(renderReflections(true) == metallic, "Dielectric controls changed the SSR response of a pure conductor");
+    gpu.Upload(metal.image, size, 1, surfaceMetal.data(), surfaceMetal.size() * sizeof(Pixel));
+    const auto suppressed = renderReflections(true);
+    Require(suppressed[hitPixel] == Pixel{0,0,0,confidence},
+        "Zero dielectric weight must remove the entire DFG response but keep hit confidence");
+    bindImage(reflectionSets[1], 3, material);
 
     std::cout << "PASS actual Deferred SSR hit, Fresnel/DFG response, IBL replacement, no-hit fallback and metallic reflection; dielectric red correction="
               << withEnvironment[hitPixel][0] << ", metal=" << metallic[hitPixel][0] << '\n';

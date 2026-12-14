@@ -52,7 +52,7 @@ void main() {
     for (int y = 0; y <= 1; ++y) for (int x = 0; x <= 1; ++x) {
         ivec2 probe = clamp(ivec2(floor(grid)) + ivec2(x, y), ivec2(0), rcGrid(spacing) - 1);
         vec2 bilinear = mix(1.0 - f, f, vec2(x, y));
-        float w = bilinear.x * bilinear.y * rcWeight(rcPixel(probe, spacing), spacing, position, normal);
+        float w = bilinear.x * bilinear.y * rcWeight(pixel, rcPixel(probe, spacing), spacing, position, normal);
         if (w > 0.0) sum += integrateProbe(probe, bins, normal) * w;
         total += w;
     }

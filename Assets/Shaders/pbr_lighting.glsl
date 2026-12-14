@@ -5,13 +5,15 @@
 #ifdef PBR_GI_SOURCE
 vec3 giSource = vec3(0.0);
 #endif
-vec3 evaluatePbr(vec3 baseColor, float metalness, float roughness, float ao, vec3 emissive, vec3 N) {
+vec3 evaluatePbr(vec3 baseColor, float metalness, float roughness, float ao, vec3 emissive, vec3 N, vec4 dielectric) {
     vec3 V = normalize(uScene.cameraPos.xyz - v2fPos);
     float shadow = calculate_shadow();
 
     // --- 4. 多光源光照累加 ---
     vec3 totalLo = vec3(0.0);
-    vec3 F0 = mix(vec3(0.04), baseColor, metalness);
+    vec4 fresnel = pbrFresnelTerms(baseColor, metalness, dielectric);
+    vec3 F0 = fresnel.rgb;
+    float F90 = fresnel.a;
     float NoV = clamp(dot(N, V), 0.0001, 1.0);
     vec2 dfg = textureLod(uBrdfLut, vec2(NoV, roughness), 0.0).rg;
     vec3 energyCompensation = pbrEnergyCompensation(F0, dfg);
@@ -77,7 +79,7 @@ vec3 evaluatePbr(vec3 baseColor, float metalness, float roughness, float ao, vec
 
         // --- 物理 BRDF ---
 
-        vec3 F = F0 + (1.0 - F0) * pow(1.0 - VdotH, 5.0);
+        vec3 F = F0 + (F90 - F0) * pow(1.0 - VdotH, 5.0);
         vec3 kS = F;
 
         vec3 kD = (vec3(1.0) - kS) * (1.0 - metalness);
@@ -116,7 +118,7 @@ vec3 evaluatePbr(vec3 baseColor, float metalness, float roughness, float ao, vec
         // The cosine-convolved cubemap stores irradiance / pi.
         vec3 ambientIrradiance = textureLod(uDiffuseEnvironment, environmentDirection(N, uScene.iblParams.w), 0.0).rgb;
         ambientIrradiance = environmentColor(ambientIrradiance, uScene.environmentTint);
-        vec3 kS_env = F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(1.0 - NoV, 5.0);
+        vec3 kS_env = F0 + (max(vec3(F90 * (1.0 - roughness)), F0) - F0) * pow(1.0 - NoV, 5.0);
         vec3 kD_env = (vec3(1.0) - kS_env) * (1.0 - metalness);
         vec3 LambientDiffuse = ambientIrradiance * baseColor * kD_env;
 #ifdef PBR_GI_SOURCE
@@ -127,7 +129,7 @@ vec3 evaluatePbr(vec3 baseColor, float metalness, float roughness, float ao, vec
 #endif
         vec3 R = reflect(-V, N);
         vec3 prefiltered = pbrSampleSpecularEnvironment(R, roughness);
-        vec3 LambientSpecular = prefiltered * pbrSpecularIblResponse(F0, dfg, energyCompensation);
+        vec3 LambientSpecular = prefiltered * pbrSpecularIblResponse(fresnel, dfg, energyCompensation);
         Lambient = (LambientDiffuse * max(uScene.iblParams.y, 0.0) +
             LambientSpecular * max(uScene.iblParams.z, 0.0)) * ao * max(uScene.iblParams.x, 0.0);
     }

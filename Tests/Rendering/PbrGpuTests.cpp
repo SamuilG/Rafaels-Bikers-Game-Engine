@@ -13,14 +13,13 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
         VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO}; info.bindingCount = uint32_t(bindings.size()); info.pBindings = bindings.data();
         VkDescriptorSetLayout raw{}; VK_CHECK(vkCreateDescriptorSetLayout(device, &info, nullptr, &raw)); return labut2::DescriptorSetLayout(device, raw);
     };
-    std::vector<VkDescriptorSetLayoutBinding> sceneBindings, materialBindings, compositeBindings;
+    std::vector<VkDescriptorSetLayoutBinding> sceneBindings, compositeBindings;
     for (uint32_t i = 0; i < 5; ++i) {
         sceneBindings.push_back({i, i ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1,
             VkShaderStageFlags(i ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT), nullptr});
         compositeBindings.push_back({i, i == 2 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr});
     }
-    for (uint32_t i = 0; i < 6; ++i) materialBindings.push_back({i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr});
-    auto sceneLayout = makeLayout(sceneBindings), materialLayout = makeLayout(materialBindings), compositeLayout = makeLayout(compositeBindings);
+    auto sceneLayout = makeLayout(sceneBindings), materialLayout = gpu.MaterialLayout(), compositeLayout = makeLayout(compositeBindings);
     const auto skyboxBindings = SkyboxDescriptorBindings();
     Require((skyboxBindings[0].stageFlags & VK_SHADER_STAGE_FRAGMENT_BIT) != 0,
         "Skybox environment UBO is visible to the fragment shader");
@@ -33,7 +32,7 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
     auto pbrLayout = makePipelineLayout({sceneLayout.handle, materialLayout.handle}, 128, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
     auto compLayout = makePipelineLayout({compositeLayout.handle}, sizeof(glsl::CompositeParameters), VK_SHADER_STAGE_FRAGMENT_BIT);
     auto skyboxLayout = makePipelineLayout({skyboxSetLayout.handle},0,0);
-    VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,3},{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,16}};
+    VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,4},{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,9 + engine::kMaterialTextureCount}};
     VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO}; poolInfo.maxSets = 4; poolInfo.poolSizeCount = 2; poolInfo.pPoolSizes = sizes;
     VkDescriptorPool rawPool{}; VK_CHECK(vkCreateDescriptorPool(device, &poolInfo, nullptr, &rawPool)); labut2::DescriptorPool pool(device,rawPool);
     auto allocate = [&](VkDescriptorSetLayout layout) { VkDescriptorSetAllocateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO}; info.descriptorPool = rawPool; info.descriptorSetCount = 1; info.pSetLayouts = &layout; VkDescriptorSet set{}; VK_CHECK(vkAllocateDescriptorSets(device, &info, &set)); return set; };
@@ -79,7 +78,8 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
     bindBuffer(sceneSet,0,ubo,sizeof(scene)); bindImage(sceneSet,1,shadowView,rawShadow);
     bindBuffer(skyboxSet,0,ubo,sizeof(scene));
     bindImage(sceneSet,2,ibl.prefilteredEnvMap.view,ibl.sampler.handle); bindImage(sceneSet,3,ibl.irradianceMap.view,ibl.sampler.handle); bindImage(sceneSet,4,ibl.brdfLut.view,ibl.sampler.handle);
-    for (uint32_t i = 0; i < 6; ++i) bindImage(materialSet,i,i == 4 ? normal : white,rawSampler);
+    for (uint32_t i = 0; i < engine::kMaterialTextureCount; ++i) bindImage(materialSet,i,i == 4 ? normal : white,rawSampler);
+    gpu.BindMaterialProperties(materialSet);
     struct Vertex { float x,y,z,u,v,nx,ny,nz; } vertices[] = {{-1,-1,.5f,0,0,0,0,1},{-1,3,.5f,0,2,0,0,1},{3,-1,.5f,2,0,0,0,1}};
     const VkBuffer vertexBuffer = gpu.Buffer(sizeof(vertices),VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,vertices).buffer;
     auto hdrPipeline = gpu.Pipeline(pbrLayout.handle,true), ldrPipeline = gpu.Pipeline(pbrLayout.handle,true,true), compositePipeline = gpu.Pipeline(compLayout.handle,false);
@@ -171,6 +171,14 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
     object.emissive = {.8f,.8f,.8f,1};
     Near(draw(hdrPipeline.handle,pbrLayout.handle,&object,sizeof(object),true)[0],4,.005f,"PBR scene preserves linear HDR radiance");
     Near(draw(ldrPipeline.handle,pbrLayout.handle,&object,sizeof(object),true,true)[0],.988f,.005f,"Thumbnail specialization converts HDR once to sRGB UNORM");
+    if (whiteEnvironment) {
+        MaterialProperties material;
+        material.emissiveStrength = .5f;
+        gpu.BindMaterialProperties(materialSet, material);
+        Near(draw(hdrPipeline.handle,pbrLayout.handle,&object,sizeof(object),true)[0],.4f,.001f,"Material emission scales linear HDR once");
+        Near(draw(ldrPipeline.handle,pbrLayout.handle,&object,sizeof(object),true,true)[0],.762f,.005f,"Thumbnail uses the same emission before tone mapping");
+        gpu.BindMaterialProperties(materialSet);
+    }
     object.emissive = {0,0,0,1}; scene.iblEnabled = 1; updateScene();
     if (!whiteEnvironment) {
         for (float metallic : {0.f, 1.f}) {
@@ -210,6 +218,28 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
     object.metallic = 0; environment.diffuseIntensity = .5f;
     scene.environment = engine::MakeEnvironmentParameters(environment); updateScene();
     Near(draw(hdrPipeline.handle,pbrLayout.handle,&object,sizeof(object),true)[0],.96f,.015f,"Diffuse IBL has an independent strength control");
+    {
+        // A white, diffuse-only furnace isolates the energy left after Fresnel.
+        MaterialProperties material;
+        material.ior = 2.5f;
+        material.specularFactor = .75f;
+        material.specularColorFactor = {.5f,1,1};
+        material.occlusionStrength = .25f;
+        gpu.BindMaterialProperties(materialSet, material);
+        bindImage(materialSet,5,texture({.2f,0,0,1}),rawSampler);
+        bindImage(materialSet,6,texture({0,0,0,.5f}),rawSampler);
+        auto& tintMap = gpu.Image(1,VK_FORMAT_R8G8B8A8_SRGB);
+        const uint8_t texel[]{255,128,0,0};
+        gpu.Upload(tintMap.image,1,1,texel,sizeof(texel));
+        bindImage(materialSet,7,tintMap.view,rawSampler);
+        const auto diffuse = draw(hdrPipeline.handle,pbrLayout.handle,&object,sizeof(object),true);
+        const float weightedF0 = (9.f / 49.f) * .75f * .5f;
+        Near(diffuse[0],.8f * (1.f - .5f * weightedF0),.002f,"IOR, specular factor, texture alpha and linear RGB factor");
+        Near(diffuse[1],.8f * (1.f - .21586f * weightedF0),.002f,"Specular tint map is decoded from sRGB once");
+        Near(diffuse[2],.8f,.002f,"Material AO interpolates between unoccluded and texture red");
+        for (uint32_t i = 5; i <= 7; ++i) bindImage(materialSet,i,white,rawSampler);
+        gpu.BindMaterialProperties(materialSet);
+    }
     environment = {};
     environment.tint = {.5f,1,.25f};
     environment.specularIntensity = 1.0f;
@@ -228,9 +258,53 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
     }
     scene.cameraPos = {10000,0,1000,1}; updateScene();
     Near(draw(hdrPipeline.handle,pbrLayout.handle,&object,sizeof(object),true)[0],1,.015f,"White furnace also holds at a grazing view");
+    {
+        const auto original = object;
+        MaterialProperties material;
+        material.specularFactor = 0;
+        gpu.BindMaterialProperties(materialSet, material);
+        Near(draw(hdrPipeline.handle,pbrLayout.handle,&object,sizeof(object),true)[0],1,.015f,"Dielectric weight does not tint or dim metals");
+        object.metallic = 0;
+        object.roughness = .25f;
+        object.base = {0,0,0,1};
+        Near(draw(hdrPipeline.handle,pbrLayout.handle,&object,sizeof(object),true)[0],0,.0001f,"Zero specular weight removes grazing IBL including the DFG bias");
+        gpu.BindMaterialProperties(materialSet);
+        Require(draw(hdrPipeline.handle,pbrLayout.handle,&object,sizeof(object),true)[0] > .05f,"Restoring legacy properties restores grazing reflection");
+        object = original;
+        std::cout << "[PASS] Material emission, thumbnail, AO, IOR, sRGB specular tint, alpha weight, grazing response and metal isolation.\n";
+    }
     scene.cameraPos = {0,0,10000,1};
     // Direct lighting must use the GGX lobe, even with environment lighting off.
     scene.iblEnabled = 0; scene.lightCount = 1; scene.lights[0] = {0,0,1,0}; scene.lights[1] = {1,1,1,1}; scene.lights[3].z = 1; updateScene();
+    {
+        const auto originalObject = object;
+        const auto originalScene = scene;
+        object.base = {0,0,0,1};
+        object.metallic = 0;
+        object.roughness = .5f;
+        const auto legacy = draw(hdrPipeline.handle,pbrLayout.handle,&object,sizeof(object),true);
+        MaterialProperties material;
+        material.ior = 2.5f;
+        material.specularColorFactor = {1,.5f,0};
+        material.specularFactor = .5f;
+        gpu.BindMaterialProperties(materialSet, material);
+        const auto tinted = draw(hdrPipeline.handle,pbrLayout.handle,&object,sizeof(object),true);
+        Require(tinted[0] > 2.f * legacy[0] && tinted[1] > legacy[1] && tinted[2] == 0.f,
+            "Direct GGX did not apply the IOR, specular color and weight to the dielectric highlight");
+        scene.cameraPos = {10000,0,1000,1};
+        scene.lights[0] = {-10,0,1,0};
+        updateScene();
+        Require(draw(hdrPipeline.handle,pbrLayout.handle,&object,sizeof(object),true)[0] > .1f,
+            "Direct grazing test needs a measurable highlight");
+        material.specularFactor = 0;
+        gpu.BindMaterialProperties(materialSet, material);
+        Near(draw(hdrPipeline.handle,pbrLayout.handle,&object,sizeof(object),true)[0],0,.0001f,
+            "Zero specular weight left a direct grazing reflection");
+        gpu.BindMaterialProperties(materialSet);
+        object = originalObject;
+        scene = originalScene;
+        updateScene();
+    }
     object.roughness = 1;
     auto direct = draw(hdrPipeline.handle,pbrLayout.handle,&object,sizeof(object),true);
     Require(std::isfinite(direct[0]) && direct[0] > .1f && direct[0] < .4f,"Direct GGX rough highlight is finite and nonzero with IBL disabled");

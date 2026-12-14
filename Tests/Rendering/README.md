@@ -29,8 +29,11 @@ for measurement scope and limitations.
 
 `run-deferred-gpu-tests.ps1` compares production Forward and Deferred shader
 outputs in controlled GPU cases, including material and normal packing,
-depth, PBR/IBL/shadows, alpha/dither/clip coverage, HDR and the scene mask. It shares Vulkan
-fixture setup with the existing PBR suite in `PbrGpuHarness.hpp`. The AA integration
+depth, PBR/IBL/shadows, alpha/dither/clip coverage, HDR and the scene mask.
+Material cases verify normal scale zero, AO and emissive strengths, packed
+dielectric color and weight, GI source and receiver response, and SSR metal
+isolation. The transparency cases compare legacy and imported emission.
+Both suites share Vulkan setup in `PbrGpuHarness.hpp`. The AA integration
 suite additionally exercises the production renderer's Forward/Deferred hot
 switch, retained MSAA, G-buffer resources, resize, TAA, portals and diagnostics.
 See [Deferred rendering](../../Docs/DeferredRendering.md) for controls and scope.
@@ -80,8 +83,10 @@ both vertex and fragment stages. Tests share that production binding definition.
 The scene mask and normals retain their contents, and foreground depth blocks skybox drawing.
 Live controls are tested with global/diffuse/specular IBL gains, tint, saturation
 on the actual skybox, coordinated IBL/sky rotation, ACES bypass and all five curve
-coefficients. Tests use the production CPU parameter packing helpers; the PBR
-scene UBO is 1664 bytes and the composite push constants are 48 bytes.
+coefficients. The material tests use the production 32-byte uniform and compare
+HDR and thumbnail emission, AO strength, dielectric IOR, specular texture alpha,
+sRGB tint, direct and IBL grazing response, and pure metals. The PBR scene UBO
+is 2224 bytes and the composite push constants are 48 bytes.
 Bloom readbacks verify color preservation, the threshold and soft knee, the HDR
 clamp, coverage, Forward screen effects, extreme highlights, odd extents, and
 normalized filtering for both uniform and localized inputs.

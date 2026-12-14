@@ -31,12 +31,13 @@ void main() {
     }
     vec4 albedo = texelFetch(gAlbedo, pixel, 0);
     vec4 emission = texelFetch(gEmissive, pixel, 0);
-    float ao = texelFetch(gMaterial, pixel, 0).r;
+    vec4 material = texelFetch(gMaterial, pixel, 0);
     float depth = texelFetch(gDepth, pixel, 0).r;
     vec2 uv = (vec2(pixel) + 0.5) / vec2(textureSize(gDepth, 0));
     vec4 world = pc.inverseViewProjection * vec4(uv * 2.0 - 1.0, depth, 1.0);
     v2fPos = world.xyz / world.w;
-    vec3 color = evaluatePbr(albedo.rgb, emission.a, normal.a, ao, emission.rgb, normalize(normal.xyz));
+    vec3 color = evaluatePbr(albedo.rgb, emission.a, normal.a, material.r, emission.rgb,
+        normalize(normal.xyz), pbrUnpackDielectric(material.gba));
     oColor = vec4(color * albedo.a, albedo.a);
     oSceneMask = vec4(1.0, 0.0, 0.0, 1.0);
 #ifdef PBR_GI_SOURCE

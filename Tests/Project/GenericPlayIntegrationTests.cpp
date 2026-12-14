@@ -81,6 +81,9 @@ struct Context {
     flecs::entity_t authoredCamera = 0;
     uint32_t authoredBody = JPH::BodyID::cInvalidBodyID;
     std::string dynamicIdentity;
+    std::string staticBeaconIdentity;
+    MaterialInstance beaconSource;
+    MaterialInstance authoredMaterial;
     float initialDynamicY = 0.0f;
     glm::mat4 pausedCamera{1.0f};
     uint64_t assetUploads = 0;
@@ -134,6 +137,52 @@ flecs::entity EntityByIdentity(SceneManager& scene, const std::string& id) {
     });
     Require(IsEntityAlive(found), "A persisted entity identity was lost: " + id);
     return found;
+}
+
+void CheckBeaconMaterials(SceneManager& scene, const Context& context) {
+    const auto edited = EntityByIdentity(scene, context.staticBeaconIdentity);
+    const auto peer = EntityByIdentity(scene, context.dynamicIdentity);
+    const auto& material = edited.get<MaterialComponent>();
+    const auto& other = peer.get<MaterialComponent>();
+    const auto& asset = edited.get<ModelAssetReference>().asset;
+    Require(asset && asset == peer.get<ModelAssetReference>().asset && material.materialIndex == other.materialIndex,
+        "The two beacons must share the same source material and GPU asset");
+    Require(material.instance == context.authoredMaterial && !other.instance,
+        "An entity material edit was lost or leaked into its sibling");
+    const auto& source = scene.get_model().materials.at(material.materialIndex);
+    const auto& shared = asset->model.materials.at(material.materialIndex - asset->firstMaterial);
+    Require(MakeMaterialInstance(source, true) == context.beaconSource &&
+        MakeMaterialInstance(shared, true) == context.beaconSource,
+        "Editing an instance modified the shared glTF material");
+
+    auto batches = scene.BuildRenderBatches({.updateFrustumStats = false});
+    for (const auto entity : {edited, peer}) {
+        const auto draw = std::find_if(batches.begin(), batches.end(),
+            [&](const RenderBatch& batch) { return batch.entityId == entity.id(); });
+        Require(draw != batches.end() && draw->materialIndex == material.materialIndex &&
+            draw->materialInstance == entity.get<MaterialComponent>().instance,
+            "The rigid draw must carry its own material instance without allocating another material slot");
+    }
+    auto portal = batches;
+    MaterialTable table(scene.get_model().materials);
+    table.Resolve(batches);
+    table.Resolve(portal);
+    Require(table.Slots().size() == 1 && table.Slots()[0].value == context.authoredMaterial,
+        "Portal and main draws did not share the instance uniform");
+    for (size_t i = 0; i < batches.size(); ++i) {
+        const auto& batch = batches[i];
+        Require(batch.materialIndex == portal[i].materialIndex, "Portal material index mismatch");
+        if (batch.entityId == peer.id())
+            Require(batch.materialIndex == other.materialIndex, "Sibling draw used the edited material");
+        if (batch.entityId == edited.id()) {
+            const auto& draw = table.Materials().at(batch.materialIndex);
+            Require(batch.materialIndex != material.materialIndex && draw.metallicFactor == context.authoredMaterial.metallicFactor &&
+                draw.roughnessFactor == context.authoredMaterial.roughnessFactor &&
+                glm::vec3(draw.baseColorFactor) == glm::vec3(context.authoredMaterial.baseColorFactor) &&
+                draw.baseColorFactor.a == source.baseColorFactor.a && draw.alphaBlend == source.alphaBlend,
+                "Draw lost edited factors or changed alpha coverage");
+        }
+    }
 }
 
 std::vector<flecs::entity> ImportParts(SceneManager& scene, const flecs::entity& first) {
@@ -264,6 +313,24 @@ void SeedAuthoring(Context& context) {
         !staticBeacon.has<DynamicObject>(), "Mixed static/dynamic imports reused an existing entity");
     context.dynamicIdentity = dynamic.get<SceneEntityIdentity>().value;
     context.initialDynamicY = dynamic.get<LocalTransform>().matrix[3].y;
+    context.staticBeaconIdentity = staticBeacon.get<SceneEntityIdentity>().value;
+    auto material = staticBeacon.get<MaterialComponent>();
+    context.beaconSource = MakeMaterialInstance(scene.get_model().materials.at(material.materialIndex), true);
+    auto& edit = context.authoredMaterial;
+    edit = context.beaconSource;
+    edit.baseColorFactor = {0.75f, 0.25f, 0.5f, 1.0f};
+    edit.metallicFactor = 0.25f;
+    edit.roughnessFactor = 0.75f;
+    edit.emissiveFactor = {0.25f, 0.125f, 0.0f};
+    edit.properties.normalScale = 0.5f;
+    edit.properties.occlusionStrength = 0.25f;
+    edit.properties.emissiveStrength = 2.0f;
+    edit.properties.ior = 1.75f;
+    edit.properties.specularFactor = 0.625f;
+    edit.properties.specularColorFactor = {0.5f, 1.0f, 0.75f};
+    material.instance = edit;
+    staticBeacon.set<MaterialComponent>(material);
+    CheckBeaconMaterials(scene, context);
 
     const auto parent = scene.get_world().entity("AuthoredParent")
         .set<LocalTransform>({glm::mat4(1.0f)})
@@ -307,6 +374,7 @@ void SeedAuthoring(Context& context) {
 
 void CheckAuthoringRestored(Context& context) {
     EqualDocument(context.authored, CaptureSceneDocument(*context.authoring, *context.renderer));
+    CheckBeaconMaterials(*context.authoring, context);
     const auto mesh = context.authoring->get_world().entity(context.authoredMesh);
     Require(IsEntityAlive(mesh), "Stop did not retain the original authoring entity handle");
     Require(mesh.get<PhysicsBody>().bodyID == context.authoredBody,
@@ -362,6 +430,7 @@ void DriveTransport(Context& context) {
             "Play duplicated authoring-world GPU assets");
         Require(play.IsSimulating() && context.firstSimulationUpdates == 1,
             "Play did not instantiate the authored scene before simulation");
+        CheckBeaconMaterials(*context.runtime, context);
         context.phaseFrames = 0;
         context.phase = Phase::Simulating;
         break;
@@ -395,6 +464,10 @@ void DriveTransport(Context& context) {
         camera.get_mut<GameCameraComponent>().settings.fov = 91.0f;
         camera.get_mut<GameCameraComponent>().settingsDirty = true;
         camera.modified<GameCameraComponent>();
+        const auto runtimeBeacon = EntityByIdentity(*context.runtime, context.staticBeaconIdentity);
+        runtimeBeacon.get_mut<MaterialComponent>().instance.reset();
+        runtimeBeacon.modified<MaterialComponent>();
+        CheckBeaconMaterials(*context.authoring, context);
         context.renderer->GetParticles().front()->config.emitterPos = {100.0f, 200.0f, 300.0f};
         // Restart restores authored entities while keeping live render adjustments.
         auto settings = context.renderer->GetRenderSettings();
@@ -410,6 +483,7 @@ void DriveTransport(Context& context) {
         Require(context.sceneInitializations == context.countBeforeRestart + 1,
             "Restart did not reconstruct the runtime scene");
         EqualDocument(context.authored, CaptureSceneDocument(*context.runtime, *context.renderer));
+        CheckBeaconMaterials(*context.runtime, context);
         context.phase = Phase::AwaitRestartUpdate;
         break;
     case Phase::AwaitRestartUpdate:
@@ -512,6 +586,7 @@ void TestPlayAndDocumentReopen(const fs::path& outputDirectory) {
         options.sceneSnapshotPath = Utf8(savedFile);
         Application application(std::move(options));
         EqualDocument(authored, CaptureSceneDocument(*reopened.authoring, *reopened.renderer));
+        CheckBeaconMaterials(*reopened.authoring, context);
         Require(reopened.renderer->GetGameCameraState().cameraFov == 63.0f,
             "Reopening did not restore authored camera settings");
         Require(reopened.renderer->GetRenderSettings() == savedSettings,
@@ -519,6 +594,7 @@ void TestPlayAndDocumentReopen(const fs::path& outputDirectory) {
     }
     std::cout << "[PASS] malformed document construction cleans up; a fresh Application reloads a Unicode scene path\n";
     std::cout << "[PASS] generic scene Render Settings survive Play edits, Restart, Stop, save and reopen\n";
+    std::cout << "[PASS] independent PBR material instances reach draw batches and survive Play, Restart, Stop and reopen\n";
 }
 
 struct NativeContext {
@@ -600,6 +676,13 @@ private:
 
 void TestNativeBikersCompatibility(const fs::path& outputDirectory) {
     NativeContext context;
+    std::string materialPath;
+    MaterialInstance edited;
+    const auto checkMaterial = [&](SceneManager& scene) {
+        const auto entity = scene.get_world().lookup(materialPath.c_str());
+        Require(IsEntityAlive(entity) && entity.has<MaterialComponent>() && entity.get<MaterialComponent>().instance == edited,
+            "Native material instance was lost on " + materialPath);
+    };
     RenderSettings savedSettings;
     savedSettings.path = RenderPath::Forward;
     savedSettings.vsyncEnabled = true;
@@ -643,7 +726,7 @@ void TestNativeBikersCompatibility(const fs::path& outputDirectory) {
     options.sceneSnapshotPath.clear();
     options.imguiIniPath = Utf8(outputDirectory / "native-layout.ini");
     const auto updateAudio = options.updateAudio;
-    options.updateAudio = [&context, &savedSettings, updateAudio](AudioSystem& audio, const PlayerState& player, const FrameExecution& frame) {
+    options.updateAudio = [&context, &savedSettings, &checkMaterial, updateAudio](AudioSystem& audio, const PlayerState& player, const FrameExecution& frame) {
         updateAudio(audio, player, frame);
         Require(std::chrono::steady_clock::now() - context.started < std::chrono::seconds(90),
             "Native Bikers smoke test timed out");
@@ -658,11 +741,13 @@ void TestNativeBikersCompatibility(const fs::path& outputDirectory) {
                 "Native Play did not use an isolated native scene factory");
             Require(context.runtime->get_entity_count() >= context.originalEntities,
                 "Native Play lost authored native entities");
+            checkMaterial(*context.runtime);
             if (context.updates < 3) return;
             Require(context.gameplay->gameFlow.Request(GameFlowCommand::Restart), "Native Restart request rejected");
             context.phase = 10;
         } else if (context.phase == 10) {
             Require(context.initialized == 3 && play.IsSimulating(), "Native Restart did not reconstruct its world");
+            checkMaterial(*context.runtime);
             Require(context.runtime->get_entity_count() >= context.originalEntities, "Native Restart lost model entities");
             Require(play.RequestPause(), "Native Pause request rejected");
             context.phase = 2;
@@ -691,13 +776,28 @@ void TestNativeBikersCompatibility(const fs::path& outputDirectory) {
             if (!context.originalCompound) { context.originalCompound = entity.id(); context.originalBody = compound.bodyID; }
         });
         Require(context.originalCompound != 0, "Native Bikers factory has no compound vehicle body");
+        context.authoring->get_world().each([&](flecs::entity e, const MaterialComponent& mat, const LocalTransform&) {
+            if (!materialPath.empty() || !e.name().size() || !e.has<MeshComponent>()) return;
+            const auto* source = context.renderer->GetSourceMaterial(mat.materialIndex);
+            if (!source) return;
+            materialPath = e.path().c_str();
+            edited = MakeMaterialInstance(*source);
+            edited.properties.ior = 1.85f;
+            edited.properties.specularFactor = 0.375f;
+        });
+        Require(!materialPath.empty(), "No editable native mesh");
+        auto entity = context.authoring->get_world().lookup(materialPath.c_str());
+        entity.set<MaterialComponent>({entity.get<MaterialComponent>().materialIndex, edited});
         application.Run();
         Require(context.phase == 4, "Native Bikers smoke test exited before Stop");
+        checkMaterial(*context.authoring);
         Require(context.renderer->GetRenderSettings() == savedSettings, "Native Stop lost the render settings edited in Play");
         Require(EngineUi::SaveProject(context.authoring, context.renderer, Utf8(snapshot)), "Native Render Settings snapshot save failed");
     }
     {
         auto reopened = bikers::CreateOptions(descriptor, true);
+        NativeContext restored;
+        reopened.createScene = [&restored, factory] { return std::make_unique<ObservedNativeScene>(restored, factory()); };
         reopened.sceneSnapshotPath = Utf8(snapshot);
         reopened.imguiIniPath = Utf8(outputDirectory / "native-layout.ini");
         RenderSystem* renderer = nullptr;
@@ -707,10 +807,11 @@ void TestNativeBikersCompatibility(const fs::path& outputDirectory) {
             renderer = &r;
         };
         Application application(std::move(reopened));
+        checkMaterial(*restored.authoring);
         Require(renderer->GetRenderSettings() == savedSettings,
             "Reopening Bikers did not restore all saved Render Settings from the native snapshot");
     }
-    std::cout << "[PASS] Bikers Render Settings survive Play edits, Stop, snapshot save and reopen\n";
+    std::cout << "[PASS] Bikers Render Settings and material instance survive Play, Stop, snapshot save and reopen\n";
     std::cout << "[PASS] native Bikers factory, compound vehicle, simulation, Restart, Pause and original-world Stop remain compatible\n";
 }
 } // namespace

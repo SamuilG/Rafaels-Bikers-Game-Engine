@@ -11,7 +11,7 @@
 
 namespace {
 constexpr VkFormat kFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
-constexpr uint32_t kBindingCount = 14;
+constexpr uint32_t kBindingCount = 15;
 constexpr uint32_t kAdaptiveSteps = 16u;
 constexpr uint32_t kRadianceCascades = 32u;
 using Rc = engine::RadianceCascadeSettings;
@@ -49,7 +49,7 @@ ImageAndView View(const labut2::ImageWithView& image) { return {image.image, ima
 
 auto InputViews(const engine::ScreenSpaceGi::Inputs& in) {
     return std::array{in.depth.view, in.normal.view, in.bright.view, in.albedo.view,
-        in.emissiveMetallic.view, in.motion.view, in.color.view, in.ssr.view, in.ssao.view};
+        in.emissiveMetallic.view, in.motion.view, in.color.view, in.ssr.view, in.ssao.view, in.material.view};
 }
 }
 
@@ -185,7 +185,7 @@ void ScreenSpaceGi::Configure(const lut::VulkanWindow& window, const lut::Alloca
         update(current.spatial, {{6, current.signal.view}, {7, current.guide.view}});
         update(current.composite, {{0, inputs.depth.view}, {1, inputs.normal.view}, {2, inputs.bright.view},
             {7, current.guide.view}, {8, mFiltered.view}, {9, inputs.albedo.view}, {10, inputs.emissiveMetallic.view},
-            {11, inputs.color.view}, {12, inputs.ssr.view}, {13, inputs.ssao.view}});
+            {11, inputs.color.view}, {12, inputs.ssr.view}, {13, inputs.ssao.view}, {14, inputs.material.view}});
     }
     for (int i = 0; i < mCascadeCount; ++i) {
         auto& layer = mCascades[i];
@@ -353,7 +353,8 @@ void ScreenSpaceGi::Record(VkCommandBuffer cmd, const ImageAndView& output, cons
     graph.Pass("SSGI upsample / HDR composition", "Screen-space GI");
     for (auto guide : guides) graph.Use(guide, Access::Sample);
     for (VkImage image : {VkImage(mFiltered.image), VkImage(current.guide.image),
-        mInputs.albedo.image, mInputs.emissiveMetallic.image, mInputs.color.image, mInputs.ssr.image, mInputs.ssao.image})
+        mInputs.albedo.image, mInputs.emissiveMetallic.image, mInputs.color.image, mInputs.ssr.image, mInputs.ssao.image,
+        mInputs.material.image})
         graph.Use(image, Access::Sample);
     graph.Use(output.image, Access::Color);
     Draw(cmd, mComposite.handle, current.composite, mExtent, std::array{output}, &parameters);

@@ -1,4 +1,5 @@
 #pragma once
+#include "../MaterialInstance.hpp"
 #include <string>
 #include <map>
 #include <vector>
@@ -30,7 +31,8 @@ struct EngineMaterial {
     int occlusionTexture = -1;
     int emissiveTexture = -1;
     int alphaMaskTexture = -1;
-    int _pad[2]; // pad to 32 bytes
+    int specularTexture = -1;      // KHR_materials_specular, linear alpha
+    int specularColorTexture = -1; // KHR_materials_specular, sRGB color
 
     // Material factors, ordered to match PushConstants.
     glm::vec4 baseColorFactor = glm::vec4(1.0f);
@@ -42,6 +44,8 @@ struct EngineMaterial {
     float _pad2;
 
     bool  alphaBlend = false;
+    // Authored glTF values are kept separate from the legacy rendering defaults.
+    MaterialProperties imported{};
 };
 
 struct EngineMesh {

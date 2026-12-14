@@ -428,6 +428,12 @@ namespace engine {
                 target.set<EntityStatus>(source.get<EntityStatus>());
             if (source.has<LightComponent>() && target.has<LightComponent>())
                 target.set<LightComponent>(source.get<LightComponent>());
+            if (source.has<MaterialComponent>() && target.has<MaterialComponent>() &&
+                source.get<MaterialComponent>().instance != target.get<MaterialComponent>().instance) {
+                // The native Play world owns its own mesh/material indices.
+                target.get_mut<MaterialComponent>().instance = source.get<MaterialComponent>().instance;
+                target.modified<MaterialComponent>();
+            }
             if (source.has<PortalShardEmitter>())
                 target.set<PortalShardEmitter>(source.get<PortalShardEmitter>());
             uint32_t sourceBody = JPH::BodyID::cInvalidBodyID;

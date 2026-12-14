@@ -2,6 +2,34 @@
 #define STEER_PBR_COMMON_GLSL
 
 const float PBR_PI = 3.14159265359;
+const float PBR_DEFAULT_F0 = 0.04;
+
+// Dielectric RGB is the unweighted normal-incidence reflectance. The weight
+// also scales the grazing term. Conductors keep the base color and F90 = 1.
+vec4 pbrFresnelTerms(vec3 baseColor, float metalness, vec4 dielectric) {
+    return mix(vec4(dielectric.rgb * dielectric.a, dielectric.a),
+               vec4(baseColor, 1.0), metalness);
+}
+
+// GMaterial.r is AO. Encode four dielectric values in the remaining three
+// FP16 channels. Unit weight keeps floating-point color and represents the
+// legacy 4% exactly as 1.0. For variable weight each half holds a negative
+// integer in [-2048,-1]: 8 bits of sqrt(F0) and 3 of the 9 weight bits.
+vec3 pbrPackDielectric(vec4 dielectric) {
+    if (dielectric.a == 1.0) return dielectric.rgb / PBR_DEFAULT_F0;
+    uint weight = uint(round(dielectric.a * 511.0));
+    uvec3 chunks = (uvec3(weight) >> uvec3(0, 3, 6)) & 7u;
+    return -(1.0 + vec3(chunks * 256u) + round(sqrt(dielectric.rgb) * 255.0));
+}
+
+vec4 pbrUnpackDielectric(vec3 packed) {
+    if (packed.x >= 0.0) return vec4(packed * PBR_DEFAULT_F0, 1.0);
+    uvec3 code = uvec3(-packed - 1.0);
+    uvec3 chunks = code >> 8u;
+    uint weight = chunks.x | (chunks.y << 3u) | (chunks.z << 6u);
+    vec3 root = vec3(code & 255u) / 255.0;
+    return vec4(root * root, float(weight) / 511.0);
+}
 
 // Perceptual roughness is squared once. The same mapping is used for direct
 // lighting, environment prefiltering and the DFG lookup table.

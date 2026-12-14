@@ -72,6 +72,29 @@ void RunEditorRegression() {
         std::cout << "PASS editor startup defaults: Deferred, IBL, ACES exposure, VSync off (present mode "
             << startupPresentMode << ")\n";
 
+        // Exercise updates, pool growth and reset while earlier submissions
+        // are still in flight. The second instance stays in the BLEND pass.
+        const auto original = object.get<MaterialComponent>();
+        const auto originalGlass = transparent.get<MaterialComponent>();
+        auto paint = MakeMaterialInstance(*renderer.GetSourceMaterial(original.materialIndex));
+        auto tint = MakeMaterialInstance(glass);
+        paint.metallicFactor = 0.0f;
+        tint.properties.ior = 1.33f;
+        for (int i = 0; i < 12; ++i) {
+            paint.properties.specularFactor = (i % 4) / 3.0f;
+            object.set<MaterialComponent>({original.materialIndex, paint});
+            if (i == 5) transparent.set<MaterialComponent>({originalGlass.materialIndex, tint});
+            frame();
+        }
+        Require(hasDeferred() && renderer.GetSourceMaterial(original.materialIndex)->metallicFactor == 1.0f,
+            "Instance editing changed the source draw or rendering path");
+        transparent.set<MaterialComponent>(originalGlass);
+        object.set<MaterialComponent>(original);
+        frame();
+        Require(!object.get<MaterialComponent>().instance && !transparent.get<MaterialComponent>().instance,
+            "Restoring source materials retained an instance");
+        std::cout << "PASS opaque and transparent instance updates and restore across in-flight frames\n";
+
         state.render.path = RenderPath::Forward;
         glfwSetWindowSize(renderer.GetGLFWWindow(),640,480); glfwPollEvents();
         for(uint32_t samples:{1u,2u,4u,8u,1u}) {
@@ -851,6 +874,9 @@ void RunEditorRegression() {
             const auto temporal = passIndex("SSGI temporal resolve");
             const auto spatial = passIndex("SSGI spatial filter");
             const auto compose = passIndex("SSGI upsample / HDR composition");
+            Require(std::any_of(graph.passes[compose].uses.begin(), graph.passes[compose].uses.end(), [&](const auto& use) {
+                return use.access == FrameGraph::Access::Sample && graph.textures[use.texture].name.starts_with("G-buffer material");
+            }), "SSGI composition did not sample the receiver's dielectric parameters");
             Require(motion < trace && trace < temporal && temporal < spatial && spatial < compose &&
                 compose < passIndex("Forward transparency (HDR)") && compose < passIndex("Bloom prefilter"),
                 "SSGI stages ran out of order");

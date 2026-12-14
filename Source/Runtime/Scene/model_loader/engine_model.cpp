@@ -9,6 +9,8 @@
 #include "tiny_gltf.h"
 #include "engine_model.hpp"
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -48,6 +50,63 @@ static int texIndex(const tinygltf::Model& gltf, int texIdx) {
 }
 
 // ---------- Material Parsing ----------
+static float materialNumber(double value, float fallback) {
+    return std::abs(value) <= std::numeric_limits<float>::max() ? static_cast<float>(value) : fallback;
+}
+
+static float materialNumber(const tinygltf::Value& value, float fallback) {
+    return value.IsNumber() ? materialNumber(value.GetNumberAsDouble(), fallback) : fallback;
+}
+
+// The mesh loader exposes only TEXCOORD_0. Keep the authored factors if a
+// specular map needs a different UV set or a transform we cannot sample.
+static int specularMapIndex(const tinygltf::Model& gltf, const tinygltf::Value& info) {
+    if (!info.IsObject() || !info.Get("index").IsInt()) return -1;
+    const auto* uv = info.Has("texCoord") ? &info.Get("texCoord") : nullptr;
+    const auto& extensions = info.Get("extensions");
+    if (extensions.Has("KHR_texture_transform")) {
+        const auto& transform = extensions.Get("KHR_texture_transform");
+        if (!transform.IsObject()) return -1;
+        if (transform.Has("texCoord")) uv = &transform.Get("texCoord");
+        const auto identityPair = [&](const char* name, double expected) {
+            if (!transform.Has(name)) return true;
+            const auto& v = transform.Get(name);
+            return v.ArrayLen() == 2 && v.Get(0).IsNumber() && v.Get(1).IsNumber() &&
+                v.Get(0).GetNumberAsDouble() == expected && v.Get(1).GetNumberAsDouble() == expected;
+        };
+        if (!identityPair("offset", 0) || !identityPair("scale", 1) ||
+            (transform.Has("rotation") && materialNumber(transform.Get("rotation"), 1.f) != 0.f))
+            return -1;
+    }
+    if (uv && (!uv->IsInt() || uv->GetNumberAsInt() != 0)) return -1;
+    return texIndex(gltf, info.Get("index").GetNumberAsInt());
+}
+
+static void loadMaterialProperties(const tinygltf::Model& gltf, const tinygltf::Material& mat,
+                                   EngineMaterial& material) {
+    auto& values = material.imported;
+    values.normalScale = materialNumber(mat.normalTexture.scale, 1.f);
+    values.occlusionStrength = std::clamp(materialNumber(mat.occlusionTexture.strength, 1.f), 0.f, 1.f);
+    const auto extension = [&](const char* name) -> const tinygltf::Value* {
+        const auto it = mat.extensions.find(name);
+        return it != mat.extensions.end() && it->second.IsObject() ? &it->second : nullptr;
+    };
+    if (const auto* emission = extension("KHR_materials_emissive_strength"))
+        values.emissiveStrength = std::max(0.f, materialNumber(emission->Get("emissiveStrength"), 1.f));
+    if (const auto* refraction = extension("KHR_materials_ior"))
+        values.ior = std::max(1.f, materialNumber(refraction->Get("ior"), 1.5f));
+    if (const auto* specular = extension("KHR_materials_specular")) {
+        values.specularFactor = std::clamp(materialNumber(specular->Get("specularFactor"), 1.f), 0.f, 1.f);
+        const auto& color = specular->Get("specularColorFactor");
+        if (color.ArrayLen() == 3) {
+            for (int i = 0; i < 3; ++i)
+                values.specularColorFactor[i] = std::max(0.f, materialNumber(color.Get(i), 1.f));
+        }
+        material.specularTexture = specularMapIndex(gltf, specular->Get("specularTexture"));
+        material.specularColorTexture = specularMapIndex(gltf, specular->Get("specularColorTexture"));
+    }
+}
+
 static std::vector<EngineMaterial> loadMaterials(const tinygltf::Model& gltf)
 {
     std::vector<EngineMaterial> out;
@@ -108,6 +167,7 @@ static std::vector<EngineMaterial> loadMaterials(const tinygltf::Model& gltf)
             m.alphaCutoff = 0.0f;
         }
 
+        loadMaterialProperties(gltf, mat, m);
         out.push_back(m);
     }
     return out;
@@ -116,7 +176,8 @@ static std::vector<EngineMaterial> loadMaterials(const tinygltf::Model& gltf)
 static constexpr int EngineMaterial::* kMaterialImages[] = {
     &EngineMaterial::baseColorTexture, &EngineMaterial::normalTexture,
     &EngineMaterial::metalRoughTexture, &EngineMaterial::occlusionTexture,
-    &EngineMaterial::emissiveTexture, &EngineMaterial::alphaMaskTexture};
+    &EngineMaterial::emissiveTexture, &EngineMaterial::alphaMaskTexture,
+    &EngineMaterial::specularTexture, &EngineMaterial::specularColorTexture};
 
 static bool loadsPrimitive(const tinygltf::Primitive& primitive) {
     return primitive.mode == TINYGLTF_MODE_TRIANGLES && primitive.attributes.contains("POSITION");
@@ -126,7 +187,12 @@ static size_t primitiveMaterial(const tinygltf::Primitive& primitive) {
     return primitive.material < 0 ? 0 : static_cast<size_t>(primitive.material);
 }
 
-using MaterialImageUsage = std::unordered_map<int, ETextureSpace>;
+struct ImageUsage {
+    bool legacyColor = false;
+    bool linearRgb = false;
+    bool specularColor = false;
+};
+using MaterialImageUsage = std::unordered_map<int, ImageUsage>;
 
 static MaterialImageUsage collectImageUsage(
     const tinygltf::Model& gltf, const std::vector<EngineMaterial>& materials)
@@ -144,7 +210,11 @@ static MaterialImageUsage collectImageUsage(
         if (!usedMaterials[i]) continue;
         for (const auto slot : kMaterialImages) {
             const int source = materials[i].*slot;
-            if (source >= 0) usage.try_emplace(source, ETextureSpace::unorm);
+            if (source < 0) continue;
+            auto& use = usage[source];
+            if (slot == &EngineMaterial::specularColorTexture) use.specularColor = true;
+            if (slot == &EngineMaterial::normalTexture || slot == &EngineMaterial::metalRoughTexture ||
+                slot == &EngineMaterial::occlusionTexture) use.linearRgb = true;
         }
     }
     // Preserve the existing color space choice when a decoded image is also
@@ -152,7 +222,7 @@ static MaterialImageUsage collectImageUsage(
     for (const auto& material : materials) {
         for (const int source : {material.baseColorTexture, material.emissiveTexture}) {
             if (auto entry = usage.find(source); entry != usage.end())
-                entry->second = ETextureSpace::srgb;
+                entry->second.legacyColor = true;
         }
     }
     return usage;
@@ -160,21 +230,35 @@ static MaterialImageUsage collectImageUsage(
 
 static void loadTextures(tinygltf::Model& gltf, const MaterialImageUsage& usage, EngineModel& model)
 {
-    std::vector<int> remap(gltf.images.size(), -1);
+    struct ImageIndices { int primary = -1; int specularColor = -1; };
+    std::vector<ImageIndices> remap(gltf.images.size());
     model.textures.reserve(std::min(usage.size(), gltf.images.size()));
     for (size_t source = 0; source < gltf.images.size(); ++source) {
         auto& image = gltf.images[source];
         const auto entry = usage.find(static_cast<int>(source));
         if (entry == usage.end() || image.image.empty()) continue;
 
-        remap[source] = static_cast<int>(model.textures.size());
+        // sRGB sampling leaves alpha linear, so a packed specular color/weight
+        // pair shares one upload. Never reinterpret a linear normal or ORM map
+        // as sRGB solely because a new specular color slot aliases it.
+        const auto& use = entry->second;
+        auto& indices = remap[source];
+        const bool srgb = use.legacyColor || (use.specularColor && !use.linearRgb);
+        if (use.specularColor) {
+            indices.specularColor = static_cast<int>(model.textures.size());
+            if (!srgb)
+                model.textures.push_back({image.image, image.width, image.height, ETextureSpace::srgb, image.name});
+        }
+        indices.primary = static_cast<int>(model.textures.size());
         model.textures.push_back({std::move(image.image), image.width, image.height,
-            entry->second, std::move(image.name)});
+            srgb ? ETextureSpace::srgb : ETextureSpace::unorm, std::move(image.name)});
     }
     for (auto& material : model.materials) {
         for (const auto slot : kMaterialImages) {
             int& source = material.*slot;
-            source = source >= 0 && static_cast<size_t>(source) < remap.size() ? remap[source] : -1;
+            const auto mapped = source >= 0 && static_cast<size_t>(source) < remap.size()
+                ? remap[source] : ImageIndices{};
+            source = slot == &EngineMaterial::specularColorTexture ? mapped.specularColor : mapped.primary;
         }
     }
 }

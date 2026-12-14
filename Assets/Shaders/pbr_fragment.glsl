@@ -44,6 +44,12 @@ layout( set = 1, binding = 2 ) uniform sampler2D uTexMetalness;
 layout( set = 1, binding = 3 ) uniform sampler2D uTexEmissive;
 layout( set = 1, binding = 4 ) uniform sampler2D uTexNormal;
 layout( set = 1, binding = 5 ) uniform sampler2D uTexAO;
+layout(set = 1, binding = 6) uniform sampler2D uTexSpecular;
+layout(set = 1, binding = 7) uniform sampler2D uTexSpecularColor;
+layout(std140, set = 1, binding = 8) uniform MaterialUniform {
+    vec4 strengths; // Normal XY scale, occlusion strength, emissive strength, IOR.
+    vec4 specular;  // Linear RGB color, dielectric weight.
+} uMaterial;
 
 #include "pbr_scene.glsl"
 layout(constant_id = 0) const bool kLdrOutput = false;
@@ -127,7 +133,7 @@ float cameraOcclusionCoverage()
 vec3 getNormalFromMap(out float normalMapVariance, out float footprintSquared)
 {
     vec3 tangentNormal = texture(uTexNormal, v2fTexCoord).xyz * 2.0 - 1.0;
-    const float normalScale = 2.5;
+    float normalScale = uMaterial.strengths.x;
     // Averaging unit normals shortens the filtered vector. Keep that signal
     // before applying normal strength and renormalizing the shading direction.
     float meanLength = length(tangentNormal);
@@ -156,6 +162,7 @@ vec3 getNormalFromMap(out float normalMapVariance, out float footprintSquared)
             N = normalize(mix(N, dot(N, face) < 0.0 ? -face : face, faceWeight));
         }
     }
+    if (normalScale == 0.0) return N;
     vec3 T   = normalize(q1 * st2.t - q2 * st1.t);
     vec3 B   = -normalize(cross(N, T));
     mat3 TBN = mat3(T, B, N);
@@ -172,8 +179,7 @@ void main()
     float finalAlpha = texColor.a * pc.baseColorFactor.a;
 
     vec3 emissive = texture(uTexEmissive, v2fTexCoord).rgb * pc.emissiveFactor.rgb;
-    float emissiveIntensity = 5.0;
-    emissive *= emissiveIntensity;
+    emissive *= uMaterial.strengths.z;
 
     // --- ORM 贴图解析 ---
     vec4 pbrSample = texture(uTexRoughness, v2fTexCoord);
@@ -181,7 +187,16 @@ void main()
 
     float roughness = clamp(pbrSample.g * pc.roughnessFactor, 0.02, 1.0);
     float metalness = clamp(pbrSample.b * pc.metallicFactor, 0.0, 1.0);
-    float ao        = aoSample.r;
+    float ao        = mix(1.0, aoSample.r, uMaterial.strengths.y);
+
+    // glTF specular weight comes from alpha. The color view converts sRGB
+    // to linear before multiplication. White fallback textures are neutral.
+    float ior = uMaterial.strengths.w;
+    float ratio = (ior - 1.0) / (ior + 1.0);
+    float f0 = ior == 1.5 ? PBR_DEFAULT_F0 : ratio * ratio;
+    vec3 tint = uMaterial.specular.rgb * texture(uTexSpecularColor, v2fTexCoord).rgb;
+    float weight = uMaterial.specular.a * texture(uTexSpecular, v2fTexCoord).a;
+    vec4 dielectric = vec4(clamp(tint * f0, 0.0, 1.0), clamp(weight, 0.0, 1.0));
 
 
     // --- 2. 几何向量计算 ---
@@ -237,9 +252,9 @@ void main()
     oGAlbedo = vec4(baseColor, finalAlpha);
     oGNormal = vec4(normalize(N), roughness);
     oGEmissive = vec4(clamp(emissive, vec3(0.0), vec3(65504.0)), metalness);
-    oGMaterial = vec4(ao, 1.0, 0.0, 0.0);
+    oGMaterial = vec4(ao, pbrPackDielectric(dielectric));
 #else
-    vec3 finalColor = evaluatePbr(baseColor, metalness, roughness, ao, emissive, N);
+    vec3 finalColor = evaluatePbr(baseColor, metalness, roughness, ao, emissive, N, dielectric);
 #ifdef PBR_TRANSPARENT
     oColor = vec4(finalColor * finalAlpha, finalAlpha);
     oSceneMask = vec4(finalAlpha, 0.0, 0.0, finalAlpha);

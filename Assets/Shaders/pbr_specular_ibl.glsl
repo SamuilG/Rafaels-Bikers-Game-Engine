@@ -1,8 +1,8 @@
 #ifndef STEER_PBR_SPECULAR_IBL_GLSL
 #define STEER_PBR_SPECULAR_IBL_GLSL
 
-vec3 pbrSpecularIblResponse(vec3 f0, vec2 dfg, vec3 energyCompensation) {
-    return (f0 * dfg.x + vec3(dfg.y)) * energyCompensation;
+vec3 pbrSpecularIblResponse(vec4 fresnel, vec2 dfg, vec3 energyCompensation) {
+    return (fresnel.rgb * dfg.x + fresnel.a * dfg.y) * energyCompensation;
 }
 
 vec3 pbrSampleSpecularEnvironment(vec3 direction, float roughness) {

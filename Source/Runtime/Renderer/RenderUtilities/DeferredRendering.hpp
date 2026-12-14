@@ -22,11 +22,12 @@ public:
     VkPipelineLayout BindReflections(VkCommandBuffer, VkDescriptorSet scene, VkDescriptorSet trace, FrameGraphCapture&) const;
     ImageAndView Albedo() const { return {mImages[0].image, mImages[0].view}; }
     ImageAndView EmissiveMetallic() const { return {mImages[1].image, mImages[1].view}; }
+    ImageAndView Material() const { return {mImages[2].image, mImages[2].view}; }
     VkPipeline GeometryPipeline() const { return mGeometry.handle; }
     VkPipeline SkinnedPipeline() const { return mSkinned.handle; }
     VkPipeline CheckpointPipeline() const { return mCheckpoint.handle; }
 private:
-    std::array<labut2::ImageWithView, 3> mImages; // Albedo/alpha, emissive/metallic, material AO.
+    std::array<labut2::ImageWithView, 3> mImages; // Albedo/alpha, emissive/metallic, AO/dielectric specular.
     labut2::DescriptorSetLayout mSetLayout;
     labut2::PipelineLayout mLightLayout, mReflectionLayout;
     labut2::Pipeline mGeometry, mSkinned, mCheckpoint, mLighting, mGiLighting, mReflections;

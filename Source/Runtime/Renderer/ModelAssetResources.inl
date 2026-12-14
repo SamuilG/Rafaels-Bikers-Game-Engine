@@ -106,7 +106,7 @@ private:
         GpuModelAsset entry;
         entry.asset = asset;
         entry.descriptors = lut::create_descriptor_pool(mWindow,
-            static_cast<uint32_t>(std::max<std::size_t>(12, materials * 12)),
+            static_cast<uint32_t>(std::max<std::size_t>(1, materials) * 2 * kMaterialTextureCount),
             static_cast<uint32_t>(std::max<std::size_t>(2, materials * 2)));
         auto [position, inserted] = mSharedModelAssets.emplace(key, std::move(entry));
         try {
@@ -127,7 +127,8 @@ private:
                 auto material = asset->model.materials[i];
                 for (int* index : {&material.baseColorTexture, &material.normalTexture,
                     &material.metalRoughTexture, &material.occlusionTexture,
-                    &material.emissiveTexture, &material.alphaMaskTexture})
+                    &material.emissiveTexture, &material.alphaMaskTexture,
+                    &material.specularTexture, &material.specularColorTexture})
                     if (*index >= 0) *index += asset->firstTexture;
                 const auto slot = asset->firstMaterial + static_cast<uint32_t>(i);
                 mModel.materials[slot] = material;

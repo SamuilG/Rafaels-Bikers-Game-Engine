@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
+#include "MaterialInstance.hpp"
 #include <glm/glm.hpp>
 #include "../Renderer/RenderUtilities/frustum.hpp"
 
@@ -23,4 +25,5 @@ struct RenderBatch {
     // Draw in the viewer's scene, including when portal views reuse its batch list.
     bool mainViewOnly = false;
     engine::RenderBounds bounds;
+    std::optional<MaterialInstance> materialInstance;
 };

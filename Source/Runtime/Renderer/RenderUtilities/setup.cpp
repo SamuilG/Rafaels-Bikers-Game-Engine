@@ -1,4 +1,5 @@
 #include "AoTraceParameters.hpp"
+#include "MaterialUniform.hpp"
 #include "TransparencyAttachments.hpp"
 #include "setup.hpp"
 #include "SkyboxAttachments.hpp"
@@ -727,42 +728,11 @@ lut::DescriptorSetLayout create_scene_descriptor_layout(lut::VulkanWindow const&
 
 lut::DescriptorSetLayout create_object_descriptor_layout(lut::VulkanWindow const& aWindow)
 {
-	// bindings for base color, roughness, and metalness
-	VkDescriptorSetLayoutBinding bindings[6]{};
-
-	bindings[0].binding = 0;
-	bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-	bindings[0].descriptorCount = 1;
-	bindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-	bindings[1].binding = 1;
-	bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-	bindings[1].descriptorCount = 1;
-	bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-	bindings[2].binding = 2;
-	bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-	bindings[2].descriptorCount = 1;
-	bindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-	// 3: Emissive 
-	bindings[3].binding = 3;
-	bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-	bindings[3].descriptorCount = 1;
-	bindings[3].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-	// ==========================================
-		// 【关键修改 2】：新增 4号孔位，用于法线贴图 (Normal Map)
-		// ==========================================
-	bindings[4].binding = 4;
-	bindings[4].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-	bindings[4].descriptorCount = 1;
-	bindings[4].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-	bindings[5].binding = 5;
-	bindings[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-	bindings[5].descriptorCount = 1;
-	bindings[5].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
+	VkDescriptorSetLayoutBinding bindings[engine::kMaterialTextureCount + 1]{};
+	for (uint32_t i = 0; i < engine::kMaterialTextureCount; ++i)
+		bindings[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+	bindings[engine::kMaterialTextureCount] = {engine::kMaterialTextureCount,
+		VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
 
 	VkDescriptorSetLayoutCreateInfo layoutInfo{};
 	layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;

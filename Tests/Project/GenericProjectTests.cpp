@@ -135,6 +135,37 @@ static void ValidateDocuments() {
     imported["entities"][2]["model"]={{"instance","import1"},{"part",0}};
     imported["entities"][2]["status"]["physics"]=true;
     ValidateSceneDocument(imported);
+    MaterialInstance instance;
+    instance.baseColorFactor = {0.4f, 0.3f, 0.2f, 0.75f};
+    instance.emissiveFactor = {1.25f, 0.05f, 0.1f};
+    instance.metallicFactor = 0.2f;
+    instance.roughnessFactor = 0.5f;
+    instance.properties = {-0.8f, 0.7f, 2.1f, 0.35f, 1.4f, {1.2f, 0.75f, 0.5f}, true};
+    const auto serialized = SerializeMaterialInstance(instance);
+    imported["entities"][2]["materialInstance"] = serialized;
+    ValidateSceneDocument(imported);
+    Require(DeserializeMaterialInstance(Json::parse(serialized.dump())) == instance,
+        "material instance did not round trip");
+    bad([&](Json& j) { j["entities"][2]["materialInstance"] = serialized; },
+        "accepted a material instance without a model part");
+    const auto badMaterial = [&](auto mutate) {
+        auto invalid = imported;
+        mutate(invalid["entities"][2]["materialInstance"]);
+        Reject([&] { ValidateSceneDocument(invalid); }, "accepted an invalid material instance");
+    };
+    badMaterial([](Json& m) { m["baseColorFactor"] = {0, 0, 0}; });
+    badMaterial([](Json& m) { m["roughnessFactor"] = true; });
+    badMaterial([](Json& m) { m["properties"]["normalScale"] = std::numeric_limits<double>::infinity(); });
+    badMaterial([](Json& m) { m["properties"]["specularColorFactor"][0] = -1; });
+    badMaterial([](Json& m) { m["properties"]["ior"] = 0.9; });
+    badMaterial([](Json& m) { m["properties"]["useSpecularTextures"] = 1; });
+    badMaterial([](Json& m) { m["properties"].erase("emissiveStrength"); });
+    auto snapshot = Json{{"Entities", Json::array({{{"Name","Mesh"}, {"Position",{0,0,0}},
+        {"Rotation",{0,0,0}}, {"Scale",{1,1,1}}, {"MaterialInstance",serialized}}})}};
+    ValidateSceneSnapshot(snapshot);
+    snapshot["Entities"][0]["MaterialInstance"]["metallicFactor"] = 1.5;
+    Reject([&] { ValidateSceneSnapshot(snapshot); }, "accepted an invalid native material instance");
+    std::puts("PASS material instances: numeric and color round trip, generic scene and native snapshot validation");
     for (const char* path : {"../escape.glb", "Assets/../escape.glb", "C:/escape.glb", "Assets\\model.glb"}) {
         auto invalid = imported; invalid["models"][0]["asset"]=path;
         Reject([&] { ValidateSceneDocument(invalid); }, "accepted escaping model path");

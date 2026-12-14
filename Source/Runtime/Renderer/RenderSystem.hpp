@@ -83,6 +83,8 @@ namespace lut = labut2;
 #include "RenderUtilities/setup.hpp"
 #include "RenderUtilities/light.hpp"
 #include "RenderUtilities/rendering.hpp"
+#include "RenderUtilities/MaterialTable.hpp"
+#include "RenderUtilities/MaterialUniform.hpp"
 #include "RenderUtilities/PortalGroundSlabs.hpp"
 #include "RenderUtilities/ViewMode.hpp"
 
@@ -776,7 +778,7 @@ namespace engine {
             for (auto& temporal : mPortalTemporal) temporal.Initialize(mWindow);
             mCmdPool = lut::create_command_pool(mWindow, VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT);
             mDescPool = lut::create_descriptor_pool(mWindow);
-            mModelDescPool = lut::create_descriptor_pool(mWindow);
+            InitMaterialUniforms();
             mParticleDescPool = lut::create_descriptor_pool(mWindow);
             ReportInitProgress(0.14f, "Allocating render memory...");
             // ==========================================
@@ -1502,7 +1504,7 @@ namespace engine {
                     {mBrightImage.image, mBrightImage.view}, mDeferred.Albedo(), mDeferred.EmissiveMetallic(),
                     {motion.image, motion.view}, {mOffscreenImage.image, mOffscreenImage.view},
                     {mSsrOutputImage.image, mSsrOutputImage.view}, {mSsaoRawImage.image, mSsaoRawImage.view},
-                    &mSsrDepthHierarchy};
+                    mDeferred.Material(), &mSsrDepthHierarchy};
                 const auto& gi = mState->render.ssgi;
                 if (mSceneTargetsDirty || mScreenSpaceGi.NeedsConfigure(mSceneExtent, inputs, gi)) {
                     WaitForSceneResources(sceneResourcesIdle);
@@ -1930,8 +1932,8 @@ namespace engine {
                 if (portalTransition.active) applyPortalTransitionVisual(batches);
                 return batches;
             };
-            const auto portalBatches = portalVisibleForFrame ? buildPortalBatches(portalSceneUniform) : std::vector<RenderBatch>{};
-            const auto portal2Batches = portal2VisibleForFrame ? buildPortalBatches(portal2SceneUniform) : std::vector<RenderBatch>{};
+            auto portalBatches = portalVisibleForFrame ? buildPortalBatches(portalSceneUniform) : std::vector<RenderBatch>{};
+            auto portal2Batches = portal2VisibleForFrame ? buildPortalBatches(portal2SceneUniform) : std::vector<RenderBatch>{};
 
             // The main view can show one nested layer. Each nested view must
             // intersect the area that will actually be sampled by its parent.
@@ -1971,6 +1973,18 @@ namespace engine {
             };
             auto portalNestedViews = buildNestedViews(portalAperture, portalSceneUniform);
             auto portal2NestedViews = buildNestedViews(portal2Aperture, portal2SceneUniform);
+            // Draw-local indices never enter the ECS or saved scenes. Shadows
+            // keep using the shared texture and unchanged source alpha cutoff.
+            MaterialTable materialTable(mModel.materials);
+            materialTable.Resolve(finalBatches);
+            materialTable.Resolve(skinnedBatches);
+            materialTable.Resolve(portalBatches);
+            materialTable.Resolve(portal2Batches);
+            for (auto* views : {&portalNestedViews, &portal2NestedViews})
+                for (auto& view : *views)
+                    if (view) materialTable.Resolve(view->batches);
+            const auto& drawMaterials = materialTable.Materials();
+            const auto& drawDescriptors = PrepareMaterialInstances(materialTable, *currentDescs);
             [[maybe_unused]] const float portalScratchCoverage = scratchCoverage[0];
             [[maybe_unused]] const float portal2ScratchCoverage = scratchCoverage[1];
             const float checkpointAge = mState->effects.portalEffectTime - mCheckpointReplicaStartedAt;
@@ -2125,7 +2139,7 @@ namespace engine {
                 auto temporalBatches = [&](const std::vector<RenderBatch>& batches, bool portal) {
                     std::vector<RenderBatch> result;
                     for (const auto& batch : batches)
-                        if (!IsBlendMaterial(batch.materialIndex, mModel.materials) && !(portal && batch.mainViewOnly)) result.push_back(batch);
+                        if (!IsBlendMaterial(batch.materialIndex, drawMaterials) && !(portal && batch.mainViewOnly)) result.push_back(batch);
                     return result;
                 };
                 const bool deferred = mState->render.path == RenderPath::Deferred;
@@ -2240,8 +2254,15 @@ namespace engine {
                         sceneCamera.Add(batch.ditherFade); sceneCamera.Add(batch.clipPlane); sceneCamera.Add(batch.boneBaseIndex);
                         sceneCamera.Add(batch.isPortalClone); sceneCamera.Add(batch.mainViewOnly);
                         sceneCamera.Add(batch.castShadow);
-                        if (batch.materialIndex < mModel.materials.size()) {
-                            const auto& material = mModel.materials[batch.materialIndex];
+                        if (batch.materialIndex < drawMaterials.size()) {
+                            const auto& material = drawMaterials[batch.materialIndex];
+                            if (batch.materialInstance) {
+                                const auto& p = batch.materialInstance->properties;
+                                sceneCamera.Add(MaterialUniform(p));
+                                sceneCamera.Add(p.useSpecularTextures);
+                                sceneCamera.Add(material.specularTexture);
+                                sceneCamera.Add(material.specularColorTexture);
+                            }
                             sceneCamera.Add(material.baseColorFactor); sceneCamera.Add(material.emissiveFactor);
                             sceneCamera.Add(material.metallicFactor); sceneCamera.Add(material.roughnessFactor);
                             sceneCamera.Add(material.alphaCutoff); sceneCamera.Add(material.alphaBlend);
@@ -2387,8 +2408,8 @@ namespace engine {
                 mMeshNormals,
                 mMeshIndices,
                 mModel.meshes,
-                mModel.materials,
-                *currentDescs,
+                drawMaterials,
+                drawDescriptors,
                 finalBatches,
                 shadowBatches,
                 mBloom,
@@ -2614,6 +2635,11 @@ namespace engine {
         uint32_t get_material_count() const
         {
             return static_cast<uint32_t>(mModel.materials.size());
+        }
+
+        const EngineMaterial* GetSourceMaterial(uint32_t index) const {
+            if (index >= mMaterialDescriptors.size() || !mMaterialDescriptors[index]) return nullptr;
+            return &mModel.materials[index];
         }
 
         void SetPortalPreview(
@@ -3679,83 +3705,7 @@ namespace engine {
 
         // (Bloom/Composite members moved below mAllocator for correct RAII destruction order)
         
-        void AddOneMaterialDescriptor(VkSampler sampler, std::vector<VkDescriptorSet>& out, const EngineMaterial& mat,
-            VkDescriptorPool pool = VK_NULL_HANDLE, uint32_t slot = UINT32_MAX)
-        {
-            VkDescriptorSet ds = lut::alloc_desc_set(mWindow, pool ? pool : mModelDescPool.handle, mObjectLayout.handle);
-
-            // 0: BaseColor (基础色)
-            VkImageView baseView = mDefaultGrayView.handle;
-            if (mat.baseColorTexture >= 0) baseView = mModelTextureViews[mat.baseColorTexture].handle;
-
-            // 1 & 2: MetalRoughness / ORM (粗糙度与金属度)
-            // glTF 中它们打包在同一张图里，所以这里提取一次，给后面复用
-            VkImageView mrView = mDefaultGrayView.handle;
-            if (mat.metalRoughTexture >= 0) mrView = mModelTextureViews[mat.metalRoughTexture].handle;
-
-            // 3: Emissive (自发光)
-            VkImageView emissiveView = mDefaultBlackView.handle;
-            if (mat.emissiveTexture >= 0) emissiveView = mModelTextureViews[mat.emissiveTexture].handle;
-
-            // 4: Normal (法线)
-            VkImageView normView = mDefaultNormalView.handle;
-            if (mat.normalTexture >= 0) normView = mModelTextureViews[mat.normalTexture].handle;
-
-            // 5: Occlusion (AO 环境光遮蔽) -> 【这是我们新增的！】
-            // 如果没有 AO，默认传灰色或黑色都行，我们在 Shader 里已经写了智能回退机制
-            VkImageView aoView = mDefaultGrayView.handle;
-            if (mat.occlusionTexture >= 0) aoView = mModelTextureViews[mat.occlusionTexture].handle;
-
-            // --- 【关键修改：数组大小必须是 6，严格对应 Shader 的 binding 0~5】 ---
-            VkDescriptorImageInfo imgs[6]{};
-            imgs[0] = { sampler, baseView,     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }; // Binding 0
-            imgs[1] = { sampler, mrView,       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }; // Binding 1 (Roughness)
-            imgs[2] = { sampler, mrView,       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }; // Binding 2 (Metalness - 直接复用 ORM 图)
-            imgs[3] = { sampler, emissiveView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }; // Binding 3
-            imgs[4] = { sampler, normView,     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }; // Binding 4 (Normal)
-            imgs[5] = { sampler, aoView,       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }; // Binding 5 (AO)
-
-            VkWriteDescriptorSet w[6]{}; // --- 【关键修改：数组大小改成 6】 ---
-            for (int j = 0; j < 6; ++j) { // --- 【关键修改：循环条件改成 j < 6】 ---
-                w[j].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-                w[j].dstSet = ds;
-                w[j].dstBinding = (uint32_t)j; // 这会自动生成 0, 1, 2, 3, 4, 5
-                w[j].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-                w[j].descriptorCount = 1;
-                w[j].pImageInfo = &imgs[j];
-            }
-
-            // --- 【关键修改：更新数量改成 6】 ---
-            vkUpdateDescriptorSets(mWindow.device, 6, w, 0, nullptr);
-            if (slot == UINT32_MAX) out.emplace_back(ds);
-            else out.at(slot) = ds;
-        }
-
-        // allocate exactly one gray descriptor set (for runtime meshes)
-        void AddOneGrayDescriptor(VkSampler sampler, std::vector<VkDescriptorSet>& out)
-        {
-            VkDescriptorSet ds = lut::alloc_desc_set(
-                mWindow, mModelDescPool.handle, mObjectLayout.handle);
-
-            VkImageView grayView = mDefaultGrayView.handle;
-            VkDescriptorImageInfo imgs[3]{};
-            imgs[0] = { sampler, grayView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-            imgs[1] = { sampler, grayView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-            imgs[2] = { sampler, mDefaultNormalView.handle, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-
-            VkWriteDescriptorSet w[3]{};
-            for (int j = 0; j < 3; ++j) {
-                w[j].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-                w[j].dstSet = ds; w[j].dstBinding = (uint32_t)j;
-                w[j].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-                w[j].descriptorCount = 1; w[j].pImageInfo = &imgs[j];
-            }
-            vkUpdateDescriptorSets(mWindow.device, 3, w, 0, nullptr);
-            out.emplace_back(ds);
-        }
-
-
-
+#include "MaterialResources.inl"
 
         // 【新增】：加载并初始化整个天空盒
 void InitSkybox() 
@@ -4081,7 +4031,6 @@ void InitSkybox()
 
         lut::CommandPool    mCmdPool;
         lut::DescriptorPool mDescPool;
-        lut::DescriptorPool mModelDescPool;
         lut::DescriptorPool mParticleDescPool;
 
         std::vector<VkCommandBuffer>  mCmdBuffers;

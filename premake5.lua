@@ -397,7 +397,7 @@ workspace "EngineWorkspace"
             buildinputs { "Assets/Shaders/debug_common.glsl" }
         filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/debug_shadow.frag"
             buildinputs { "Assets/Shaders/shadow_sampling.glsl" }
-        filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/ibl_bake.frag"
+        filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/ibl_bake.frag or files:Assets/Shaders/ssgi_composite.frag"
             buildinputs { "Assets/Shaders/pbr_common.glsl" }
         filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/gbuffer.frag or files:Assets/Shaders/transparent.frag or files:Assets/Shaders/deferred_lighting.frag or files:Assets/Shaders/deferred_gi_lighting.frag"
             buildinputs { "Assets/Shaders/pbr_common.glsl", "Assets/Shaders/pbr_scene.glsl",

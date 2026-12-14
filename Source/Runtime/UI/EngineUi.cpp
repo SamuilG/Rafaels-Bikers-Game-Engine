@@ -11,8 +11,10 @@
 #include "EditorTheme.hpp"
 #include "GameCameraInspector.hpp"
 #include "LightInspector.hpp"
+#include "MaterialInspector.hpp"
 #include "../Scene/CameraSerialization.hpp"
 #include "../Scene/LightSerialization.hpp"
+#include "../Scene/MaterialSerialization.hpp"
 #include "../Scene/PortalShardScene.hpp"
 #include "../Scene/PortalShardSerialization.hpp"
 #include "../Core/EditorPlayController.hpp"
@@ -594,6 +596,10 @@ namespace engine {
                         entityJson["Light"] = SerializeLight(e.get<LightComponent>());
                         entityJson["Visible"] = e.get<EntityStatus>().should_render;
                     }
+                    if (e.has<MaterialComponent>()) {
+                        if (const auto& instance = e.get<MaterialComponent>().instance)
+                            entityJson["MaterialInstance"] = SerializeMaterialInstance(*instance);
+                    }
                     if (e.has<PortalShardEmitter>())
                         entityJson["PortalShardEffect"] = SerializePortalShardEmitter(e.get<PortalShardEmitter>());
                     if (emitterAncestors.contains(e.path().c_str()) && e.has<EntityStatus>())
@@ -737,6 +743,15 @@ namespace engine {
                     if (entityJson.contains("Light")) {
                         e.set<LightComponent>(DeserializeLight(entityJson["Light"]));
                         if (entityJson.contains("Visible")) e.set<EntityStatus>({entityJson["Visible"].get<bool>(), false});
+                    }
+                    if (e.has<MaterialComponent>() &&
+                        (entityJson.contains("MaterialInstance") || e.get<MaterialComponent>().instance)) {
+                        // Loading over an edited world also restores meshes with no overrides.
+                        auto& instance = e.get_mut<MaterialComponent>().instance;
+                        if (entityJson.contains("MaterialInstance"))
+                            instance = DeserializeMaterialInstance(entityJson["MaterialInstance"]);
+                        else instance.reset();
+                        e.modified<MaterialComponent>();
                     }
                     if (entityJson.contains("PortalShardEffect"))
                         e.set<PortalShardEmitter>(DeserializePortalShardEmitter(entityJson["PortalShardEffect"]));
@@ -2683,6 +2698,17 @@ namespace engine {
 					}
 
 					ImGui::Separator();
+
+                    if (renderSys && entity.has<MeshComponent>() && entity.has<MaterialComponent>() &&
+                        ImGui::CollapsingHeader(_SL("PBR Material"))) {
+                        auto material = entity.get<MaterialComponent>();
+                        if (const auto* source = renderSys->GetSourceMaterial(material.materialIndex)) {
+                            ImGui::PushID(reinterpret_cast<void*>(static_cast<uintptr_t>(entity.id())));
+                            if (DrawMaterialInspector(*source, material.instance))
+                                entity.set<MaterialComponent>(material);
+                            ImGui::PopID();
+                        } else ImGui::TextDisabled("%s", _SL("Source material unavailable."));
+                    }
 
 					// 删除按钮// Delete Button
                     ImGui::BeginDisabled(isCamera);

@@ -1,6 +1,8 @@
 #pragma once
 #include <vector>
 #include <span>
+#include <optional>
+#include "MaterialInstance.hpp"
 #include <cstdint>
 #include <glm/glm.hpp>
 #include <glm/gtc/constants.hpp>
@@ -74,7 +76,10 @@ namespace engine {
 
 // Basic components definition (kept in header as they might be queried by other systems)
 struct MeshComponent { uint32_t meshIndex; };
-struct MaterialComponent { uint32_t materialIndex; };
+struct MaterialComponent {
+    uint32_t materialIndex;
+    std::optional<MaterialInstance> instance;
+};
 
 struct PhysicsBody {
     uint32_t bodyID;

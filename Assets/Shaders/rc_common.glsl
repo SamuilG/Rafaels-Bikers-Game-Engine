@@ -49,9 +49,33 @@ vec3 rcDirection(ivec2 bin, ivec2 bins, vec2 phase) {
     return vec3(cos(angle) * ring, sin(angle) * ring, z);
 }
 
+// Coplanar endpoints can be separated by a foreground object, a portal or
+// an opening. Sample the link in screen space, with perspective-correct depth
+// along the segment (constant clip w also handles orthographic projections).
+float rcVisibility(ivec2 receiver, ivec2 pixel, float z0, float z1) {
+    ivec2 delta = pixel - receiver;
+    int span = max(abs(delta.x), abs(delta.y));
+    if (span < 2) return 1.0;
+    int segments = span <= 4 ? 2 : (span <= 16 ? 4 : 6);
+    float w0 = ssgi.projection[3].w - ssgi.projection[2].w * z0;
+    float w1 = ssgi.projection[3].w - ssgi.projection[2].w * z1;
+    float visibility = 1.0;
+    for (int i = 1; i < segments; ++i) {
+        ivec2 tap = receiver + ivec2(round(vec2(delta) * (float(i) / float(segments))));
+        float depth = texelFetch(ssgiDepth, tap, 0).r;
+        if (depth >= 1.0 || texelFetch(ssgiBright, tap, 0).a > 1.5) return 0.0;
+        float t = dot(vec2(tap - receiver), vec2(delta)) / dot(vec2(delta), vec2(delta));
+        float expected = mix(z0 * w1, z1 * w0, t) / mix(w1, w0, t);
+        float tolerance = max(0.025, expected * 0.01) + abs(z1 - z0) * 0.5 / float(span);
+        float gap = abs(linearDepth(depth) - expected);
+        visibility = min(visibility, 1.0 - smoothstep(tolerance, 2.0 * tolerance, gap));
+    }
+    return visibility;
+}
+
 // Use distance to the receiver plane as well as normal agreement. A grazing
 // floor can span a large range of depths while still being a valid neighbor.
-float rcWeight(ivec2 pixel, int spacing, vec3 position, vec3 normal) {
+float rcWeight(ivec2 receiver, ivec2 pixel, int spacing, vec3 position, vec3 normal) {
     vec4 guide = surfaceGuide(pixel);
     if (guide.w <= 0.0) return 0.0;
     float facing = dot(normal, rcRotation() * guide.xyz);
@@ -59,6 +83,8 @@ float rcWeight(ivec2 pixel, int spacing, vec3 position, vec3 normal) {
     float clipW = ssgi.projection[3].w + ssgi.projection[2].w * position.z;
     float footprint = 2.0 * clipW * float(spacing) / (float(ssgiSize().y) * abs(ssgi.projection[1].y));
     float plane = abs(dot(normal, offset)) / max(0.015, footprint);
-    return smoothstep(0.5, 0.93, facing) * (1.0 - smoothstep(0.18, 0.85, plane)) *
+    float weight = smoothstep(0.5, 0.93, facing) * (1.0 - smoothstep(0.18, 0.85, plane)) *
         (1.0 - smoothstep(4.0, 10.0, length(offset) / max(footprint, 0.01)));
+    if (weight <= 0.0) return 0.0;
+    return weight * rcVisibility(receiver, pixel, -position.z, guide.w);
 }

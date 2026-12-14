@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "ssgi_common.glsl"
+#include "pbr_common.glsl"
 #include "deferred_screen_effects.glsl"
 
 layout(set = 0, binding = 7) uniform sampler2D geometryGuide;
@@ -10,6 +11,7 @@ layout(set = 0, binding = 10) uniform sampler2D emissiveMetallic;
 layout(set = 0, binding = 11) uniform sampler2D sceneColor;
 layout(set = 0, binding = 12) uniform sampler2D ssr;
 layout(set = 0, binding = 13) uniform sampler2D ssao;
+layout(set = 0, binding = 14) uniform sampler2D gMaterial;
 layout(location = 0) out vec4 color;
 
 vec4 upsample(ivec2 pixel, vec4 center) {
@@ -47,7 +49,8 @@ void main() {
         vec3 incident = upsample(pixel, center).rgb;
         vec4 material = texelFetch(albedo, pixel, 0);
         float metal = texelFetch(emissiveMetallic, pixel, 0).a;
-        vec3 f0 = mix(vec3(0.04), material.rgb, metal);
+        vec4 dielectric = pbrUnpackDielectric(texelFetch(gMaterial, pixel, 0).gba);
+        vec3 f0 = pbrFresnelTerms(material.rgb, metal, dielectric).rgb;
         vec3 diffuseResponse = material.rgb * (1.0 - metal) * clamp(1.0 - f0, 0.0, 1.0);
         bounced = diffuseResponse * incident * ssgi.strength * material.a;
     }

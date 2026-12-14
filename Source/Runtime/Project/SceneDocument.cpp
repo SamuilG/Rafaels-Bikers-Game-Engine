@@ -192,6 +192,8 @@ Json CaptureSceneDocument(SceneManager& scene, RenderSystem& renderer) {
                 entity.get<MaterialComponent>().materialIndex != source.materialIndex)
                 throw std::runtime_error("Cannot save mesh/material override on '" + name + "' without an asset reference.");
             value["model"] = {{"instance", source.instance}, {"part", source.part}};
+            if (const auto& instance = entity.get<MaterialComponent>().instance)
+                value["materialInstance"] = SerializeMaterialInstance(*instance);
             imported.insert(source.instance);
         }
         else if (entity.has<PhysicsBody>()) throw std::runtime_error("Cannot save physics on '" + name + "' without a source model.");
@@ -289,6 +291,10 @@ void InstantiateSceneDocument(const Json& document, SceneManager& scene, RenderS
         entity.set<LocalTransform>({ReadMatrix(value["transform"])});
         entity.set<EntityStatus>({value["status"]["visible"].get<bool>(), value["status"]["physics"].get<bool>()});
         entity.set<LayerComponent>({static_cast<RenderLayer>(value["layer"].get<int>())});
+        if (value.contains("materialInstance")) {
+            entity.get_mut<MaterialComponent>().instance = DeserializeMaterialInstance(value["materialInstance"]);
+            entity.modified<MaterialComponent>();
+        }
         if (value.contains("camera")) entity.set<GameCameraComponent>({
             DeserializeCameraSettings(value["camera"]["settings"]), ReadMatrix(value["camera"]["freeTransform"]), true});
         if (value.contains("light")) {

@@ -84,7 +84,7 @@ void CheckMaterialTextureSelection(const fs::path& directory) {
         std::ofstream file(path);
         file << R"({
           "asset":{"version":"2.0"},
-          "extensionsUsed":["KHR_materials_specular"],
+          "extensionsUsed":["KHR_materials_specular","KHR_materials_ior","KHR_materials_emissive_strength","KHR_texture_transform"],
           "buffers":[{"uri":"model.bin","byteLength":120}],
           "bufferViews":[
             {"buffer":0,"byteLength":36,"target":34962},
@@ -104,16 +104,23 @@ void CheckMaterialTextureSelection(const fs::path& directory) {
             {"name":"Data URI","uri":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMQDN3dAAADPgGiifY58gAAAABJRU5ErkJggg=="},
             {"name":"Missing normal","uri":"missing.png"},
             {"name":"Points only","uri":"data:image/png;base64,"},
-            {"name":"Unused external","uri":"unused.png"}
+            {"name":"Unused external","uri":"unused.png"},
+            {"name":"Specular weight","bufferView":2,"mimeType":"image/png"},
+            {"name":"Specular color","uri":"external%20image.png"}
           ],
           "textures":[{"source":0},{"source":2},{"source":1},{"source":1},{"source":5},
-                      {"source":3},{"source":4},{"source":6},{"source":7}],
+                      {"source":3},{"source":4},{"source":6},{"source":7},{"source":8},{"source":9}],
           "materials":[
             {"pbrMetallicRoughness":{"baseColorTexture":{"index":2},"metallicRoughnessTexture":{"index":1}},
-             "normalTexture":{"index":3},"occlusionTexture":{"index":1},"emissiveTexture":{"index":6},
-             "alphaMode":"MASK","extensions":{"KHR_materials_specular":{"specularTexture":{"index":0}}}},
+             "normalTexture":{"index":3,"scale":0.5},"occlusionTexture":{"index":1,"strength":0.25},
+             "emissiveTexture":{"index":6},"emissiveFactor":[1,0.5,0],"alphaMode":"MASK",
+             "extensions":{"KHR_materials_emissive_strength":{"emissiveStrength":3},
+               "KHR_materials_ior":{"ior":1.75},
+               "KHR_materials_specular":{"specularFactor":0.5,"specularColorFactor":[2,1,0.25],
+                 "specularTexture":{"index":9},"specularColorTexture":{"index":10}}}},
             {"normalTexture":{"index":4},"emissiveTexture":{"index":5}},
-            {"pbrMetallicRoughness":{"baseColorTexture":{"index":7}}}
+            {"pbrMetallicRoughness":{"baseColorTexture":{"index":7}},
+             "extensions":{"KHR_materials_specular":{"specularTexture":{"index":0}}}}
           ],
           "meshes":[
             {"primitives":[{"attributes":{"POSITION":0},"indices":1},
@@ -129,25 +136,78 @@ void CheckMaterialTextureSelection(const fs::path& directory) {
         "Texture selection must preserve material and triangle geometry indices");
     Require(model.meshes[0].materialIndex == 0 && model.meshes[1].materialIndex == 1,
         "An implicit primitive material must use engine material zero");
-    Require(model.textures.size() == 4, "Only decoded images in supported, used slots should survive");
+    Require(model.textures.size() == 6, "Only decoded images in supported, used slots should survive");
     const auto& masked = model.materials[0];
     Require(masked.baseColorTexture == 0 && masked.alphaMaskTexture == 0 && masked.normalTexture == 0 &&
         masked.metalRoughTexture == 1 && masked.occlusionTexture == 1 && masked.emissiveTexture == 3,
         "Core material slots, shared image aliases and alpha mask must remap together");
     Require(model.materials[1].normalTexture == -1 && model.materials[1].emissiveTexture == 2 &&
-        model.materials[2].baseColorTexture == -1, "Missing or unused images must select the material default");
+        model.materials[2].baseColorTexture == -1 && model.materials[2].specularTexture == -1,
+        "Missing or unused images must select the material default");
+    Require(masked.specularTexture == 4 && masked.specularColorTexture == 5,
+        "Specular-only references must survive image filtering and index compaction");
+    const auto& p = masked.imported;
+    Require(p.Valid() && p.useSpecularTextures && p.normalScale == 0.5f && p.occlusionStrength == 0.25f &&
+        p.emissiveStrength == 3 && p.ior == 1.75f && p.specularFactor == 0.5f &&
+        p.specularColorFactor == glm::vec3(2, 1, 0.25f) && masked.emissiveFactor == glm::vec4(1, 0.5f, 0, 1),
+        "glTF parameters must be imported separately from the unscaled emissive color");
+    const auto& defaults = model.materials[1].imported;
+    const auto legacy = MakeMaterialInstance(masked).properties;
+    Require(defaults.normalScale == 1 && defaults.emissiveStrength == 1 && defaults.occlusionStrength == 1 &&
+        defaults.ior == 1.5f && defaults.specularFactor == 1 && defaults.specularColorFactor == glm::vec3(1) &&
+        legacy.normalScale == 2.5f && legacy.emissiveStrength == 5 && !legacy.useSpecularTextures &&
+        MakeMaterialInstance(masked, true).properties == p,
+        "Legacy draws must retain their appearance until imported values are explicitly selected");
 
     const std::vector<uint8_t> originalPixels{0x11, 0x55, 0xBB, 0x80};
-    for (const size_t index : {0u, 1u, 3u}) {
+    for (const size_t index : {0u, 1u, 3u, 4u, 5u}) {
         const auto& texture = model.textures[index];
         Require(texture.width == 1 && texture.height == 1 && texture.pixels == originalPixels,
             "External, buffer view and data URI images must decode to the same pixels");
-        Require(texture.space == (index == 1 ? ETextureSpace::unorm : ETextureSpace::srgb),
+        Require(texture.space == (index == 1 || index == 4 ? ETextureSpace::unorm : ETextureSpace::srgb),
             "Compaction must preserve material texture color space");
     }
     const auto& invalid = model.textures[2];
     Require(invalid.width == 1 && invalid.height == 1 && invalid.pixels == std::vector<uint8_t>(4, 255),
         "A referenced image with unsupported contents must keep the white fallback");
+
+    auto document = ReadJson(path);
+    const auto reload = [&] {
+        std::ofstream(path) << document;
+        return load_engine_model_glb(engine::ProjectPathText(path).c_str());
+    };
+    auto& first = document["materials"][0];
+    auto& specular = first["extensions"]["KHR_materials_specular"];
+    specular["specularColorTexture"]["index"] = 1; // Also the linear ORM map.
+    document["materials"][1]["extensions"]["KHR_materials_specular"] = Json::parse(R"({
+        "specularTexture":{"index":10},"specularColorTexture":{"index":10,"texCoord":1,
+        "extensions":{"KHR_texture_transform":{"texCoord":0,"scale":[1,1],"offset":[0,0]}}}})");
+    const auto aliases = reload();
+    const auto& mixed = aliases.materials.at(0);
+    const auto& packed = aliases.materials.at(1);
+    Require(aliases.textures.size() == 7 &&
+        aliases.textures.at(mixed.metalRoughTexture).space == ETextureSpace::unorm &&
+        aliases.textures.at(mixed.specularColorTexture).space == ETextureSpace::srgb &&
+        packed.specularColorTexture == packed.specularTexture &&
+        aliases.textures.at(packed.specularTexture).space == ETextureSpace::srgb,
+        "Mixed RGB data needs two color spaces, but linear alpha can share an sRGB image");
+
+    first["normalTexture"]["scale"] = 1e100;
+    first["occlusionTexture"]["strength"] = -1;
+    first["extensions"]["KHR_materials_ior"]["ior"] = 0;
+    first["extensions"]["KHR_materials_emissive_strength"]["emissiveStrength"] = -1;
+    specular["specularFactor"] = 10;
+    specular["specularColorFactor"] = {-2, 2, "bad"};
+    specular["specularTexture"] = {{"index", 0}, {"texCoord", 1}};
+    specular["specularColorTexture"] = Json::parse(
+        R"({"index":0,"extensions":{"KHR_texture_transform":{"scale":[1,2]}}})");
+    const auto fallback = reload();
+    const auto& safe = fallback.materials.at(0);
+    Require(safe.imported.Valid() && safe.imported.ior == 1 && safe.imported.specularFactor == 1 &&
+        safe.imported.specularColorFactor == glm::vec3(0, 2, 1) && safe.imported.emissiveStrength == 0 &&
+        safe.imported.normalScale == 1 && safe.imported.occlusionStrength == 0 &&
+        safe.specularTexture == -1 && safe.specularColorTexture == -1,
+        "Invalid values must stay finite and unsupported specular UVs must skip decoding");
 }
 
 void CheckPackageFiles(const fs::path& directory) {
@@ -211,7 +271,7 @@ int wmain(int argc, wchar_t** argv) try {
     Fixture fixture(diagnostics);
 
     CheckMaterialTextureSelection(fixture.root);
-    std::puts("PASS selected glTF image sources, compact material slots, aliases and texture fallbacks");
+    std::puts("PASS glTF PBR properties, legacy defaults, compact image slots, color spaces and fallbacks");
 
     CheckPackageFiles(projectDirectory);
     std::puts("PASS portable package contains its ownership marker and no oversized unrelated model");

@@ -579,6 +579,7 @@ namespace engine {
                     RenderBatch batch{};
                     batch.meshIndex = mc.meshIndex;
                     batch.materialIndex = matc.materialIndex;
+                    batch.materialInstance = matc.instance;
                     batch.transform = wt.matrix;
                     batch.ditherFade = op ? op->currentFade : 1.0f;
                     batch.entityId = e.id();
@@ -773,6 +774,7 @@ namespace engine {
             RenderBatch batch{};
             batch.meshIndex = mesh.meshIndex;
             batch.materialIndex = material.materialIndex;
+            batch.materialInstance = material.instance;
             batch.transform = transform.matrix;
             batch.ditherFade = opacity ? opacity->currentFade : 1.0f;
             batch.entityId = entity.id();

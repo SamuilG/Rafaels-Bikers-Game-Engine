@@ -333,7 +333,7 @@ namespace engine {
         // 临时描述符池按当前模型材质数动态分配，
         // 避免材质多的模型在缩略图生成时把池打爆。
         const std::uint32_t previewMaterialSetCount = std::max<std::uint32_t>(1u, static_cast<std::uint32_t>(previewModel.materials.size()));
-        const std::uint32_t previewDescriptorCount = std::max<std::uint32_t>(32u, previewMaterialSetCount * 6u + 16u);
+        const std::uint32_t previewDescriptorCount = std::max<std::uint32_t>(32u, previewMaterialSetCount * kMaterialTextureCount + 16u);
         lut::DescriptorPool previewDescPool = lut::create_descriptor_pool(mWindow, previewDescriptorCount, previewMaterialSetCount + 4u);
         std::vector<lut::Image> previewTextures;
         std::vector<lut::ImageView> previewTextureViews;
@@ -360,59 +360,10 @@ namespace engine {
         }
 
         // 为预览模型单独创建材质描述符，和主场景材质池分离
-        auto createPreviewMaterialDescriptor = [&](const EngineMaterial& mat) {
-            VkDescriptorSet ds = lut::alloc_desc_set(mWindow, previewDescPool.handle, mObjectLayout.handle);
-
-            VkImageView baseView = mDefaultGrayView.handle;
-            if (mat.baseColorTexture >= 0 && static_cast<std::size_t>(mat.baseColorTexture) < previewTextureViews.size()) {
-                baseView = previewTextureViews[mat.baseColorTexture].handle;
-            }
-
-            VkImageView mrView = mDefaultGrayView.handle;
-            if (mat.metalRoughTexture >= 0 && static_cast<std::size_t>(mat.metalRoughTexture) < previewTextureViews.size()) {
-                mrView = previewTextureViews[mat.metalRoughTexture].handle;
-            }
-
-            VkImageView emissiveView = mDefaultBlackView.handle;
-            if (mat.emissiveTexture >= 0 && static_cast<std::size_t>(mat.emissiveTexture) < previewTextureViews.size()) {
-                emissiveView = previewTextureViews[mat.emissiveTexture].handle;
-            }
-
-            VkImageView normalView = mDefaultNormalView.handle;
-            if (mat.normalTexture >= 0 && static_cast<std::size_t>(mat.normalTexture) < previewTextureViews.size()) {
-                normalView = previewTextureViews[mat.normalTexture].handle;
-            }
-
-            VkImageView aoView = mDefaultGrayView.handle;
-            if (mat.occlusionTexture >= 0 && static_cast<std::size_t>(mat.occlusionTexture) < previewTextureViews.size()) {
-                aoView = previewTextureViews[mat.occlusionTexture].handle;
-            }
-
-            VkDescriptorImageInfo imgs[6]{};
-            imgs[0] = { mDefaultSampler.handle, baseView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-            imgs[1] = { mDefaultSampler.handle, mrView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-            imgs[2] = { mDefaultSampler.handle, mrView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-            imgs[3] = { mDefaultSampler.handle, emissiveView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-            imgs[4] = { mDefaultSampler.handle, normalView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-            imgs[5] = { mDefaultSampler.handle, aoView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-
-            VkWriteDescriptorSet writes[6]{};
-            for (uint32_t i = 0; i < 6; ++i) {
-                writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-                writes[i].dstSet = ds;
-                writes[i].dstBinding = i;
-                writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-                writes[i].descriptorCount = 1;
-                writes[i].pImageInfo = &imgs[i];
-            }
-
-            vkUpdateDescriptorSets(mWindow.device, 6, writes, 0, nullptr);
-            return ds;
-            };
-
-        // 为预览模型所有材质准备独立描述符
         for (const auto& material : previewModel.materials) {
-            previewMaterialDescriptors.push_back(createPreviewMaterialDescriptor(material));
+            auto set = lut::alloc_desc_set(mWindow, previewDescPool.handle, mObjectLayout.handle);
+            WriteMaterialDescriptor(set, mDefaultSampler.handle, material, previewTextureViews);
+            previewMaterialDescriptors.push_back(set);
         }
 
         // Only instantiate GPU buffers for meshes drawn in the thumbnail.

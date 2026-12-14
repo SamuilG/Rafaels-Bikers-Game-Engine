@@ -19,6 +19,7 @@
 #include "RenderSettingsSerialization.hpp"
 #include "Runtime/Scene/CameraSerialization.hpp"
 #include "Runtime/Scene/LightSerialization.hpp"
+#include "Runtime/Scene/MaterialSerialization.hpp"
 #include "Runtime/Scene/PortalShardSerialization.hpp"
 
 namespace engine {
@@ -267,6 +268,10 @@ inline void ValidateSceneDocument(const nlohmann::json& document) {
             usedImports.insert(import);
         }
         else if (entity["status"]["physics"].get<bool>()) Invalid("entity", "physics requires a referenced model");
+        if (entity.contains("materialInstance")) {
+            if (!entity.contains("model")) Invalid("entity.materialInstance", "requires a referenced model part");
+            (void)DeserializeMaterialInstance(entity["materialInstance"]);
+        }
         if (entity.contains("camera")) {
             if (++cameraCount > 1 || name != "PlayerCamera" || !parent.empty() || entity.contains("model"))
                 Invalid("entity.camera", "the single game camera must be the root PlayerCamera entity");

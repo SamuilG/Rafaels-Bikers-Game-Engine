@@ -9,6 +9,7 @@
 #include "RenderSettingsSerialization.hpp"
 #include "Runtime/Scene/CameraSerialization.hpp"
 #include "Runtime/Scene/LightSerialization.hpp"
+#include "Runtime/Scene/MaterialSerialization.hpp"
 #include "Runtime/Scene/PortalShardSerialization.hpp"
 
 namespace engine {
@@ -59,6 +60,7 @@ inline void ValidateSceneSnapshot(const nlohmann::json& document) {
             }
             text(entity["Name"], path + ".Name");
             if (entity.contains("Light")) (void)DeserializeLight(entity["Light"]);
+            if (entity.contains("MaterialInstance")) (void)DeserializeMaterialInstance(entity["MaterialInstance"]);
             if (entity.contains("PortalShardEffect")) (void)DeserializePortalShardEmitter(entity["PortalShardEffect"]);
             if (entity.contains("Visible") && !entity["Visible"].is_boolean()) fail(path + ".Visible", "a boolean");
             for (const auto* field : {"Position", "Rotation", "Scale"})

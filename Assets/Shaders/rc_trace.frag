@@ -25,12 +25,16 @@ bool emptyInterval(vec4 first, vec4 last) {
 
 const vec4 openRay = vec4(0.0, 0.0, 0.0, 1.0);
 
-vec4 traceInterval(vec3 origin, vec3 direction, ivec2 receiver, float start, float end) {
+vec4 traceInterval(vec3 origin, vec3 direction, ivec2 receiver, float start, float end, out bool extend) {
     vec4 base = ssgi.projection * vec4(origin, 1.0);
     vec4 slope = ssgi.projection * vec4(direction, 0.0);
     int steps = rcSteps();
     float stride = (end - start) / float(steps);
-    if (emptyInterval(base + slope * (start + stride), base + slope * end)) return openRay;
+    // A ray leaving the screen is open but has no visible continuation.
+    // Do not import a different probe's light beyond the image boundary.
+    vec4 last = base + slope * end;
+    extend = last.z >= 0.0 && last.z <= last.w && all(lessThan(abs(last.xy), vec2(last.w)));
+    if (emptyInterval(base + slope * (start + stride), last)) return openRay;
     float thickness = ssgi.viewAxes[0].w;
     for (int i = 1; i <= steps; ++i) {
         float t = start + float(i) * stride;
@@ -65,6 +69,7 @@ vec4 traceInterval(vec3 origin, vec3 direction, ivec2 receiver, float start, flo
         }
         vec4 hit = surfaceGuide(pixel);
         // Opaque backfaces and portal pixels block farther light but emit none.
+        extend = false;
         if (hit.w <= 0.0) return vec4(0.0);
         float facing = dot(rcRotation() * hit.xyz, -direction);
         float edge = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
@@ -75,29 +80,30 @@ vec4 traceInterval(vec3 origin, vec3 direction, ivec2 receiver, float start, flo
     return openRay;
 }
 
-// A bin splits into two equal solid-angle children at the next level. Average
-// both children and interpolate only between compatible surface probes.
-vec4 fartherInterval(ivec2 receiver, vec3 position, vec3 normal, ivec2 bin, int level) {
-    int spacing = rcSpacing(level + 1);
-    ivec2 bins = rcBins(level + 1);
-    ivec2 axis = (level & 1) == 0 ? ivec2(1, 0) : ivec2(0, 1);
-    ivec2 child = bin + bin * axis;
+// Interpolate each angular child independently. A hit in one half of a
+// coarse bin must not block or admit light in the other half.
+void extendIntervals(ivec2 receiver, vec3 position, vec3 normal, int spacing,
+                     ivec2 bins, ivec2 child, ivec2 axis,
+                     bvec2 extend, inout vec4 a, inout vec4 b) {
     vec2 grid = vec2(receiver) / float(spacing) - 0.5;
     vec2 f = fract(grid);
-    vec4 sum = vec4(0.0);
+    vec4 sumA = vec4(0.0);
+    vec4 sumB = vec4(0.0);
     float total = 0.0;
     for (int y = 0; y <= 1; ++y) for (int x = 0; x <= 1; ++x) {
         ivec2 probe = clamp(ivec2(floor(grid)) + ivec2(x, y), ivec2(0), rcGrid(spacing) - 1);
         vec2 bilinear = mix(1.0 - f, f, vec2(x, y));
-        float w = bilinear.x * bilinear.y * rcWeight(rcPixel(probe, spacing), spacing, position, normal);
+        float w = bilinear.x * bilinear.y * rcWeight(receiver, rcPixel(probe, spacing), spacing, position, normal);
         ivec2 texel = probe * bins + child;
-        sum += w * 0.5 * (texelFetch(rcIntervals, texel, 0) + texelFetch(rcIntervals, texel + axis, 0));
+        sumA += w * texelFetch(rcIntervals, texel, 0);
+        sumB += w * texelFetch(rcIntervals, texel + axis, 0);
         total += w;
     }
     // Fade unsupported intervals to an open ray. Normalizing one almost
     // rejected neighbor to full brightness causes flashes at silhouettes.
     float support = max(total, 0.2);
-    return (sum + openRay * (support - total)) / support;
+    if (extend.x) a = (sumA + openRay * (support - total)) / support;
+    if (extend.y) b = (sumB + openRay * (support - total)) / support;
 }
 
 void main() {
@@ -113,18 +119,33 @@ void main() {
     vec4 guide = surfaceGuide(receiver);
     if (guide.w <= 0.0) return;
     vec3 normal = rcRotation() * guide.xyz;
-    vec3 direction = rcDirection(bin, bins, rcPhase(probe));
-    if (dot(normal, direction) <= 0.0) return;
-
     vec3 position = rcPosition(receiver, guide.w);
     vec3 origin = position + normal * clamp(guide.w * 0.0008, 0.002, 0.025);
     float scale = ssgi.viewAxes[2].w;
     float end = ssgi.radius * pow(scale, float(level + 1 - rcCount()));
     float start = level == 0 ? 0.0 : end / scale;
-    vec4 local = traceInterval(origin, direction, receiver, start, end);
-    interval = local;
-    if (local.a > 0.0 && level + 1 < rcCount()) {
-        vec4 farField = fartherInterval(receiver, position, normal, bin, level);
-        interval = vec4(local.rgb + local.a * farField.rgb, local.a * farField.a);
+    // C0 retains the exact direction used by cosine resolve. Larger probes
+    // cover many receivers, so split their cone along the next cascade's axis.
+    vec2 phase = rcPhase(probe);
+    ivec2 axis = (level & 1) == 0 ? ivec2(1, 0) : ivec2(0, 1);
+    ivec2 child = bin + bin * axis;
+    ivec2 childBins = rcBins(level + 1);
+    vec3 direction = level == 0 ? rcDirection(bin, bins, phase) : rcDirection(child, childBins, phase);
+    vec4 a = openRay;
+    bool extendA = false;
+    if (dot(normal, direction) > 0.0)
+        a = traceInterval(origin, direction, receiver, start, end, extendA);
+    vec4 b = a;
+    bool extendB = extendA;
+    if (level > 0) {
+        vec3 other = rcDirection(child + axis, childBins, 1.0 - phase);
+        b = openRay;
+        extendB = false;
+        if (dot(normal, other) > 0.0)
+            b = traceInterval(origin, other, receiver, start, end, extendB);
     }
+    if ((extendA || extendB) && level + 1 < rcCount())
+        extendIntervals(receiver, position, normal, rcSpacing(level + 1),
+            childBins, child, axis, bvec2(extendA, extendB), a, b);
+    interval = 0.5 * (a + b);
 }

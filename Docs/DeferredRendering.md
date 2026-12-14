@@ -20,7 +20,7 @@ The initial G-buffer prioritizes parity over memory compression:
 | Albedo / alpha | RGBA16F | Linear base color, material alpha |
 | Normal / roughness | RGBA16F | World normal, final roughness; existing normal target |
 | Emissive / metallic | RGBA16F | HDR emissive radiance, metallic |
-| Material AO | RGBA16F | Material occlusion in R, remaining channels reserved |
+| Material AO / dielectric specular | RGBA16F | Material occlusion in R and [packed dielectric F0 and weight](PBR-MaterialInstances.md) in GBA. Use an unfiltered texel fetch. |
 | Depth | D32F | Existing scene depth; world position is reconstructed |
 
 Three new RGBA16F targets add 24 bytes per pixel, approximately 47.5 MiB at
@@ -185,19 +185,30 @@ At radius 4 the default intervals are [0, 0.5], [0.5, 1], [1, 2] and [2, 4].
 Each farther level doubles probe spacing and splits each direction into two
 equal solid-angle bins. A fullscreen pass for each level traces its interval
 and merges the next farther level into it. Each RGBA16F texel holds radiance
-in RGB and transmittance in alpha. A local opaque hit blocks farther light.
-Each 2×2 group of probes distributes its rays across the angular bins with
-a fixed spatial pattern. The frame number never rotates the rays, so a small
-bright surface cannot blink in and out of the same ray on a static input.
-Reconstruction weights neighboring probes by surface-plane distance and
-normal agreement. Far intervals fade out when too few probes match.
-The C0 resolve integrates the cosine-weighted hemisphere at half resolution.
-RC reprojects between the actual half-resolution sample centers, checking
-the depth and normal of each history tap. A 5×5 guided filter blends nearby
-probes before the material pass applies the bounce once. Camera motion, AA
-jitter and screen-edge visibility changes can still change the sampled hits.
-SSR and RC share the same depth hierarchy, including
+in RGB and transmittance in alpha. SSR and RC share the depth hierarchy even
 when SSR is off. Without hierarchy support RC falls back to native depth.
+
+**RC v2** keeps the existing atlas sizes and settings. C0 uses one ray per
+bin for cosine integration. From C1 onward, a bin traces two directions
+aligned with the next angular subdivision. Each ray can inherit the matching
+farther interval independently before the two results are averaged. Opaque
+hits block continuation. Rays leaving the screen stay open and contribute
+no farther radiance. The 2×2 spatial sampling pattern stays fixed across
+frames. The extra ray work is confined to the coarser levels.
+
+During both merging and C0 reconstruction, matching surface normals and
+plane distances qualify a neighboring probe. One to five depth and portal
+samples along the link then check for intervening geometry. Expected depth
+accounts for perspective so a receding floor can still share illumination.
+Far intervals fade out when too few probes match.
+
+RC reprojects at half resolution and validates the depth and normal of
+each history tap. During motion, neighborhood variance bounds the accepted
+color along the line between the current and previous RGB values. A drop in
+the fraction of blocked directions reduces stale history even on stationary
+receivers. The spatial filter follows eight directions, checking every
+half-resolution depth sample and stopping at discontinuities or invalid
+guides. The material pass then applies the diffuse bounce once.
 
 **RC debug view** can show probe centers, merged radiance or transmittance for
 the selected level. **Confidence** shows the cosine-weighted fraction of
@@ -210,8 +221,9 @@ For a comparison, keep the camera and exposure fixed, select **Show SSGI only**
 and switch methods. Allow history to settle after each switch. Frame Graph
 reports **RC trace / merge Cn** and **RC irradiance resolve** in place of
 **SSGI ray trace**. The four default atlases use about 14.9 MiB at 1920 × 1080,
-allocated on first use and retained for switching. Thin surfaces can be missed
-between probes. The method cannot trace hidden or off-screen geometry.
+allocated on first use and retained for switching. Camera motion and AA jitter
+can change which surfaces are sampled. Very thin dividers can fall between
+visibility samples. The method cannot trace hidden or off-screen geometry.
 
 **Show SSGI only** displays the traced diffuse contribution before the usual
 exposure and tone mapping, with main-view transparency and Bloom excluded from
@@ -311,6 +323,11 @@ checks color bounce from an emissive surface, valid and rejected history,
 metallic receivers and Portal exclusion. A fixed perspective camera over a
 gray floor checks that the red bounce is stronger near a sky-lit wall and that
 the HDR difference matches the isolated GI, with SSAO and SSR held fixed.
+The RC tests inject colored radiance on a plane, then insert a two-pixel
+foreground wall or portal. Readbacks check both sides of the divider after
+merging, reconstruction and spatial filtering. Other fixtures check rays
+that leave the screen, suppression of alternating color patches, symmetric
+subpixel reprojection, moving outliers and disappearing hits.
 The Deferred SSR shader is also traced against that geometry. Its GPU pixels
 check the receiver's specular response, the IBL subtraction, the stronger
 reflection on metal, and zero correction when a ray misses.
