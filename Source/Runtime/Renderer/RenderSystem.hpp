@@ -817,23 +817,7 @@ namespace engine {
             // 5. 核心渲染目标与天空盒初始化
             // ==========================================
             mSceneUBO = lut::create_buffer(mAllocator, sizeof(glsl::SceneUniform), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
-            mShadowMap = create_shadow_map(mWindow, mAllocator);
-
-            for (uint32_t i = 0; i < kCascadeCount; ++i) {
-                VkImageViewCreateInfo viewInfo{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
-                viewInfo.image = mShadowMap.image;
-                viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-                viewInfo.format = cfg::kShadowMapFormat;
-                viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
-                viewInfo.subresourceRange.baseMipLevel = 0;
-                viewInfo.subresourceRange.levelCount = 1;
-                viewInfo.subresourceRange.baseArrayLayer = i;
-                viewInfo.subresourceRange.layerCount = 1;
-
-                VkImageView view = VK_NULL_HANDLE;
-                vkCreateImageView(mWindow.device, &viewInfo, nullptr, &view);
-                mShadowCascadeViews.emplace_back(view);
-            }
+            mShadowMap = create_shadow_map(mWindow, mAllocator, ValidatedShadowMapResolution(mState->render.shadowMapResolution));
 
             // 【关键】：这里调用 InitSkybox，依赖了刚才创建的 mAllocator, mCmdPool 和 mDefaultSampler
             InitSkybox();
@@ -846,12 +830,15 @@ namespace engine {
             mSceneDescriptors = lut::alloc_desc_set(mWindow, mDescPool.handle, mSceneLayout.handle);
             {
                 VkDescriptorBufferInfo bi{ mSceneUBO.buffer, 0, VK_WHOLE_SIZE };
-                VkDescriptorImageInfo si{ mShadowSampler.handle, mShadowMap.view, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL };
-                VkWriteDescriptorSet w[2]{};
-                w[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; w[0].dstSet = mSceneDescriptors; w[0].dstBinding = 0; w[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; w[0].descriptorCount = 1; w[0].pBufferInfo = &bi;
-                w[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; w[1].dstSet = mSceneDescriptors; w[1].dstBinding = 1; w[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[1].descriptorCount = 1; w[1].pImageInfo = &si;
-                vkUpdateDescriptorSets(mWindow.device, 2, w, 0, nullptr);
+                VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                write.dstSet = mSceneDescriptors;
+                write.dstBinding = 0;
+                write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+                write.descriptorCount = 1;
+                write.pBufferInfo = &bi;
+                vkUpdateDescriptorSets(mWindow.device, 1, &write, 0, nullptr);
             }
+            UpdateShadowDescriptor();
             UpdateSceneDescriptorSkybox();
             ReportInitProgress(0.56f, "Binding scene descriptors...");
             // ==========================================
@@ -1486,6 +1473,7 @@ namespace engine {
             UpdateViewportOutput(sceneResourcesIdle);
             ConfigureSceneResolution(sceneResourcesIdle);
             ConfigureAntiAliasing(sceneResourcesIdle);
+            ConfigureShadowMap(sceneResourcesIdle);
             if (mSceneTargetsDirty && mState->capabilities.dlssActive)
                 mDlss.BindInputs(mWindow, mDepthBuffer.view, mTemporalAa.Motion().view);
             if (mLastRenderPath != mState->render.path) {
@@ -1756,7 +1744,6 @@ namespace engine {
 
             ImageAndView colorTarget = { mWindow.swapImages[imageIndex], mWindow.swapViews[imageIndex] };
             ImageAndView depthTarget = { mDepthBuffer.image, mDepthBuffer.view };
-            ImageAndView shadowTarget = { mShadowMap.image,   mShadowMap.view };
 
             ImageAndView finalSceneTarget = { mFinalScene.image, mFinalScene.view };
             // =========================================================
@@ -1819,7 +1806,7 @@ namespace engine {
             // Draw scene-provided debug geometry without evaluating gameplay.
             const auto& directionalLight = lighting.directional;
             update_directional_shadows(sceneUniforms, directionalLight,
-                RenderCameraState().nearPlane, RenderCameraState().farPlane);
+                RenderCameraState().nearPlane, RenderCameraState().farPlane, mShadowMap.resolution);
             if (mState->editor.showEngineUi && !mRenderingGameViewport && mSceneDebugDraw) mSceneDebugDraw(mDebugRenderer);
             const bool editorBackdrop = mState->editor.showEngineUi && !mRenderingGameViewport &&
                 mState->editor.editorViewportBackdrop &&
@@ -1902,9 +1889,10 @@ namespace engine {
             glsl::SceneUniform portal2SceneUniform = portal2VisibleForFrame
                 ? BuildPortal2SceneUniform(sceneUniforms, finalWidth, finalHeight) : sceneUniforms;
             const bool crossingForShadows = portalTransition.active || RenderCameraState().portalCameraActive;
+            const uint32_t cacheResolution = PortalShadowCacheResolution(mShadowMap.resolution);
             const auto fitPortalShadows = [&](glsl::SceneUniform& uniform, uint32_t resolution) {
                 update_directional_shadows(uniform, directionalLight, RenderCameraState().nearPlane,
-                    RenderCameraState().farPlane, resolution);
+                    RenderCameraState().farPlane, mShadowMap.resolution, resolution);
             };
             PortalDirectionalShadowPass portalShadowPass{};
             portalShadowPass.resourceRevision = mModelUploads;
@@ -1918,9 +1906,10 @@ namespace engine {
                     return;
                 }
                 const auto span = glm::vec2(aperture->z, aperture->w) - glm::vec2(*aperture);
-                resolution = ChoosePortalShadowResolution(std::max(span.x, span.y), resolution, crossingForShadows);
+                resolution = std::min(mShadowMap.resolution,
+                    ChoosePortalShadowResolution(std::max(span.x, span.y), resolution, crossingForShadows));
                 fitPortalShadows(camera, resolution);
-                constexpr VkExtent2D cacheExtent{kPortalCachedShadowResolution, kPortalCachedShadowResolution};
+                const VkExtent2D cacheExtent{cacheResolution, cacheResolution};
                 if (resolution > cacheExtent.width || camera.directionalShadow.raster.z < 0.5f) return;
                 auto& cache = mPortalFarShadowImages[slot];
                 if (!cache.image) cache = create_depth_buffer(mWindow, mAllocator, cacheExtent,
@@ -1972,7 +1961,7 @@ namespace engine {
                     auto camera = BuildPortalSceneUniformForCameraTransform(
                         sceneUniforms, finalWidth, finalHeight, cameraWorld, LivePortalFovDegrees(fovs[i]));
                     camera.portalClipPlane = BuildPortalClipPlane(destination);
-                    fitPortalShadows(camera, std::min(kPortalCachedShadowResolution,
+                    fitPortalShadows(camera, std::min(cacheResolution,
                         ChoosePortalShadowResolution(std::max(span.x, span.y), 0, crossingForShadows)));
                     views[i] = PortalNestedView{camera, buildPortalBatches(camera)};
                 }
@@ -2226,6 +2215,7 @@ namespace engine {
                 configuration.Add(settings.environment.saturation); configuration.Add(settings.environment.rotationDegrees);
                 configuration.Add(settings.environment.ignoreSceneOverride); configuration.Add(settings.toneMapping.acesEnabled);
                 configuration.Add(settings.toneMapping.acesCurve); configuration.Add(sceneUniforms.directionalShadow);
+                configuration.Add(mShadowMap.resolution);
                 context.settings = configuration.value;
                 ProfileHash sceneCamera;
                 sceneCamera.Add(reinterpret_cast<uintptr_t>(mSceneRenderer.Source()));
@@ -2441,8 +2431,7 @@ namespace engine {
                 mPostDescriptors[mFrameIndex],
                 mPostPipeLayout.handle,
                 mShadowPipe.handle,
-                shadowTarget,
-                mShadowCascadeViews,
+                mShadowMap,
                 mState->render.particlesEnabled&& ActiveRenderMode() == 0,
                 mParticlePipe.handle,
                 allParticles,
@@ -2558,10 +2547,8 @@ namespace engine {
             mPortalTemporalAllocated = {};
             mPortalTargets = {};
             mCachedPortalTargets.clear();
-            mPortalFarShadowImages = {};
-            mPortalFarShadowHistories = {};
-            mPortalFarShadowInitialized = {};
-            mPortalShadowResolutions = {};
+            ResetPortalShadowResources();
+            mShadowMap = {};
             mComposition.Shutdown();
             mBloom.Shutdown();
             mVolumetricLighting.Shutdown();
@@ -2571,13 +2558,6 @@ namespace engine {
             mEyeAdaptationActive = false;
             mDlss.Shutdown();
             mDeferred.Shutdown();
-
-            // (Removed redundant RAII wrapper destructions)
-
-            // ================= 原有逻辑保持不变 =================
-            for (auto view : mShadowCascadeViews) {
-                vkDestroyImageView(mWindow.device, view, nullptr);
-            }
 
             allParticles.clear();
             // trigger: clear all trigger volumes on shutdown
@@ -2721,6 +2701,44 @@ namespace engine {
         }
         AudioSystem* GetAudioSystem() const { return mAudioSystem; }
         // 在 RenderSystem.hpp 内部添加该辅助函数
+        void UpdateShadowDescriptor() {
+            VkDescriptorImageInfo image{mShadowSampler.handle, mShadowMap.mainArray.view,
+                VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL};
+            VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            write.dstSet = mSceneDescriptors;
+            write.dstBinding = 1;
+            write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            write.descriptorCount = 1;
+            write.pImageInfo = &image;
+            vkUpdateDescriptorSets(mWindow.device, 1, &write, 0, nullptr);
+        }
+
+        void ResetPortalShadowResources() {
+            mPortalFarShadowImages = {};
+            mPortalFarShadowHistories = {};
+            mPortalFarShadowInitialized = {};
+            mPortalShadowResolutions = {};
+        }
+
+        void ConfigureShadowMap(bool& sceneResourcesIdle) {
+            const uint32_t resolution = ValidatedShadowMapResolution(mState->render.shadowMapResolution);
+            if (resolution == mShadowMap.resolution) return;
+            // All views share this array and descriptor, including in-flight frames.
+            WaitForSceneResources(sceneResourcesIdle);
+            try {
+                mShadowMap = create_shadow_map(mWindow, mAllocator, resolution);
+            } catch (const lut::Error& error) {
+                // The previous array and its bindings are intact on allocation failure.
+                mState->render.shadowMapResolution = mShadowMap.resolution;
+                std::fprintf(stderr, "Cannot switch shadow maps to %u. Keeping %u. %s\n",
+                    resolution, mShadowMap.resolution, error.what());
+                return;
+            }
+            UpdateShadowDescriptor();
+            ResetPortalShadowResources();
+            ResetPerformanceHistory();
+        }
+
         void UpdateSceneDescriptorSkybox()
         {
             if (mSceneDescriptors == VK_NULL_HANDLE || mIbl.sampler.handle == VK_NULL_HANDLE) return;
@@ -4152,12 +4170,11 @@ void InitSkybox()
         glm::vec3          mPortal2CameraTarget = glm::vec3(0.0f, 10.0f, -1.0f);
         glm::vec3          mPortal2CameraUp = glm::vec3(0.0f, 1.0f, 0.0f);
         float              mPortal2CameraFovDegrees = 75.0f;
-        lut::ImageWithView mShadowMap;
+        ShadowMapResources mShadowMap;
         std::array<lut::ImageWithView, 2> mPortalFarShadowImages;
         std::array<PortalFarShadowHistory, 2> mPortalFarShadowHistories;
         std::array<bool, 2> mPortalFarShadowInitialized{};
         std::array<uint32_t, 2> mPortalShadowResolutions{};
-        std::vector<VkImageView> mShadowCascadeViews;
 
         // Particles
         std::vector<std::unique_ptr<ParticleSystem>> allParticles;

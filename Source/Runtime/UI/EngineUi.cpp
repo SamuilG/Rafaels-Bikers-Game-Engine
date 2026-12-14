@@ -1593,6 +1593,7 @@ namespace engine {
             }
             if (render.path == RenderPath::Deferred)
                 ImGui::TextWrapped("Deferred uses 1x sampling. Enable TAA to smooth the main view and visible portal views.");
+            DrawShadowMapResolution(render.shadowMapResolution);
             ImGui::SeparatorText("Presentation");
             ImGui::Checkbox("VSync", &render.vsyncEnabled);
             if (ImGui::IsItemHovered())

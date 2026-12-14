@@ -7010,9 +7010,9 @@
                 96.55045
             ],
             "Rotation": [
-                180.0,
+                -180.0,
                 78.98009,
-                180.0
+                -180.0
             ],
             "Scale": [
                 2.0,
@@ -7028,9 +7028,9 @@
                 96.55045
             ],
             "Rotation": [
-                180.0,
+                -180.0,
                 78.98009,
-                180.0
+                -180.0
             ],
             "Scale": [
                 2.0,
@@ -7046,9 +7046,9 @@
                 72.66895
             ],
             "Rotation": [
-                180.0,
+                -180.0,
                 64.36643,
-                180.0
+                -180.0
             ],
             "Scale": [
                 2.0,
@@ -7064,9 +7064,9 @@
                 72.66895
             ],
             "Rotation": [
-                180.0,
+                -180.0,
                 64.36643,
-                180.0
+                -180.0
             ],
             "Scale": [
                 2.0,
@@ -7082,9 +7082,9 @@
                 277.64331
             ],
             "Rotation": [
-                180.0,
+                -180.0,
                 89.98022,
-                180.0
+                -180.0
             ],
             "Scale": [
                 2.0,
@@ -7370,9 +7370,9 @@
                 70.16124
             ],
             "Rotation": [
-                180.0,
+                -180.0,
                 89.98022,
-                180.0
+                -180.0
             ],
             "Scale": [
                 1.14044,
@@ -7388,9 +7388,9 @@
                 138.2093
             ],
             "Rotation": [
-                180.0,
+                -180.0,
                 -1e-05,
-                180.0
+                -180.0
             ],
             "Scale": [
                 2.0,
@@ -7604,9 +7604,9 @@
                 296.22412
             ],
             "Rotation": [
-                180.0,
+                -180.0,
                 -2e-05,
-                180.0
+                -180.0
             ],
             "Scale": [
                 2.0,
@@ -7640,9 +7640,9 @@
                 -229.42252
             ],
             "Rotation": [
-                180.0,
+                -180.0,
                 -2e-05,
-                180.0
+                -180.0
             ],
             "Scale": [
                 4.57695,
@@ -7748,9 +7748,9 @@
                 0.90153
             ],
             "Rotation": [
-                180.0,
+                -180.0,
                 89.98022,
-                180.0
+                -180.0
             ],
             "Scale": [
                 55.52971,
@@ -7766,9 +7766,9 @@
                 -93.55365
             ],
             "Rotation": [
-                180.0,
+                -180.0,
                 -2e-05,
-                180.0
+                -180.0
             ],
             "Scale": [
                 55.52971,
@@ -7784,9 +7784,9 @@
                 -0.87388
             ],
             "Rotation": [
-                180.0,
+                -180.0,
                 -89.98022,
-                180.0
+                -180.0
             ],
             "Scale": [
                 55.52971,
@@ -9025,7 +9025,7 @@
             "Rotation": [
                 154.97672,
                 -23.4722,
-                180.0
+                -180.0
             ],
             "Scale": [
                 1.0,
@@ -9116,6 +9116,7 @@
     ],
     "PortalShardEffectsAuthored": true,
     "renderSettings": {
+        "ambientOcclusionMode": 0,
         "bloom": {
             "clamp": 6.369999885559082,
             "softKnee": 0.8399999737739563,
@@ -9140,14 +9141,30 @@
         },
         "frustumCullingEnabled": false,
         "frustumCullingPadding": 0.5,
+        "gtaoBias": 0.014999999664723873,
+        "gtaoMaxRadiusPixels": 96.0,
+        "gtaoRadius": 1.5,
+        "gtaoStrength": 1.0,
+        "gtaoThickness": 0.3499999940395355,
         "iblEnabled": true,
         "lodEnabled": true,
         "mosaicEnabled": false,
         "msaaSamples": 1,
         "particlesEnabled": true,
         "path": 1,
+        "sceneScanner": {
+            "gaussianCenterDensity": 0.3499999940395355,
+            "gaussianSampleCount": 950000,
+            "gaussianScanTemplate": 0,
+            "restrictedMinRadiusPixels": 3.0
+        },
+        "shadowMapResolution": 2048,
+        "ssaoBias": 0.05000000074505806,
         "ssaoEnabled": true,
         "ssaoHalfResolution": true,
+        "ssaoPower": 7.0,
+        "ssaoRadius": 1.5,
+        "ssaoStrength": 1.0,
         "ssgi": {
             "enabled": true,
             "indirectOnly": false,

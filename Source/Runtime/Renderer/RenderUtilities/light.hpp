@@ -3,11 +3,12 @@
 #include <cstdint>
 #include <cmath>
 #include <algorithm>
+#include "../../UserState/ShadowMapResolution.hpp"
 
 namespace engine {
 inline constexpr uint32_t count = 4;
 inline constexpr uint32_t MAX_LIGHTS = 16;
-inline constexpr uint32_t kDirectionalShadowMapResolution = 4096;
+inline constexpr uint32_t kDirectionalShadowMapResolution = kDefaultShadowMapResolution;
 enum class LightType : uint32_t { Directional = 0, Point = 1, Spot = 2 };
 
 struct DirectionalShadowSettings {
@@ -101,13 +102,16 @@ struct DirectionalShadowFrame {
 };
 inline DirectionalShadowFrame BuildDirectionalShadowFrame(const DirectionalLightState& light,
     const glm::mat4& cameraView, float fov, float aspect, float nearPlane, float farPlane,
-    uint32_t resolution = kDirectionalShadowMapResolution) {
+    uint32_t layerResolution = kDirectionalShadowMapResolution, uint32_t portalResolution = 0) {
+    // Snap the projection to the raster grid. Only a portal using part of a
+    // physical layer needs a UV scale in the lighting and volumetric shaders.
+    const uint32_t resolution = portalResolution ? std::min(portalResolution, layerResolution) : layerResolution;
     DirectionalShadowFrame frame{light.light, MakeDirectionalShadowGpu(light), {}};
     if (light.castsShadows)
         frame.cascades = compute_csm_matrices(glm::vec3(frame.source.position), cameraView,
             fov, aspect, nearPlane, farPlane, light.shadow, resolution);
-    if (resolution < kDirectionalShadowMapResolution)
-        frame.parameters.raster.w = float(resolution) / float(kDirectionalShadowMapResolution);
+    if (resolution < layerResolution)
+        frame.parameters.raster.w = float(resolution) / float(layerResolution);
     if (frame.cascades.cascadeSplits.z <= 0) frame.parameters.raster.z = 0;
     return frame;
 }

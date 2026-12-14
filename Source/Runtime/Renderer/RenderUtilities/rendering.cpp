@@ -181,8 +181,7 @@ void record_commands(
 	VkDescriptorSet aPostProcDescriptors,
 	VkPipelineLayout aPostProcLayout,
 	VkPipeline aShadowPipe,
-	ImageAndView const& aShadowMap,
-	std::vector<VkImageView> const& aShadowCascadeViews,
+	ShadowMapResources const& aShadows,
 	bool particlesEnabled,
 	VkPipeline particlePipe,
 	const std::vector<std::unique_ptr<ParticleSystem>>& allParticles,
@@ -286,6 +285,9 @@ void record_commands(
 	engine::FrameGraphCapture graph(aFrameGraph);
 	graph.Pass("Frame setup / uploads", "Setup");
 	using GraphAccess = engine::FrameGraph::Access;
+	const auto& aShadowMap = aShadows.mainArray;
+	const uint32_t layerResolution = aShadows.resolution;
+	const uint32_t cacheResolution = PortalShadowCacheResolution(layerResolution);
 	constexpr uint32_t kSpotShadowLayer = kCascadeCount - 1;
 	const bool spotlightShadowEnabled = std::any_of(aSceneUniform.lights, aSceneUniform.lights + aSceneUniform.lightCount,
 		[](const engine::GpuLight& light) { return light.params.w == 2.0f; });
@@ -302,7 +304,7 @@ void record_commands(
 				VK_FORMAT_R8G8B8A8_UNORM, 1, true);
 		for (uint32_t layer = 0; layer < kCascadeCount; ++layer)
 			graph.Image(aShadowMap.image, "Shadow layer " + std::to_string(layer),
-				{kShadowMapResolution, kShadowMapResolution}, VK_FORMAT_D32_SFLOAT, 1, false, false, layer);
+				{layerResolution, layerResolution}, cfg::kShadowMapFormat, 1, false, false, layer);
 		auto portalImages = [&](std::string prefix, const ImageAndView* color, const ImageAndView* bright,
 			const ImageAndView* normal, const ImageAndView* depth, VkExtent2D extent) {
 			if (color && color->image) graph.Image(color->image, prefix + " color", extent);
@@ -788,7 +790,7 @@ void record_commands(
 	const auto shadowResolutionFor = [&](const glsl::SceneUniform& uniform, uint32_t layer) {
 		const float scale = uniform.directionalShadow.raster.w;
 		return layer < kSpotShadowLayer && scale > 0.0f
-			? static_cast<uint32_t>(float(kShadowMapResolution) * scale) : kShadowMapResolution;
+			? static_cast<uint32_t>(float(layerResolution) * scale) : layerResolution;
 	};
 	const auto isShadowCaster = [&](const RenderBatch& batch) {
 		return batch.castShadow && !batch.isPortalClone && batch.meshIndex < aMeshInfos.size() &&
@@ -837,7 +839,7 @@ void record_commands(
 			const auto lightFrustum = engine::BuildFrustum(shadowSceneUniform.lightVP[i]);
 			const uint32_t shadowResolution = shadowResolutionFor(shadowSceneUniform, i);
 			const VkExtent2D shadowExtent{ shadowResolution, shadowResolution };
-			VkImageView currentLayerView = aShadowCascadeViews[i];
+			VkImageView currentLayerView = aShadows.layerViews[i].handle;
 			if (graph) {
 				graph.Pass(i == kSpotShadowLayer ? "Shared spotlight shadow"
 					: std::string(graphView) + " shadow layer " + std::to_string(i), "Shadow");
@@ -989,7 +991,7 @@ void record_commands(
 		const auto sharedCopyAccess = store ? VK_ACCESS_2_TRANSFER_READ_BIT : VK_ACCESS_2_TRANSFER_WRITE_BIT;
 		if (graph) {
 			graph.Image(cache.image, std::string(graphView) + " far shadow cache",
-				{kPortalCachedShadowResolution, kPortalCachedShadowResolution}, cfg::kShadowMapFormat, 1, !store);
+				{cacheResolution, cacheResolution}, cfg::kShadowMapFormat, 1, !store);
 			graph.Pass(std::string(graphView) + (store ? " store far shadow" : " restore far shadow"), "Shadow");
 			graph.Viewport({resolution, resolution});
 			graph.Use(aShadowMap.image, store ? GraphAccess::CopySource : GraphAccess::CopyDestination, kFarShadowLayer);
@@ -1027,7 +1029,7 @@ void record_commands(
 			using ShadowAction = engine::PortalFarShadowAction;
 			const auto resolution = shadowResolutionFor(uniform, kFarShadowLayer);
 			auto action = ShadowAction::Render;
-			if (cache && cache->image && resolution <= kPortalCachedShadowResolution) {
+			if (cache && cache->image && resolution <= cacheResolution) {
 				const engine::PortalShadowKey key{uniform.camera, uniform.lightVP[kFarShadowLayer], resolution,
 					glm::vec2(uniform.directionalShadow.raster), farCasterFingerprint(uniform.lightVP[kFarShadowLayer]),
 					aPortalShadows->resourceRevision, aPortalShadows->skinFingerprint, aPortalShadows->lightEntityId};

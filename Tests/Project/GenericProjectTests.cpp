@@ -79,6 +79,8 @@ static void ValidateDocuments() {
     bad([](Json& j) { j["entities"][2]["parent"]=nullptr; j["entities"][2]["name"]="Parent"; }, "accepted duplicate sibling name");
     bad([](Json& j) { j["entities"][2]["model"]={{"instance","missing"},{"part",0}}; }, "accepted missing model import");
     bad([](Json& j) { j[kSceneRenderSettings]["msaaSamples"] = 3; }, "accepted an invalid MSAA sample count");
+    bad([](Json& j) { j[kSceneRenderSettings]["shadowMapResolution"] = 3072; }, "accepted an invalid shadow map tier");
+    bad([](Json& j) { j[kSceneRenderSettings]["shadowMapResolution"] = 2048.5; }, "accepted a fractional shadow map size");
     bad([](Json& j) { j[kSceneRenderSettings]["superResolution"] = 3; }, "accepted an unknown super-resolution mode");
     bad([](Json& j) { j[kSceneRenderSettings]["ambientOcclusionMode"] = 2; }, "accepted an unknown AO mode");
     bad([](Json& j) { j[kSceneRenderSettings]["ssaoRadius"] = 0; }, "accepted an out-of-range SSAO radius");
@@ -94,6 +96,15 @@ static void ValidateDocuments() {
     auto legacyRendering = valid;
     legacyRendering[kSceneRenderSettings] = {{"bloomExposure", 1.0}};
     const auto legacySettings = ReadSceneRenderSettings(legacyRendering);
+    Require(legacySettings && legacySettings->shadowMapResolution == 4096, "legacy scenes must retain 4096 shadow maps");
+    Require(ValidatedShadowMapResolution(0) == 4096 && ValidatedShadowMapResolution(8192) == 4096,
+        "unsupported runtime shadow map sizes must fall back to 4096");
+    for (uint32_t size : {1024u, 2048u, 4096u}) {
+        RenderSettings settings;
+        settings.shadowMapResolution = size;
+        Require(DeserializeRenderSettings(SerializeRenderSettings(settings)).shadowMapResolution == size,
+            "shadow map tier did not round trip");
+    }
     Require(legacySettings && legacySettings->volumetricLighting == VolumetricLightingSettings{},
         "legacy render settings did not retain the volumetric defaults");
     legacyRendering[kSceneRenderSettings]["volumetricLighting"] = {{"enabled", true}};
@@ -125,6 +136,7 @@ static void SaveRoundTrip() {
     scene["entities"][2]["parent"]="parent";
     RenderSettings settings;
     settings.bloomExposure = 0.8f;
+    settings.shadowMapResolution = 2048;
     settings.superResolution = SuperResolution::Dlaa;
     settings.environment.tint = {1.125f, 0.6f, 0.8f};
     settings.ambientOcclusionMode = AmbientOcclusionMode::Gtao;

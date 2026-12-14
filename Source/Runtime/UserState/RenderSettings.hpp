@@ -5,6 +5,7 @@
 #include "FramePerformance.hpp"
 #include "ModelResourceStatistics.hpp"
 #include "SceneScannerSettings.hpp"
+#include "ShadowMapResolution.hpp"
 
 namespace engine {
 enum class RenderPath : uint32_t { Forward, Deferred };
@@ -127,6 +128,7 @@ struct RenderSettings {
     bool taaEnabled = false;
     SuperResolution superResolution = SuperResolution::Off;
     float taaHistoryWeight = 0.9f;
+    uint32_t shadowMapResolution = kDefaultShadowMapResolution; // Side length in texels per layer.
     bool iblEnabled = true;
     EnvironmentLightingSettings environment;
     ToneMappingSettings toneMapping;

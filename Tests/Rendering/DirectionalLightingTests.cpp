@@ -31,6 +31,25 @@ int main() {
         Require(projectedRay.z < 0, "moving toward the light decreases shadow depth");
     }
     Finite(frame.cascades);
+    const auto fit = [&](uint32_t layer, uint32_t portal = 0) {
+        return BuildDirectionalShadowFrame(lighting.directional, view, glm::radians(60.0f), 1.6f,
+            0.1f, 1000, layer, portal);
+    };
+    const auto small = fit(1024);
+    for (const auto size : kShadowMapResolutions) {
+        const auto main = fit(size);
+        const auto portal = fit(size, 1024);
+        const auto crossing = fit(size, 4096);
+        Near(main.parameters.raster.w, 0, "main camera always samples the full layer");
+        Near(portal.parameters.raster.w, size == 1024 ? 0.0f : 1024.0f / size, "portal UV scale uses physical size");
+        Near(crossing.parameters.raster.w, 0, "portal transition cannot exceed its layer");
+        for (int i = 0; i < 3; ++i) {
+            Require(portal.cascades.lightVP[i] == small.cascades.lightVP[i], "portal snaps to its active texel grid");
+            Require(crossing.cascades.lightVP[i] == main.cascades.lightVP[i], "crossing snaps to the main grid");
+        }
+    }
+    Require(small.cascades.lightVP[0] != frame.cascades.lightVP[0], "changing resolution updates CSM snapping");
+    std::puts("PASS physical shadow sizes, portal sampling and texel snapping");
     sun.direction = NormalizeLightDirection({-1, -1, 0.8f});
     const auto changed = BuildSceneLighting({{42, "MainSun", parent, sun}});
     const auto changedFrame = BuildDirectionalShadowFrame(changed.directional, view, glm::radians(60.0f), 1.6f, 0.1f, 1000);

@@ -7,6 +7,7 @@
 #include "camera.hpp"
 #include "Ibl.hpp"
 #include "RenderParameters.hpp"
+#include <array>
 #include <cstddef>
 #include "light.hpp"
 #include <string>
@@ -22,8 +23,9 @@ namespace engine {
 
 
 struct ShadowMapResources {
-	lut::ImageWithView mainArray;           // 用于 Shader 采样的 2D_ARRAY 视图
-	std::vector<VkImageView> cascadeViews;  // 用于渲染的 K 个单层视图
+	lut::ImageWithView mainArray;
+	std::array<lut::ImageView, kCascadeCount> layerViews;
+	uint32_t resolution = 0;
 };
 
 
@@ -186,7 +188,7 @@ lut::ImageWithView create_vis_image(lut::VulkanWindow const&, lut::Allocator con
 lut::ImageWithView create_vis_image( lut::VulkanWindow const&, lut::Allocator const& );
 
 // p2_1.5 shadow mapping
-lut::ImageWithView create_shadow_map( lut::VulkanWindow const&, lut::Allocator const& );
+ShadowMapResources create_shadow_map(lut::VulkanWindow const&, lut::Allocator const&, uint32_t resolution);
 lut::Sampler create_shadow_sampler( lut::VulkanWindow const& );
 
 lut::PipelineLayout create_triangle_pipeline_layout( lut::VulkanContext const&, VkDescriptorSetLayout, VkDescriptorSetLayout );

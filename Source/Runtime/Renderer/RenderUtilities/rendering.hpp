@@ -1,6 +1,7 @@
 #pragma once
 
 #include <volk/volk.h>
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -118,7 +119,9 @@ struct PortalRenderResolution {
     VkExtent2D primary[2], nested[2];
 };
 
-inline constexpr uint32_t kPortalCachedShadowResolution = kShadowMapResolution / 2;
+inline constexpr uint32_t PortalShadowCacheResolution(uint32_t layerResolution) {
+    return std::min(layerResolution, 2048u);
+}
 
 struct PortalFarShadowTarget {
     VkImage image = VK_NULL_HANDLE;
@@ -226,8 +229,7 @@ void record_commands(
 	VkDescriptorSet aPostProcDescriptors,
 	VkPipelineLayout aPostProcLayout,
 	VkPipeline aShadowPipe,
-	ImageAndView const& aShadowMap,
-	std::vector<VkImageView> const& aShadowCascadeViews,
+	ShadowMapResources const& aShadows,
 	bool particlesEnabled,
 	VkPipeline particlePipe,
 	const std::vector<std::unique_ptr<ParticleSystem>>& allParticles,

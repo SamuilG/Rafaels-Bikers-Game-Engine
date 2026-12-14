@@ -107,6 +107,9 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
     root.Boolean("taaEnabled", settings.taaEnabled);
     root.Choice("superResolution", settings.superResolution, SuperResolution::Dlaa);
     root.Number("taaHistoryWeight", settings.taaHistoryWeight, 0.0f, 0.98f);
+    root.Number("shadowMapResolution", settings.shadowMapResolution);
+    if (settings.shadowMapResolution != ValidatedShadowMapResolution(settings.shadowMapResolution))
+        Reader::Invalid(root.Field("shadowMapResolution"), "expected 1024, 2048 or 4096 texels");
     root.Boolean("iblEnabled", settings.iblEnabled);
     root.Boolean("bloomEnabled", settings.bloomEnabled);
     root.Boolean("ssrEnabled", settings.ssrEnabled);
@@ -210,6 +213,7 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
         {"path", static_cast<std::uint32_t>(settings.path)}, {"vsyncEnabled", settings.vsyncEnabled},
         {"msaaSamples", settings.msaaSamples}, {"taaEnabled", settings.taaEnabled},
         {"superResolution", static_cast<std::uint32_t>(settings.superResolution)}, {"taaHistoryWeight", settings.taaHistoryWeight},
+        {"shadowMapResolution", settings.shadowMapResolution},
         {"iblEnabled", settings.iblEnabled}, {"bloomEnabled", settings.bloomEnabled},
         {"ssrEnabled", settings.ssrEnabled}, {"ssaoEnabled", settings.ssaoEnabled},
         {"ambientOcclusionMode", static_cast<std::uint32_t>(settings.ambientOcclusionMode)},

@@ -77,6 +77,12 @@ namespace engine {
         {"Inner Cone", "内锥角"}, {"Outer Cone", "外锥角"},
         {"Primary Directional Light", "主方向光"}, {"Cast Shadows", "投射阴影"},
         {"Directional Shadows", "方向光阴影"},
+        {"Shadow map resolution", "阴影贴图分辨率"},
+        {"Each of the three directional cascades and the spotlight uses this resolution.\n"
+            "Portal views can use lower resolutions. Smaller maps save GPU memory and soften shadow edges.",
+            "主方向光的三级级联和一个聚光灯的阴影贴图每层均使用此分辨率。\n"
+            "传送门视图会按需降低分辨率。较小的贴图能节省显存，但阴影边缘会变模糊。"},
+        {"Set shadow map resolution in Render Settings.", "可在“渲染设置”中调整阴影贴图分辨率。"},
         {"Shadow Distance", "阴影距离"}, {"First Split", "第一级分界"}, {"Second Split", "第二级分界"},
         {"Shadow Strength", "阴影强度"}, {"Receiver Bias", "接收偏移"}, {"Filter Radius", "过滤半径"},
         {"Cascade Blend", "级联混合"}, {"Shadow Depth Settings", "阴影深度设置"},

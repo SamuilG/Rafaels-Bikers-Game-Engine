@@ -11,6 +11,7 @@ void Require(bool ok, const char* message) { if (!ok) { std::fprintf(stderr,"FAI
 struct Fixture {
     ImGuiContext* context;
     engine::LightComponent light;
+    uint32_t resolution = engine::kDefaultShadowMapResolution;
     bool primary = true, requested = false;
     Fixture() {
         light.type = engine::LightType::Directional;
@@ -25,12 +26,17 @@ struct Fixture {
         items.clear(); ImGui::NewFrame(); ImGui::SetNextWindowPos({10,10},ImGuiCond_Always);
         ImGui::SetNextWindowSize({300,1400},ImGuiCond_Always); ImGui::Begin("Inspector");
         bool select = false; engine::DrawLightInspector(light,primary,select); requested |= select;
+        engine::DrawShadowMapResolution(resolution);
         ImGui::End(); ImGui::Render();
     }
     ImGuiID Id(const char* suffix) { return ImGui::FindWindowByName("Inspector")->GetID((std::string("###Light")+suffix).c_str()); }
     Item Control(const char* suffix) { const auto it=items.find(Id(suffix)); Require(it!=items.end(),"production light control exists"); return it->second; }
     void Click(const char* suffix, float fraction=0.02f) {
-        const auto b=Control(suffix).bounds; auto& io=ImGui::GetIO(); io.AddMousePosEvent(b.Min.x+b.GetWidth()*fraction,b.GetCenter().y);
+        const auto b=Control(suffix).bounds;
+        ClickPoint({b.Min.x+b.GetWidth()*fraction,b.GetCenter().y});
+    }
+    void ClickPoint(ImVec2 point) {
+        auto& io=ImGui::GetIO(); io.AddMousePosEvent(point.x, point.y);
         Frame(); Frame(); io.AddMouseButtonEvent(0,true); Frame(); io.AddMouseButtonEvent(0,false); Frame(); Frame();
     }
     void Number(const char* suffix,const char* value) {
@@ -57,6 +63,26 @@ void Controls() {
     Require(f.light.IsValid(),"edited light remains valid");
     std::puts("PASS real ImGui light/shadow edits, primary selection and disabled controls");
 }
+void ShadowMapResolution() {
+    Fixture f;
+    const auto combo = ImGui::FindWindowByName("Inspector")->GetID("##ShadowMapResolution");
+    for (const auto language : {engine::Language::English, engine::Language::Chinese}) {
+        engine::Translator::SetLanguage(language);
+        f.Frame();
+        for (uint32_t size : {1024u, 2048u, 4096u}) {
+            Require(items.contains(combo), "shadow resolution selector keeps its ID across languages");
+            f.ClickPoint(items.at(combo).bounds.GetCenter());
+            Require(!f.context->OpenPopupStack.empty(), "shadow map combo opens");
+            auto* popup = f.context->OpenPopupStack.back().Window;
+            const auto label = std::to_string(size) + " x " + std::to_string(size);
+            Require(popup && items.contains(popup->GetID(label.c_str())), "expected shadow map size is selectable");
+            f.ClickPoint(items.at(popup->GetID(label.c_str())).bounds.GetCenter());
+            Require(f.resolution == size, "shadow map selection updates render setting");
+        }
+    }
+    engine::Translator::SetLanguage(engine::Language::English);
+    std::puts("PASS bilingual shadow map resolution selection with real ImGui input");
+}
 void LanguageAndLayout() {
     Fixture f;
     for (auto language : {engine::Language::English,engine::Language::Chinese}) {
@@ -77,4 +103,4 @@ void ImGuiTestEngineHook_ItemAdd(ImGuiContext*,ImGuiID id,const ImRect& bb,const
 void ImGuiTestEngineHook_ItemInfo(ImGuiContext*,ImGuiID,const char*,ImGuiItemStatusFlags) {}
 void ImGuiTestEngineHook_Log(ImGuiContext*,const char*,...) {}
 const char* ImGuiTestEngine_FindItemDebugLabel(ImGuiContext*,ImGuiID) { return nullptr; }
-int main() { Controls(); LanguageAndLayout(); }
+int main() { Controls(); ShadowMapResolution(); LanguageAndLayout(); }

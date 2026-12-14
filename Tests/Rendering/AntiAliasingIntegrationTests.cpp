@@ -171,6 +171,25 @@ void RunEditorRegression() {
             Require(false, message);
         };
         expectFarShadowRefresh("A stationary root portal did not store then restore its far cascade");
+        for (const auto size : {1024u, 2048u, 4096u}) {
+            const auto previousSettings = renderer.GetFrameGraph().profileContext.settings;
+            state.render.shadowMapResolution = size;
+            expectFarShadowRefresh("Changing shadow resolution did not invalidate the portal cache");
+            const auto& graph = renderer.GetFrameGraph();
+            Require(graph.profileContext.settings != previousSettings, "Profiling mixed different shadow resolutions");
+            Require(std::count_if(graph.textures.begin(), graph.textures.end(), [&](const auto& target) {
+                return target.name.starts_with("Shadow layer ") && target.desc.width == size && target.desc.height == size;
+            }) == 4, "The four shadow layers must match the active setting");
+            Require(std::count_if(graph.passes.begin(), graph.passes.end(), [&](const auto& pass) {
+                return (pass.name.starts_with("Main shadow layer ") || pass.name == "Shared spotlight shadow") &&
+                    pass.viewportWidth == size && pass.viewportHeight == size;
+            }) == 4, "The main cascades and spotlight must fill the selected layers");
+            Require(std::any_of(graph.textures.begin(), graph.textures.end(), [&](const auto& target) {
+                return target.name == "Portal A far shadow cache" && target.desc.width == std::min(size, 2048u) &&
+                    target.desc.height == target.desc.width;
+            }), "Far shadow cache has an incorrect extent after changing shadow resolution");
+        }
+        std::cout << "PASS 4096 -> 1024 -> 2048 -> 4096 shadow layers, spotlight and portal cache refresh\n";
         renderer.SetPortalPreview(farPortal, {2,0,4}, {0,0,0});
         expectFarShadowRefresh("Changing the portal camera did not refresh its far cascade");
         auto changedSun = portalSun.get<LightComponent>();
@@ -226,6 +245,13 @@ void RunEditorRegression() {
             return pass.category == "Shadow" && pass.name.starts_with("Main ") &&
                 pass.viewportWidth == kShadowMapResolution && pass.viewportHeight == kShadowMapResolution;
         }) == 3, "The main view must keep its full-resolution directional cascades");
+        state.render.shadowMapResolution = 1024;
+        frame(); frame();
+        const auto& reduced = renderer.GetFrameGraph();
+        Require(portalViewCount(reduced) == 2 && std::all_of(reduced.passes.begin(), reduced.passes.end(), [](const auto& pass) {
+            return pass.category != "Shadow" || (pass.viewportWidth == 1024 && pass.viewportHeight == 1024);
+        }), "Recursive portal shadows must respect a reduced physical layer size");
+        state.render.shadowMapResolution = kDefaultShadowMapResolution;
         sharedSpot.destruct();
         portalSun.destruct();
         state.camera.RequestFree();

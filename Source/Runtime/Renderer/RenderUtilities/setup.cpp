@@ -1800,15 +1800,15 @@ lut::Sampler create_shadow_sampler(lut::VulkanWindow const& aWindow)
 	return lut::Sampler(aWindow.device, sampler);
 }
 
-lut::ImageWithView create_shadow_map(lut::VulkanWindow const& aWindow, lut::Allocator const& aAllocator)
+ShadowMapResources create_shadow_map(lut::VulkanWindow const& aWindow, lut::Allocator const& aAllocator, uint32_t resolution)
 {
 	// 1. 创建支持多层的图像
 	VkImageCreateInfo imageInfo{};
 	imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
 	imageInfo.imageType = VK_IMAGE_TYPE_2D;
 	imageInfo.format = cfg::kShadowMapFormat;
-	imageInfo.extent.width = kShadowMapResolution;
-	imageInfo.extent.height = kShadowMapResolution;
+	imageInfo.extent.width = resolution;
+	imageInfo.extent.height = resolution;
 	imageInfo.extent.depth = 1;
 	imageInfo.mipLevels = 1;
 	imageInfo.arrayLayers = kCascadeCount; // 核心：设为 4 层级联
@@ -1849,10 +1849,19 @@ lut::ImageWithView create_shadow_map(lut::VulkanWindow const& aWindow, lut::Allo
 		throw lut::Error("Unable to create main shadow map view: {}", lut::to_string(res));
 	}
 
-	// 提示：你可以在此处手动创建分层视图，或者在 main.cpp 中初始化它们
-	// 为了简化，这里返回 ImageWithView，稍后我们在 main.cpp 补充 cascadeViews 的创建
-
-	return lut::ImageWithView(aAllocator.allocator, image, allocation, mainView);
+	ShadowMapResources result;
+	result.mainArray = lut::ImageWithView(aAllocator.allocator, image, allocation, mainView);
+	result.resolution = resolution;
+	viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+	viewInfo.subresourceRange.layerCount = 1;
+	for (uint32_t i = 0; i < kCascadeCount; ++i) {
+		viewInfo.subresourceRange.baseArrayLayer = i;
+		VkImageView view = VK_NULL_HANDLE;
+		if (const auto res = vkCreateImageView(aWindow.device, &viewInfo, nullptr, &view); res != VK_SUCCESS)
+			throw lut::Error("Unable to create shadow layer {} view: {}", i, lut::to_string(res));
+		result.layerViews[i] = lut::ImageView(aWindow.device, view);
+	}
+	return result;
 }
 lut::Pipeline create_shadow_pipeline(lut::VulkanWindow const& aWindow, VkPipelineLayout aPipelineLayout)
 {

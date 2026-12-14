@@ -1,10 +1,30 @@
 #pragma once
 #include "../Renderer/RenderUtilities/light.hpp"
+#include "../UserState/ShadowMapResolution.hpp"
 #include "SwitchLanguage.hpp"
 #include <imgui.h>
 #include <string>
 
 namespace engine {
+inline void DrawShadowMapResolution(uint32_t& resolution) {
+    ImGui::SeparatorText(_SL("Shadow map resolution"));
+    const auto label = [](uint32_t size) {
+        return std::to_string(size) + " x " + std::to_string(size);
+    };
+    const uint32_t selected = ValidatedShadowMapResolution(resolution);
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::BeginCombo("##ShadowMapResolution", label(selected).c_str())) {
+        for (const uint32_t size : kShadowMapResolutions) {
+            if (ImGui::Selectable(label(size).c_str(), size == selected)) resolution = size;
+            if (size == selected) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", _SL("Each of the three directional cascades and the spotlight uses this resolution.\n"
+            "Portal views can use lower resolutions. Smaller maps save GPU memory and soften shadow edges."));
+}
+
 inline bool DrawLightInspector(LightComponent& authored, bool activePrimary, bool& makePrimary) {
     LightComponent light = authored;
     const auto label = [](const char* text, const char* id) { return std::string(_SL(text)) + "###Light" + id; };
@@ -69,9 +89,10 @@ inline bool DrawLightInspector(LightComponent& authored, bool activePrimary, boo
             changed |= ImGui::DragFloat(label("Depth Padding", "DepthPadding").c_str(), &s.depthPadding, 1, 0.01f, 10000, "%.1f m", ImGuiSliderFlags_AlwaysClamp);
             ImGui::TreePop();
         }
-        ImGui::TextDisabled("4096 x 4096 | 3 cascades");
         ImGui::EndDisabled();
     }
+    if (light.type != LightType::Point)
+        ImGui::TextWrapped("%s", _SL("Set shadow map resolution in Render Settings."));
     ImGui::PopItemWidth();
     if (!changed || !light.IsValid()) return false;
     authored = light;
