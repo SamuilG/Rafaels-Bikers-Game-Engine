@@ -1547,6 +1547,49 @@ namespace engine {
             s_Console.Draw(PanelTitle("Console", "OutputConsole").c_str(), &editor.showConsole);
     }
 
+    static void DrawRadianceCascadeSettings(RadianceCascadeSettings& rc) {
+        using RC = RadianceCascadeSettings;
+        ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
+        ImGui::SliderInt(_SL("RC cascades"), &rc.cascadeCount, RC::kMinCascadeCount, RC::kMaxCascadeCount,
+            "%d", ImGuiSliderFlags_AlwaysClamp);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", _SL("Splits the GI radius into distance intervals. Each farther cascade uses fewer probes and more directions."));
+        const char* spacings[] = {"4 px", "8 px"};
+        int spacing = rc.probeSpacing == RC::kProbeSpacings[1] ? 1 : 0;
+        if (ImGui::Combo(_SL("RC probe spacing"), &spacing, spacings, IM_ARRAYSIZE(spacings)))
+            rc.probeSpacing = RC::kProbeSpacings[spacing];
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", _SL("Distance between the nearest cascade's probes in render pixels. Smaller spacing preserves local detail at higher GPU cost."));
+        const char* directions[] = {"8", "16"};
+        int base = rc.baseDirections == RC::kBaseDirections[1] ? 1 : 0;
+        if (ImGui::Combo(_SL("RC base directions"), &base, directions, IM_ARRAYSIZE(directions)))
+            rc.baseDirections = RC::kBaseDirections[base];
+        ImGui::SliderInt(_SL("RC trace steps"), &rc.steps, RC::kMinSteps, RC::kMaxSteps,
+            "%d", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SliderFloat(_SL("RC interval scale"), &rc.intervalScale, RC::kMinIntervalScale, RC::kMaxIntervalScale,
+            "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", _SL("Higher values concentrate the inner cascades closer to the receiver while keeping the same GI radius."));
+        ImGui::SliderFloat(_SL("RC thickness"), &rc.thickness, RC::kMinThickness, RC::kMaxThickness,
+            "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", _SL("Estimated surface thickness in scene units. Larger values can catch missed hits but may occlude gaps."));
+        ImGui::SliderFloat(_SL("RC history weight"), &rc.temporalWeight, 0.0f, RC::kMaxTemporalWeight,
+            "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", _SL("Higher weights reduce flicker but respond more slowly to lighting changes. Set to zero to inspect a single frame."));
+        const char* views[] = {_SL("Normal shading"), _SL("Probe grid"), _SL("Cascade radiance"),
+            _SL("Transmittance"), _SL("Confidence")};
+        ImGui::Combo(_SL("RC debug view"), &rc.debugView, views, IM_ARRAYSIZE(views));
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", _SL("Diagnostic views override Show SSGI only and are not saved with the scene."));
+        rc.debugCascade = std::clamp(rc.debugCascade, 0, rc.cascadeCount - 1);
+        if (rc.debugView >= 1 && rc.debugView <= 3 && rc.cascadeCount > 1)
+            ImGui::SliderInt(_SL("RC debug cascade"), &rc.debugCascade, 0, rc.cascadeCount - 1, "C%d", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::PopItemWidth();
+        if (ImGui::Button(_SL("Reset Radiance Cascades"))) rc = RC{};
+    }
+
     void EngineUi::DrawRenderSettings(RenderSettings& render, const RenderOverrides& overrides, EditorState& editor,
         const RenderCapabilities& capabilities, const EyeAdaptationStatus& eyeStatus, bool sceneScannerAvailable) {
         if (!editor.showRenderSettings) return;
@@ -1705,7 +1748,8 @@ namespace engine {
             ImGui::SliderFloat(_SL("SSGI radius"), &render.ssgi.radius, 0.5f,
                 ScreenSpaceGiSettings::kMaxRadius, "%.1f", ImGuiSliderFlags_AlwaysClamp);
             int giMethod = static_cast<int>(render.ssgi.method);
-            const char* giMethods[] = {_SL("Visibility slices"), _SL("Ray march")};
+            const char* giMethods[] = {_SL("Visibility slices"), _SL("Ray march"), _SL("Radiance Cascades (RC)")};
+            static_assert(IM_ARRAYSIZE(giMethods) == static_cast<int>(ScreenSpaceGiMethod::RadianceCascades) + 1);
             if (ImGui::Combo(_SL("SSGI method"), &giMethod, giMethods, IM_ARRAYSIZE(giMethods)))
                 render.ssgi.method = static_cast<ScreenSpaceGiMethod>(giMethod);
             if (render.ssgi.method == ScreenSpaceGiMethod::VisibilitySlices) {
@@ -1717,6 +1761,8 @@ namespace engine {
                     ScreenSpaceGiSettings::kMaxThickness, "%.1f", ImGuiSliderFlags_AlwaysClamp);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("%s", _SL("Estimated surface depth in scene units. Thicker samples cover wider angles but can soften occlusion details."));
+            } else if (render.ssgi.method == ScreenSpaceGiMethod::RadianceCascades) {
+                DrawRadianceCascadeSettings(render.ssgi.rc);
             } else {
                 ImGui::SliderInt(_SL("SSGI rays"), &render.ssgi.rayCount, ScreenSpaceGiSettings::kMinRayCount,
                     ScreenSpaceGiSettings::kMaxRayCount, "%d", ImGuiSliderFlags_AlwaysClamp);
@@ -1726,12 +1772,12 @@ namespace engine {
             ImGui::Checkbox(_SL("Particle System"), &render.particlesEnabled);
             auto& fog = render.volumetricLighting;
             const bool fogAvailable = !diagnosticsActive && render.path == RenderPath::Deferred &&
-                !(UsesScreenSpaceGi(render) && render.ssgi.indirectOnly);
+                !(UsesScreenSpaceGi(render) && render.ssgi.DebugOnly());
             ImGui::BeginDisabled(!fogAvailable);
             ImGui::Checkbox(_SL("Volumetric Lighting"), &fog.enabled);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
                 ImGui::SetTooltip("%s", fogAvailable ? _SL("Scatters the primary directional light and spotlights through fog in the main view.")
-                    : _SL("Available in the Deferred Default view with Show SSGI only turned off."));
+                    : _SL("Available in the Deferred Default view with GI diagnostics turned off."));
             }
             if (fog.enabled) {
                 ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);

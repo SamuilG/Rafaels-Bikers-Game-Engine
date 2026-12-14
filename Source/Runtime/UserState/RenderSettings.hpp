@@ -73,7 +73,33 @@ struct GtaoSettings {
     float maxRadiusPixels = 96.0f;
     bool operator==(const GtaoSettings&) const = default;
 };
-enum class ScreenSpaceGiMethod : uint32_t { VisibilitySlices, RayMarch };
+enum class ScreenSpaceGiMethod : uint32_t { VisibilitySlices, RayMarch, RadianceCascades };
+
+struct RadianceCascadeSettings {
+    static constexpr int kMinCascadeCount = 1;
+    static constexpr int kMaxCascadeCount = 5;
+    static constexpr std::array<int, 2> kProbeSpacings{4, 8};
+    static constexpr std::array<int, 2> kBaseDirections{8, 16};
+    static constexpr int kMinSteps = 4;
+    static constexpr int kMaxSteps = 16;
+    static constexpr float kMinIntervalScale = 1.5f;
+    static constexpr float kMaxIntervalScale = 4.0f;
+    static constexpr float kMinThickness = 0.05f;
+    static constexpr float kMaxThickness = 5.0f;
+    static constexpr float kMaxTemporalWeight = 0.95f;
+
+    int cascadeCount = 4;
+    int probeSpacing = kProbeSpacings.front();
+    int baseDirections = kBaseDirections.front();
+    int steps = 8;
+    float intervalScale = 2.0f;
+    float thickness = 0.5f;
+    float temporalWeight = 0.85f;
+    // Diagnostics are transient and never saved with the scene.
+    int debugView = 0;
+    int debugCascade = 0;
+    bool operator==(const RadianceCascadeSettings&) const = default;
+};
 
 struct ScreenSpaceGiSettings {
     static constexpr float kMaxIntensity = 8.0f;
@@ -96,6 +122,10 @@ struct ScreenSpaceGiSettings {
     int sliceCount = 2;
     int sliceSteps = 12;
     float thickness = 1.0f;
+    RadianceCascadeSettings rc;
+    bool DebugOnly() const {
+        return indirectOnly || (method == ScreenSpaceGiMethod::RadianceCascades && rc.debugView != 0);
+    }
     bool operator==(const ScreenSpaceGiSettings&) const = default;
 };
 struct VolumetricLightingSettings {

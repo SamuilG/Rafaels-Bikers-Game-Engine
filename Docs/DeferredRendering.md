@@ -166,6 +166,53 @@ and [Screen Space Indirect Lighting with Visibility Bitmask](https://cdrinmatane
 intersection refinement. Radii above 12 scene units add up to 12 farther steps.
 **SSGI rays** sets the number of rays per half-resolution pixel (4–16, default 4).
 
+**Radiance Cascades (RC)** is an optional screen-space method for a single
+diffuse bounce. It uses the same strength, scene-unit radius and HDR source as
+the other two methods. Existing scenes retain their saved selection. New
+settings still default to Visibility slices with SSGI disabled.
+
+| RC control | Default | Effect |
+| --- | ---: | --- |
+| Cascades | 4 | Split the radius into 1–5 adjacent distance intervals |
+| Probe spacing | 4 px | Choose 4 or 8 native render pixels between C0 probes |
+| Base directions | 8 | Choose 8 or 16 full-sphere angular bins per C0 probe |
+| Trace steps | 8 | Take 4–16 depth steps per active direction per interval |
+| Interval scale | 2 | Set the ratio of successive outer distances from 1.5 to 4 |
+| Thickness | 0.5 | Set the depth slab for ray hits from 0.05 to 5 scene units |
+| History weight | 0.85 | Set the stationary history blend up to 0.95. Zero disables GI history blending. Ray directions stay fixed at every setting |
+
+At radius 4 the default intervals are [0, 0.5], [0.5, 1], [1, 2] and [2, 4].
+Each farther level doubles probe spacing and splits each direction into two
+equal solid-angle bins. A fullscreen pass for each level traces its interval
+and merges the next farther level into it. Each RGBA16F texel holds radiance
+in RGB and transmittance in alpha. A local opaque hit blocks farther light.
+Each 2×2 group of probes distributes its rays across the angular bins with
+a fixed spatial pattern. The frame number never rotates the rays, so a small
+bright surface cannot blink in and out of the same ray on a static input.
+Reconstruction weights neighboring probes by surface-plane distance and
+normal agreement. Far intervals fade out when too few probes match.
+The C0 resolve integrates the cosine-weighted hemisphere at half resolution.
+RC reprojects between the actual half-resolution sample centers, checking
+the depth and normal of each history tap. A 5×5 guided filter blends nearby
+probes before the material pass applies the bounce once. Camera motion, AA
+jitter and screen-edge visibility changes can still change the sampled hits.
+SSR and RC share the same depth hierarchy, including
+when SSR is off. Without hierarchy support RC falls back to native depth.
+
+**RC debug view** can show probe centers, merged radiance or transmittance for
+the selected level. **Confidence** shows the cosine-weighted fraction of
+directions blocked by screen-space hits at C0. These views bypass GI filtering
+and material response. They override **Show SSGI only** until **Normal shading**
+is selected. Diagnostic view and level are temporary. **Reset Radiance Cascades**
+resets RC controls and keeps the shared radius and strength.
+
+For a comparison, keep the camera and exposure fixed, select **Show SSGI only**
+and switch methods. Allow history to settle after each switch. Frame Graph
+reports **RC trace / merge Cn** and **RC irradiance resolve** in place of
+**SSGI ray trace**. The four default atlases use about 14.9 MiB at 1920 × 1080,
+allocated on first use and retained for switching. Thin surfaces can be missed
+between probes. The method cannot trace hidden or off-screen geometry.
+
 **Show SSGI only** displays the traced diffuse contribution before the usual
 exposure and tone mapping, with main-view transparency and Bloom excluded from
 that inspection. SSGI has its own temporal accumulation and works with TAA off.

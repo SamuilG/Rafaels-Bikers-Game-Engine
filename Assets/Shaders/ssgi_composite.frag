@@ -37,6 +37,10 @@ void main() {
         if (indirectOnly) color.rgb = vec3(0.0);
         return;
     }
+    if (rcDebugView() != 0) {
+        color.rgb = texelFetch(filteredIndirect, pixel / 2, 0).rgb;
+        return;
+    }
     vec3 bounced = vec3(0.0);
     vec4 center = surfaceGuide(pixel);
     if (center.w > 0.0 && ssgi.strength > 0.0) {

@@ -412,6 +412,8 @@ workspace "EngineWorkspace"
             buildinputs { "Assets/Shaders/ao_trace_parameters.glsl" }
         filter "files:Assets/Shaders/ssgi_trace.frag or files:Assets/Shaders/ssgi_temporal.frag or files:Assets/Shaders/ssgi_spatial.frag or files:Assets/Shaders/ssgi_composite.frag"
             buildinputs { "Assets/Shaders/ssgi_common.glsl" }
+        filter "files:Assets/Shaders/rc_trace.frag or files:Assets/Shaders/rc_resolve.frag"
+            buildinputs { "Assets/Shaders/rc_common.glsl", "Assets/Shaders/ssgi_common.glsl" }
         filter "files:Assets/Shaders/scene_effects.frag or files:Assets/Shaders/ssgi_composite.frag"
             buildinputs { "Assets/Shaders/deferred_screen_effects.glsl" }
         filter "files:Assets/Shaders/volumetric_integrate.frag or files:Assets/Shaders/volumetric_composite.frag or files:Assets/Shaders/volumetric_portal_composite.frag"

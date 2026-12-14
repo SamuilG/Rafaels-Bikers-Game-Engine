@@ -88,6 +88,15 @@ static void ValidateDocuments() {
     bad([](Json& j) { j[kSceneRenderSettings]["gtaoStrength"] = 2.5; }, "accepted an out-of-range GTAO strength");
     bad([](Json& j) { j[kSceneRenderSettings]["gtaoThickness"] = 1; }, "accepted an out-of-range GTAO thickness");
     bad([](Json& j) { j[kSceneRenderSettings]["gtaoMaxRadiusPixels"] = 257; }, "accepted an out-of-range GTAO screen radius");
+    bad([](Json& j) { j[kSceneRenderSettings]["ssgi"]["method"] = 3; }, "accepted an unknown GI method");
+    bad([](Json& j) { j[kSceneRenderSettings]["ssgi"]["rc"]["cascadeCount"] = 0; }, "accepted an empty cascade chain");
+    bad([](Json& j) { j[kSceneRenderSettings]["ssgi"]["rc"]["cascadeCount"] = 6; }, "accepted too many cascades");
+    bad([](Json& j) { j[kSceneRenderSettings]["ssgi"]["rc"]["probeSpacing"] = 6; }, "accepted unsupported probe spacing");
+    bad([](Json& j) { j[kSceneRenderSettings]["ssgi"]["rc"]["baseDirections"] = 12; }, "accepted unsupported RC directions");
+    bad([](Json& j) { j[kSceneRenderSettings]["ssgi"]["rc"]["steps"] = 17; }, "accepted too many RC steps");
+    bad([](Json& j) { j[kSceneRenderSettings]["ssgi"]["rc"]["intervalScale"] = 1; }, "accepted a non-growing RC interval");
+    bad([](Json& j) { j[kSceneRenderSettings]["ssgi"]["rc"]["thickness"] = 0; }, "accepted zero RC thickness");
+    bad([](Json& j) { j[kSceneRenderSettings]["ssgi"]["rc"]["temporalWeight"] = 1; }, "accepted excessive RC history weight");
     bad([](Json& j) { j[kSceneRenderSettings]["environment"]["tint"] = {1, 1}; }, "accepted a malformed IBL tint");
     bad([](Json& j) { j[kSceneRenderSettings]["volumetricLighting"]["anisotropy"] = 1; },
         "accepted out-of-range volumetric scattering anisotropy");
@@ -96,6 +105,15 @@ static void ValidateDocuments() {
     auto legacyRendering = valid;
     legacyRendering[kSceneRenderSettings] = {{"bloomExposure", 1.0}};
     const auto legacySettings = ReadSceneRenderSettings(legacyRendering);
+    Require(legacySettings && !legacySettings->ssgi.enabled &&
+        legacySettings->ssgi.method == ScreenSpaceGiMethod::VisibilitySlices, "changed the default GI mode");
+    const auto slices = DeserializeRenderSettings({{"ssgi", {{"enabled", true}, {"method", 0}}}}).ssgi;
+    const auto march = DeserializeRenderSettings({{"ssgi", {{"enabled", true}, {"method", 1}}}}).ssgi;
+    Require(slices.method == ScreenSpaceGiMethod::VisibilitySlices && march.method == ScreenSpaceGiMethod::RayMarch &&
+        slices.rc == RadianceCascadeSettings{} && march.rc == RadianceCascadeSettings{}, "changed legacy GI settings");
+    const auto rc = DeserializeRenderSettings({{"ssgi", {{"method", 2}, {"rc", {{"cascadeCount", 1}}}}}}).ssgi;
+    Require(rc.method == ScreenSpaceGiMethod::RadianceCascades && rc.rc == RadianceCascadeSettings{.cascadeCount = 1},
+        "partial RC configuration lost its defaults");
     Require(legacySettings && legacySettings->shadowMapResolution == 4096, "legacy scenes must retain 4096 shadow maps");
     Require(ValidatedShadowMapResolution(0) == 4096 && ValidatedShadowMapResolution(8192) == 4096,
         "unsupported runtime shadow map sizes must fall back to 4096");
@@ -144,6 +162,16 @@ static void SaveRoundTrip() {
     settings.ssao = {.radius = 1.25f, .strength = 0.5f, .bias = 0.07f, .power = 6.0f};
     settings.gtao = {.radius = 2.25f, .strength = 1.5f, .bias = 0.025f, .thickness = 0.55f, .maxRadiusPixels = 80.0f};
     settings.ssgi.enabled = true;
+    settings.ssgi.method = ScreenSpaceGiMethod::RadianceCascades;
+    settings.ssgi.rc = {.cascadeCount = 5, .probeSpacing = 8, .baseDirections = 16, .steps = 16,
+        .intervalScale = 4.0f, .thickness = 0.05f, .temporalWeight = 0.95f};
+    auto diagnostics = settings;
+    diagnostics.ssgi.rc.debugView = 3;
+    diagnostics.ssgi.rc.debugCascade = 2;
+    Require(diagnostics.ssgi.DebugOnly() && SerializeRenderSettings(diagnostics) == SerializeRenderSettings(settings),
+        "RC diagnostics must be active only during inspection and omitted from scene files");
+    diagnostics.ssgi.method = ScreenSpaceGiMethod::VisibilitySlices;
+    Require(!diagnostics.ssgi.DebugOnly(), "returning to SSGI retained the RC diagnostic view");
     settings.volumetricLighting = {.enabled = true, .density = 0.03f, .scatteringStrength = 1.75f,
         .anisotropy = -0.25f, .maxDistance = 75.0f, .stepCount = 24};
     settings.sceneScanner = {.gaussianSampleCount = 1'000'000, .restrictedMinRadiusPixels = 5.0f,

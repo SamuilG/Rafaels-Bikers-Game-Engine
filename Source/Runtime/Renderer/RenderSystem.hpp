@@ -1501,11 +1501,13 @@ namespace engine {
                     {mDepthBuffer.image, mDepthBuffer.view}, {mNormalImage.image, mNormalImage.view},
                     {mBrightImage.image, mBrightImage.view}, mDeferred.Albedo(), mDeferred.EmissiveMetallic(),
                     {motion.image, motion.view}, {mOffscreenImage.image, mOffscreenImage.view},
-                    {mSsrOutputImage.image, mSsrOutputImage.view}, {mSsaoRawImage.image, mSsaoRawImage.view}};
-                if (mSceneTargetsDirty || mScreenSpaceGi.NeedsConfigure(mSceneExtent, inputs)) {
+                    {mSsrOutputImage.image, mSsrOutputImage.view}, {mSsaoRawImage.image, mSsaoRawImage.view},
+                    &mSsrDepthHierarchy};
+                const auto& gi = mState->render.ssgi;
+                if (mSceneTargetsDirty || mScreenSpaceGi.NeedsConfigure(mSceneExtent, inputs, gi)) {
                     WaitForSceneResources(sceneResourcesIdle);
                     mDeferred.EnableGi(mWindow);
-                    mScreenSpaceGi.Configure(mWindow, mAllocator, inputs, mSceneExtent);
+                    mScreenSpaceGi.Configure(mWindow, mAllocator, inputs, gi, mSceneExtent);
                     mTemporalAa.ResetHistory();
                 }
             }
@@ -1992,7 +1994,7 @@ namespace engine {
             }
             const bool temporalEnabled = mState->render.taaEnabled && defaultMode && !dlssActive;
             const bool giEnabled = UsesScreenSpaceGi(mState->render) && defaultMode;
-            const bool indirectOnly = giEnabled && mState->render.ssgi.indirectOnly;
+            const bool indirectOnly = giEnabled && mState->render.ssgi.DebugOnly();
             const auto& volumeSettings = mState->render.volumetricLighting;
             VolumetricLightingFrame volumeFrame{mVolumetricLighting, volumeSettings};
             if (restrictedPlayerView) volumeFrame.lights = {false, lighting.LightMask(headlightId)};
@@ -2192,6 +2194,14 @@ namespace engine {
                 configuration.Add(settings.ssgi.sliceCount);
                 configuration.Add(settings.ssgi.sliceSteps);
                 configuration.Add(settings.ssgi.thickness);
+                if (settings.ssgi.method == ScreenSpaceGiMethod::RadianceCascades) {
+                    const auto& rc = settings.ssgi.rc;
+                    configuration.Add(rc.cascadeCount); configuration.Add(rc.probeSpacing);
+                    configuration.Add(rc.baseDirections); configuration.Add(rc.steps);
+                    configuration.Add(rc.intervalScale); configuration.Add(rc.thickness);
+                    configuration.Add(rc.temporalWeight); configuration.Add(rc.debugView);
+                    configuration.Add(rc.debugCascade);
+                }
                 configuration.Add(settings.iblEnabled); configuration.Add(settings.particlesEnabled); configuration.Add(settings.frustumCullingEnabled);
                 configuration.Add(settings.lodEnabled); configuration.Add(settings.mosaicEnabled); configuration.Add(settings.taaHistoryWeight);
                 configuration.Add(settings.bloomExposure); configuration.Add(settings.bloomStrength);

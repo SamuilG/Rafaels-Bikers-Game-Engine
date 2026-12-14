@@ -750,7 +750,7 @@ void record_commands(
         const bool temporal = aAntiAliasing && (view == 0 ? aAntiAliasing->temporal != nullptr : aAntiAliasing->portals[view < 3 ? 0 : 1] != nullptr);
         if (!draws.empty() || temporal || (view == 0 && aDlss))
             aComposition->SeedReactive(aCmdBuff, view, view != 0 && aPortalWave.wave.strength > 0.f, aFrameGraph, extent);
-        if (draws.empty() || (view == 0 && aGi && aGi->settings.indirectOnly)) return;
+        if (draws.empty() || (view == 0 && aGi && aGi->settings.DebugOnly())) return;
         aComposition->BeginTransparency(aCmdBuff, view, depth, aFrameGraph, extent);
         for (const auto& draw : draws) {
             const auto& batch = *draw.batch;
@@ -1934,7 +1934,8 @@ void record_commands(
 
 	const bool graphSsrDraw = aSceneUniform.renderMode == engine::view_mode::SSR ||
 		(aSceneUniform.renderMode == engine::view_mode::Default && aSsrEnabled);
-	if (graphSsrDraw && aSsrDepthHierarchy) aSsrDepthHierarchy->Record(aCmdBuff, graph);
+	const bool traceCascades = aGi && aGi->settings.method == engine::ScreenSpaceGiMethod::RadianceCascades;
+	if ((graphSsrDraw || traceCascades) && aSsrDepthHierarchy) aSsrDepthHierarchy->Record(aCmdBuff, graph);
 	graph.Pass(graphSsrDraw ? "SSR" : "SSR clear (disabled)", "Post process");
 	graph.Viewport(aImageExtent);
 	graph.Use(aSsrOutput.image, GraphAccess::Color);

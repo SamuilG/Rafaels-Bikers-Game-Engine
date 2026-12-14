@@ -28,6 +28,8 @@ void RunEditorRegression() {
             "Editor startup did not use the default IBL settings");
         Require(state.render.toneMapping.acesEnabled && state.render.bloomExposure == 4.5f,
             "Editor startup did not use the default tone mapping settings");
+        Require(!state.render.ssgi.enabled && state.render.ssgi.method == ScreenSpaceGiMethod::VisibilitySlices,
+            "Editor startup must keep screen-space GI opt-in and default to visibility slices");
         // This is a real editor frame loop, with a hidden GLFW window.
         ImGui::GetIO().IniFilename="Intermediate/Diagnostics/anti-aliasing/integration-layout.ini";
         state.editor.showRenderSettings=true; state.editor.editorViewportSkybox=true;
@@ -860,6 +862,78 @@ void RunEditorRegression() {
             Require(std::isfinite(graph.passes[trace].gpu.milliseconds.value_or(-1.0)) &&
                 graph.passes[trace].gpu.milliseconds.value_or(-1.0) >= 0.0, "Missing SSGI GPU timestamp");
         }
+        const auto checkCascades = [&]() {
+            const auto& graph = renderer.GetFrameGraph();
+            const auto& passes = graph.passes;
+            Require(!containsPass("SSGI ray trace") && containsPass("SSR") == state.render.ssrEnabled,
+                "Radiance cascades ran a second GI trace or changed the SSR switch");
+            Require(std::count_if(passes.begin(), passes.end(), [](const auto& pass) {
+                return pass.name.starts_with("SSR depth hierarchy / ");
+            }) == SsrDepthHierarchy::kLevelCount, "RC and SSR must share exactly one depth hierarchy");
+            Require(std::any_of(graph.dependencies.begin(), graph.dependencies.end(), [&](const auto& dep) {
+                return dep.hazard == FrameGraph::Hazard::ReadAfterWrite &&
+                    passes[dep.before].name.starts_with("SSR depth hierarchy / ") &&
+                    passes[dep.after].name.starts_with("RC trace / merge C");
+            }), "RC did not consume the current depth hierarchy");
+            const int count = state.render.ssgi.rc.cascadeCount;
+            Require(std::count_if(passes.begin(), passes.end(), [](const auto& pass) {
+                return pass.name.starts_with("RC trace / merge C");
+            }) == count, "Wrong number of active radiance cascades");
+            const auto consumes = [&](size_t reader, size_t writer) {
+                return std::any_of(graph.dependencies.begin(), graph.dependencies.end(), [&](const auto& dep) {
+                    return dep.before == writer && dep.after == reader && dep.hazard == FrameGraph::Hazard::ReadAfterWrite;
+                });
+            };
+            size_t reader = passIndex("RC irradiance resolve");
+            Require(consumes(passIndex("SSGI temporal resolve"), reader) &&
+                consumes(passIndex("SSGI spatial filter"), passIndex("SSGI temporal resolve")) &&
+                consumes(passIndex("SSGI upsample / HDR composition"), passIndex("SSGI spatial filter")),
+                "RC did not feed the shared temporal, spatial and HDR stages");
+            const auto depth = graphTexture("Scene depth");
+            const auto raw = graphTexture("SSGI radiance / confidence");
+            Require(raw.desc.width == (depth.desc.width + 1) / 2 && raw.desc.height == (depth.desc.height + 1) / 2 &&
+                passes[reader].viewportWidth == raw.desc.width && passes[reader].viewportHeight == raw.desc.height,
+                "RC irradiance did not match the rounded-up half-resolution target");
+            for (int level = 0; level < count; ++level) {
+                const auto writer = passIndex(("RC trace / merge C" + std::to_string(level)).c_str());
+                Require(consumes(reader, writer), "RC merge chain lost a farther interval");
+                reader = writer;
+            }
+        };
+        state.render.ssgi.method = ScreenSpaceGiMethod::RadianceCascades;
+        frame(); checkCascades();
+        Require(!samplesGiHistory(), "RC inherited visibility-slice history");
+        for (int i = 0; i < 8; ++i) frame();
+        Require(samplesGiHistory(), "RC never accumulated history");
+        const auto rcProfile = renderer.GetFrameGraph().profileContext.settings;
+        auto& rc = state.render.ssgi.rc;
+        rc.steps = 12;
+        frame();
+        Require(renderer.GetFrameGraph().profileContext.settings != rcProfile && !samplesGiHistory(),
+            "Changing RC samples must invalidate profiling and temporal history");
+        state.render.ssrEnabled = false;
+        rc.cascadeCount = 1;
+        frame(); checkCascades();
+        rc.cascadeCount = 5;
+        rc.probeSpacing = 8;
+        rc.baseDirections = 16;
+        frame(); checkCascades();
+        glfwSetWindowSize(renderer.GetGLFWWindow(), 887, 611);
+        for (int i = 0; i < 8; ++i) frame();
+        checkCascades();
+        rc.debugCascade = rc.cascadeCount - 1;
+        for (int view = 1; view <= 4; ++view) {
+            rc.debugView = view;
+            frame(); passIndex("RC irradiance resolve");
+        }
+        rc = {};
+        state.render.ssgi.method = ScreenSpaceGiMethod::VisibilitySlices;
+        frame();
+        Require(containsPass("SSGI ray trace") && !containsPass("RC irradiance resolve") &&
+            !containsPass("SSR depth hierarchy / 4 px") && !samplesGiHistory() && !traceSamplesHistory(),
+            "Switching back to SSGI retained RC passes or history");
+        state.render.ssrEnabled = true;
+        std::cout << "PASS RC hot switching, shared hierarchy with SSR on/off, merge chain, history, resize and diagnostics\n";
         state.render.ssgi.indirectOnly = true;
         state.render.eyeAdaptation.enabled = true;
         glfwSetWindowSize(renderer.GetGLFWWindow(), 913, 627);

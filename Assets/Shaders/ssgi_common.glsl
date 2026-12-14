@@ -15,6 +15,10 @@ layout(push_constant) uniform SsgiParameters {
 
 const uint ssgiHistoryValid = 1u;
 const uint ssgiAdaptiveSteps = 16u;
+const uint ssgiRadianceCascades = 32u;
+bool usesRc() { return (ssgi.flags & ssgiRadianceCascades) != 0u; }
+int rcDebugView() { return usesRc() ? int(ssgi.flags >> 24) : 0; }
+int rcSpacing(int level) { return ((ssgi.flags & 64u) != 0u ? 8 : 4) << level; }
 
 ivec2 ssgiSize() { return textureSize(ssgiDepth, 0); }
 ivec2 ssgiFullPixel(ivec2 halfPixel) { return min(halfPixel * 2 + 1, ssgiSize() - 1); }

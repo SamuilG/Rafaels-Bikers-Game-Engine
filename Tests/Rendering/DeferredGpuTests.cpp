@@ -674,6 +674,7 @@ void TestHdrEffects(Gpu& gpu) {
 }
 
 void TestVolumetricLighting(Gpu& gpu) {
+    constexpr float directionalMask = float(1u << 23u);
     constexpr uint32_t size = 7, half = (size + 1) / 2;
     constexpr size_t center = 3 * size + 3, centerRay = half + 1;
     constexpr VkFormat hdr = VK_FORMAT_R16G16B16A16_SFLOAT;
@@ -682,9 +683,10 @@ void TestVolumetricLighting(Gpu& gpu) {
         glm::mat4 inverseViewProjection{1.0f};
         glm::vec4 cameraPosition{0, 0, 0, 1};
         glm::vec4 medium{.1f, 1.25f, 0, 6};
-        glm::vec4 controls{16, 0, 0, 0};
+        glm::vec4 controls{16, 0, directionalMask, 0};
+        glm::vec4 restrictionCenterAndRadius{};
     } parameters;
-    static_assert(sizeof(Parameters) == 112);
+    static_assert(sizeof(Parameters) == 128);
     parameters.inverseViewProjection[2][2] = -8.0f;
 
     auto image = [&](uint32_t extent, VkFormat format, uint32_t layers = 1u) {
@@ -837,7 +839,7 @@ void TestVolumetricLighting(Gpu& gpu) {
 
     depths.fill(.5f);
     gpu.Upload(depth.image, size, 1, depths.data(), sizeof(depths), VK_IMAGE_ASPECT_DEPTH_BIT);
-    parameters.controls = {8, 0, 0, 4};
+    parameters.controls = {8, 0, directionalMask, 4};
     scene.clip = {0, 0, -1, -2};
     updateScene();
     // The first quarter-resolution sample lands at full pixel (2,2).
@@ -900,12 +902,14 @@ void TestVolumetricLighting(Gpu& gpu) {
     checkPixel(integrate()[centerRay], spotOnly, "A spotlight sampled another light's shadow layer");
     scene.lightPos = sunDirection;
     scene.lightColor = sunColor;
+    parameters.controls.z = directionalMask + 2;
     updateScene();
     checkPixel(integrate()[centerRay], {spotOnly[0] + surfaceS, spotOnly[1] + surfaceS * .5f,
         spotOnly[2] + surfaceS * .25f, 4}, "Spotlight and directional scattering must accumulate");
 
     // The far ray crosses this narrow cone in only .035 world units. It must
     // survive even when ordinary full-ray step intervals are much larger.
+    parameters.controls.z = 2;
     scene.lightPos = scene.lightColor = glm::vec4(0);
     spot[0] = {1, 0, -2.17f, 2};
     spot[1].w = 150;
@@ -1342,21 +1346,6 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
     gpu.Upload(source.image, size, 1, emission.data(), emission.size() * sizeof(Pixel));
     std::cout << "PASS adaptive SSGI slice steps on trusted history, full steps on reset, motion, disocclusion and edges\n";
 
-    // Trace the same floor/wall geometry with the production Deferred SSR
-    // shader. A bright, constant hit and a known environment make the specular
-    // correction predictable independently of which wall pixel is hit.
-    for (auto& normal : normals) normal[3] = .10f;
-    gpu.Upload(normal.image, size, 1, normals.data(), normals.size() * sizeof(Pixel));
-    const auto hitScene = texture({6,4,2,1});
-    const auto materialAo = texture({.75f,0,0,0});
-    const auto brdf = texture({.92f,.02f,0,1});
-    const auto reflectionTarget = image(size, format);
-    auto& cube = gpu.Image(1, VK_FORMAT_R32G32B32A32_SFLOAT, 6, true);
-    const Image environment{cube.image, cube.view};
-    std::array<Pixel, 6> environmentPixels;
-    environmentPixels.fill(Pixel{.5f,.5f,.5f,1});
-    gpu.Upload(environment.image, 1, 6, environmentPixels.data(), sizeof(environmentPixels));
-
     const auto makeHierarchy = [&](std::span<const float> sceneDepths, uint32_t extent) {
         constexpr uint32_t levels = 4;
         const uint32_t baseSize = ((extent + 31) / 32) * 8;
@@ -1401,6 +1390,188 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
         gpu.Submit();
         return hierarchy;
     };
+    const auto hierarchy = makeHierarchy(depths, size);
+    gpu.Upload(normal.image, size, 1, normals.data(), normals.size() * sizeof(Pixel));
+
+    // Exercise the production RC shaders using the same source, receivers and
+    // min/max hierarchy as the SSGI and SSR fixtures. The harness uses square
+    // images, so pad each 8-direction atlas to its longer (azimuth) dimension.
+    const auto rcTrace = pipeline("rc_trace.frag.spv");
+    const auto rcResolve = pipeline("rc_resolve.frag.spv");
+    constexpr uint32_t rcLevels = 4;
+    std::array<Image, rcLevels> atlases{};
+    std::array<uint32_t, rcLevels> atlasSize{};
+    for (uint32_t level = 0; level < rcLevels; ++level) {
+        const uint32_t spacing = 4u << level;
+        atlasSize[level] = ((size + spacing - 1) / spacing) * (4u << ((level + 1) / 2));
+        atlases[level] = image(atlasSize[level], format);
+    }
+    auto rc = parameters;
+    rc.radius = 4.7f;
+    rc.axes[0].w = .5f;
+    rc.axes[1].w = .85f;
+    rc.axes[2].w = 2.f;
+    constexpr uint32_t rcFlags = 32u | (rcLevels << 12) | (8u << 16);
+    const auto traceInterval = [&](uint32_t level, const Image& upper) {
+        bind(4, upper);
+        rc.flags = rcFlags | (level << 8);
+        DrawFullscreen(gpu, rcTrace.handle, atlasSize[level], {atlases[level]},
+            rawLayout, std::span(&set, 1), &rc, sizeof(rc));
+    };
+    const auto resolveRc = [&](uint32_t debug, uint32_t level) {
+        bind(4, atlases[level]);
+        rc.flags = rcFlags | (level << 8) | (debug << 24);
+        DrawFullscreen(gpu, rcResolve.handle, half, {raw}, rawLayout, std::span(&set, 1), &rc, sizeof(rc));
+        auto signal = gpu.Read(raw.image, half);
+        for (const auto& pixel : signal) {
+            for (const auto channel : pixel) Require(std::isfinite(channel), "Non-finite RC output");
+            Require(pixel[3] >= 0.f && pixel[3] <= 1.f, "RC resolve returned invalid confidence");
+        }
+        return signal;
+    };
+    const auto runRc = [&](const Image& ranges) {
+        bind(5, ranges); // Single-mip source disables hierarchy skipping.
+        for (uint32_t i = rcLevels; i > 0; --i)
+            traceInterval(i - 1, i == rcLevels ? source : atlases[i]);
+        return resolveRc(0, 0);
+    };
+    const auto perspectiveRc = runRc(source);
+    Require(perspectiveRc == runRc({hierarchy.image, hierarchy.view}),
+        "RC hierarchy skipping changed a visible hit or miss");
+    const auto firstFrame = rc.frame;
+    for (const auto frame : {1u, 2u, 255u, 256u}) {
+        rc.frame = frame;
+        Require(runRc(source) == perspectiveRc,
+            "Stationary RC rays changed with the frame number at the default history weight");
+    }
+    rc.frame = firstFrame;
+    float rcChroma = 0;
+    for (uint32_t y = 0; y < half; ++y) for (uint32_t x = 0; x < half; ++x) {
+        if (wallDistance[(y * 2 + 1) * size + x * 2 + 1] <= 0.f) continue;
+        const auto& radiance = perspectiveRc[y * half + x];
+        rcChroma = std::max(rcChroma, radiance[0] - radiance[1]);
+    }
+    Require(rcChroma > .0001f, "Perspective RC missed the sky-lit red wall");
+
+    rc.projection = projection;
+    for (int i = 0; i < 3; ++i) rc.axes[i] = glm::vec4(glm::vec3(glm::mat4(1)[i]), rc.axes[i].w);
+    rc.radius = 3.f;
+    gpu.Upload(depth.image, size, 1, flatDepths.data(), flatDepths.size() * sizeof(float), VK_IMAGE_ASPECT_DEPTH_BIT);
+    gpu.Upload(normal.image, size, 1, flatNormals.data(), flatNormals.size() * sizeof(Pixel));
+    gpu.Upload(source.image, size, 1, flatEmission.data(), flatEmission.size() * sizeof(Pixel));
+    const auto receiverPeak = [](const std::vector<Pixel>& signal) {
+        float red = 0;
+        for (uint32_t y = 0; y < half; ++y) for (uint32_t x = 0; x < half / 2; ++x)
+            red = std::max(red, signal[y * half + x][0]);
+        return red;
+    };
+    const auto singleFrame = runRc(source);
+    const float rcPeak = receiverPeak(singleFrame);
+    Require(rcPeak > .001f, "Orthographic RC missed the sloping emitter");
+    rc.axes[1].w = 0.f;
+    ++rc.frame;
+    Require(runRc(source) == singleFrame, "RC changed its angular samples when history was disabled");
+    --rc.frame;
+    bind(4, raw);
+    bind(5, motion);
+    bind(6, previousSignal);
+    bind(7, previousGuide);
+    rc.flags = rcFlags | 1u;
+    const auto temporalRc = [&]() {
+        DrawFullscreen(gpu, temporal.handle, half, {history, guide}, rawLayout, std::span(&set, 1), &rc, sizeof(rc));
+        return gpu.Read(history.image, half);
+    };
+    Require(temporalRc() == singleFrame, "RC blended history with zero weight");
+    rc.axes[1].w = .85f;
+    Require(temporalRc() != singleFrame, "RC failed to blend a valid history");
+
+    // The receiver is flat and the source has no blue. A blue impulse in
+    // history should contribute equally under opposite subpixel jitter.
+    constexpr size_t impulse = (half / 2) * half + half / 4;
+    std::vector<Pixel> blueImpulse(half * half, Pixel{});
+    blueImpulse[impulse][2] = 1.f;
+    gpu.Upload(previousSignal.image, half, 1, blueImpulse.data(), blueImpulse.size() * sizeof(Pixel));
+    auto jitteredRc = [&](float pixels) {
+        for (auto& m : motionPixels) m[0] = pixels / size;
+        gpu.Upload(motion.image, size, 1, motionPixels.data(), motionPixels.size() * sizeof(Pixel));
+        return temporalRc();
+    };
+    const auto positive = jitteredRc(.75f);
+    const auto negative = jitteredRc(-.75f);
+    Require(positive[impulse][2] > .4f && positive[impulse][2] < .5f &&
+        positive[impulse][2] == negative[impulse][2] &&
+        positive[impulse - 1][2] > .2f && positive[impulse - 1][2] == negative[impulse + 1][2],
+        "RC history failed to interpolate symmetrically around the receiver");
+    auto disjoint = priorGeometry;
+    disjoint[impulse][3] *= 2.f;
+    gpu.Upload(previousGuide.image, half, 1, disjoint.data(), disjoint.size() * sizeof(Pixel));
+    Require(jitteredRc(.75f)[impulse - 1][2] == 0.f, "RC history crossed a depth discontinuity");
+    disjoint[impulse] = priorGeometry[impulse];
+    disjoint[impulse][2] = -1.f;
+    gpu.Upload(previousGuide.image, half, 1, disjoint.data(), disjoint.size() * sizeof(Pixel));
+    Require(jitteredRc(-.75f)[impulse + 1][2] == 0.f, "RC history crossed a reversed normal");
+    for (auto& m : motionPixels) m[0] = 0.f;
+    gpu.Upload(motion.image, size, 1, motionPixels.data(), motionPixels.size() * sizeof(Pixel));
+    gpu.Upload(previousGuide.image, half, 1, priorGeometry.data(), priorGeometry.size() * sizeof(Pixel));
+    gpu.Upload(previousSignal.image, half, 1, confident.data(), confident.size() * sizeof(Pixel));
+    std::cout << "PASS stationary RC rays and subpixel history with depth and normal rejection\n";
+    runRc(source);
+    const auto probes = resolveRc(1, 1);
+    const auto radiance = resolveRc(2, 1);
+    const auto transmittance = resolveRc(3, 1);
+    const auto confidenceView = resolveRc(4, 0);
+    Require(probes != radiance && radiance != transmittance && confidenceView != transmittance,
+        "RC diagnostics did not select distinct probe, radiance, transmittance and confidence outputs");
+
+    // The local source has no blue. Inject a blue opaque far interval and
+    // verify that open directions inherit it while opaque hits keep their red.
+    const auto farBlue = texture({0,0,1,0});
+    rc.radius = 16.f; // Extend C0 far enough to cross the gap between probes.
+    traceInterval(0, farBlue);
+    rc.radius = 3.f;
+    const auto merged = gpu.Read(atlases[0].image, atlasSize[0]);
+    Require(std::any_of(merged.begin(), merged.end(), [](const Pixel& p) {
+        return p[2] > .9f && p[3] < .01f;
+    }), "RC did not propagate distant radiance and transmittance through an open direction");
+    Require(std::any_of(merged.begin(), merged.end(), [](const Pixel& p) {
+        return p[0] > .01f && p[2] < .01f && p[3] < .01f;
+    }), "RC did not block the far interval at an opaque near hit");
+
+    auto reversed = flatNormals;
+    for (size_t i = 0; i < reversed.size(); ++i)
+        if (flatEmission[i][0] > 0.f) reversed[i] = {1,0,0,1};
+    gpu.Upload(normal.image, size, 1, reversed.data(), reversed.size() * sizeof(Pixel));
+    Require(receiverPeak(runRc(source)) == 0.f, "RC emitted through a backface");
+    gpu.Upload(normal.image, size, 1, flatNormals.data(), flatNormals.size() * sizeof(Pixel));
+    gpu.Upload(bright.image, size, 1, portal.data(), portal.size() * sizeof(Pixel));
+    const auto isolated = runRc(source);
+    Require(std::all_of(isolated.begin(), isolated.end(), [](const Pixel& p) {
+        return p[0] == 0.f && p[1] == 0.f && p[2] == 0.f;
+    }), "RC used a Portal as an emitter");
+    auto receiverMask = portal;
+    for (auto& value : receiverMask) value[3] = value[3] == 2.f ? 1.f : 2.f;
+    gpu.Upload(bright.image, size, 1, receiverMask.data(), receiverMask.size() * sizeof(Pixel));
+    Require(receiverPeak(runRc(source)) == 0.f, "RC lit the Portal surface");
+    std::cout << "PASS four-level RC, interval occlusion, hierarchy parity, diagnostics, backfaces and Portal isolation"
+              << ", floor chroma=" << rcChroma << ", sloped emitter peak=" << rcPeak << '\n';
+
+    // Trace the same floor/wall geometry with the production Deferred SSR
+    // shader. A bright, constant hit and a known environment make the specular
+    // correction predictable independently of which wall pixel is hit.
+    gpu.Upload(bright.image, size, 1, clearMask.data(), clearMask.size() * sizeof(Pixel));
+    gpu.Upload(depth.image, size, 1, depths.data(), depths.size() * sizeof(float), VK_IMAGE_ASPECT_DEPTH_BIT);
+    for (auto& normal : normals) normal[3] = .10f;
+    gpu.Upload(normal.image, size, 1, normals.data(), normals.size() * sizeof(Pixel));
+    const auto hitScene = texture({6,4,2,1});
+    const auto materialAo = texture({.75f,0,0,0});
+    const auto brdf = texture({.92f,.02f,0,1});
+    const auto reflectionTarget = image(size, format);
+    auto& cube = gpu.Image(1, VK_FORMAT_R32G32B32A32_SFLOAT, 6, true);
+    const Image environment{cube.image, cube.view};
+    std::array<Pixel, 6> environmentPixels;
+    environmentPixels.fill(Pixel{.5f,.5f,.5f,1});
+    gpu.Upload(environment.image, 1, 6, environmentPixels.data(), sizeof(environmentPixels));
+
     auto sceneLayout = TestSetLayout(device, {2, 4}, true);
     auto materialLayout = TestSetLayout(device, {0, 2, 3});
     auto traceLayout = TestSetLayout(device, {0, 1, 2, 4});
@@ -1477,7 +1648,6 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
         return hit;
     };
     const auto dielectric = renderReflections(false);
-    const auto hierarchy = makeHierarchy(depths, size);
     Require(dielectric == renderReflectionsAt(false, {hierarchy.image, hierarchy.view}, size, reflectionTarget),
         "Hierarchical SSR changed a fine trace hit or miss");
     const auto withEnvironment = renderReflections(true);

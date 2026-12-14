@@ -9,6 +9,38 @@ layout(set = 0, binding = 7) uniform sampler2D historyGuide;
 layout(location = 0) out vec4 resolved;
 layout(location = 1) out vec4 guide;
 
+// RC history samples lie on full-resolution pixels 1, 3, 5, ... . Rounding
+// projected UVs to 2x2 blocks shifts the history by a whole texel under +0.5
+// pixel jitter. Interpolate about the actual centers and validate each tap.
+float rcHistory(ivec2 pixel, vec4 motion, vec4 surface, out vec4 signal) {
+    vec2 size = vec2(ssgiSize());
+    vec2 p = vec2(pixel) + motion.xy * size;
+    if (!(motion.w >= 0.5 && motion.z > 0.0) ||
+        !all(greaterThanEqual(p, vec2(-0.5))) || !all(lessThan(p, size - 0.5))) return 0.0;
+
+    vec2 last = vec2(textureSize(history, 0) - 1);
+    vec2 grid = (p - 1.0) * 0.5;
+    // Odd dimensions have a one-pixel gap between the last two samples.
+    grid = clamp(max(grid, last + (p - (size - 1.0))), vec2(0.0), last);
+    vec2 f = fract(grid);
+    float tolerance = max(0.035, motion.z * 0.025);
+    vec4 sum = vec4(0.0);
+    float support = 0.0;
+    for (int y = 0; y <= 1; ++y) for (int x = 0; x <= 1; ++x) {
+        vec2 bilinear = mix(1.0 - f, f, vec2(x, y));
+        float w = bilinear.x * bilinear.y;
+        if (w <= 0.0) continue;
+        ivec2 tap = ivec2(grid) + ivec2(x, y);
+        vec4 old = texelFetch(historyGuide, tap, 0);
+        if (old.w <= 0.0 || dot(surface.xyz, old.xyz) < 0.85 ||
+            abs(motion.z - old.w) > tolerance) continue;
+        sum += texelFetch(history, tap, 0) * w;
+        support += w;
+    }
+    signal = sum / max(support, 1e-5);
+    return smoothstep(0.0, 0.5, support);
+}
+
 void main() {
     ivec2 halfPixel = ivec2(gl_FragCoord.xy);
     ivec2 pixel = ssgiFullPixel(halfPixel);
@@ -16,29 +48,48 @@ void main() {
     guide = surfaceGuide(pixel);
     vec4 current = texelFetch(rawIndirect, halfPixel, 0);
     resolved = current;
+    if (rcDebugView() != 0) return;
     bool adaptive = (ssgi.flags & ssgiAdaptiveSteps) != 0u;
     if (adaptive) resolved.a = 0.0;
     if (guide.w <= 0.0 || (ssgi.flags & ssgiHistoryValid) == 0u) return;
 
     vec4 motion = texelFetch(motionVectors, pixel, 0);
-    ivec2 previous;
-    if (!reprojectGuide(historyGuide, pixel, guide, motion, 0.85, 0.025, previous)) return;
+    vec4 previousSignal;
+    float confidence = 1.0;
+    if (usesRc()) {
+        if (ssgi.viewAxes[1].w <= 0.0) return;
+        confidence = rcHistory(pixel, motion, guide, previousSignal);
+        if (confidence <= 0.0) return;
+    } else {
+        ivec2 previous;
+        if (!reprojectGuide(historyGuide, pixel, guide, motion, 0.85, 0.025, previous)) return;
+        previousSignal = texelFetch(history, previous, 0);
+    }
 
     vec4 low = current;
     vec4 high = current;
+    // Adjacent half pixels usually share the same probes. Bound the history
+    // against neighboring probes so a single missed ray cannot erase it.
+    int stride = usesRc() ? rcSpacing(0) / 2 : 1;
     for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
         if (x == 0 && y == 0) continue;
-        ivec2 tap = clamp(halfPixel + ivec2(x, y), ivec2(0), size - 1);
+        ivec2 tap = clamp(halfPixel + ivec2(x, y) * stride, ivec2(0), size - 1);
         if (guideWeight(guide, surfaceGuide(ssgiFullPixel(tap))) < 0.25) continue;
         vec4 sampleValue = texelFetch(rawIndirect, tap, 0);
         low = min(low, sampleValue);
         high = max(high, sampleValue);
     }
-    vec4 previousSignal = texelFetch(history, previous, 0);
     vec4 previousValue = clamp(previousSignal, low, high);
     float speedSquared = motionPixelsSquared(motion);
-    float weight = mix(0.85, 0.50, clamp(sqrt(speedSquared) / 20.0, 0.0, 1.0));
-    resolved = mix(current, previousValue, weight);
+    if (usesRc()) {
+        // A stable receiver still sees noisy long-distance angular bins. Ease
+        // the clamp there, restoring it fully for moving/disoccluding edges.
+        float clipWeight = mix(0.12, 1.0, smoothstep(1.0, 16.0, speedSquared));
+        previousValue = mix(previousSignal, previousValue, clipWeight);
+    }
+    float stableWeight = usesRc() ? ssgi.viewAxes[1].w : 0.85;
+    float weight = mix(stableWeight, min(stableWeight, 0.50), clamp(sqrt(speedSquared) / 20.0, 0.0, 1.0));
+    resolved = mix(current, previousValue, weight * confidence);
     if (adaptive) {
         // Accumulate confidence over multiple stable, reprojected frames.
         // A large neighborhood clamp indicates changing illumination or newly

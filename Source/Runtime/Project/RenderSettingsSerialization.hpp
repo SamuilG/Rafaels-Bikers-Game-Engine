@@ -157,10 +157,25 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
         ssgi->Number("intensity", gi.intensity, 0.0f, ScreenSpaceGiSettings::kMaxIntensity);
         ssgi->Number("radius", gi.radius, 0.5f, ScreenSpaceGiSettings::kMaxRadius);
         ssgi->Number("rayCount", gi.rayCount, ScreenSpaceGiSettings::kMinRayCount, ScreenSpaceGiSettings::kMaxRayCount);
-        ssgi->Choice("method", gi.method, ScreenSpaceGiMethod::RayMarch);
+        ssgi->Choice("method", gi.method, ScreenSpaceGiMethod::RadianceCascades);
         ssgi->Number("sliceCount", gi.sliceCount, ScreenSpaceGiSettings::kMinSliceCount, ScreenSpaceGiSettings::kMaxSliceCount);
         ssgi->Number("sliceSteps", gi.sliceSteps, ScreenSpaceGiSettings::kMinSliceSteps, ScreenSpaceGiSettings::kMaxSliceSteps);
         ssgi->Number("thickness", gi.thickness, ScreenSpaceGiSettings::kMinThickness, ScreenSpaceGiSettings::kMaxThickness);
+        if (const auto cascades = ssgi->Object("rc")) {
+            using RC = RadianceCascadeSettings;
+            auto& rc = gi.rc;
+            cascades->Number("cascadeCount", rc.cascadeCount, RC::kMinCascadeCount, RC::kMaxCascadeCount);
+            cascades->Number("probeSpacing", rc.probeSpacing);
+            if (rc.probeSpacing != RC::kProbeSpacings[0] && rc.probeSpacing != RC::kProbeSpacings[1])
+                Reader::Invalid(cascades->Field("probeSpacing"), "expected 4 or 8 pixels");
+            cascades->Number("baseDirections", rc.baseDirections);
+            if (rc.baseDirections != RC::kBaseDirections[0] && rc.baseDirections != RC::kBaseDirections[1])
+                Reader::Invalid(cascades->Field("baseDirections"), "expected 8 or 16 directions");
+            cascades->Number("steps", rc.steps, RC::kMinSteps, RC::kMaxSteps);
+            cascades->Number("intervalScale", rc.intervalScale, RC::kMinIntervalScale, RC::kMaxIntervalScale);
+            cascades->Number("thickness", rc.thickness, RC::kMinThickness, RC::kMaxThickness);
+            cascades->Number("temporalWeight", rc.temporalWeight, 0.0f, RC::kMaxTemporalWeight);
+        }
     }
     if (const auto volumetricLighting = root.Object("volumetricLighting")) {
         auto& fog = settings.volumetricLighting;
@@ -206,6 +221,7 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
     const auto& gtao = settings.gtao;
     const auto& env = settings.environment;
     const auto& gi = settings.ssgi;
+    const auto& rc = gi.rc;
     const auto& fog = settings.volumetricLighting;
     const auto& bloom = settings.bloom;
     const auto& scanner = settings.sceneScanner;
@@ -231,7 +247,10 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
         {"toneMapping", {{"acesEnabled", settings.toneMapping.acesEnabled}, {"acesCurve", settings.toneMapping.acesCurve}}},
         {"ssgi", {{"enabled", gi.enabled}, {"indirectOnly", gi.indirectOnly}, {"intensity", gi.intensity}, {"radius", gi.radius},
             {"rayCount", gi.rayCount}, {"method", static_cast<std::uint32_t>(gi.method)}, {"sliceCount", gi.sliceCount},
-            {"sliceSteps", gi.sliceSteps}, {"thickness", gi.thickness}}},
+            {"sliceSteps", gi.sliceSteps}, {"thickness", gi.thickness},
+            {"rc", {{"cascadeCount", rc.cascadeCount}, {"probeSpacing", rc.probeSpacing},
+                {"baseDirections", rc.baseDirections}, {"steps", rc.steps}, {"intervalScale", rc.intervalScale},
+                {"thickness", rc.thickness}, {"temporalWeight", rc.temporalWeight}}}}},
         {"volumetricLighting", {{"enabled", fog.enabled}, {"density", fog.density}, {"scatteringStrength", fog.scatteringStrength},
             {"anisotropy", fog.anisotropy}, {"maxDistance", fog.maxDistance}, {"stepCount", fog.stepCount}}},
         {"bloom", {{"threshold", bloom.threshold}, {"softKnee", bloom.softKnee}, {"spread", bloom.spread}, {"clamp", bloom.clamp}}},

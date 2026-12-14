@@ -7,15 +7,18 @@
 namespace engine {
 class FrameGraph;
 class TemporalAntiAliasing;
+class SsrDepthHierarchy;
 
 class ScreenSpaceGi {
 public:
     struct Inputs {
         ImageAndView depth, normal, bright, albedo, emissiveMetallic, motion, color, ssr, ssao;
+        const SsrDepthHierarchy* hierarchy{};
     };
 
-    bool NeedsConfigure(VkExtent2D, const Inputs&) const;
-    void Configure(const labut2::VulkanWindow&, const labut2::Allocator&, const Inputs&, VkExtent2D extent = {});
+    bool NeedsConfigure(VkExtent2D, const Inputs&, const ScreenSpaceGiSettings&) const;
+    void Configure(const labut2::VulkanWindow&, const labut2::Allocator&, const Inputs&,
+        const ScreenSpaceGiSettings&, VkExtent2D extent);
     ImageAndView RadianceSource() const { return {mSource.image, mSource.view}; }
     // The input depth is depth-read-only; all other inputs are shader-read-only.
     void Record(VkCommandBuffer, const ImageAndView& output, const glsl::SceneUniform&,
@@ -26,6 +29,11 @@ private:
         labut2::ImageWithView signal, guide;
         VkDescriptorSet trace{}, temporal{}, spatial{}, composite{};
     };
+    struct Cascade {
+        labut2::ImageWithView intervals;
+        VkExtent2D extent{};
+        VkDescriptorSet trace{}, resolve{};
+    };
     void Draw(VkCommandBuffer, VkPipeline, VkDescriptorSet, VkExtent2D, std::span<const ImageAndView>,
         const void* parameters) const;
 
@@ -34,9 +42,12 @@ private:
     labut2::ImageWithView mSource;
     labut2::ImageWithView mRaw, mFiltered;
     std::array<History, 2> mHistory;
+    std::array<Cascade, RadianceCascadeSettings::kMaxCascadeCount> mCascades;
+    int mCascadeCount{}, mProbeSpacing{}, mBaseDirections{};
     labut2::DescriptorSetLayout mSetLayout;
     labut2::PipelineLayout mLayout;
     labut2::Pipeline mTrace, mTemporal, mSpatial, mComposite;
+    labut2::Pipeline mRcTrace, mRcResolve;
     labut2::Sampler mSampler;
     labut2::DescriptorPool mPool;
     bool mHistoryLayoutsReady = false;
