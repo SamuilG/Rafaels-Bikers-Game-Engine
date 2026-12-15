@@ -11,10 +11,10 @@ Source spec: Docs/SpaceBikeHandoff.md
 
 ## Phase 2: Engine integration
 - [x] Task 3: Additive Jolt sphere body helpers + orbit/collision Jolt test
-- [ ] Task 4: SpaceBikeScene, visuals, input, camera, project dispatch
+- [x] Task 4: SpaceBikeScene, visuals, input, camera, project dispatch
 
 ## Checkpoint: Integration
-- [ ] Source review for API/compile correctness; pure tests still pass
+- [x] Source review for API/compile correctness; pure tests still pass
 
 ## Phase 3: Verification assets
 - [ ] Task 5: Windows test runner scripts and verification report

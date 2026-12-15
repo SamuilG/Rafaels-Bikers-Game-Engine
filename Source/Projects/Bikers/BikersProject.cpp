@@ -1,5 +1,6 @@
 #include "BikersProject.hpp"
 
+#include "SpaceBike/SpaceBikeScene.hpp"
 #include "Runtime/Project/ProjectDescriptor.hpp"
 #include "Runtime/Scene/level1.hpp"
 #include "Runtime/Renderer/RenderSystem.hpp"
@@ -14,6 +15,23 @@ namespace engine::bikers {
 ApplicationOptions CreateOptions(const ProjectDescriptor& project, bool editor) {
     if (project.contentModule != "bikers")
         throw std::runtime_error("Bikers project cannot load content module: " + project.contentModule);
+    if (project.startupScene == "space_bike") {
+        ApplicationOptions options;
+        options.createScene = [] { return std::make_unique<spacebike::SpaceBikeScene>(); };
+        options.windowTitle = editor ? "Steer Engine - " + project.name : project.name + " - Demo";
+        options.imguiIniPath = (project.filePath.parent_path() / ".steer" /
+            (editor ? "Editor.ini" : "Demo.ini")).string();
+        options.editorAvailable = editor;
+        options.showEditorInitially = editor;
+        options.runtimeUiEnabled = false;
+        options.startPlaying = !editor;
+        options.editingProject = editor;
+        options.playInEditorAvailable = editor;
+        options.sceneSnapshotPath = ProjectPathText(project.snapshotPath);
+        options.editorCameraPosition = glm::vec3(-12.0f, 112.0f, 14.0f);
+        options.editorCameraTarget = glm::vec3(0.0f, 101.0f, 0.0f);
+        return options;
+    }
     if (project.startupScene != "level1")
         throw std::runtime_error("Bikers project does not provide startup scene: " + project.startupScene);
 

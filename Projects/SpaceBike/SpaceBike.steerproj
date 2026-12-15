@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "name": "Space Bike",
+  "contentModule": "bikers",
+  "startupScene": "space_bike",
+  "assetRoot": "../../Assets",
+  "sceneSnapshot": "Scenes/SpaceBike.snapshot.json"
+}
