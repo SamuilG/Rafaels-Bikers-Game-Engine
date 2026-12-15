@@ -3,7 +3,7 @@
 Source spec: Docs/SpaceBikeHandoff.md
 
 ## Phase 1: Pure logic foundations
-- [ ] Task 1: SpaceBike config, orbit/surface math, and validation
+- [x] Task 1: SpaceBike config, orbit/surface math, and validation
 - [ ] Task 2: SpaceBike driving controller state machine
 
 ## Checkpoint: Pure logic
