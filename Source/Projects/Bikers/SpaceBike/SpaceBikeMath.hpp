@@ -20,15 +20,17 @@ inline glm::vec3 SafeNormalize(const glm::vec3& value, const glm::vec3& fallback
     return value / std::sqrt(lengthSquared);
 }
 
-inline glm::vec3 OrbitOffset(float orbitRadius, float period, float phase, float time) {
-    const float angle = phase + glm::two_pi<float>() * time / period;
-    return glm::vec3(std::cos(angle) * orbitRadius, 0.0f, std::sin(angle) * orbitRadius);
+inline glm::vec3 OrbitOffset(float orbitRadius, float period, float phase, double time) {
+    const double angle = static_cast<double>(phase) +
+        glm::two_pi<double>() * time / static_cast<double>(period);
+    return glm::vec3(static_cast<float>(std::cos(angle) * orbitRadius), 0.0f,
+        static_cast<float>(std::sin(angle) * orbitRadius));
 }
 
 // Fixed bodies keep their supplied world centers (read from physics bodies at runtime);
 // orbiting bodies are resolved analytically from their parent's center at `time`.
 inline std::vector<glm::vec3> ResolveBodyCenters(const SpaceBikeConfig& config,
-    const std::vector<glm::vec3>& fixedCenters, float time) {
+    const std::vector<glm::vec3>& fixedCenters, double time) {
     const int count = static_cast<int>(config.bodies.size());
     std::vector<glm::vec3> centers(count, glm::vec3(0.0f));
     std::vector<char> state(count, 0);

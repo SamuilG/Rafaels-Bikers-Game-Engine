@@ -10,7 +10,7 @@ Source spec: Docs/SpaceBikeHandoff.md
 - [x] Native clang++ tests for config/orbit/kinematics/controller pass
 
 ## Phase 2: Engine integration
-- [ ] Task 3: Additive Jolt sphere body helpers + orbit/collision Jolt test
+- [x] Task 3: Additive Jolt sphere body helpers + orbit/collision Jolt test
 - [ ] Task 4: SpaceBikeScene, visuals, input, camera, project dispatch
 
 ## Checkpoint: Integration

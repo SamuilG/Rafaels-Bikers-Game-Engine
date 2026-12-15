@@ -63,6 +63,13 @@ namespace engine {
         // returns the BodyID (use .GetIndexAndSequenceNumber() to pass to ECS).
         JPH::BodyID create_sphere_body(const glm::vec3& position, float radius = 0.5f);
 
+        // Additive sphere body helpers for celestial bodies and gravity-free vehicles.
+        // They do not change create_sphere_body or the global gravity.
+        JPH::BodyID create_static_sphere_body(const glm::vec3& position, float radius);
+        JPH::BodyID create_kinematic_sphere_body(const glm::vec3& position, float radius);
+        JPH::BodyID create_vehicle_sphere_body(const glm::vec3& position, float radius,
+            const glm::quat& rotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f), float mass = 100.0f);
+
         // Create a large static ground plane body at the given y elevation.
         void create_ground_plane(float y = -0.5f);
 
