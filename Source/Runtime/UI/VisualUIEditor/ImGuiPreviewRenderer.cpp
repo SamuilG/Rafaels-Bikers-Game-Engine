@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <format>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -787,7 +788,27 @@ namespace engine {
             drawList->AddText(font, effectiveFontSize, textPos, color, text.c_str(), nullptr, wrapWidth);
         }
 
+        void WarmHudDigits(const UIScreen& screen, const UIElement& element, ImFont* font, float size) {
+            if (screen.GetName() != "HUD" || !element.runtimeMutable) return;
+            for (const auto& binding : screen.GetBindings()) {
+                if (binding.targetElementId != element.GetId() ||
+                    binding.targetProperty != UIBindingTargetProperty::TextText || !binding.lastAppliedValue) continue;
+                const auto type = binding.lastAppliedValue->GetType();
+                if (type != UIValueType::Float && type != UIValueType::Int &&
+                    binding.sourceKey != "race.lapTime" && binding.sourceKey != "race.bestLapTime") continue;
+
+                // Bake all digits with this label's first atlas upload. ImGui caches
+                // glyphs per size, so subsequent lookups need no allocation or GPU wait.
+                if (!font) font = ImGui::GetFont();
+                if (auto* baked = font->GetFontBaked(size)) {
+                    for (const char c : std::string_view("0123456789.:")) baked->FindGlyph(c);
+                }
+                return;
+            }
+        }
+
         void RenderElement(
+            const UIScreen& screen,
             const UIElement& element,
             const UIRect& parentRect,
             ImDrawList* drawList,
@@ -856,6 +877,7 @@ namespace engine {
                 break;
             }
             case UIElementType::Text: {
+                WarmHudDigits(screen, element, previewFont, scaledFontSize);
                 const auto* text = dynamic_cast<const UIText*>(&element);
                 const std::string previewText = text ? text->text : element.GetName();
                 DrawText(
@@ -1003,7 +1025,7 @@ namespace engine {
             UIRenderContext childContext = context;
             childContext.opacityMultiplier = effectiveOpacity;
             for (const UIElement* child : GetChildrenSortedForDraw(element)) {
-                RenderElement(*child, elementRect, drawList, childContext, theme, textureResolver, hoveredElementId, pressedElementId);
+                RenderElement(screen, *child, elementRect, drawList, childContext, theme, textureResolver, hoveredElementId, pressedElementId);
             }
         }
 
@@ -1042,7 +1064,7 @@ namespace engine {
         }
 
         const auto theme = LoadUiTheme(screen.GetThemePath());
-        RenderElement(*screen.GetRootCanvas(), rootRect, drawList, screenContext, theme.get(), mTextureResolver, hoveredElementId, pressedElementId);
+        RenderElement(screen, *screen.GetRootCanvas(), rootRect, drawList, screenContext, theme.get(), mTextureResolver, hoveredElementId, pressedElementId);
     }
 
 } // namespace engine

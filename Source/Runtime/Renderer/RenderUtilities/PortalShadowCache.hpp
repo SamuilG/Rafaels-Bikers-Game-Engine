@@ -35,6 +35,16 @@ enum class PortalFarShadowAction { Render, Store, Restore };
 
 class PortalFarShadowHistory {
 public:
+    // A moving view cannot hit a different camera's depth. Avoid enumerating
+    // and hashing every caster in the full light frustum until the eye stops.
+    bool TrackCamera(const glm::mat4& camera) {
+        const bool stationary = mLastCamera && *mLastCamera == camera;
+        mLastCamera = camera;
+        if (stationary || (mStored && mStored->camera == camera)) return true;
+        mPrevious.reset();
+        return false;
+    }
+
     PortalFarShadowAction Update(const PortalShadowKey& key) {
         const bool stable = mPrevious && *mPrevious == key;
         mPrevious = key;
@@ -47,11 +57,13 @@ public:
     }
 
     void Reset() {
+        mLastCamera.reset();
         mPrevious.reset();
         mStored.reset();
     }
 
 private:
+    std::optional<glm::mat4> mLastCamera;
     std::optional<PortalShadowKey> mPrevious;
     std::optional<PortalShadowKey> mStored;
 };

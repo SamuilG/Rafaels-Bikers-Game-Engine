@@ -123,7 +123,7 @@ namespace lut = labut2;
 #include <unordered_map>
 #include "ModelAssetSlots.hpp"
 #include "../Scene/ModelAsset.hpp"
-#include "../Scene/HlodBuilder.hpp"
+#include "../Scene/HlodCache.hpp"
 #include "RenderUtilities/frustum.hpp"
 #include "../UI/CameraGizmoGeometry.hpp"
 namespace glsl {
@@ -303,7 +303,6 @@ namespace engine {
             std::function<void(size_t)> groupRemoved = {};
             std::function<bool(size_t)> ownershipQuery = {};
             uint32_t runtimeMaterial = 0;
-            uint32_t portalMesh = UINT32_MAX;
             bool portalEnabled = false;
             bool portal2Enabled = false;
             bool portalsLinked = false;
@@ -334,7 +333,7 @@ namespace engine {
             if (!mSceneManager) return;
             mCheckpointReplica = mSceneManager->CaptureCheckpointReplica(bike, bodyId, position, yaw);
             mCheckpointReplica.waveSeed = ++mCheckpointWaveSequence;
-            mCheckpointSurfaceDirty = !mCheckpointReplica.surfaceParticles.empty();
+            mCheckpointSurfaceDirty = false;
             mCheckpointReplicaStartedAt = mState->effects.portalEffectTime;
             ResetTemporalHistory();
         }
@@ -342,7 +341,6 @@ namespace engine {
             if (mCheckpointReplica.rigid.empty() && mCheckpointReplica.skinned.empty()) return;
             mCheckpointReplica = {};
             mCheckpointSurfaceDirty = false;
-            ResetTemporalHistory();
         }
         void ResetPerformanceHistory(bool resetTemporal = true) {
             if (mState) mState->renderStats.performance.Reset();
@@ -465,8 +463,11 @@ namespace engine {
             }
             StopPortalShardPreview();
             mPortalShardBursts.clear();
+            mPortalGradeHandoff = {};
             ClearCheckpointReplica();
             mSceneManager = scene;
+            mRigidRenderCandidates.clear();
+            mPortalGroundScene = nullptr;
             mAnimationSystem = animation;
             mSceneRenderer.SetSource(scene);
             mEditorScene.SetScene(scene);
@@ -485,7 +486,6 @@ namespace engine {
             saved.groupRemoved = std::exchange(mParticleGroupRemovedCallback, std::function<void(size_t)>{});
             saved.ownershipQuery = std::exchange(mParticleGroupOwnershipQuery, std::function<bool(size_t)>{});
             saved.runtimeMaterial = std::exchange(mRuntimeMatIndex, uint32_t(0));
-            saved.portalMesh = std::exchange(mPortalMeshIndex, uint32_t(UINT32_MAX));
             saved.portalEnabled = std::exchange(mPortalEnabled, bool(false));
             saved.portal2Enabled = std::exchange(mPortal2Enabled, bool(false));
             saved.portalsLinked = std::exchange(mPortalPreviewPairLinked, bool(false));
@@ -516,7 +516,6 @@ namespace engine {
             mParticleGroupRemovedCallback = std::move(saved.groupRemoved);
             mParticleGroupOwnershipQuery = std::move(saved.ownershipQuery);
             mRuntimeMatIndex = std::move(saved.runtimeMaterial);
-            mPortalMeshIndex = std::move(saved.portalMesh);
             mPortalEnabled = std::move(saved.portalEnabled);
             mPortal2Enabled = std::move(saved.portal2Enabled);
             mPortalPreviewPairLinked = std::move(saved.portalsLinked);
@@ -559,10 +558,11 @@ namespace engine {
             mRestrictedViewSnapshots.clear();
             StopPortalShardPreview();
             mPortalShardBursts.clear();
+            mPortalGradeHandoff = {};
             ClearCheckpointReplica();
             ClearModelPreview();
             mWorldModelAssets.clear();
-            mPortalMeshIndex = UINT32_MAX;
+            mPortalGroundScene = nullptr;
             mRuntimeMatIndex = 0;
             allParticles.clear();
             mEditorScene.ClearSelection();
@@ -892,11 +892,16 @@ namespace engine {
             mShadowSkinnedPipe = create_shadow_skinned_pipeline(mWindow, mSkinnedPipeLayout.handle);
             CreateDebugViewPipelines();
 
-            mBoneSSBO = lut::create_buffer(mAllocator, kMaxBoneMatrices * sizeof(glm::mat4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
-            {
-                mBoneDescriptorSet = lut::alloc_desc_set(mWindow, mDescPool.handle, mBoneLayout.handle);
-                VkDescriptorBufferInfo boneBI{ mBoneSSBO.buffer, 0, kMaxBoneMatrices * sizeof(glm::mat4) };
-                VkWriteDescriptorSet w{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, mBoneDescriptorSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &boneBI, nullptr };
+            // The rider, clone and shadows must all read the same pose. Only
+            // the current frame slot's fence has retired when we write bones.
+            mBoneFrames.resize(mCmdBuffers.size());
+            for (auto& frame : mBoneFrames) {
+                constexpr auto bytes = kMaxBoneMatrices * sizeof(glm::mat4);
+                frame.buffer = lut::create_buffer(mAllocator, bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                    VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
+                frame.descriptor = lut::alloc_desc_set(mWindow, mDescPool.handle, mBoneLayout.handle);
+                VkDescriptorBufferInfo boneBI{ frame.buffer.buffer, 0, bytes };
+                VkWriteDescriptorSet w{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.descriptor, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &boneBI, nullptr };
                 vkUpdateDescriptorSets(mWindow.device, 1, &w, 0, nullptr);
             }
 
@@ -957,6 +962,8 @@ namespace engine {
                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
             }
             mPortalWaveDesc = lut::alloc_desc_set(mWindow, mDescPool.handle, mPortalWaveDescLayout.handle);
+            mCameraPostDesc = lut::alloc_desc_set(mWindow, mDescPool.handle, mPortalWaveDescLayout.handle);
+            mHandoffPostDesc = lut::alloc_desc_set(mWindow, mDescPool.handle, mPortalWaveDescLayout.handle);
             WritePortalWaveDescriptors();
             mPortalGroundLayout = create_portal_ground_pipeline_layout(mWindow, mPortalWaveDescLayout.handle,
                 mObjectLayout.handle, mSceneLayout.handle);
@@ -1623,6 +1630,9 @@ namespace engine {
                     update_camera(mState->editor.sceneCamera, mState->player.State(), mState->editor, dt, mInputSystem);
             }
             const bool previewCameraInput = GameViewportAcceptsPreviewInput();
+            // Only a natural handoff completes inside update_camera. Cancellation
+            // and immediate high-speed teleports have already left portal mode.
+            const bool cameraAtEntrance = mState->camera.State().portalCameraActive;
             if (mState->frame.runSimulationSystems || previewCameraInput || (!IsEditorPlaying() && mRenderingGameViewport)) {
                 EditorState gameRoute;
                 gameRoute.showEngineUi = previewCameraInput;
@@ -1632,6 +1642,7 @@ namespace engine {
                     (GameViewportAcceptsGameplayInput() || previewCameraInput) && !editorCapturesKeyboard ? mInputSystem : nullptr,
                     !visionOwnsZeroKey);
             }
+            const bool cameraHandedOff = cameraAtEntrance && !mState->camera.State().portalCameraActive;
             if (mSceneManager) {
                 if (previewCameraInput) RecordGameCameraPreview(mSceneManager->get_world(), mState->camera);
                 PublishGameCameraPose(mSceneManager->get_world(), mState->camera);
@@ -1769,43 +1780,6 @@ namespace engine {
                 ? ProjectPortalAperture(mPortalSurfaceTransform, sceneUniforms) : std::nullopt;
             const auto portal2Aperture = portal2EnabledForFrame
                 ? ProjectPortalAperture(mPortal2SurfaceTransform, sceneUniforms) : std::nullopt;
-            const HlodFrame* hlod = nullptr;
-            std::vector<RenderBatch> finalBatches;
-            std::vector<RenderBatch> shadowBatches;
-            if (mSceneManager) {
-                mSceneManager->CollectRigidRenderCandidates(mRigidRenderCandidates, true);
-                // Portal cameras share the shadow list but may be right next
-                // to a far cell. Keep source detail for those frames.
-                if (mState->render.hlodEnabled && !portalAperture && !portal2Aperture) {
-                    const float focalPixels = 0.5f * mSceneExtent.height * std::abs(sceneUniforms.projection[1][1]);
-                    hlod = mSceneManager->SelectHlod(mRigidRenderCandidates, camPosWorld, focalPixels, mState->render.hlodPixelError);
-                }
-                const auto cameraFrustum = cullingEnabled
-                    ? BuildFrustum(sceneUniforms.projCam, cullingMargin) : Frustum{};
-                finalBatches = mSceneManager->SelectRigidRenderBatches(mRigidRenderCandidates,
-                    {cullingEnabled ? &cameraFrustum : nullptr, cullingPadding}, &shadowBatches, hlod);
-                mState->renderStats.frustumCullingTotalCandidates = mSceneRenderer.LastFrustumCandidates();
-                mState->renderStats.frustumCullingVisibleCandidates = mSceneRenderer.LastFrustumVisible();
-            }
-            mState->renderStats.hlodActiveCells = hlod ? hlod->cells : 0;
-            mState->renderStats.hlodSourceParts = hlod ? hlod->parts : 0;
-            mState->renderStats.hlodProxyDraws = hlod ? uint32_t(hlod->proxies.size()) : 0;
-            // 2. 如果正在拖拽预览，把预览的 Batch 强行加进列表最后面！
-            auto appendPreviewBatches = [&](std::vector<RenderBatch>& batches) {
-                if (m_previewModelPath.empty() || !m_previewPrefabCache.count(m_previewModelPath)) {
-                    return;
-                }
-                for (const auto& originalBatch : m_previewPrefabCache[m_previewModelPath]) {
-                    RenderBatch previewBatch = originalBatch;
-                    // 用鼠标的矩阵 * 模型部件自身的原始偏移矩阵
-                    previewBatch.transform = m_previewTransform * originalBatch.transform;
-                    batches.push_back(previewBatch);
-                }
-            };
-            appendPreviewBatches(finalBatches);
-            finalBatches.insert(finalBatches.end(), mCheckpointReplica.rigid.begin(), mCheckpointReplica.rigid.end());
-            appendPreviewBatches(shadowBatches);
-            // =========================================================
             const auto headlightId = restrictedPlayerView && mSceneManager && !mRestrictedHeadlightPath.empty()
                 ? mSceneManager->find_entity(mRestrictedHeadlightPath.c_str()).id() : uint64_t{0};
             const auto lighting = mSceneManager ? mSceneManager->GetLightingData(headlightId) : SceneLightingData{};
@@ -1860,9 +1834,10 @@ namespace engine {
             std::vector<RenderBatch> skinnedBatches;
             std::vector<glm::mat4> temporalBones;
             uint64_t portalShadowSkinFingerprint = 0;
-            if (mSceneManager && mBoneSSBO.buffer != VK_NULL_HANDLE) {
+            const auto& boneFrame = mBoneFrames[mFrameIndex];
+            if (mSceneManager && boneFrame.buffer.buffer != VK_NULL_HANDLE) {
                 void* ptr;
-                if (const auto result = vmaMapMemory(mAllocator.allocator, mBoneSSBO.allocation, &ptr); result != VK_SUCCESS)
+                if (const auto result = vmaMapMemory(mAllocator.allocator, boneFrame.buffer.allocation, &ptr); result != VK_SUCCESS)
                     throw lut::Error("Unable to map the bone buffer: {}", lut::to_string(result));
                 size_t boneCount = 0;
                 skinnedBatches = mSceneRenderer.BuildSkinned(
@@ -1887,24 +1862,30 @@ namespace engine {
                     const auto* matrices = static_cast<const glm::mat4*>(ptr);
                     temporalBones.assign(matrices, matrices + std::min(boneCount, kMaxBoneMatrices));
                 }
-                vmaUnmapMemory(mAllocator.allocator, mBoneSSBO.allocation);
+                const auto written = std::min(boneCount, kMaxBoneMatrices) * sizeof(glm::mat4);
+                const auto flushed = vmaFlushAllocation(mAllocator.allocator, boneFrame.buffer.allocation, 0, written);
+                vmaUnmapMemory(mAllocator.allocator, boneFrame.buffer.allocation);
+                if (flushed != VK_SUCCESS)
+                    throw lut::Error("Unable to flush the bone buffer: {}", lut::to_string(flushed));
             }
 
             auto portalTransition = mState->effects.portalTransition;
             portalTransition.active = portalTransition.active && mPortalPreviewPairLinked;
-            const auto portalCloneSources = mSceneRenderer.PortalCloneSources(portalTransition);
-            auto applyPortalTransitionVisual = [&](std::vector<RenderBatch>& batches) {
-                SceneRenderer::ApplyOpaquePortalTransition(batches, portalTransition, portalCloneSources);
-            };
-            applyPortalTransitionVisual(finalBatches);
-            SceneRenderer::ApplySkinnedPortalTransition(skinnedBatches, portalTransition);
-
             const bool portalVisibleForFrame = portalAperture.has_value();
             const bool portal2VisibleForFrame = portal2Aperture.has_value();
             glsl::SceneUniform portalSceneUniform = portalVisibleForFrame
                 ? BuildPortalSceneUniform(sceneUniforms, finalWidth, finalHeight) : sceneUniforms;
             glsl::SceneUniform portal2SceneUniform = portal2VisibleForFrame
                 ? BuildPortal2SceneUniform(sceneUniforms, finalWidth, finalHeight) : sceneUniforms;
+            // As the rider approaches, the headlight beam already reaches the
+            // street through the gate. Transfer only rider-attached lights,
+            // leaving the real scene lights and shared shadow render untouched.
+            if (mPortalPreviewPairLinked && mSceneManager && mState->effects.subjectEntityId) {
+                if (portalVisibleForFrame)
+                    ProjectRiderLights(portalSceneUniform, lighting, mPortalSurfaceTransform, mPortal2SurfaceTransform);
+                if (portal2VisibleForFrame)
+                    ProjectRiderLights(portal2SceneUniform, lighting, mPortal2SurfaceTransform, mPortalSurfaceTransform);
+            }
             const bool crossingForShadows = portalTransition.active || RenderCameraState().portalCameraActive;
             const uint32_t cacheResolution = PortalShadowCacheResolution(mShadowMap.resolution);
             const auto fitPortalShadows = [&](glsl::SceneUniform& uniform, uint32_t resolution) {
@@ -1935,19 +1916,6 @@ namespace engine {
             };
             preparePortalShadows(0, portalAperture, portalSceneUniform);
             preparePortalShadows(1, portal2Aperture, portal2SceneUniform);
-            const auto buildPortalBatches = [&](const glsl::SceneUniform& camera) {
-                if (!mSceneManager) return finalBatches;
-                const auto frustum = cullingEnabled
-                    ? BuildFrustum(camera.projCam, cullingMargin, camera.portalClipPlane) : Frustum{};
-                auto batches = mSceneManager->SelectRigidRenderBatches(mRigidRenderCandidates, {
-                    cullingEnabled ? &frustum : nullptr, cullingPadding, false });
-                appendPreviewBatches(batches);
-                if (portalTransition.active) applyPortalTransitionVisual(batches);
-                return batches;
-            };
-            auto portalBatches = portalVisibleForFrame ? buildPortalBatches(portalSceneUniform) : std::vector<RenderBatch>{};
-            auto portal2Batches = portal2VisibleForFrame ? buildPortalBatches(portal2SceneUniform) : std::vector<RenderBatch>{};
-
             // The main view can show one nested layer. Each nested view must
             // intersect the area that will actually be sampled by its parent.
             std::array<float, 2> scratchCoverage{};
@@ -1980,12 +1948,88 @@ namespace engine {
                     camera.portalClipPlane = BuildPortalClipPlane(destination);
                     fitPortalShadows(camera, std::min(cacheResolution,
                         ChoosePortalShadowResolution(std::max(span.x, span.y), 0, crossingForShadows)));
-                    views[i] = PortalNestedView{camera, buildPortalBatches(camera)};
+                    views[i] = PortalNestedView{camera, {}, glm::vec4(min, max)};
                 }
                 return views;
             };
             auto portalNestedViews = buildNestedViews(portalAperture, portalSceneUniform);
             auto portal2NestedViews = buildNestedViews(portal2Aperture, portal2SceneUniform);
+
+            const HlodFrame* hlod = nullptr;
+            std::vector<RenderBatch> finalBatches;
+            std::vector<RenderBatch> shadowBatches;
+            if (mSceneManager) {
+                mSceneManager->CollectRigidRenderCandidates(mRigidRenderCandidates, true);
+                if (mState->render.hlodEnabled) {
+                    // One shared selection keeps geometry and shadows consistent
+                    // while the camera moves from the entrance to the exit.
+                    std::array<glm::vec3, 2 + 2 * std::tuple_size_v<PortalNestedViews>> portalEyes;
+                    size_t eyeCount = 0;
+                    float focalScale = std::abs(sceneUniforms.projection[1][1]);
+                    const auto includeView = [&](const glsl::SceneUniform& view) {
+                        portalEyes[eyeCount++] = glm::vec3(view.cameraPos);
+                        focalScale = std::max(focalScale, std::abs(view.projection[1][1]));
+                    };
+                    if (portalVisibleForFrame) includeView(portalSceneUniform);
+                    if (portal2VisibleForFrame) includeView(portal2SceneUniform);
+                    for (const auto* views : {&portalNestedViews, &portal2NestedViews})
+                        for (const auto& view : *views)
+                            if (view) includeView(view->camera);
+                    hlod = mSceneManager->SelectHlod(mRigidRenderCandidates, camPosWorld,
+                        0.5f * float(mSceneExtent.height) * focalScale, mState->render.hlodPixelError,
+                        {portalEyes.data(), eyeCount});
+                }
+                const auto cameraFrustum = cullingEnabled
+                    ? BuildFrustum(sceneUniforms.projCam, cullingMargin) : Frustum{};
+                finalBatches = mSceneManager->SelectRigidRenderBatches(mRigidRenderCandidates,
+                    {cullingEnabled ? &cameraFrustum : nullptr, cullingPadding}, &shadowBatches, hlod);
+                mState->renderStats.frustumCullingTotalCandidates = mSceneRenderer.LastFrustumCandidates();
+                mState->renderStats.frustumCullingVisibleCandidates = mSceneRenderer.LastFrustumVisible();
+            }
+            mState->renderStats.hlodActiveCells = hlod ? hlod->cells : 0;
+            mState->renderStats.hlodSourceParts = hlod ? hlod->parts : 0;
+            mState->renderStats.hlodProxyDraws = hlod ? uint32_t(hlod->proxies.size()) : 0;
+            // 2. 如果正在拖拽预览，把预览的 Batch 强行加进列表最后面！
+            auto appendPreviewBatches = [&](std::vector<RenderBatch>& batches) {
+                if (m_previewModelPath.empty() || !m_previewPrefabCache.count(m_previewModelPath)) {
+                    return;
+                }
+                for (const auto& originalBatch : m_previewPrefabCache[m_previewModelPath]) {
+                    RenderBatch previewBatch = originalBatch;
+                    // 用鼠标的矩阵 * 模型部件自身的原始偏移矩阵
+                    previewBatch.transform = m_previewTransform * originalBatch.transform;
+                    batches.push_back(previewBatch);
+                }
+            };
+            appendPreviewBatches(finalBatches);
+            finalBatches.insert(finalBatches.end(), mCheckpointReplica.rigid.begin(), mCheckpointReplica.rigid.end());
+            appendPreviewBatches(shadowBatches);
+            // =========================================================
+            auto applyPortalTransitionVisual = [&](std::vector<RenderBatch>& batches) {
+                SceneRenderer::ApplyOpaquePortalTransition(batches, portalTransition, mRigidRenderCandidates);
+            };
+            applyPortalTransitionVisual(finalBatches);
+            SceneRenderer::ApplySkinnedPortalTransition(skinnedBatches, portalTransition);
+
+            const auto buildPortalBatches = [&](const glsl::SceneUniform& camera, glm::vec4 aperture) {
+                if (!mSceneManager) return finalBatches;
+                // Include a guard for half-resolution filtering, jitter and refraction.
+                const glm::vec2 margin = cullingMargin + glm::vec2(2.0f * kPortalGuardUV);
+                const auto frustum = cullingEnabled
+                    ? BuildFrustum(camera.projCam, margin, camera.portalClipPlane, aperture) : Frustum{};
+                auto batches = mSceneManager->SelectRigidRenderBatches(mRigidRenderCandidates, {
+                    cullingEnabled ? &frustum : nullptr, cullingPadding, false }, nullptr, hlod);
+                appendPreviewBatches(batches);
+                if (portalTransition.active) applyPortalTransitionVisual(batches);
+                return batches;
+            };
+            auto portalBatches = portalVisibleForFrame ? buildPortalBatches(portalSceneUniform, *portalAperture) : std::vector<RenderBatch>{};
+            auto portal2Batches = portal2VisibleForFrame ? buildPortalBatches(portal2SceneUniform, *portal2Aperture) : std::vector<RenderBatch>{};
+
+            for (auto* views : {&portalNestedViews, &portal2NestedViews})
+                for (auto& view : *views)
+                    if (view) view->batches = buildPortalBatches(view->camera, view->aperture);
+
             // Draw-local indices never enter the ECS or saved scenes. Shadows
             // keep using the shared texture and unchanged source alpha cutoff.
             MaterialTable materialTable(mModel.materials);
@@ -2004,6 +2048,11 @@ namespace engine {
             const bool hasCheckpoint = frameRenderMode == view_mode::Default &&
                 (!mCheckpointReplica.rigid.empty() || !mCheckpointReplica.skinned.empty());
             if (hasCheckpoint) {
+                auto& pending = mCheckpointReplica.pendingParticles;
+                if (pending.valid() && pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+                    mCheckpointReplica.surfaceParticles = pending.get();
+                    mCheckpointSurfaceDirty = !mCheckpointReplica.surfaceParticles.empty();
+                }
                 sceneUniforms.checkpointWave = SampleCheckpointWave(mCheckpointReplica.origin, mCheckpointReplica.radius,
                     checkpointAge, mCheckpointReplica.waveSeed);
                 if (!mCheckpointReplica.surfaceParticles.empty())
@@ -2015,7 +2064,11 @@ namespace engine {
             if (dlssActive) {
                 const auto mode = mState->camera.State().mode;
                 const auto crossing = mState->effects.portalShardCrossingSequence;
-                if (mode != mDlssCameraMode || crossing != mDlssCrossingSequence) mTemporalAa.ResetHistory();
+                // During delayed traversal the rider changes worlds first.
+                // Keep the entrance camera's history until its own cut.
+                const bool stillAtEntrance = mode == CameraMode::Portal && mState->camera.State().portalCameraActive;
+                if (!stillAtEntrance && (mode != mDlssCameraMode || crossing != mDlssCrossingSequence))
+                    mTemporalAa.ResetHistory();
                 mDlssCameraMode = mode;
                 mDlssCrossingSequence = crossing;
             }
@@ -2088,7 +2141,8 @@ namespace engine {
             const PortalRenderResolution portalResolution{
                 {choosePortalExtent(0, portalAperture, mPortalSurfaceTransform),
                  choosePortalExtent(1, portal2Aperture, mPortal2SurfaceTransform)},
-                {halfPortalExtent, halfPortalExtent}};
+                {halfPortalExtent, halfPortalExtent},
+                {portalAperture.value_or(glm::vec4(0, 0, 1, 1)), portal2Aperture.value_or(glm::vec4(0, 0, 1, 1))}};
             const auto needsScratch = [&](std::size_t i) {
                 return (portalVisibleForFrame && portalNestedViews[i].has_value()) ||
                     (portal2VisibleForFrame && portal2NestedViews[i].has_value());
@@ -2309,8 +2363,28 @@ namespace engine {
                 capture.Image(finalSceneTarget.image, "Viewport output", mSceneOutputExtent, mWindow.swapchainFormat);
             }
             const auto portalEffects = CollectPortalEffects(dt, frameRenderMode, portalShardClipFromWorld);
-            const auto portalWavePass = PreparePortalWavePass(portalEffects.wave);
+            auto portalWavePass = PreparePortalWavePass(portalEffects.wave);
+            PortalGradeHandoff::Blend grade{portalEffects.filter.amount};
+            if (renderingGameCamera && defaultMode && !restrictedPlayerView && mPortalPreviewPairLinked) {
+                grade = mPortalGradeHandoff.Update(portalEffects.filter, mState->effects.portalOpeningSequence,
+                    portalVisibleForFrame || portal2VisibleForFrame, cameraHandedOff);
+            } else {
+                // The shared coverage target will no longer contain the gameplay mask.
+                mPortalGradeHandoff = {};
+            }
+            portalWavePass.cameraDescriptor = grade.historyWeight > 0.0f ? mHandoffPostDesc : mCameraPostDesc;
+            portalWavePass.handoffMask = mPortalGradeMask.image;
+            portalWavePass.handoffExtent = mPortalGradeExtent;
+            portalWavePass.captureHandoff = grade.captureMask;
+            // The portal preview does not contain the main camera's glass
+            // overlay. Reveal it with the ordinary handoff instead of popping
+            // a fully refracting facet into the center on the first exit frame.
+            if (grade.historyWeight > 0.0f)
+                for (auto& shard : mPortalShardVisuals)
+                    shard.material.opacity *= 1.0f - grade.historyWeight;
             if (hasCheckpoint) AppendCheckpointShards(checkpointAge);
+            const auto handoffExit = renderingGameCamera && mPortalPreviewPairLinked
+                ? mState->camera.PortalExitBackfaceToSkip() : std::nullopt;
             const PortalShardPass portalShardPass{
                 mPortalShardVisuals,
                 mPortalShardSceneCopy.image,
@@ -2319,7 +2393,8 @@ namespace engine {
                     portal2EnabledForFrame ? &mPortal2SurfaceTransform : nullptr},
                 mPortalViewShardCopyDesc, mPortalBackfacePipe.handle,
                 {mSsaoPortalDepth.image, mSsaoPortalDepth.view},
-                mPortalBackfaceDepthPipe.handle, mSsaoPortalDescriptor
+                mPortalBackfaceDepthPipe.handle, mSsaoPortalDescriptor,
+                handoffExit ? &*handoffExit : nullptr
             };
             const auto surfaceParticles = std::span<const CheckpointSurfaceParticle>(mCheckpointReplica.surfaceParticles);
             const bool drawCheckpointSurface = hasCheckpoint && !surfaceParticles.empty();
@@ -2409,13 +2484,25 @@ namespace engine {
             const SceneScanFrame scanFrame{mSceneScanCapture, mSceneScanDraw, profileProjection,
                 captureScan, roundHeld || gaussianBurst, gaussianBurst, mFrameIndex, mState->render.sceneScanner,
                 smoothScan ? &mSceneScanSmoothing : nullptr};
-            // The slot fence was waited above. Reserve at most one transform
-            // per visible rigid batch and per potential main directional draw.
+            // The slot fence was waited above. Each submitted view gets
+            // its own opaque range and up to one draw per sun cascade.
             auto& stream = mRigidStreams[mFrameIndex];
-            const size_t shadowBudget = sceneUniforms.directionalShadow.raster.z >= 0.5f
-                ? shadowBatches.size() * (kCascadeCount - 1) : 0;
             const bool batchRigid = mState->render.gpuInstancingEnabled && mMaxDrawIndirectCount != 0;
-            stream.Begin(mAllocator, batchRigid ? finalBatches.size() + shadowBudget : 0, mMaxDrawIndirectCount);
+            size_t budget = 0;
+            if (batchRigid) {
+                const auto reserveView = [&](const glsl::SceneUniform& camera, size_t visible) {
+                    budget += visible;
+                    if (camera.directionalShadow.raster.z >= 0.5f)
+                        budget += shadowBatches.size() * (kCascadeCount - 1);
+                };
+                reserveView(sceneUniforms, finalBatches.size());
+                if (portalVisibleForFrame) reserveView(portalSceneUniform, portalBatches.size());
+                if (portal2VisibleForFrame) reserveView(portal2SceneUniform, portal2Batches.size());
+                for (const auto* views : {&portalNestedViews, &portal2NestedViews})
+                    for (const auto& view : *views)
+                        if (view) reserveView(view->camera, view->batches.size());
+            }
+            stream.Begin(mAllocator, budget, mMaxDrawIndirectCount);
             const RigidInstancing instancing{stream, mInstancedPipe.handle, mInstancedShadowPipe.handle};
             record_commands(
                 mCmdBuffers[mFrameIndex],
@@ -2476,9 +2563,10 @@ namespace engine {
                 glsl::CameraPostParameters{
                     .speedFactor = editorBackdrop ? 0.0f : mState->effects.speedFactor,
                     .deathFactor = editorBackdrop ? 0.0f : mState->effects.deathFactor,
-                    .portalStrength = portalEffects.filter.amount,
+                    .portalStrength = grade.amount,
                     .portalTime = portalEffects.filter.time,
-                    .highSpeedPortalGrade = portalEffects.filter.highSpeedCrossing ? 1.0f : 0.0f},
+                    .highSpeedPortalGrade = portalEffects.filter.highSpeedCrossing ? 1.0f : 0.0f,
+                    .portalHistoryWeight = grade.historyWeight},
                 portalWavePass,
                 finalSceneTarget,    // 极速特效输出到最终
 
@@ -2496,7 +2584,7 @@ namespace engine {
                 // Skeletal skinning
                 currentSkinned,
                 mSkinnedPipeLayout.handle,
-                mBoneDescriptorSet,
+                boneFrame.descriptor,
                 & mMeshJointIndices,
                 & mMeshJointWeights,
                 & skinnedBatches,
@@ -2520,7 +2608,7 @@ namespace engine {
                 mPortalSurfacePipe.handle,
                 mPortalTargets[0].surfaceSet,
                 mPortalTargets[1].surfaceSet,
-                mPortalMeshIndex,
+                mPortalSurfaceAsset->firstMesh,
                 &mPortalSurfaceTransform,
                 portal2VisibleForFrame,
                 &portal2SceneUniform,
@@ -2682,9 +2770,6 @@ namespace engine {
             const glm::vec3& cameraUp = glm::vec3(0.0f, 1.0f, 0.0f),
             float fovDegrees = 75.0f)
         {
-            // Play moves the previous scene's mesh buffers out of the renderer.
-            // Ensure the active scene has a surface before enabling its portal.
-            CreatePortalSurfaceMesh();
             mPortalEnabled = true;
             mPortal2Enabled = false;
             mPortalPreviewPairLinked = false;
@@ -3041,7 +3126,15 @@ namespace engine {
             mCachedPortalTargets.clear();
             mNormalImage = create_normal_buffer(mWindow, mAllocator, mSceneExtent);
             mSsrOutputImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent);
-            mBrightImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent);
+            mBrightImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+            VkFormatProperties gradeFormat{};
+            vkGetPhysicalDeviceFormatProperties(mWindow.physicalDevice, VK_FORMAT_R16G16B16A16_SFLOAT, &gradeFormat);
+            constexpr auto blit = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT |
+                VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+            mPortalGradeExtent = (gradeFormat.optimalTilingFeatures & blit) == blit
+                ? VkExtent2D{(mSceneExtent.width + 3) / 4, (mSceneExtent.height + 3) / 4} : mSceneExtent;
+            mPortalGradeMask = create_offscreen_buffer(mWindow, mAllocator, mPortalGradeExtent);
+            mPortalGradeHandoff = {};
             mSsaoRawImage = create_ssao_raw_buffer(mWindow, mAllocator, mSceneExtent);
             mRestrictedViewAo = {};
             mSsaoHalfImage = {};
@@ -3204,8 +3297,12 @@ namespace engine {
         }
 
         void WritePortalWaveDescriptors() {
-            WritePortalWaveDescriptor(mPortalWaveDesc,
-                mState->capabilities.dlssActive ? mDlss.Depth().view : mDepthBuffer.view, mPortalShardSceneCopy.view);
+            const auto depth = mState->capabilities.dlssActive ? mDlss.Depth().view : mDepthBuffer.view;
+            WritePortalWaveDescriptor(mPortalWaveDesc, depth, mPortalShardSceneCopy.view);
+            // Binding 3 is refraction for the ground pass and history for camera post.
+            // A regular frame must never bind the uninitialized snapshot for sampling.
+            WritePortalWaveDescriptor(mCameraPostDesc, depth, mDefaultBlackView.handle);
+            WritePortalWaveDescriptor(mHandoffPostDesc, depth, mPortalGradeMask.view);
         }
 
         void WritePortalWaveDescriptor(VkDescriptorSet descriptor, VkImageView depth, VkImageView sceneCopy) {
@@ -3256,10 +3353,9 @@ namespace engine {
                 wave.maxRadius != mPortalGroundSample.maxRadius || wave.width != mPortalGroundSample.width ||
                 wave.radius < mPortalGroundSample.radius) {
                 mPortalGroundScene = source;
-                const auto batches = mSceneRenderer.BuildOpaque({.updateFrustumStats = false});
                 mPortalGroundDraws.clear();
                 mPortalGroundMaterialMappings.clear();
-                if (mPortalGroundSurface.Build(wave, batches, mModel, mState->effects.portalTransition.bodyId,
+                if (mPortalGroundSurface.Build(wave, mRigidRenderCandidates, mModel, mState->effects.portalTransition.bodyId,
                     mPortalGroundMaterialPoints)) {
                     const auto& samples = mPortalGroundSurface.materials;
                     std::vector<uint32_t> order;
@@ -3406,6 +3502,9 @@ namespace engine {
             world.each([&](flecs::entity entity, const PortalShardEmitter& emitter) {
                 if (!emitter.IsValid() || !scene_hierarchy::Visible(entity)) return;
                 // Multiple emitters may contribute shards to the same portal.
+                // A short authored fade can reach zero while the camera is still blending.
+                result.filter.enabled |= timeline.opening > 0.0f && emitter.screenFilter.enabled &&
+                    emitter.screenFilter.strength > 0.0f;
                 result.filter.amount = std::max(result.filter.amount, emitter.screenFilter.Amount(timeline));
                 const auto wave = emitter.crossingWave.Visual(waveTimeline);
                 if (wave.strength > result.wave.strength) result.wave = wave;
@@ -3487,10 +3586,6 @@ namespace engine {
 
         void CreatePortalSurfaceMesh()
         {
-            if (mPortalMeshIndex != UINT32_MAX) {
-                return;
-            }
-
             constexpr float kPortalHalfDepth = cfg::kPortalSurfaceHalfDepth;
 
             EngineMesh mesh{};
@@ -3521,7 +3616,14 @@ namespace engine {
             mesh.localAabbMin = glm::vec3(-0.5f, -0.5f, -kPortalHalfDepth);
             mesh.localAabbMax = glm::vec3(0.5f, 0.5f, kPortalHalfDepth);
 
-            mPortalMeshIndex = add_runtime_mesh(mesh);
+            // The same immutable quad serves every play/editor world. Keep its
+            // lease across scene switches so opening a gate never submits a
+            // synchronous mesh upload or invalidates the camera history.
+            EngineModel model;
+            mesh.materialIndex = 0;
+            model.meshes.push_back(std::move(mesh));
+            model.materials.emplace_back();
+            mPortalSurfaceAsset = UploadModelAsset("@runtime/portal-surface", std::move(model));
         }
 
         VkDescriptorSet BuildPortalSurfaceDesc(VkImageView portalView)
@@ -3665,7 +3767,10 @@ namespace engine {
         {
             const glm::mat4 destinationFrame = PortalRigidFrame(destinationSurface);
             const glm::vec3 normal = NormalizeOr(glm::vec3(destinationFrame[2]), glm::vec3(0.0f, 0.0f, 1.0f));
-            const glm::vec3 point = glm::vec3(destinationFrame[3]) + normal * 0.03f;
+            // Match the rider's cut while it straddles the opening. A biased
+            // view clip here would discard the first 3 cm of the exit half.
+            const bool straddling = mPortalPreviewPairLinked && mState && mState->effects.portalTransition.active;
+            const glm::vec3 point = glm::vec3(destinationFrame[3]) + normal * (straddling ? 0.0f : 0.03f);
             return glm::vec4(normal, -glm::dot(normal, point));
         }
 
@@ -3682,6 +3787,29 @@ namespace engine {
             const glm::mat4 sourceFrame = PortalRigidFrame(sourceSurface);
             const glm::mat4 destinationFrame = PortalRigidFrame(destinationSurface);
             return destinationFrame * PortalHalfTurn() * glm::inverse(sourceFrame) * cameraWorld;
+        }
+
+        void ProjectRiderLights(glsl::SceneUniform& view, const SceneLightingData& lighting,
+            const glm::mat4& entry, const glm::mat4& exit) const
+        {
+            const glm::vec3 local = glm::vec3(glm::inverse(entry) * glm::vec4(mState->player.State().position, 1.0f));
+            const float reach = 1.0f - glm::smoothstep(1.5f, 7.0f, std::abs(local.z));
+            const float alignment = 1.0f - glm::smoothstep(0.5f, 0.8f, std::max(std::abs(local.x), std::abs(local.y)));
+            if (reach * alignment <= 0.0f) return;
+            const auto map = BuildLinkedPortalCameraWorldFromCamera(entry, exit, glm::mat4(1.0f));
+            auto& world = mSceneManager->get_world();
+            for (uint32_t i = 0; i < view.lightCount; ++i) {
+                auto& light = view.lights[i];
+                if (light.position.w == float(LightType::Directional)) continue;
+                const auto entity = world.entity(lighting.lightEntityIds[i]);
+                if (entity.parent().id() != mState->effects.subjectEntityId) continue;
+                const auto position = map * glm::vec4(glm::vec3(light.position), 1.0f);
+                light.position = glm::vec4(glm::vec3(position), light.position.w);
+                light.direction = glm::vec4(glm::mat3(map) * glm::vec3(light.direction), light.direction.w);
+                light.color.w *= reach * alignment;
+                // Sample the existing spotlight depth in its original coordinates.
+                if (light.params.w == 2.0f) view.lightVP[3] *= glm::inverse(map);
+            }
         }
 
         float LivePortalFovDegrees(float fallbackFovDegrees) const
@@ -4130,9 +4258,12 @@ void InitSkybox()
 
         // Skeletal animation / skinning GPU resources
         static constexpr size_t kMaxBoneMatrices = 16 * 128; // 16 entities * 128 joints
-        lut::Buffer              mBoneSSBO;           // host-visible, updated each frame
+        struct BoneFrame {
+            lut::Buffer buffer;
+            VkDescriptorSet descriptor = VK_NULL_HANDLE;
+        };
+        std::vector<BoneFrame> mBoneFrames;
         lut::DescriptorSetLayout mBoneLayout;
-        VkDescriptorSet          mBoneDescriptorSet = VK_NULL_HANDLE;
         lut::PipelineLayout      mSkinnedPipeLayout;
         lut::Pipeline            mSkinnedPipe;
 
@@ -4151,7 +4282,7 @@ void InitSkybox()
         lut::ImageWithView mOffscreenImage;
         std::array<PortalRenderTarget, 4> mPortalTargets;
         std::vector<CachedPortalTarget> mCachedPortalTargets;
-        uint32_t           mPortalMeshIndex = UINT32_MAX;
+        std::shared_ptr<const ModelAsset> mPortalSurfaceAsset;
         bool               mPortalEnabled = false;
         bool               mPortalPreviewPairLinked = false;
         glm::mat4          mPortalSurfaceTransform = glm::mat4(1.0f);
@@ -4278,6 +4409,11 @@ void InitSkybox()
         lut::ImageView mPortalWaveMaskView;
         lut::DescriptorSetLayout mPortalWaveDescLayout;
         VkDescriptorSet mPortalWaveDesc = VK_NULL_HANDLE;
+        VkDescriptorSet mCameraPostDesc = VK_NULL_HANDLE;
+        VkDescriptorSet mHandoffPostDesc = VK_NULL_HANDLE;
+        lut::ImageWithView mPortalGradeMask;
+        VkExtent2D mPortalGradeExtent{};
+        PortalGradeHandoff mPortalGradeHandoff;
         PortalGroundSurface mPortalGroundSurface;
         PortalWaveVisual mPortalGroundSample;
         const SceneRenderSource* mPortalGroundScene = nullptr;

@@ -422,6 +422,109 @@ namespace {
         std::puts("PASS natural portal handoff and immediate teleport restore Follow/Free without stale takeover state");
     }
 
+    void TestMovingPortalOrbit() {
+        const auto exitFrame = glm::translate(glm::mat4(1), glm::vec3(30, 2, 10)) *
+            glm::rotate(glm::mat4(1), glm::radians(-90.0f), glm::vec3(0, 1, 0));
+        const auto gate = glm::scale(glm::mat4(1), glm::vec3(6.3f, 6.3f, 1.0f));
+        const auto map = exitFrame * glm::rotate(glm::mat4(1), glm::pi<float>(), glm::vec3(0, 1, 0));
+        const auto through = [&](glm::vec3 p) { return glm::vec3(map * glm::vec4(p, 1.0f)); };
+        for (const float dt : {1.0f / 30.0f, 1.0f / 60.0f, 1.0f / 120.0f}) {
+            for (const bool fast : {true, false}) {
+                PlayerController player;
+                player.SetBikeScale(0.75f);
+                const float speed = fast ? 30.0f : 12.0f;
+                const glm::vec3 start(0.0f, 0.0f, speed * dt);
+                player.PublishMotion(speed, 0, 0, 0, start);
+                CameraController camera;
+                camera.SetOrbit(0, glm::radians(15.0f), 5, true);
+                if (!fast) camera.SetFov(52);
+                Settle(camera, player);
+                CameraInput turn;
+                turn.lookDelta = {0.10f, 0.04f};
+                camera.Update(dt, turn, player.State());
+                CameraController uninterrupted = camera;
+                PortalCameraRequest request;
+                request.entrySurface = gate;
+                request.exitSurface = exitFrame * gate;
+                request.portalMap = map;
+                request.teleportImmediately = fast;
+                const glm::vec3 correction(0, 0, -0.32f);
+                request.exitCorrection = glm::mat3(map) * correction;
+                request.mappedFollowTarget = through(camera.State().followTargetPos - start + correction);
+                Require(camera.BeginPortal(request), "accept a moving rider through an upright rotated portal");
+                const auto step = [&](glm::vec3 pos) {
+                    player.PublishMotion(speed, 0, 0, 0, pos);
+                    uninterrupted.Update(dt, {}, player.State());
+                    player.PublishMotion(speed, glm::half_pi<float>(), 0, 0, through(pos));
+                    camera.Update(dt, {}, player.State());
+                    const auto& state = camera.State();
+                    const auto view = state.portalCameraActive ? map * state.camera2world : state.camera2world;
+                    Near(state.Pitch, uninterrupted.State().Pitch, 0.0001f, "one physics step must not flatten the chase pitch");
+                    SameMatrix(view, map * uninterrupted.State().camera2world,
+                        "camera boom, shoulder offset and pending orbit motion stay continuous");
+                    Near(state.cameraFov, uninterrupted.State().cameraFov, 0.0001f, "the portal does not restart the lens transition");
+                };
+                step(correction);
+                Require(camera.State().portalCameraActive != fast, "only an ordinary crossing waits for the camera");
+                if (!fast) {
+                    Require(!camera.PortalExitBackfaceToSkip(), "the camera at the entrance still sees both backfaces");
+                    step({0, 0, -4.70f});
+                }
+                const auto skip = camera.PortalExitBackfaceToSkip();
+                Require(skip.has_value(), "the eye has handed off just behind the exit");
+                SameMatrix(*skip, request.exitSurface, "only the traversed exit is suppressed");
+                step({0, 0, fast ? -0.35f : -4.73f});
+                Require(camera.PortalExitBackfaceToSkip().has_value(), "continue hiding the exit while approaching it");
+                auto cancelled = camera;
+                cancelled.CancelPortal();
+                Require(!cancelled.PortalExitBackfaceToSkip(), "cancellation clears the transient exit");
+                auto reset = camera;
+                reset.ResetFollow();
+                Require(!reset.PortalExitBackfaceToSkip(), "respawn clears the transient exit");
+                auto reversed = camera;
+                auto retreat = player.State();
+                retreat.position -= glm::vec3(exitFrame[2]) * 0.1f;
+                reversed.Update(dt, {}, retreat);
+                Require(!reversed.PortalExitBackfaceToSkip(), "reversing restores the backface before timeout");
+                step({0, 0, -5.1f});
+                Require(!camera.State().portalCameraActive, "the camera has handed off to the exit");
+                Require(!camera.PortalExitBackfaceToSkip(), "passing the exit restores its normal backface");
+                step({0, 0, -5.1f - speed * dt});
+            }
+        }
+        std::puts("PASS scaled rider and angled portal preserve the moving chase camera at 30, 60 and 120 Hz");
+    }
+
+    void TestPortalLongBoom() {
+        PlayerController player;
+        player.SetBikeScale(0.75f);
+        player.PublishMotion(12, 0, 0, 0, {0, 0, 0.2f});
+        CameraController camera;
+        camera.SetOrbit(0, glm::radians(15.0f), 30.0f, true);
+        Settle(camera, player);
+        auto request = PortalRequest();
+        request.mappedFollowTarget = glm::vec3(request.portalMap *
+            glm::vec4(camera.State().followTargetPos - glm::vec3(0, 0, 0.52f), 1));
+        const auto mappedAxis = glm::vec3(request.portalMap * camera.State().camera2world[2]);
+        Require(camera.BeginPortal(request), "accept a zoomed-out camera");
+        float distance = camera.State().Distance;
+        Near(distance, 30.0f, 0.0001f, "a long boom starts at its existing distance");
+        for (int i = 0; i < 90 && camera.State().portalCameraActive; ++i) {
+            player.PublishMotion(12, glm::pi<float>(), 0, 0, {20, 0, 0.32f + i * 0.2f});
+            camera.Update(kDt, {}, player.State());
+            const auto& state = camera.State();
+            Require(state.Distance <= distance + 0.0001f && state.Distance >= 7.999f,
+                "long camera still pulls inward toward its eight metre limit");
+            distance = state.Distance;
+            const auto pose = state.portalCameraActive ? request.portalMap * state.camera2world : state.camera2world;
+            SameVector(glm::vec3(pose[2]), mappedAxis, "automatic pull-in must keep its heading through the handoff");
+            SameVector(glm::vec3(pose[3]), player.State().position + glm::vec3(-0.75f, 0.45f, 0) + mappedAxis * distance,
+                "automatic pull-in keeps the scaled shoulder on the correct side");
+        }
+        Require(!camera.State().portalCameraActive && distance < 10.0f, "the long boom reaches the exit");
+        std::puts("PASS portal pull-in preserves the camera axis and scaled shoulder on a long boom");
+    }
+
     void TestGroupedStateAndViews() {
         UserState state;
         state.render.bloomStrength = 0.75f;
@@ -635,6 +738,8 @@ int main() {
     TestCinematicPriorityAndRecovery();
     TestPortalCancellationAndPreemption();
     TestPortalHandoffAndImmediateTeleport();
+    TestMovingPortalOrbit();
+    TestPortalLongBoom();
     TestGroupedStateAndViews();
     TestFrameExecutionPlan();
     TestVictoryAtFrameBoundary();

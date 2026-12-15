@@ -659,7 +659,10 @@ namespace engine {
                 surface.push_back({positionAt(a), positionAt(b), positionAt(c), uvAt(a), uvAt(b), uvAt(c), materialIndex});
             }
         };
-        for (const auto& batch : get_render_batches(nullptr, 0.0f, false)) {
+        std::vector<RenderBatch> sources;
+        sources.reserve(mLastFrustumCullingCandidates);
+        CollectRigidRenderCandidates(sources, false);
+        for (const auto& batch : sources) {
             if (batch.compoundBodyID != bodyId && !scene_hierarchy::IsDescendant(m_world->entity(batch.entityId), bike))
                 continue;
             const auto frozen = freeze(batch);
@@ -707,7 +710,12 @@ namespace engine {
         if (glm::all(glm::lessThanEqual(boundsMin, boundsMax))) {
             replica.origin = (boundsMin + boundsMax) * 0.5f;
             replica.radius = std::max(glm::length(boundsMax - boundsMin) * 0.5f, 0.5f);
-            replica.surfaceParticles = BuildCheckpointSurfaceParticles(std::move(surface), replica.origin, replica.radius);
+            // Geometry and pose are frozen now. Only the particle projection
+            // needs the distance field, and it can use this owned snapshot
+            // while the first frame of the checkpoint wave is displayed.
+            if (!surface.empty())
+                replica.pendingParticles = std::async(std::launch::async, BuildCheckpointSurfaceParticles,
+                    std::move(surface), replica.origin, replica.radius, 0u);
         }
         return replica;
     }

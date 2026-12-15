@@ -21,5 +21,9 @@ void main() {
     vec2 mask = portalWaveMask(uv, sceneDepth, waveCells, wave.worldFromClip,
         wave.originRadius, wave.shape.xyz, wave.clipPlane, ivec2(wave.viewport.xy)) * wave.shape.y;
     vec4 color = texelFetch(sceneColor, ivec2(gl_FragCoord.xy), 0);
-    outputColor = vec4(applyPortalWaveColor(color.rgb, mask), color.a);
+    // Main-view wave accents are applied after exposure. The portal is
+    // still HDR here, so convert the added light back to scene units.
+    float exposure = max(wave.shape.w, 0.01);
+    vec3 exposed = color.rgb * exposure;
+    outputColor = vec4(applyPortalWaveColor(exposed, mask) / exposure, color.a);
 }

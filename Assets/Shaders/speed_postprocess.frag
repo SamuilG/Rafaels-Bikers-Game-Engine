@@ -9,6 +9,7 @@ layout(location = 0) out vec4 FragColor;
 layout(set = 0, binding = 0) uniform sampler2D screenTexture;
 layout(set = 1, binding = 0) uniform sampler2D sceneDepth;
 layout(set = 1, binding = 1) uniform sampler2D waveCells;
+layout(set = 1, binding = 3) uniform sampler2D previousPortalMask;
 layout(set = 1, binding = 6) uniform sampler2D portalSurfaceMask;
 
 layout(push_constant) uniform PushConstants {
@@ -19,6 +20,7 @@ layout(push_constant) uniform PushConstants {
     float srgbOutput;
     float highSpeedPortalGrade;
     float portalSurfaceGrade;
+    float portalHistoryWeight;
     mat4 waveWorldFromClip;
     vec4 waveOriginRadius;
     vec4 waveShape; // width, strength, world texture repeats per metre, unused
@@ -72,7 +74,14 @@ void main() {
         bool encoded = pc.srgbOutput < 0.5;
         vec3 linear = encoded ? srgbToLinear(sceneColor) : sceneColor;
         if (pc.portalStrength > 0.0) {
-            float daylightCoverage = max(pc.highSpeedPortalGrade, portalCoverage / float(samples));
+            float daylightCoverage = portalCoverage / float(samples);
+            if (pc.portalHistoryWeight > 0.0) {
+                // Inherit the grade only. Geometry, lighting and motion stay live.
+                vec2 historyUv = center + (uvG - center) * (1.0 - 0.5 * blurStrength);
+                float previous = clamp(texture(previousPortalMask, historyUv).a - 1.0, 0.0, 1.0);
+                daylightCoverage = mix(daylightCoverage, previous, pc.portalHistoryWeight);
+            }
+            daylightCoverage = max(pc.highSpeedPortalGrade, daylightCoverage);
             vec3 graded = daylightCoverage >= 1.0 ? gradeDaylightPortalColor(linear) : gradePortalColor(linear);
             if (daylightCoverage > 0.0 && daylightCoverage < 1.0)
                 graded = mix(graded, gradeDaylightPortalColor(linear), daylightCoverage);

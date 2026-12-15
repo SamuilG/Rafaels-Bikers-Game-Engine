@@ -30,15 +30,18 @@ inline FrustumPlane NormalizeFrustumPlane(const glm::vec4& equation) {
 // Vulkan clip depth is [0, w]. A guard band on the side planes accounts
 // for subpixel jitter applied after visibility is determined.
 inline Frustum BuildFrustum(const glm::mat4& viewProjection,
-    glm::vec2 ndcMargin = glm::vec2(0.0f), glm::vec4 clipPlane = glm::vec4(0.0f)) {
+    glm::vec2 ndcMargin = glm::vec2(0.0f), glm::vec4 clipPlane = glm::vec4(0.0f),
+    glm::vec4 viewportUV = glm::vec4(0, 0, 1, 1)) {
     const glm::mat4 rows = glm::transpose(viewProjection);
-    const glm::vec4 x = rows[3] * (1.0f + ndcMargin.x);
-    const glm::vec4 y = rows[3] * (1.0f + ndcMargin.y);
+    // Portal surfaces sample screen UVs. Only the rectangle projected by
+    // the aperture (including its filter footprint) can contribute pixels.
+    const glm::vec2 lo = 2.0f * glm::vec2(viewportUV) - 1.0f - ndcMargin;
+    const glm::vec2 hi = 2.0f * glm::vec2(viewportUV.z, viewportUV.w) - 1.0f + ndcMargin;
     Frustum result{};
-    result.planes[0] = NormalizeFrustumPlane(x + rows[0]);
-    result.planes[1] = NormalizeFrustumPlane(x - rows[0]);
-    result.planes[2] = NormalizeFrustumPlane(y + rows[1]);
-    result.planes[3] = NormalizeFrustumPlane(y - rows[1]);
+    result.planes[0] = NormalizeFrustumPlane(rows[0] - lo.x * rows[3]);
+    result.planes[1] = NormalizeFrustumPlane(hi.x * rows[3] - rows[0]);
+    result.planes[2] = NormalizeFrustumPlane(rows[1] - lo.y * rows[3]);
+    result.planes[3] = NormalizeFrustumPlane(hi.y * rows[3] - rows[1]);
     result.planes[4] = NormalizeFrustumPlane(rows[2]);
     result.planes[5] = NormalizeFrustumPlane(rows[3] - rows[2]);
     // Match the portal fragment shaders' test for an enabled clip plane.

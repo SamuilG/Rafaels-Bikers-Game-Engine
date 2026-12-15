@@ -8,8 +8,8 @@
 namespace engine {
 struct ModelAsset;
 
-// Indexed by this frame's candidate order. Only the main view and its sun
-// shadows use the substitution. Editing, physics and picking keep source IDs.
+// Indexed by this frame's candidate order. All views and their shadows share
+// one substitution. Editing, physics and picking keep source IDs.
 struct HlodFrame {
     std::vector<uint8_t> replaced;
     std::vector<RenderBatch> proxies;
@@ -28,7 +28,7 @@ public:
         });
     }
     const HlodFrame* Select(std::span<const RenderBatch> candidates, glm::vec3 eye,
-        float focalPixels, float pixelError);
+        float focalPixels, float pixelError, std::span<const glm::vec3> portalEyes = {});
 
 private:
     struct Instance {

@@ -79,6 +79,7 @@ public:
         if (frame.reloadHandled) return;
 
         mState.subjectAlive = player.isAlive;
+        mState.subjectEntityId = entityId;
         mState.deathFactor = player.deathFactor;
         mState.portalTransition = BuildPortalTransition(level, entityId, bodyId);
 
@@ -135,8 +136,9 @@ private:
 
     static glm::vec4 FrontClipPlane(const glm::mat4& frame) {
         const glm::vec3 normal = NormalizeOr(glm::vec3(frame[2]), glm::vec3(0, 0, 1));
-        const glm::vec3 point = glm::vec3(frame[3]) + normal * 0.025f;
-        return glm::vec4(normal, -glm::dot(normal, point));
+        // The two halves of the rider share one physical cut. An inward
+        // bias on both sides would remove a band of the body at the seam.
+        return glm::vec4(normal, -glm::dot(normal, glm::vec3(frame[3])));
     }
 
     static PortalTransitionVisual BuildPortalTransition(const LevelState& level,

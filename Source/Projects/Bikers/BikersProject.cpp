@@ -67,7 +67,14 @@ ApplicationOptions CreateOptions(const ProjectDescriptor& project, bool editor, 
         renderer.EnableSceneScanner();
         renderer.EnableRestrictedPlayerView("Bike_0::headlight", "Bike_0");
         renderer.SetGameHudCallbacks(
-            [&renderer](const HudData& hud, const ImVec2& position, const ImVec2& size) {
+            [&renderer, warmed = false](const HudData& hud, const ImVec2& position, const ImVec2& size) mutable {
+                // Toast glyphs use the default font. Batch their initial atlas
+                // upload with the HUD so a new checkpoint/gate cannot stall it.
+                if (!warmed) {
+                    auto* font = ImGui::GetFontBaked();
+                    for (int c = 32; c < 127; ++c) font->FindGlyph(static_cast<ImWchar>(c));
+                    warmed = true;
+                }
                 GameUi::DrawHud(hud, position, size,
                     [&renderer](const char* path) {
                         return (ImTextureID)renderer.GetContentBrowserThumbnail(path);

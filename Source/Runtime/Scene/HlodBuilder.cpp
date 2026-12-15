@@ -17,7 +17,7 @@ constexpr float LeafSize = 40.0f;
 constexpr float DetailStep = 0.075f;
 constexpr float LeafStep = 0.20f;
 constexpr float ParentStep = 0.50f;
-constexpr size_t ProxyBudget = 400ull * 1024 * 1024;
+constexpr size_t ProxyBudget = kHlodGeometryBudget;
 using Tile = std::pair<int, int>;
 
 struct Box {

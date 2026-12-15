@@ -3,6 +3,7 @@
 private:
     struct GpuModelAsset {
         std::shared_ptr<ModelAsset> asset;
+        std::filesystem::path sourceFile;
         lut::Buffer materialUniforms;
         lut::DescriptorPool descriptors;
         bool hlodAttempted = false;
@@ -26,8 +27,7 @@ private:
     uint64_t mModelUploads = 0;
     uint64_t mProceduralAssetId = 0;
 
-    static std::string ModelAssetKey(const std::string& path) {
-        const auto file = std::filesystem::weakly_canonical(std::filesystem::u8path(path));
+    static std::string ModelAssetKey(const std::filesystem::path& file) {
         const auto utf8 = file.generic_u8string();
         std::string key(reinterpret_cast<const char*>(utf8.data()), utf8.size());
 #ifdef _WIN32
@@ -86,6 +86,7 @@ private:
             if (auto it = mMeshJointWeights.find(slot); it != mMeshJointWeights.end()) {
                 release(it->second); mMeshJointWeights.erase(it);
             }
+            mPortalGroundSurface.ForgetMesh(slot);
             mModel.meshes[slot] = EngineMesh{};
         }
         mMeshSlots.Release(first, count);
@@ -202,7 +203,8 @@ private:
         return allocatedBytes;
     }
 
-    std::shared_ptr<const ModelAsset> UploadModelAsset(std::string key, EngineModel model) {
+    std::shared_ptr<const ModelAsset> UploadModelAsset(std::string key, EngineModel model,
+        const std::filesystem::path& sourceFile = {}) {
         // Keep ownership registered through failed/partial uploads too, so the
         // ordinary retirement path can clean every successfully created object.
         auto asset = std::make_shared<ModelAsset>();
@@ -221,6 +223,7 @@ private:
         mDebugMaterialDescriptors.resize(mModel.materials.size(), VK_NULL_HANDLE);
         GpuModelAsset entry;
         entry.asset = asset;
+        entry.sourceFile = sourceFile;
         entry.descriptors = lut::create_descriptor_pool(mWindow,
             static_cast<uint32_t>(std::max<std::size_t>(1, materials) * 2 * kMaterialTextureCount),
             static_cast<uint32_t>(std::max<std::size_t>(2, materials * 2)));
@@ -263,6 +266,7 @@ private:
             }
             const auto& source = asset->model.meshes;
             std::copy(source.begin(), source.end(), mModel.meshes.begin() + asset->firstMesh);
+            mPortalGroundSurface.PrepareMeshes(asset->firstMesh, source);
             asset->gpuBytes += UploadModelGeometry(uploads, asset->firstMesh, meshes, asset->firstMaterial);
             uploads.Finish();
             ++mModelUploads;
@@ -281,12 +285,13 @@ private:
 
 public:
     std::shared_ptr<const ModelAsset> AcquireModelAsset(const std::string& path, EngineModel* decoded = nullptr) {
-        const auto key = ModelAssetKey(path);
+        const auto file = std::filesystem::weakly_canonical(std::filesystem::u8path(path));
+        const auto key = ModelAssetKey(file);
         if (auto it = mSharedModelAssets.find(key); it != mSharedModelAssets.end()) return it->second.asset;
         // Cold imports already synchronously upload. Drain unused old assets
         // before allocating the replacement, avoiding a temporary double budget.
         CollectModelResources(true);
-        return UploadModelAsset(key, decoded ? std::move(*decoded) : load_engine_model_glb(path.c_str()));
+        return UploadModelAsset(key, decoded ? std::move(*decoded) : load_engine_model_glb(path.c_str()), file);
     }
 
     // Only static scene imports opt in. A lease acquired for a thumbnail or
@@ -313,7 +318,9 @@ public:
         uint32_t first = 0, count = 0;
         try {
             std::vector<EngineMesh> proxies;
-            auto tree = BuildHlod(model, proxies, glfwPollEvents);
+            HlodCacheStatus status{};
+            auto tree = LoadOrBuildHlod(model, proxies, entry.sourceFile,
+                "Intermediate/HlodCache", status, glfwPollEvents);
             if (tree.roots.empty() || proxies.empty()) return false;
             for (const auto& mesh : proxies) {
                 if (mesh.isSkinned || mesh.materialIndex >= model.materials.size() ||

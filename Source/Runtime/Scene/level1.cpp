@@ -321,6 +321,14 @@ namespace engine {
 		RemoveWidget(kRespawnPromptUiPath);
 		RemoveWidget(kAbilityUnlockUiPath);
 		RemoveWidget(kWinUiPath);
+		// The first Leeds pickups sit on the approach to the first gate.
+		// Resolve their hidden textures here, before a live frame has to wait
+		// for PNG decoding and an upload on the graphics queue.
+		if (m_externalTerrain) {
+			for (const char* path : {"Assets/Textures/controlJump.png", "Assets/Textures/controlHorn.png",
+				"Assets/Textures/controlSound.png", kUnlockJumpIconPath, kUnlockHornIconPath, kUnlockRadioIconPath})
+				m_render->GetContentBrowserThumbnail(path);
+		}
 		RefreshAbilityHintUi();
 		m_deployHoldTimer = 0.0f;
 		m_deployConsumedUntilRelease = false;
@@ -360,6 +368,7 @@ namespace engine {
 		m_audio->LoadSound("Jump", "Assets/Sounds/jump_effect.mp3");
 		m_audio->LoadSound("SpringJump", "Assets/Sounds/spring.mp3");
 		m_audio->LoadSound("PortalWarp", "Assets/Sounds/deepBass.mp3");
+		m_audio->LoadSound("res", "Assets/Sounds/respawn.mp3");
 		m_audio->LoadSound("PortalPlaced", "Assets/Sounds/portalPlace.mp3");
 		m_audio->LoadSound("PortalPlacing1", "Assets/Sounds/portalPlacing1.mp3");
 		m_audio->LoadSound("PortalPlacing2", "Assets/Sounds/portalPlacing2.mp3");
@@ -1627,7 +1636,11 @@ namespace engine {
 				mState->level.portalTransitionRealAtExit = true;
 				mState->level.portalTransitionEntrySurface = portal.surfaceTransform;
 				mState->level.portalTransitionExitSurface = portal.exitSurfaceTransform;
-				mState->level.portalTransitionExitCorrection = exitCorrection;
+				// During a delayed handoff both the entrance camera target and
+				// the exit pose already include the clearance push. Subtracting
+				// it from the entrance half alone misaligns the rider at the seam.
+				mState->level.portalTransitionExitCorrection = mState->camera.State().portalCameraActive
+					? glm::vec3(0.0f) : exitCorrection;
 
 				bi.SetPositionAndRotation(id, exitPos, exitRot, JPH::EActivation::Activate);
 				bi.SetLinearVelocity(id, exitVel);
@@ -1761,7 +1774,6 @@ namespace engine {
 					Log("[Checkpoint] Manual checkpoint set at current position.\n");
 					Toast("Checkpoint Saved!");
 
-					m_audio->LoadSound("res", "Assets/Sounds/respawn.mp3");
 					m_audio->PlayOneShot("res");
 
 					m_checkpointCooldown = 1.0f; // 1秒冷却

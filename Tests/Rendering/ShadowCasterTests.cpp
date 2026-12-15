@@ -104,6 +104,11 @@ static void TestHlod(SceneManager& scene) {
     Require(mid && mid->parts == 2 && mid->cells == 2 && mid->proxies.size() == 2 &&
         !mid->replaced[0], "Midrange must preserve glass and draw each leaf once");
     Require(!select(130, 2000), "Zoom or higher resolution should restore detail");
+    const glm::vec3 portalEyes[]{{0, 0, 800}, {0, 0, -9}};
+    Require(!lod.Select(batches, {0, 0, 990}, 700.f, 2.f, portalEyes),
+        "A near exit or nested camera must retain source detail even for a distant viewer");
+    Require(lod.Select(batches, {0, 0, 990}, 700.f, 2.f, {portalEyes, 1}),
+        "A distant portal must not disable HLOD");
     const auto* distant = select(1000);
     Require(distant && distant->parts == 2 && distant->cells == 1 && distant->proxies.size() == 1 &&
         distant->proxies[0].transform == placement && distant->proxies[0].materialIndex == 5 &&
@@ -189,6 +194,13 @@ static void TestFrustumPlanes() {
         "portal clipping must reject only boxes completely behind the destination plane");
     Require(IntersectsBounds(portal, {{0.05f, 0, 0.5f}, glm::vec3(0.05f)}, -2.0f),
         "negative padding must not shrink the visible volume");
+    const auto aperture = BuildFrustum(glm::mat4(1), glm::vec2(0.04f),
+        glm::vec4(1, 0, 0, -0.1f), glm::vec4(0.5f, 0.1f, 0.8f, 0.4f));
+    Require(IntersectsBounds(aperture, {{0.62f, -0.5f, 0.5f}, glm::vec3(0.01f)}) &&
+        !IntersectsBounds(aperture, {{0.7f, -0.5f, 0.5f}, glm::vec3(0.01f)}) &&
+        !IntersectsBounds(aperture, {{0.3f, 0.1f, 0.5f}, glm::vec3(0.01f)}) &&
+        !IntersectsBounds(aperture, {{0.04f, -0.5f, 0.5f}, glm::vec3(0.01f)}),
+        "Portal culling must honor off-center UV bounds, filtering and the exit clip plane");
 
     const auto matrix = glm::rotate(glm::mat4(1), 0.6f, glm::vec3(0, 1, 0)) *
         glm::scale(glm::mat4(1), glm::vec3(-2, 3, 0.5f));
@@ -241,8 +253,14 @@ static void TestPortalShadowCache() {
     for (int i = 0; i < 8; ++i) {
         auto key = base;
         key.camera[3][0] = float(i);
+        Require(!moving.TrackCamera(key.camera), "moving views must skip the full light-space cache scan");
         Require(moving.Update(key) == Action::Render, "moving views must avoid repeatedly writing the cache");
     }
+    auto stationary = base;
+    stationary.camera[3][0] = 7.f;
+    Require(moving.TrackCamera(stationary.camera), "a stopped camera must resume checking all far casters");
+    moving.Reset();
+    Require(!moving.TrackCamera(stationary.camera), "reset must invalidate the remembered portal eye");
 }
 
 int main() {

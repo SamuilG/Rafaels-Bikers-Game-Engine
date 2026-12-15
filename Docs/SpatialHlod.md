@@ -12,7 +12,7 @@ for an immediate comparison.
 
 - A static default-layer import with at least 512 parts and 500,000 triangles
   including instances triggers the build. Preview alone, skinned or animated
-  assets and dynamic imports skip it. No files are written into the project.
+  assets and dynamic imports skip it. Source assets stay unchanged.
 - `HlodBuilder.cpp` assigns eligible parts by the center of their bounds to
   40 m cells in the asset's XZ plane. Groups of 2 × 2 cells form an 80 m
   level. Transparent draws, malformed streams and
@@ -33,8 +33,38 @@ for an immediate comparison.
 - Materials reuse the original descriptors. Proxies use separate paged
   mesh slots. The editor and Play share these with the source asset. The
   final lease retires both sets of buffers after outstanding submissions.
-  The first static load builds synchronously, with event polling. No proxy
-  disk cache is maintained.
+  The first static load builds synchronously, with event polling.
+
+## Disk cache
+
+The first eligible import saves its tree, cell bounds, part indices and
+proxy vertex/index streams under `Intermediate/HlodCache/<path-hash>.hlod`.
+The cache sits next to `Intermediate/ThumbnailCache` in the engine's working
+directory. Each canonical source path has one entry. Regenerating a model
+replaces its entry through a temporary file in the same directory.
+A read-only cache or a failed write still allows rendering
+from the newly generated data.
+
+On the next load the engine checks source size and modification time, the
+format and builder versions, and a hash of the decoded build inputs. Those
+include instance transforms, vertex and index streams, bounds, material
+assignments and eligibility flags. This also catches geometry edits to
+external glTF buffers when the main file's timestamp stays the same.
+Checks happen when loading an asset. Already resident instances keep sharing
+their existing resources until the asset is loaded again.
+
+The binary format stores asset-local indices. Cache hits still decode the
+source for the original meshes and physics, then upload proxies through the
+same paged GPU allocator. They skip partitioning and mesh simplification.
+The renderer logs `[HLOD] built`, `[HLOD] hit` or `[HLOD] uncached` with
+lookup, build and write times. File length, checksum, topology, mesh streams
+and index ranges are validated before upload. Stale or damaged entries are
+rebuilt automatically. Clearing this generated directory between sessions
+is safe. The next eligible load recreates the entries.
+
+Increment `kHlodBuildVersion` in `HlodBuilder.hpp` when changing proxy
+generation. Increment `FormatVersion` in `HlodCache.cpp` for binary layout
+changes. The per-view pixel threshold does not affect cached geometry.
 
 ## Per-view selection
 
@@ -52,12 +82,17 @@ invalidates the affected cell and its ancestors. Independent siblings
 remain eligible. Rigid movement of an import can update its common placement.
 The renderer culls proxy batches using their own bounds. Directional shadows
 consume the same selection before camera culling so offscreen casters survive.
-Frames with a visible portal aperture use full detail for the shared shadow
-list and views. Physics, picking, scene persistence and the entity hierarchy
-always operate on the original parts.
+When a portal is visible, each cell uses its nearest distance to the main,
+exit and visible nested cameras and the largest focal scale among them.
+The cameras and their shadows share this selection. Each portal view culls
+to the projected aperture with a filter margin. Physics, picking, scene
+persistence and the entity hierarchy always operate on the original parts.
 
 ## Regression coverage
 
+- `Tests/Rendering/run-hlod-cache-tests.ps1` compares the generated tree
+  and mesh streams to a disk hit and exercises invalidation, damage recovery,
+  Unicode paths, same-name models and an unwritable cache.
 - `Tests/Rendering/run-shadow-caster-tests.ps1` checks simplification, zoom,
   hierarchy, hysteresis, edited members, reused IDs, caster visibility and
   weak ownership.
@@ -65,6 +100,39 @@ always operate on the original parts.
   allocation, sharing, slot reuse and release.
 - `Tests/Project/run-generic-project-tests.ps1` checks defaults, invalid
   settings and scene round trips.
+
+## BackToLeeds disk cache benchmark, 2026-12-15
+
+The second Bikers scene (`level2`, `Scenes/BackToLeeds.scene.json`) loads
+`Leeds-Detail-TreeLOD-PBR-Repaired.glb` (839,922,800 bytes). The x64 Release
+harness used the editor's scene-selection validation, Bikers scene, Vulkan
+renderer and first presentation. It kept the same scene, model, shaders and
+Bikers settings across versions, including the same skybox setting. Each
+sample ran in a new process with the OS file cache left intact.
+
+| Path | Samples | HLOD processing | Loading level → Ready | Scene selection → first frame |
+| --- | ---: | ---: | ---: | ---: |
+| Original, rebuild every load | 3 | 2.468 s | 28.821 s | 35.051 s |
+| First import with disk cache | 1 | 2.494 s | 26.247 s | 33.475 s |
+| Disk cache hit | 3 | 0.509 s | 26.805 s | 33.046 s |
+
+Cache hits reduced median HLOD processing by 1.958 s (79.4%) and median
+level loading by 2.016 s (7.0%). Each column reports its own median.
+Run order was first build, hit, original,
+original, hit, hit, original. The first build took 70 ms to fingerprint and
+check the cache, 2,113 ms to build, and 310 ms to write. The cache occupied
+305.7 MiB (320,596,020 bytes). Each hit performed zero builds and left the
+cache modification time unchanged. All seven loads produced the same tree
+fingerprint, 642 cells, 248 roots, 5,689 proxies, 17,544 scene entities
+and 17,541 physics bodies.
+
+HLOD time covers construction or cache lookup, validation and any writes.
+Level loading also includes source import, GPU uploads, ECS and physics.
+The selection interval includes the resource preflight that decodes the
+source once before level loading. It excludes unloading an old level and
+restarting the editor. An independent editor started during the third
+sample. Background activity and driver initialization affect total times,
+especially the single first build. All samples are included.
 
 ## Leeds benchmark, 2026-12-15
 

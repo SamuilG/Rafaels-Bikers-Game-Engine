@@ -1,6 +1,7 @@
 #pragma once
 #include <vector>
 #include <span>
+#include <future>
 #include <optional>
 #include "MaterialInstance.hpp"
 #include <cstdint>
@@ -53,6 +54,7 @@ namespace engine {
         glm::vec3 origin{0.0f};
         float radius = 1.0f;
         std::vector<CheckpointSurfaceParticle> surfaceParticles;
+        std::future<std::vector<CheckpointSurfaceParticle>> pendingParticles;
         std::uint32_t waveSeed = 0;
     };
 
@@ -190,8 +192,8 @@ namespace engine {
         std::vector<::RenderBatch> BuildRenderBatches(const SceneRenderRequest& request) override;
         void CollectRigidRenderCandidates(std::vector<RenderBatch>& candidates, bool prepareBounds) const;
         const HlodFrame* SelectHlod(std::span<const RenderBatch> candidates, glm::vec3 eye,
-            float focalPixels, float pixelError) {
-            return mHlod.Select(candidates, eye, focalPixels, pixelError);
+            float focalPixels, float pixelError, std::span<const glm::vec3> portalEyes = {}) {
+            return mHlod.Select(candidates, eye, focalPixels, pixelError, portalEyes);
         }
         std::vector<RenderBatch> SelectRigidRenderBatches(std::span<const RenderBatch> candidates,
             const SceneRenderRequest& request, std::vector<RenderBatch>* shadowCasters = nullptr,

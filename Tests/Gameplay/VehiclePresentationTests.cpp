@@ -131,16 +131,22 @@ void TestPortalGeometry() {
     presentation.Update(kDt, player, level, Simulating(), 71, 7);
     auto visual = presentation.State().portalTransition;
     Require(visual.active && visual.entityId == 71 && visual.bodyId == 7, "portal output keeps only opaque identities");
-    Same(visual.realClipPlane, glm::vec4(0, 0, 1, -0.025f), "entry clipping retains the original 2.5cm bias");
-    Same(visual.cloneClipPlane, glm::vec4(1, 0, 0, -10.025f), "scaled rotated exit uses a unit-normal clip plane");
+    Same(visual.realClipPlane, glm::vec4(0, 0, 1, 0), "entry clip passes through the portal plane");
+    Same(visual.cloneClipPlane, glm::vec4(1, 0, 0, -10), "scaled rotated exit uses a unit-normal clip plane");
+    for (const float offset : {-0.015f, -0.001f, 0.001f, 0.015f}) {
+        const glm::vec4 sample(0, 0, offset, 1);
+        const bool entryVisible = glm::dot(visual.realClipPlane, sample) >= 0.f;
+        const bool exitVisible = glm::dot(visual.cloneClipPlane, visual.cloneMap * sample) >= 0.f;
+        Require(entryVisible != exitVisible, "each side of the seam must be visible in exactly one view");
+    }
     Same(visual.cloneMap * glm::vec4(0, 0, 1, 1), glm::vec4(9, 2, 5, 1),
         "entry to exit maps a forward point through a half turn without portal surface scale");
     level.portalTransitionRealAtExit = true;
     level.portalTransitionExitCorrection = glm::vec3(0.5f, 0, 1);
     presentation.Update(kDt, player, level, Simulating(), 71, 7);
     visual = presentation.State().portalTransition;
-    Same(visual.realClipPlane, glm::vec4(1, 0, 0, -10.025f), "exit handoff swaps real clipping side");
-    Same(visual.cloneClipPlane, glm::vec4(0, 0, 1, -0.025f), "exit handoff swaps clone clipping side");
+    Same(visual.realClipPlane, glm::vec4(1, 0, 0, -10), "exit handoff swaps real clipping side");
+    Same(visual.cloneClipPlane, glm::vec4(0, 0, 1, 0), "exit handoff swaps clone clipping side");
     Same(visual.cloneMap * glm::vec4(exitPosition + level.portalTransitionExitCorrection, 1),
         glm::vec4(0, 0, 0, 1), "exit mapping removes world correction before returning to entry");
     level.portalTransitionVisualActive = false;
@@ -377,6 +383,72 @@ void TestPortalScreenFilter() {
     Near(amount(), 0.0f, "death removes the portal filter");
 }
 
+void TestPortalCameraGradeHandoff() {
+    VehiclePresentation presentation;
+    PlayerState player;
+    LevelState level;
+    PortalFilterSettings filter;
+    PortalGradeHandoff handoff;
+    const auto frame = Simulating();
+    const auto draw = [&](float dt, bool visible, bool switched = false) {
+        if (dt > 0.0f) presentation.Update(dt, player, level, frame, 71, 7);
+        const auto& effects = presentation.State();
+        return handoff.Update({filter.Amount(effects.portalFilter), effects.portalEffectTime,
+            effects.portalFilter.highSpeedCrossing, filter.enabled && effects.portalFilter.opening > 0.0f},
+            effects.portalOpeningSequence, visible, switched);
+    };
+    const auto live = [&] { return filter.Amount(presentation.State().portalFilter); };
+    presentation.BeginPortalOpening();
+    presentation.SetPortalOpeningProgress(1.0f);
+    draw(kDt, true);
+    presentation.OnPortalTraversal(glm::vec3(0.0f));
+    const auto entrance = draw(0.42f, true);
+    Require(!entrance.captureMask && entrance.amount < filter.strength,
+        "the rider starts the authored fade without switching the chase camera");
+    const auto first = draw(kDt, false, true);
+    Require(first.captureMask, "the camera handoff captures the preceding aperture even if the exit is culled");
+    Near(first.amount, entrance.amount, "handoff holds the last rendered amount, not the original strength");
+    Near(first.historyWeight, 1.0f, "the first exit frame retains the entrance grade");
+    const auto paused = draw(0.0f, false);
+    Require(!paused.captureMask, "repeated draws must not overwrite the captured mask");
+    Near(paused.amount, first.amount, "the paused camera holds its tint");
+    const auto quarter = draw(0.0375f, false);
+    Near(quarter.amount * quarter.historyWeight, first.amount * 0.84375f, "smoothstep eases out of the saved grade");
+    const auto middle = draw(0.0375f, false);
+    Near(middle.amount * middle.historyWeight, first.amount * 0.5f, "half the entrance daylight remains at 75 ms");
+    Near(middle.amount * (1.0f - middle.historyWeight), live() * 0.5f, "the live fade continues during the blend");
+    const auto end = draw(0.075f, false);
+    Near(end.amount, live(), "the live amount is fully restored at 150 ms");
+    Near(end.historyWeight, 0.0f, "the saved grade is no longer visible");
+    Require(!draw(kDt, false, true).captureMask, "an unseen entrance cannot inject a daylight flash");
+    draw(kDt, true);
+    Require(draw(kDt, false, true).captureMask, "a later camera crossing may capture again");
+    filter.enabled = false;
+    Near(draw(0.0f, false).amount, 0.0f, "disabling the emitter clears the blend immediately");
+    filter.enabled = true;
+    Near(draw(0.0f, false).historyWeight, 0.0f, "reenabling does not revive stale history");
+    draw(kDt, true);
+    presentation.BeginPortalOpening();
+    presentation.SetPortalOpeningProgress(1.0f);
+    Require(!draw(kDt, true, true).captureMask, "a new opening never inherits the previous pair's mask");
+    presentation.OnPortalTraversal(glm::vec3(0.0f), true);
+    const auto fast = draw(kDt, false, true);
+    Require(!fast.captureMask && fast.historyWeight == 0.0f && presentation.State().portalFilter.highSpeedCrossing,
+        "a fresh high-speed crossing bypasses camera grade history");
+    Near(fast.amount, filter.strength, "the immediate speed grade remains full-strength");
+
+    presentation.BeginPortalOpening();
+    presentation.SetPortalOpeningProgress(1.0f);
+    filter.fadeOut = 0.10f;
+    presentation.OnPortalTraversal(glm::vec3(0.0f));
+    const auto shortFade = draw(0.04f, true);
+    draw(0.01f, false, true);
+    const auto tail = draw(0.075f, false);
+    Near(live(), 0.0f, "a short authored fade has reached zero");
+    Near(tail.amount, shortFade.amount * 0.5f, "the camera eases to zero even after the authored fade ends");
+    Near(draw(0.08f, false).amount, 0.0f, "a short fade cannot leave a tint behind");
+}
+
 void TestHighSpeedPortalFilter() {
     VehiclePresentation presentation;
     PlayerState player;
@@ -536,6 +608,34 @@ void TestPortalGroundSurface() {
     Near(ground.materials[0].uv.y, 0.625f, "the original ground V uses barycentric interpolation");
     Near(ground.materials[1].uv.x, 0.25f, "the transformed inlay keeps its own UV");
     Near(ground.materials[1].uvPerX.x, 0.25f / 0.6f, "material UV gradients account for transformed scale");
+
+    // A single city mesh can span many distant streets. Leave the local ramp
+    // in the last, incomplete range and check both instances against the original.
+    const auto expectedHeights = ground.heights;
+    const auto expectedSamples = ground.materials;
+    floor.positions.push_back({250, 0, 250});
+    floor.localAabbMax = {250, 0, 250};
+    floor.indices.insert(floor.indices.begin(), 512 * 3, 4);
+    ground.PrepareMeshes(0, model.meshes);
+    Require(ground.Build(wave, layered, model, 7, materialPoints) && ground.heights == expectedHeights,
+        "large mesh range culling keeps the same transformed ramp heights");
+    for (size_t i = 0; i < expectedSamples.size(); ++i) {
+        const auto& actual = ground.materials[i];
+        const auto& expected = expectedSamples[i];
+        Require(actual.materialIndex == expected.materialIndex && actual.height == expected.height &&
+            actual.uv == expected.uv && actual.uvPerX == expected.uvPerX && actual.uvPerZ == expected.uvPerZ,
+            "range culling preserves supporting materials and UV gradients");
+    }
+    ground.ForgetMesh(0);
+    floor.indices = {0, 1, 2, 0, 2, 3};
+    Require(ground.Build(wave, layered, model, 7) && ground.heights == expectedHeights,
+        "a reused mesh slot cannot inherit stale range bounds");
+
+    std::vector<RenderBatch> coplanar(41, support);
+    coplanar.back().materialIndex = 3;
+    Require(ground.Build(wave, coplanar, model, 7, materialPoints) &&
+        ground.materials[0].materialIndex == 3 && ground.materials[1].materialIndex == 3,
+        "parallel sampling preserves last-hit order for coplanar road markings");
 }
 
 void TestPortalGroundSlabs() {
@@ -866,6 +966,7 @@ int main() {
         {"checkpoint wave sweeps and eases continuously", TestCheckpointWaveLoop},
         {"checkpoint triangle particles project onto the posed mesh distance field", TestCheckpointSurfaceProjection},
         {"portal screen filter follows opening and traversal", TestPortalScreenFilter},
+        {"ordinary portal grade blends at camera handoff over 150 ms", TestPortalCameraGradeHandoff},
         {"high-speed portal filter cuts in immediately and fades out", TestHighSpeedPortalFilter},
         {"portal crossing wave starts at the exit and stays in world space", TestPortalCrossingWave},
         {"portal ground samples coarse terrain and ignores overhead and rider geometry", TestPortalGroundSurface},

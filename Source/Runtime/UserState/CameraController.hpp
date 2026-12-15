@@ -165,7 +165,12 @@ public:
         mState = mCinematicReturn;
         mBaseMode = mState.mode;
     }
+    std::optional<glm::mat4> PortalExitBackfaceToSkip() const {
+        if (!mExitCrossing) return std::nullopt;
+        return mExitCrossing->surface;
+    }
     void CancelPortal() {
+        mExitCrossing.reset();
         mState.portalCameraActive = false;
         mState.portalCameraTimer = 0.0f;
         mState.portalCameraBoomLength = 0.0f;
@@ -183,6 +188,7 @@ public:
         }
     }
     void ResetFollow() {
+        mExitCrossing.reset();
         const CameraState previous = mState;
         const glm::vec3 target = mState.followTargetPos;
         mState = CameraState{};
@@ -218,13 +224,26 @@ public:
     }
     bool BeginPortal(const PortalCameraRequest& request) {
         if (mState.mode == CameraMode::Cinematic) return false;
+        const bool following = mState.mode == CameraMode::Follow;
         const float cap = std::max(0.1f, mState.Distance > 0.1f ? mState.Distance : mState.targetDistance);
         if (request.teleportImmediately) {
             const float preservedDistance = std::max(mState.Distance, 0.1f);
             const float preservedTargetDistance = std::max(mState.targetDistance, 0.1f);
             glm::mat4 mapped = request.portalMap * mState.camera2world;
-            mapped[3] += glm::vec4(request.exitCorrection, 0.0f);
             const glm::vec3 target = request.mappedFollowTarget + glm::vec3(0,1.6f,0);
+            // The target already includes this physics step and exit clearance.
+            // Subtracting it from the previous eye would rotate a short chase
+            // boom by the distance travelled in one frame.
+            if (following) {
+                mExitCrossing = ExitCrossing{request.exitSurface, glm::vec3(mapped[3])};
+                mapped[3] = glm::vec4(target + glm::vec3(mapped[2]) * preservedDistance, 1.0f);
+                mState.camera2world = mapped;
+                mState.followTargetPos = request.mappedFollowTarget;
+                RotateFollowOrbit(request.portalMap);
+                UpdateExitCrossing(0.0f);
+                return true;
+            }
+            mapped[3] += glm::vec4(request.exitCorrection, 0.0f);
             const glm::vec3 offset = glm::vec3(mapped[3]) - target;
             mapped[3] = glm::vec4(
                 target + normalize_or(offset, glm::vec3(mapped[2])) * preservedDistance,
@@ -250,16 +269,21 @@ public:
         mState.portalCameraHandoffDistance = std::max(request.cameraHandoffDistance, 0.0f);
         const glm::mat4 exitToEntry = request.entrySurface * portal_half_turn() * glm::inverse(request.exitSurface);
         mState.portalCameraTargetPosition = transform_point(exitToEntry, request.mappedFollowTarget + glm::vec3(0,1.6f,0));
-        const glm::vec3 offset = glm::vec3(mState.camera2world[3]) - mState.portalCameraTargetPosition;
-        const float distance = std::clamp(glm::length(offset), 0.1f, cap);
+        const glm::vec3 previousEye = glm::vec3(mState.camera2world[3]);
+        const glm::vec3 offset = following ? glm::vec3(mState.camera2world[2]) :
+            previousEye - mState.portalCameraTargetPosition;
+        const float distance = following ? cap : std::clamp(glm::length(offset), 0.1f, cap);
         const glm::vec3 direction = normalize_or(offset, glm::vec3(mState.camera2world[2]));
         mState.portalCameraBoomOffset = direction * distance;
         mState.portalCameraPosition = mState.portalCameraTargetPosition + mState.portalCameraBoomOffset;
         mState.portalCameraBoomLength = distance;
         mState.Distance = mState.targetDistance = distance;
-        mState.Yaw = mState.targetYaw = std::atan2(direction.x, direction.z);
-        mState.Pitch = mState.targetPitch = std::asin(std::clamp(direction.y, -1.0f, 1.0f));
-        const float side = transform_point(glm::inverse(request.entrySurface), mState.portalCameraPosition).z;
+        if (!following) {
+            mState.Yaw = mState.targetYaw = std::atan2(direction.x, direction.z);
+            mState.Pitch = mState.targetPitch = std::asin(std::clamp(direction.y, -1.0f, 1.0f));
+        }
+        const float side = transform_point(glm::inverse(request.entrySurface),
+            following ? previousEye : mState.portalCameraPosition).z;
         mState.portalCameraStartSide = side < 0.0f ? -1.0f : 1.0f;
         HoldAutoAlign();
         return true;
@@ -386,7 +410,7 @@ public:
 			const float requestedBoomLength = std::max(0.1f, glm::length(requestedBoomOffset));
 			const float storedBoomLength = glm::length(mState.portalCameraBoomOffset);
 			glm::vec3 boomDir = normalize_or(mState.portalCameraBoomOffset, requestedBoomOffset);
-			if (hasCameraInput) {
+			if (hasCameraInput || mBaseMode == CameraMode::Follow) {
 				boomDir = normalize_or(requestedBoomOffset, mState.portalCameraBoomOffset);
 			}
 			float lockedBoomLength = mState.portalCameraBoomLength > 0.1f ?
@@ -424,11 +448,15 @@ public:
 				exitCamPos = realTargetPos + exitOffset * exitDistance;
 				mState.Distance = exitDistance;
 				mState.targetDistance = exitDistance;
-				mState.Yaw = std::atan2(exitOffset.x, exitOffset.z);
-				mState.targetYaw = mState.Yaw;
-				mState.Pitch = std::asin(glm::clamp(exitOffset.y, -1.0f, 1.0f));
-				mState.targetPitch = mState.Pitch;
+				if (mBaseMode == CameraMode::Follow) {
+					RotateFollowOrbit(entryToExit);
+				} else {
+					mState.Yaw = mState.targetYaw = std::atan2(exitOffset.x, exitOffset.z);
+					mState.Pitch = mState.targetPitch = std::asin(glm::clamp(exitOffset.y, -1.0f, 1.0f));
+				}
+                const ExitCrossing crossing{mState.portalCameraExitSurface, glm::vec3(entryToExit * cam[3])};
                 CancelPortal();
+                if (mState.mode == CameraMode::Follow) mExitCrossing = crossing;
 				target_pos = realTargetPos;
 				cam_pos = exitCamPos;
 			}
@@ -450,6 +478,7 @@ public:
             }
             if (input.allowFreeMovement) cam = cam * glm::translate(glm::mat4(1.0f), input.localMove * aElapsedTime);
         }
+        UpdateExitCrossing(dt);
         const float lensStep = 6.0f * aElapsedTime;
         if (trackOrbitLens) {
             // Follow the nonlinear curve at the rendered distance and ease out any lens
@@ -462,9 +491,42 @@ public:
         }
     }
 private:
+    // Handoff can precede the eye crossing the exit plane by a few centimetres.
+    // Only the newly entered surface may be hidden, and only on the way out.
+    struct ExitCrossing {
+        glm::mat4 surface;
+        glm::vec3 previousEye;
+        float age = 0.0f;
+    };
+    void UpdateExitCrossing(float dt) {
+        if (!mExitCrossing) return;
+        auto& crossing = *mExitCrossing;
+        const glm::vec3 normal = glm::normalize(glm::vec3(crossing.surface[2]));
+        const glm::vec3 eye(mState.camera2world[3]);
+        const float depth = glm::dot(eye - glm::vec3(crossing.surface[3]), normal);
+        const bool approaching = glm::dot(eye - crossing.previousEye, normal) > 0.0f &&
+            glm::dot(glm::vec3(mState.camera2world[2]), normal) < 0.0f;
+        if (!approaching || depth >= 0.0f || depth < -0.5f || crossing.age >= 0.2f) {
+            mExitCrossing.reset();
+            return;
+        }
+        // An immediate warp precedes the regular camera update in the same tick.
+        // Keep the mapped pre-step eye until that update consumes the motion.
+        if (dt > 0.0f) {
+            crossing.previousEye = eye;
+            crossing.age += dt;
+        }
+    }
+    void RotateFollowOrbit(const glm::mat4& portalMap) {
+        // Upright doors rotate both ends of an in-progress orbit by the same yaw.
+        const float yaw = std::atan2(portalMap[2].x, portalMap[2].z);
+        mState.Yaw += yaw;
+        mState.targetYaw += yaw;
+    }
     bool IsTakenOver() const { return mState.mode == CameraMode::Portal || mState.mode == CameraMode::Cinematic; }
     bool RequestMode(CameraMode mode) {
         if (IsTakenOver()) return false;
+        mExitCrossing.reset();
         if (mode == CameraMode::Follow && mBaseMode != CameraMode::Follow) RestoreFollowLens();
         mBaseMode = mState.mode = mode;
         mState.thirdPersonMode = mode == CameraMode::Follow;
@@ -519,6 +581,7 @@ private:
     }
     CameraState mState;
     CameraState mCinematicReturn;
+    std::optional<ExitCrossing> mExitCrossing;
     std::optional<float> mFollowManualFov;
     CameraMode mBaseMode = CameraMode::Follow;
     bool mFreeFlightOwnsDriveInput = false;

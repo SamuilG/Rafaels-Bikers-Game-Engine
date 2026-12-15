@@ -26,6 +26,7 @@ struct CameraPostParameters {
     float srgbOutput = 1.0f;
     float highSpeedPortalGrade = 0.0f;
     float portalSurfaceGrade = 0.0f;
+    float portalHistoryWeight = 0.0f;
     alignas(16) glm::mat4 waveWorldFromClip{1.0f};
     glm::vec4 waveOriginRadius{0.0f};
     glm::vec4 waveShape{0.0f};
@@ -78,6 +79,7 @@ static_assert(sizeof(EnvironmentParameters) == 32);
 static_assert(sizeof(CompositeParameters) == 48);
 static_assert(offsetof(CameraPostParameters, highSpeedPortalGrade) == 20);
 static_assert(offsetof(CameraPostParameters, portalSurfaceGrade) == 24);
+static_assert(offsetof(CameraPostParameters, portalHistoryWeight) == 28);
 static_assert(offsetof(CameraPostParameters, waveWorldFromClip) == 32);
 static_assert(sizeof(CameraPostParameters) == 128);
 static_assert(offsetof(RestrictedVisionParameters, playerPositionAndSrgbOutput) == 64 &&

@@ -1,0 +1,165 @@
+{
+  "scene": "level2",
+  "skybox": {
+    "path": "Assets/Skybox/StandardCubeMap.png",
+    "sha256": "8a27fa4ae519005252237e5c9e349e2694a469ac3d0019a3adebfa17f1526c64",
+    "editorViewportSkyboxDefault": true
+  },
+  "mainSun": {
+    "id": "442d19ccf0e2e2e4-4489",
+    "layer": 0,
+    "light": {
+      "castsShadows": true,
+      "color": [
+        0.98,
+        1.0,
+        1.04
+      ],
+      "direction": [
+        0.4319342076778412,
+        -0.8638684153556824,
+        0.25916051864624023
+      ],
+      "innerCutOff": 12.5,
+      "intensity": 0.25,
+      "outerCutOff": 17.5,
+      "primaryDirectional": true,
+      "range": 0.0,
+      "shadow": {
+        "blendFraction": 0.11999999731779099,
+        "casterPadding": 3000.0,
+        "constantBias": 1.5,
+        "depthPadding": 500.0,
+        "distance": 800.0,
+        "filterRadius": 2.5,
+        "firstSplit": 15.0,
+        "receiverBias": 4.999999873689376e-05,
+        "secondSplit": 70.0,
+        "slopeBias": 1.850000023841858,
+        "strength": 1.0
+      },
+      "specularMultiplier": 1.0,
+      "type": 0
+    },
+    "name": "MainSun",
+    "parent": null,
+    "status": {
+      "physics": false,
+      "visible": true
+    },
+    "transform": [
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  },
+  "renderSettings": {
+    "ambientOcclusionMode": 0,
+    "bloom": {
+      "clamp": 5.0,
+      "softKnee": 0.84,
+      "spread": 0.87,
+      "threshold": 0.37
+    },
+    "bloomEnabled": true,
+    "bloomExposure": 1.1,
+    "bloomStrength": 0.06,
+    "environment": {
+      "diffuseIntensity": 3.4,
+      "ignoreSceneOverride": false,
+      "intensity": 1.0,
+      "rotationDegrees": 0.0,
+      "saturation": 1.0,
+      "specularIntensity": 0.48,
+      "tint": [
+        0.92,
+        0.98,
+        1.1
+      ]
+    },
+    "frustumCullingEnabled": true,
+    "frustumCullingPadding": 0.5,
+    "gpuInstancingEnabled": true,
+    "gtaoBias": 0.014999999664723873,
+    "gtaoMaxRadiusPixels": 96.0,
+    "gtaoRadius": 1.5,
+    "gtaoStrength": 1.0,
+    "gtaoThickness": 0.3499999940395355,
+    "hlodEnabled": true,
+    "hlodPixelError": 2.0,
+    "iblEnabled": true,
+    "mosaicEnabled": false,
+    "msaaSamples": 1,
+    "particlesEnabled": true,
+    "path": 1,
+    "sceneScanner": {
+      "gaussianCenterDensity": 0.3499999940395355,
+      "gaussianSampleCount": 950000,
+      "gaussianScanTemplate": 1,
+      "restrictedMinRadiusPixels": 3.0
+    },
+    "shadowMapResolution": 4096,
+    "ssaoBias": 0.05000000074505806,
+    "ssaoEnabled": true,
+    "ssaoHalfResolution": true,
+    "ssaoPower": 2.5,
+    "ssaoRadius": 1.5,
+    "ssaoStrength": 1.0,
+    "ssgi": {
+      "enabled": false,
+      "indirectOnly": false,
+      "intensity": 1.0,
+      "method": 1,
+      "radius": 4.0,
+      "rayCount": 16,
+      "rc": {
+        "baseDirections": 8,
+        "cascadeCount": 5,
+        "intervalScale": 2.0,
+        "probeSpacing": 4,
+        "steps": 16,
+        "temporalWeight": 0.8500000238418579,
+        "thickness": 0.5
+      },
+      "sliceCount": 2,
+      "sliceSteps": 12,
+      "thickness": 1.0
+    },
+    "ssrEnabled": true,
+    "superResolution": 2,
+    "taaEnabled": false,
+    "taaHistoryWeight": 0.8999999761581421,
+    "toneMapping": {
+      "acesCurve": [
+        2.509999990463257,
+        0.029999999329447746,
+        2.430000066757202,
+        0.5899999737739563,
+        0.14000000059604645
+      ],
+      "acesEnabled": true
+    },
+    "volumetricLighting": {
+      "anisotropy": 0.3499999940395355,
+      "density": 0.014999999664723873,
+      "enabled": false,
+      "maxDistance": 40.0,
+      "scatteringStrength": 1.0,
+      "stepCount": 16
+    },
+    "vsyncEnabled": false
+  }
+}

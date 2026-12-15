@@ -81,6 +81,7 @@ struct PortalShardPass {
 	ImageAndView ssaoDepth;
 	VkPipeline backfaceDepthPipeline;
 	VkDescriptorSet backfaceSsaoDescriptor;
+	const glm::mat4* skipMainExit = nullptr;
 };
 
 struct SsaoPass {
@@ -118,7 +119,11 @@ struct VolumetricLightingFrame {
 
 struct PortalRenderResolution {
     VkExtent2D primary[2], nested[2];
+    glm::vec4 aperture[2]{{0, 0, 1, 1}, {0, 0, 1, 1}};
 };
+
+// Leave room for filtering and refraction outside the sampled rectangle.
+inline constexpr float kPortalGuardUV = 0.02f;
 
 inline constexpr uint32_t PortalShadowCacheResolution(uint32_t layerResolution) {
     return std::min(layerResolution, 2048u);
@@ -146,6 +151,7 @@ struct PortalGroundDraw {
 struct PortalNestedView {
 	glsl::SceneUniform camera;
 	std::vector<RenderBatch> batches;
+	glm::vec4 aperture{0, 0, 1, 1};
 };
 
 using PortalNestedViews = std::array<std::optional<PortalNestedView>, 2>;
@@ -166,6 +172,11 @@ struct PortalWavePass {
 	std::span<const glsl::PortalGroundMaterialMapping> groundMaterialUpload;
 	std::span<const PortalGroundDraw> groundDraws;
 	VkImage portalSceneCopy = VK_NULL_HANDLE;
+	// Camera post reuses binding 3 for the previous aperture instead of refraction.
+	VkDescriptorSet cameraDescriptor = VK_NULL_HANDLE;
+	VkImage handoffMask = VK_NULL_HANDLE;
+	VkExtent2D handoffExtent{};
+	bool captureHandoff = false;
 };
 
 void record_commands(

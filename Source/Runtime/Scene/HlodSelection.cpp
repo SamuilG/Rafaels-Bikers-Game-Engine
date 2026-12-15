@@ -27,7 +27,7 @@ void HlodSelection::Add(const std::shared_ptr<const ModelAsset>& asset,
 }
 
 const HlodFrame* HlodSelection::Select(std::span<const RenderBatch> candidates,
-    glm::vec3 eye, float focalPixels, float pixelError) {
+    glm::vec3 eye, float focalPixels, float pixelError, std::span<const glm::vec3> portalEyes) {
     if (mInstances.empty() || !(focalPixels > 0 && pixelError > 0)) return nullptr;
     std::erase_if(mInstances, [](const auto& group) { return group.asset.expired(); });
     if (mInstances.empty()) return nullptr;
@@ -103,8 +103,15 @@ const HlodFrame* HlodSelection::Select(std::span<const RenderBatch> candidates,
         auto visit = [&](auto&& self, uint32_t index) -> void {
             const auto& cell = tree.cells[index];
             const auto box = WorldBounds(cell.bounds, transform);
-            const auto delta = glm::max(glm::abs(eye - box.center) - box.halfExtent, glm::vec3(0));
-            const float distance2 = glm::dot(delta, delta);
+            // Protect detail at both ends of a crossing without switching the
+            // entire city back to source meshes when a portal becomes visible.
+            const auto distanceSquared = [&](glm::vec3 position) {
+                const auto delta = glm::max(glm::abs(position - box.center) - box.halfExtent, glm::vec3(0));
+                return glm::dot(delta, delta);
+            };
+            float distance2 = distanceSquared(eye);
+            for (const auto& position : portalEyes)
+                distance2 = std::min(distance2, distanceSquared(position));
             // Keep a near-field guard for thin details that can disappear
             // even when the vertex displacement is small. Use the closest
             // point of the whole cell and different entry/exit thresholds.

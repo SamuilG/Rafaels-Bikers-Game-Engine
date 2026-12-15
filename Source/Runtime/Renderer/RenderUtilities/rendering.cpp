@@ -73,7 +73,7 @@ static constexpr float kPortal2Phase = 5.37f;
 static constexpr uint32_t kPortalFacetGridSide = 6;
 
 static std::vector<PortalBackfacePC> FindPortalBackfaces(
-	const PortalShardPass& pass, const glsl::SceneUniform& camera, float time)
+	const PortalShardPass& pass, const glsl::SceneUniform& camera, float time, const glm::mat4* skipSurface)
 {
 	std::vector<PortalBackfacePC> backfaces;
 	const auto frustum = engine::BuildFrustum(camera.projCam);
@@ -81,7 +81,7 @@ static std::vector<PortalBackfacePC> FindPortalBackfaces(
 	constexpr glm::vec3 localMax(0.5f, 0.5f, 0.0f);
 	for (std::size_t portal = 0; portal < pass.portalSurfaces.size(); ++portal) {
 		const auto* surface = pass.portalSurfaces[portal];
-		if (!surface) continue;
+		if (!surface || (skipSurface && *surface == *skipSurface)) continue;
 		const auto relativeCamera = glm::inverse(*surface) * glm::vec4(glm::vec3(camera.cameraPos), 1.0f);
 		if (!(relativeCamera.z < 0.0f)) continue;
 
@@ -457,7 +457,7 @@ void record_commands(
         vkCmdEndRendering(aCmdBuff);
     };
 
-    // Non-instanced passes (including diagnostics, portals, transparency and
+    // Non-instanced draws (including diagnostics, portal surfaces, transparency and
     // scans) use mesh-local indices and must bind the corresponding page slices.
     const auto bindDirectMesh = [&](uint32_t mesh) {
         const VkBuffer buffers[]{aMeshPositions[mesh].buffer, aMeshTexCoords[mesh].buffer, aMeshNormals[mesh].buffer};
@@ -839,7 +839,7 @@ void record_commands(
 			VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, range);
 	};
 	auto renderShadowLayers = [&](const glsl::SceneUniform& shadowSceneUniform,
-		VkImageSubresourceRange range, VkImageLayout previousLayout, const ShadowLayerHistory* selected = nullptr) {
+		VkImageSubresourceRange range, VkImageLayout previousLayout, std::span<const ShadowLayerHistory> layers = {}) {
 		const VkPipelineStageFlags2 shadowOldStage =
 			(previousLayout == VK_IMAGE_LAYOUT_UNDEFINED)
 			? VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT
@@ -915,6 +915,7 @@ void record_commands(
 				vkCmdBindIndexBuffer(aCmdBuff, draw.indices, aMeshIndices[draw.meshIndex].offset, VK_INDEX_TYPE_UINT32);
 				vkCmdDrawIndexed(aCmdBuff, draw.indexCount, 1, 0, 0, 0);
 			};
+			const auto* selected = layers.empty() ? nullptr : &layers[i - range.baseArrayLayer];
 			if (selected && aInstancing && aInstancing->shadow && aInstancing->stream.Fits(selected->casters.size())) {
 				aInstancing->stream.Draw<true>(aCmdBuff, aInstancing->shadow, geometry, selected->casters,
 					[&](const auto& draw) { return shadowSceneUniform.lightVP[i] * draw.transform; },
@@ -987,25 +988,22 @@ void record_commands(
 			range
 		);
 	};
-	const auto farCasterFingerprint = [&](const glm::mat4& lightVP) {
+	const auto farCasterFingerprint = [&](const ShadowLayerHistory& farLayer) {
 		engine::ProfileHash hash;
-		const auto addCaster = [&](const RenderBatch& batch) {
-			const auto mesh = batch.meshIndex;
-			hash.Add(mesh);
-			hash.Add(aMeshPositions[mesh].buffer);
-			hash.Add(aMeshTexCoords[mesh].buffer);
-			hash.Add(aMeshIndices[mesh].buffer);
-			hash.Add(aMeshInfos[mesh].indices.size());
-			hash.Add(aMaterialDescriptors[batch.materialIndex]);
-			hash.Add(batch.transform);
+		const auto addCaster = [&](const ShadowLayerHistory::Caster& draw) {
+			hash.Add(draw.meshIndex);
+			hash.Add(draw.positions);
+			hash.Add(draw.texCoords);
+			hash.Add(draw.indices);
+			hash.Add(draw.indexCount);
+			hash.Add(draw.material);
+			hash.Add(draw.transform);
 		};
-		const auto farFrustum = engine::BuildFrustum(lightVP);
-		for (const auto& batch : aShadowBatches)
-			if (rigidIntersectsShadow(batch, farFrustum)) addCaster(batch);
+		for (const auto& draw : farLayer.casters) addCaster(draw);
 		hash.Add(skinnedShadowAvailable);
 		if (skinnedShadowAvailable) for (const auto& batch : *aSkinnedBatches) {
 			if (!isShadowCaster(batch) || !aMeshJoints->contains(batch.meshIndex) || !aMeshWeights->contains(batch.meshIndex)) continue;
-			addCaster(batch);
+			addCaster(rigidShadowDraw(batch));
 			hash.Add(batch.boneBaseIndex);
 			hash.Add(aMeshJoints->at(batch.meshIndex).buffer);
 			hash.Add(aMeshWeights->at(batch.meshIndex).buffer);
@@ -1052,22 +1050,44 @@ void record_commands(
 			VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
 			VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, farLayer);
 	};
-	auto renderDirectionalShadows = [&](const glsl::SceneUniform& uniform, const PortalFarShadowTarget* cache = nullptr) {
+	// Reuse scratch lists across linked views. The main camera's cache remains independent.
+	std::array<ShadowLayerHistory, kSpotShadowLayer> portalShadowLayers;
+	auto renderDirectionalShadows = [&](const glsl::SceneUniform& uniform, VkExtent2D viewport,
+		const PortalFarShadowTarget* cache = nullptr) {
 		if (uniform.directionalShadow.raster.z < 0.5f) {
 			if (directionalShadowLayout == VK_IMAGE_LAYOUT_UNDEFINED) initializeUnusedShadowLayers(directionalShadowRange);
 		} else {
-			using ShadowAction = engine::PortalFarShadowAction;
 			const auto resolution = shadowResolutionFor(uniform, kFarShadowLayer);
+			const bool trackFar = cache && cache->image && resolution <= cacheResolution &&
+				cache->history->TrackCamera(uniform.camera);
+			// A cached depth layer covers its whole light frustum, including
+			// casters outside today's receiver slice. Moving views only need
+			// the receiver slice swept toward the sun.
+			const auto& shadow = uniform.directionalShadow;
+			for (uint32_t i = 0; i < kSpotShadowLayer; ++i) {
+				auto& casters = portalShadowLayers[i].casters;
+				casters.clear();
+				const auto volume = trackFar && i == kFarShadowLayer
+					? engine::DirectionalCasterVolume{engine::BuildFrustum(uniform.lightVP[i])}
+					: engine::BuildDirectionalCasterVolume(uniform.lightVP[i], uniform.camera,
+					uniform.projection, i ? uniform.cascadeSplits[i - 1] : 0.0f, uniform.cascadeSplits[i],
+					shadow.sampling.z, shadow.sampling.y, shadowResolutionFor(uniform, i), {viewport.width, viewport.height});
+				for (const auto& batch : aShadowBatches) {
+					if (isShadowCaster(batch) && volume.Intersects(shadowBounds(batch)))
+						casters.push_back(rigidShadowDraw(batch));
+				}
+			}
+			using ShadowAction = engine::PortalFarShadowAction;
 			auto action = ShadowAction::Render;
-			if (cache && cache->image && resolution <= cacheResolution) {
+			if (trackFar) {
 				const engine::PortalShadowKey key{uniform.camera, uniform.lightVP[kFarShadowLayer], resolution,
-					glm::vec2(uniform.directionalShadow.raster), farCasterFingerprint(uniform.lightVP[kFarShadowLayer]),
+					glm::vec2(uniform.directionalShadow.raster), farCasterFingerprint(portalShadowLayers[kFarShadowLayer]),
 					aPortalShadows->resourceRevision, aPortalShadows->skinFingerprint, aPortalShadows->lightEntityId};
 				action = cache->history->Update(key);
 			}
 			auto layers = directionalShadowRange;
 			if (action == ShadowAction::Restore) layers.layerCount = kFarShadowLayer;
-			renderShadowLayers(uniform, layers, directionalShadowLayout);
+			renderShadowLayers(uniform, layers, directionalShadowLayout, portalShadowLayers);
 			if (action != ShadowAction::Render) copyFarShadow(*cache, resolution, action == ShadowAction::Store);
 		}
 		directionalShadowLayout = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
@@ -1204,7 +1224,7 @@ void record_commands(
 		graph.Use(depth.image, GraphAccess::Sample);
 		graph.Use(color.image, GraphAccess::LoadColor);
 		const glsl::PortalWaveSurfaceParameters params{glm::inverse(camera.projCam),
-			{wave.origin, wave.radius}, {wave.width, wave.strength, wave.textureScale, 0.0f},
+			{wave.origin, wave.radius}, {wave.width, wave.strength, wave.textureScale, aExposure},
 			camera.portalClipPlane, camera.portalViewport};
 		vkCmdBeginRendering(aCmdBuff, &info);
 		vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aPortalWave.surfacePipeline);
@@ -1216,7 +1236,88 @@ void record_commands(
 		vkCmdEndRendering(aCmdBuff);
 	};
 
-	auto renderPortalView = [&](glsl::SceneUniform portalSceneUniform,
+	// Portals use forward MRT even when the main camera uses deferred shading.
+	// Both paths can batch the same rigid runs and keep per-object exceptions.
+	const auto drawRigidOpaque = [&](const std::vector<RenderBatch>& batches,
+		VkPipeline directPipe, VkPipeline instancePipe, bool portal) {
+		const auto bindOpaqueMaterial = [&](uint32_t material, const RenderBatch* single) {
+			ObjectPC pc{};
+			if (single) {
+				pc.transform = single->transform;
+				pc.clipPlane = single->clipPlane;
+				if (single->mainViewOnly && aSceneUniform.checkpointWave.Active())
+					pc.boneBaseIndex = glsl::kCheckpointWaveDrawBit;
+			}
+			if (material < aMaterials.size()) {
+				const auto& mat = aMaterials[material];
+				pc.baseColorFactor = mat.baseColorFactor;
+				pc.emissiveFactor = mat.emissiveFactor;
+				pc.metallicFactor = mat.metallicFactor;
+				pc.roughnessFactor = mat.roughnessFactor;
+				pc.alphaCutoff = mat.alphaCutoff;
+			} else {
+				pc.baseColorFactor = glm::vec4(1.0f);
+				pc.roughnessFactor = 0.8f;
+				pc.alphaCutoff = 0.5f;
+			}
+			pc.emissiveFactor.a = single ? single->ditherFade : 1.0f;
+			vkCmdPushConstants(aCmdBuff, aGraphicsLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+			vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 1, 1,
+				&aMaterialDescriptors[material], 0, nullptr);
+		};
+		bool directBound = false;
+		const auto drawSingle = [&](const RenderBatch& batch) {
+			if (!directBound) vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, directPipe);
+			directBound = true;
+			bindOpaqueMaterial(batch.materialIndex, &batch);
+			bindDirectMesh(batch.meshIndex);
+			vkCmdDrawIndexed(aCmdBuff, static_cast<uint32_t>(aMeshInfos[batch.meshIndex].indices.size()), 1, 0, 0, 0);
+		};
+		// Keep draws with per-object fragment constants in their original place.
+		// The material table has already assigned distinct slots to overrides.
+		const auto drawOpaqueRun = [&](const auto& draws) {
+			if (instancePipe && aInstancing->stream.Fits(draws.size())) {
+				aInstancing->stream.Draw<false>(aCmdBuff, instancePipe, geometry, draws,
+					[](const auto& draw) -> const glm::mat4& { return draw.transform; },
+					[&](uint32_t material) { bindOpaqueMaterial(material, nullptr); });
+				directBound = false;
+			} else {
+				for (const auto& draw : draws) drawSingle(draw);
+			}
+		};
+		// Blended objects render in a separate sorted pass. They must not split
+		// otherwise compatible opaque groups. Keep the all-opaque path zero-copy.
+		size_t firstOpaque = 0;
+		std::vector<const RenderBatch*> mixed;
+		const auto appendOpaque = [&](size_t end) {
+			for (; firstOpaque < end; ++firstOpaque) mixed.push_back(&batches[firstOpaque]);
+		};
+		const auto flushOpaque = [&](size_t end) {
+			if (!mixed.empty()) {
+				appendOpaque(end);
+				drawOpaqueRun(mixed | std::views::transform([](const RenderBatch* draw) -> const RenderBatch& { return *draw; }));
+				mixed.clear();
+			} else if (end > firstOpaque) {
+				drawOpaqueRun(std::span<const RenderBatch>(batches).subspan(firstOpaque, end - firstOpaque));
+			}
+		};
+		for (size_t i = 0; i < batches.size(); ++i) {
+			const auto& batch = batches[i];
+			if ((portal && (batch.mainViewOnly || batch.meshIndex >= aMeshInfos.size() ||
+				batch.materialIndex >= aMaterialDescriptors.size())) ||
+				(aComposition && engine::IsBlendMaterial(batch.materialIndex, aMaterials))) {
+				appendOpaque(i);
+				firstOpaque = i + 1;
+			} else if (batch.ditherFade != 1.0f || batch.clipPlane != glm::vec4(0.0f) || batch.mainViewOnly || batch.isPortalClone) {
+				flushOpaque(i);
+				drawSingle(batch);
+				firstOpaque = i + 1;
+			}
+		}
+		flushOpaque(batches.size());
+	};
+
+	auto renderPortalView = [&](uint32_t endpoint, glsl::SceneUniform portalSceneUniform,
 		const std::vector<RenderBatch>* portalBatches,
 		ImageAndView const& portalColor,
 		ImageAndView const& portalBright,
@@ -1224,6 +1325,7 @@ void record_commands(
 		ImageAndView const& portalDepth,
 		VkDescriptorSet waveDescriptor,
 		VkExtent2D portalExtent,
+		glm::vec4 aperture,
 		NestedPortalSurface const& nestedPortalA,
 		NestedPortalSurface const& nestedPortalB, const engine::VolumetricLighting::PortalTarget* volumeTarget,
 		float volumeWeight) {
@@ -1296,48 +1398,19 @@ void record_commands(
 		portalVp.minDepth = 0.f;
 		portalVp.maxDepth = 1.f;
 		vkCmdSetViewport(aCmdBuff, 0, 1, &portalVp);
-		VkRect2D portalScissor{ {0, 0}, portalExtent };
+		// Clear the whole target and preserve the full projection. Restrict
+		// rasterization to pixels reachable through this (possibly nested) gate.
+		const glm::vec2 size(portalExtent.width, portalExtent.height);
+		const auto lo = glm::ivec2(glm::floor(size * glm::max(glm::vec2(aperture) - kPortalGuardUV, glm::vec2(0))));
+		const auto hi = glm::ivec2(glm::ceil(size * glm::min(glm::vec2(aperture.z, aperture.w) + kPortalGuardUV, glm::vec2(1))));
+		const VkRect2D portalScissor{{lo.x, lo.y}, {uint32_t(hi.x - lo.x), uint32_t(hi.y - lo.y)}};
 		vkCmdSetScissor(aCmdBuff, 0, 1, &portalScissor);
 
-		vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsPipe);
 		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 0, 1, &aSceneDescriptors, 0, nullptr);
-
 		const std::vector<RenderBatch>& batchesForPortal = portalBatches ? *portalBatches : aBatches;
-		for (const auto& batch : batchesForPortal)
-		{
-			if (batch.mainViewOnly) continue;
-			uint32_t matIdx = batch.materialIndex;
-			if (aComposition && engine::IsBlendMaterial(matIdx, aMaterials)) continue;
-			uint32_t meshIdx = batch.meshIndex;
-			if (meshIdx >= aMeshInfos.size() || matIdx >= aMaterialDescriptors.size()) {
-				continue;
-			}
-
-			ObjectPC pcData{};
-			pcData.transform = batch.transform;
-			pcData.clipPlane = batch.clipPlane;
-			if (matIdx < aMaterials.size()) {
-				pcData.baseColorFactor = aMaterials[matIdx].baseColorFactor;
-				pcData.emissiveFactor = aMaterials[matIdx].emissiveFactor;
-				pcData.metallicFactor = aMaterials[matIdx].metallicFactor;
-				pcData.roughnessFactor = aMaterials[matIdx].roughnessFactor;
-				pcData.alphaCutoff = aMaterials[matIdx].alphaCutoff;
-			}
-			else {
-				pcData.baseColorFactor = glm::vec4(1.0f);
-				pcData.emissiveFactor = glm::vec4(0.0f);
-				pcData.metallicFactor = 0.0f;
-				pcData.roughnessFactor = 0.8f;
-				pcData.alphaCutoff = 0.5f;
-			}
-
-			pcData.emissiveFactor.a = batch.ditherFade;
-
-			vkCmdPushConstants(aCmdBuff, aGraphicsLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(ObjectPC), &pcData);
-			vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 1, 1, &aMaterialDescriptors[matIdx], 0, nullptr);
-			bindDirectMesh(meshIdx);
-			vkCmdDrawIndexed(aCmdBuff, static_cast<uint32_t>(aMeshInfos[meshIdx].indices.size()), 1, 0, 0, 0);
-		}
+		const auto portalInstancePipe = aInstancing && portalSceneUniform.renderMode == engine::view_mode::Default
+			? aInstancing->forward : VK_NULL_HANDLE;
+		drawRigidOpaque(batchesForPortal, aGraphicsPipe, portalInstancePipe, true);
 
 		if (aSkinnedPipe != VK_NULL_HANDLE && aSkinnedBatches && !aSkinnedBatches->empty() &&
 			aMeshJoints && aMeshWeights && aBoneDescriptorSet != VK_NULL_HANDLE)
@@ -1450,7 +1523,11 @@ void record_commands(
         if (!aComposition) depthRead(portalDepth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
         renderPortalWave(portalSceneUniform, portalColor, portalDepth, waveDescriptor, portalExtent);
 		if (aPortalShards && aPortalShards->portalSceneCopyDescriptor && portalSceneCopy) {
-			const auto backfaces = FindPortalBackfaces(*aPortalShards, portalSceneUniform, aPortalEffectTime);
+			// A linked camera looks out through the other surface. Its own exit glass
+			// is coplanar with the rider cut and must never cover the entire preview.
+			const auto* exit = portalSceneUniform.portalClipPlane != glm::vec4(0.0f)
+				? aPortalShards->portalSurfaces[1u - endpoint] : nullptr;
+			const auto backfaces = FindPortalBackfaces(*aPortalShards, portalSceneUniform, aPortalEffectTime, exit);
 			if (!backfaces.empty()) {
 				const std::string prefix = std::string(graphView) + " / ";
 				copyWaveBackground(portalColor.image, portalSceneCopy, prefix + "Copy backface refraction background", portalExtent);
@@ -1526,13 +1603,13 @@ void record_commands(
 
 	auto renderPortalTarget = [&](uint32_t endpoint, PortalTargetSet const& target,
 		glsl::SceneUniform const& sceneUniform,
-		const std::vector<RenderBatch>* batches,
+		const std::vector<RenderBatch>* batches, glm::vec4 aperture,
 		const std::array<NestedPortalSurface, 2>& nested, const PortalFarShadowTarget* cache = nullptr,
 		const engine::VolumetricLighting::PortalTarget* volumeTarget = nullptr, float volumeWeight = 0.0f) {
 		graphView = endpoint == 0 ? "Portal A" : "Portal B";
-		renderDirectionalShadows(sceneUniform, cache);
-		renderPortalView(sceneUniform, batches, *target.color, *target.bright, *target.normal, *target.depth,
-			target.waveDesc, target.extent, nested[0], nested[1], volumeTarget, volumeWeight);
+		renderDirectionalShadows(sceneUniform, target.extent, cache);
+		renderPortalView(endpoint, sceneUniform, batches, *target.color, *target.bright, *target.normal, *target.depth,
+			target.waveDesc, target.extent, aperture, nested[0], nested[1], volumeTarget, volumeWeight);
 	};
 
 	const PortalTargetSet scratchTargets[]{portalScratchTarget, portal2ScratchTarget};
@@ -1546,10 +1623,11 @@ void record_commands(
 			const auto& child = (*children)[i];
 			if (!child || !scratchReady[i]) continue;
 			const auto& scratch = scratchTargets[i];
-			renderPortalTarget(i, scratch, child->camera, &child->batches, {});
+			renderPortalTarget(i, scratch, child->camera, &child->batches, child->aperture, {});
 			nested[i] = {true, scratch.surfaceDesc, surfaces[i], phases[i], scratch.extent};
 		}
-		renderPortalTarget(endpoint, target, camera, batches, nested,
+		const auto aperture = aPortalResolution ? aPortalResolution->aperture[endpoint] : glm::vec4(0, 0, 1, 1);
+		renderPortalTarget(endpoint, target, camera, batches, aperture, nested,
 			aPortalShadows ? &aPortalShadows->roots[endpoint] : nullptr,
 			aVolumetric ? aVolumetric->portals[endpoint] : nullptr,
 			aVolumetric ? aVolumetric->portalWeights[endpoint] : 0.0f);
@@ -1579,7 +1657,7 @@ void record_commands(
 	const auto& shadow = aSceneUniform.directionalShadow;
 	if (shadow.raster.z < 0.5f) {
 		for (auto& layer : aShadows.mainHistory) layer.valid = false;
-		renderDirectionalShadows(aSceneUniform);
+		renderDirectionalShadows(aSceneUniform, aImageExtent);
 	} else {
 		// Portal cameras write to this same array. A prior main frame may only
 		// be imported when no linked view has touched it in the meantime.
@@ -1617,7 +1695,7 @@ void record_commands(
 			} else {
 				layer.casters.resize(count);
 				renderShadowLayers(aSceneUniform, {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, i, 1},
-					directionalShadowLayout, &layer);
+					directionalShadowLayout, {&layer, 1});
 			}
 			layer.key = key;
 			layer.valid = cacheable;
@@ -1643,6 +1721,45 @@ void record_commands(
 		VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
 		VkImageSubresourceRange{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }
 	);
+	// Before the main MRT discards the previous frame, preserve just its grade
+	// coverage at quarter width and height. No per-frame history pass or readback.
+	if (aCameraEffects.portalHistoryWeight > 0.0f) {
+		const auto mask = aPortalWave.handoffMask;
+		const auto extent = aPortalWave.handoffExtent;
+		graph.Image(mask, "Portal grade history", extent, VK_FORMAT_R16G16B16A16_SFLOAT, 1, !aPortalWave.captureHandoff);
+		if (aPortalWave.captureHandoff) {
+			graph.Pass("Capture portal grade at handoff", "Transfer");
+			graph.ImportContents(aBrightColor.image, 0);
+			graph.Use(aBrightColor.image, GraphAccess::CopySource);
+			graph.Use(mask, GraphAccess::CopyDestination);
+			const VkImageSubresourceRange colorRange{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+			lut::image_barrier(aCmdBuff, aBrightColor.image,
+				VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+				VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+				VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, colorRange);
+			lut::image_barrier(aCmdBuff, mask,
+				VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+				VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, colorRange);
+			const VkImageSubresourceLayers layer{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+			if (extent.width == aImageExtent.width && extent.height == aImageExtent.height) {
+				// Some devices support sampling this HDR format but cannot scale it in a blit.
+				const VkImageCopy copy{layer, {}, layer, {}, {extent.width, extent.height, 1}};
+				vkCmdCopyImage(aCmdBuff, aBrightColor.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+					mask, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+			} else {
+				VkImageBlit blit{};
+				blit.srcSubresource = blit.dstSubresource = layer;
+				blit.srcOffsets[1] = {int32_t(aImageExtent.width), int32_t(aImageExtent.height), 1};
+				blit.dstOffsets[1] = {int32_t(extent.width), int32_t(extent.height), 1};
+				vkCmdBlitImage(aCmdBuff, aBrightColor.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+					mask, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+			}
+			lut::image_barrier(aCmdBuff, mask,
+				VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+				VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+				VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, colorRange);
+		}
+	}
 	lut::image_barrier(aCmdBuff, aBrightColor.image,
 		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
 		VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
@@ -1744,79 +1861,7 @@ void record_commands(
 	vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 0, 1, &aSceneDescriptors, 0, nullptr);
 	const VkPipeline instancePipe = !aInstancing || aSceneUniform.renderMode != engine::view_mode::Default
 		? VK_NULL_HANDLE : deferred ? aDeferred->InstancedGeometryPipeline() : aInstancing->forward;
-	const auto bindOpaqueMaterial = [&](uint32_t material, const RenderBatch* single) {
-		ObjectPC pc{};
-		if (single) {
-			pc.transform = single->transform;
-			pc.clipPlane = single->clipPlane;
-			if (single->mainViewOnly && aSceneUniform.checkpointWave.Active())
-				pc.boneBaseIndex = glsl::kCheckpointWaveDrawBit;
-		}
-		if (material < aMaterials.size()) {
-			const auto& mat = aMaterials[material];
-			pc.baseColorFactor = mat.baseColorFactor;
-			pc.emissiveFactor = mat.emissiveFactor;
-			pc.metallicFactor = mat.metallicFactor;
-			pc.roughnessFactor = mat.roughnessFactor;
-			pc.alphaCutoff = mat.alphaCutoff;
-		} else {
-			pc.baseColorFactor = glm::vec4(1.0f);
-			pc.roughnessFactor = 0.8f;
-			pc.alphaCutoff = 0.5f;
-		}
-		pc.emissiveFactor.a = single ? single->ditherFade : 1.0f;
-		vkCmdPushConstants(aCmdBuff, aGraphicsLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
-		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 1, 1,
-			&aMaterialDescriptors[material], 0, nullptr);
-	};
-	bool directBound = false;
-	const auto drawSingle = [&](const RenderBatch& batch) {
-		if (!directBound) vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, mainOpaquePipeline);
-		directBound = true;
-		bindOpaqueMaterial(batch.materialIndex, &batch);
-		bindDirectMesh(batch.meshIndex);
-		vkCmdDrawIndexed(aCmdBuff, static_cast<uint32_t>(aMeshInfos[batch.meshIndex].indices.size()), 1, 0, 0, 0);
-	};
-	// Keep draws with per-object fragment constants in their original place.
-	// The material table has already assigned distinct slots to overrides.
-	const auto drawOpaqueRun = [&](const auto& draws) {
-		if (instancePipe && aInstancing->stream.Fits(draws.size())) {
-			aInstancing->stream.Draw<false>(aCmdBuff, instancePipe, geometry, draws,
-				[](const auto& draw) -> const glm::mat4& { return draw.transform; },
-				[&](uint32_t material) { bindOpaqueMaterial(material, nullptr); });
-			directBound = false;
-		} else {
-			for (const auto& draw : draws) drawSingle(draw);
-		}
-	};
-	// Blended objects render in a separate sorted pass. They must not split
-	// otherwise compatible opaque groups. Keep the all-opaque path zero-copy.
-	size_t firstOpaque = 0;
-	std::vector<const RenderBatch*> mixed;
-	const auto appendOpaque = [&](size_t end) {
-		for (; firstOpaque < end; ++firstOpaque) mixed.push_back(&aBatches[firstOpaque]);
-	};
-	const auto flushOpaque = [&](size_t end) {
-		if (!mixed.empty()) {
-			appendOpaque(end);
-			drawOpaqueRun(mixed | std::views::transform([](const RenderBatch* draw) -> const RenderBatch& { return *draw; }));
-			mixed.clear();
-		} else if (end > firstOpaque) {
-			drawOpaqueRun(std::span<const RenderBatch>(aBatches).subspan(firstOpaque, end - firstOpaque));
-		}
-	};
-	for (size_t i = 0; i < aBatches.size(); ++i) {
-		const auto& batch = aBatches[i];
-		if (aComposition && engine::IsBlendMaterial(batch.materialIndex, aMaterials)) {
-			appendOpaque(i);
-			firstOpaque = i + 1;
-		} else if (batch.ditherFade != 1.0f || batch.clipPlane != glm::vec4(0.0f) || batch.mainViewOnly || batch.isPortalClone) {
-			flushOpaque(i);
-			drawSingle(batch);
-			firstOpaque = i + 1;
-		}
-	}
-	flushOpaque(aBatches.size());
+	drawRigidOpaque(aBatches, mainOpaquePipeline, instancePipe, false);
 
 	auto drawForwardSurfaces = [&]() {
 		if (portalReady)
@@ -2076,7 +2121,9 @@ void record_commands(
         return;
     }
 
-	const auto backfaces = aPortalShards ? FindPortalBackfaces(*aPortalShards, aSceneUniform, aPortalEffectTime)
+	// A near-plane handoff can leave the eye just behind the exit.
+	// Keep its glass out of both main-view color and AO until the eye clears it.
+	const auto backfaces = aPortalShards ? FindPortalBackfaces(*aPortalShards, aSceneUniform, aPortalEffectTime, aPortalShards->skipMainExit)
 		: std::vector<PortalBackfacePC>{};
 	const bool drawSsao = aSsao.enabled || aSsao.restrictedOutput.image || aSceneUniform.renderMode == engine::view_mode::SSAO;
 	const bool backfaceAo = drawSsao && !backfaces.empty();
@@ -2562,7 +2609,9 @@ void record_commands(
 		if (hasSnapshotMask) graph.Use(aRestrictedView->revealMask.image, GraphAccess::Sample);
 		if (headlightVolume) graph.Use(aVolumetric->renderer.Scattering().image, GraphAccess::Sample);
 	} else {
+		if (cameraEffects.portalHistoryWeight > 0.0f) graph.Use(aPortalWave.handoffMask, GraphAccess::Sample);
 		if (cameraEffects.portalStrength > 0.0f && cameraEffects.highSpeedPortalGrade == 0.0f &&
+			cameraEffects.portalHistoryWeight < 1.0f &&
 			(portalReady || portal2Ready)) {
 			cameraEffects.portalSurfaceGrade = 1.0f;
 			graph.Use(aBrightColor.image, GraphAccess::Sample);
@@ -2592,7 +2641,7 @@ void record_commands(
 		params.acesOptions.w = hasSnapshotMask ? 1.0f : 0.0f;
 		vkCmdPushConstants(aCmdBuff, aRestrictedView->layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(params), &params);
 	} else {
-		const VkDescriptorSet sets[]{aSpeedDesc, aPortalWave.descriptor};
+		const VkDescriptorSet sets[]{aSpeedDesc, aPortalWave.cameraDescriptor};
 		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSpeedLayout, 0, 2, sets, 0, nullptr);
 		vkCmdPushConstants(aCmdBuff, aSpeedLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(cameraEffects), &cameraEffects);
 	}
