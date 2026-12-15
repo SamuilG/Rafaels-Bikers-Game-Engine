@@ -17,8 +17,8 @@ Source spec: Docs/SpaceBikeHandoff.md
 - [x] Source review for API/compile correctness; pure tests still pass
 
 ## Phase 3: Verification assets
-- [ ] Task 5: Windows test runner scripts and verification report
+- [x] Task 5: Windows test runner scripts and verification report
 
 ## Checkpoint: Complete
-- [ ] All acceptance criteria from handoff covered in code/tests
-- [ ] Unverified Windows/Vulkan items listed with exact commands
+- [x] All acceptance criteria from handoff covered in code/tests
+- [x] Unverified Windows/Vulkan items listed with exact commands
