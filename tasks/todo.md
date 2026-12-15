@@ -4,10 +4,10 @@ Source spec: Docs/SpaceBikeHandoff.md
 
 ## Phase 1: Pure logic foundations
 - [x] Task 1: SpaceBike config, orbit/surface math, and validation
-- [ ] Task 2: SpaceBike driving controller state machine
+- [x] Task 2: SpaceBike driving controller state machine
 
 ## Checkpoint: Pure logic
-- [ ] Native clang++ tests for config/orbit/kinematics/controller pass
+- [x] Native clang++ tests for config/orbit/kinematics/controller pass
 
 ## Phase 2: Engine integration
 - [ ] Task 3: Additive Jolt sphere body helpers + orbit/collision Jolt test

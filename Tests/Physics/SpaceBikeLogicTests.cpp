@@ -1,5 +1,6 @@
 #include "Projects/Bikers/SpaceBike/SpaceBikeConfig.hpp"
 #include "Projects/Bikers/SpaceBike/SpaceBikeMath.hpp"
+#include "Projects/Bikers/SpaceBike/SpaceBikeController.hpp"
 
 #include <glm/gtc/constants.hpp>
 
@@ -7,6 +8,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <limits>
+#include <memory>
 #include <string>
 
 using namespace engine::spacebike;
@@ -246,12 +249,536 @@ static void TestBasisAndCamera() {
     std::printf("PASS basis, chase camera traversal and stopping-distance helper\n");
 }
 
+
+// ---------------------------------------------------------------------------
+// Controller scenarios. The harness advances the vehicle by applying the
+// controller's commanded world velocity directly (perfect free integrator);
+// orbiting body centers come from the analytic orbit helper.
+// ---------------------------------------------------------------------------
+struct SimModel {
+    SpaceBikeConfig config;
+    SpaceBikeController controller;
+    std::vector<glm::vec3> fixedCenters;
+    float time = 0.0f;
+    glm::vec3 position{0.0f};
+    glm::vec3 velocity{0.0f};
+    glm::quat orientation{1.0f, 0.0f, 0.0f, 0.0f};
+
+    explicit SimModel(const SpaceBikeConfig& cfg) : config(cfg) {
+        fixedCenters = ConfigFixedCenters(config);
+        const auto initial = ResolveBodyCenters(config, fixedCenters, 0.0f);
+        controller.Initialize(config, initial);
+        position = controller.SpawnPosition();
+        orientation = controller.SpawnRotation();
+    }
+
+    std::vector<BodySnapshot> SnapshotsAt(float nextTime) const {
+        const auto current = ResolveBodyCenters(config, fixedCenters, time);
+        const auto next = ResolveBodyCenters(config, fixedCenters, nextTime);
+        std::vector<BodySnapshot> snapshots;
+        snapshots.reserve(config.bodies.size());
+        for (std::size_t i = 0; i < config.bodies.size(); ++i)
+            snapshots.push_back({current[i], next[i], config.bodies[i].radius});
+        return snapshots;
+    }
+
+    ControlOutput Step(float dt, const VehicleInput& input, bool applyMotion = true) {
+        const float nextTime = time + dt;
+        const auto snapshots = SnapshotsAt(nextTime);
+        ControlOutput out = controller.Update(dt, input, snapshots, position, velocity);
+        if (applyMotion) {
+            if (out.teleport) {
+                position = out.teleportPosition;
+                velocity = glm::vec3(0.0f);
+            } else {
+                velocity = out.worldVelocity;
+                position += velocity * dt;
+            }
+            orientation = out.orientation;
+        }
+        time = nextTime;
+        return out;
+    }
+
+    float ClearanceToBody(int bodyIndex) const {
+        const auto centers = ResolveBodyCenters(config, fixedCenters, time);
+        return glm::length(position - centers[bodyIndex]) - config.bodies[bodyIndex].radius -
+            config.vehicle.collisionRadius;
+    }
+
+    glm::vec3 CenterOfBody(int bodyIndex) const {
+        const auto centers = ResolveBodyCenters(config, fixedCenters, time);
+        return centers[bodyIndex];
+    }
+};
+
+static void TestTakeoffTiming() {
+    const float dt = 1.0f / 60.0f;
+    const float speeds[] = {0.0f, 20.0f, 40.0f};
+    const float expected[] = {2.0f, 1.2f, 0.4f};
+    for (int index = 0; index < 3; ++index) {
+        SimModel model(DefaultSpaceBikeConfig());
+        const float radius = model.config.bodies[0].radius + model.config.vehicle.collisionRadius +
+            model.config.vehicle.hoverHeight;
+        float angle = 0.0f;
+        float flyingTime = -1.0f;
+        for (int step = 0; step < 1000; ++step) {
+            const glm::vec3 up(std::sin(angle), std::cos(angle), 0.0f);
+            const glm::vec3 tangent(std::cos(angle), -std::sin(angle), 0.0f);
+            const glm::vec3 position = up * radius;
+            const glm::vec3 velocity = tangent * speeds[index];
+            const float nextTime = model.time + dt;
+            const auto snapshots = model.SnapshotsAt(nextTime);
+            VehicleInput input;
+            input.vertical = 1.0f;
+            model.controller.Update(dt, input, snapshots, position, velocity);
+            model.time = nextTime;
+            angle += speeds[index] * dt / radius;
+            if (model.controller.State() == DrivingState::Flying) {
+                flyingTime = model.time;
+                break;
+            }
+        }
+        Require(flyingTime > 0.0f, "Takeoff must reach Flying");
+        Require(std::abs(flyingTime - expected[index]) <= dt * 1.05f,
+            "Takeoff time must match the mixed takeoff formula at the fixed forward speed");
+        std::printf("PASS takeoff at %.0f m/s -> %.4f s (expected %.2f s)\n",
+            speeds[index], flyingTime, expected[index]);
+    }
+}
+
+static void TestCanFlyAndShortPress() {
+    const float dt = 1.0f / 60.0f;
+    {
+        SpaceBikeConfig config = DefaultSpaceBikeConfig();
+        config.vehicle.canFly = false;
+        SimModel model(config);
+        const glm::vec3 spawn = model.position;
+        VehicleInput input;
+        input.vertical = 1.0f;
+        for (int step = 0; step < 300; ++step) {
+            model.Step(dt, input);
+            Require(model.controller.State() == DrivingState::Surface, "canFly=false must never take off");
+            Require(glm::length(model.position - spawn) < 1.0e-3f, "canFly=false stays at spawn while holding Space");
+        }
+        std::printf("PASS canFly=false blocks takeoff while holding Space\n");
+    }
+    {
+        SimModel model(DefaultSpaceBikeConfig());
+        const float hover = model.config.vehicle.hoverHeight;
+        VehicleInput input;
+        input.vertical = 1.0f;
+        float maxClearance = hover;
+        bool everFlying = false;
+        int steps = 0;
+        for (; steps < 30; ++steps) {
+            model.Step(dt, input);
+            maxClearance = std::max(maxClearance, model.ClearanceToBody(0));
+            if (model.controller.State() == DrivingState::Flying) everFlying = true;
+        }
+        Require(model.controller.State() == DrivingState::TakingOff, "Short press enters TakingOff");
+        Require(!everFlying, "Short press must not reach Flying");
+        Require(maxClearance > hover + 0.05f, "Short press rises slightly");
+
+        input.vertical = 0.0f;
+        bool sawLanding = false;
+        bool backToSurface = false;
+        for (int step = 0; step < 600; ++step) {
+            model.Step(dt, input);
+            if (model.controller.State() == DrivingState::Landing) sawLanding = true;
+            if (model.controller.State() == DrivingState::Surface) {
+                backToSurface = true;
+                break;
+            }
+        }
+        Require(sawLanding, "Releasing Space before threshold enters Landing");
+        Require(backToSurface, "Landing after short takeoff returns to Surface");
+        Require(std::abs(model.ClearanceToBody(0) - hover) <= 0.11f, "Short takeoff lands at hover height");
+        std::printf("PASS short takeoff press rises to %.2f m and lands back at hover\n", maxClearance);
+    }
+    {
+        SimModel model(DefaultSpaceBikeConfig());
+        const float dt2 = 1.0f / 60.0f;
+        VehicleInput space;
+        space.vertical = 1.0f;
+        int steps = 0;
+        for (; steps < 400 && model.controller.State() != DrivingState::Flying; ++steps)
+            model.Step(dt2, space);
+        Require(model.controller.State() == DrivingState::Flying, "Holding Space reaches Flying");
+        VehicleInput none;
+        for (int step = 0; step < 300; ++step) model.Step(dt2, none);
+        Require(model.controller.State() == DrivingState::Flying, "Releasing Space after takeoff hovers");
+        Require(glm::length(model.velocity) < 0.05f, "Releasing inputs brakes to a world-space hover");
+        Require(model.ClearanceToBody(0) > 8.0f, "Hover after takeoff stays above the surface");
+        std::printf("PASS releasing Space after threshold holds a world-space hover at clearance %.2f m\n",
+            model.ClearanceToBody(0));
+    }
+}
+
+static SimModel* MakeFlyingModel(SpaceBikeConfig* storage) {
+    *storage = DefaultSpaceBikeConfig();
+    auto* model = new SimModel(*storage);
+    const float dt = 1.0f / 60.0f;
+    VehicleInput space;
+    space.vertical = 1.0f;
+    for (int step = 0; step < 400 && model->controller.State() != DrivingState::Flying; ++step)
+        model->Step(dt, space);
+    Require(model->controller.State() == DrivingState::Flying, "Helper reaches Flying");
+    VehicleInput none;
+    for (int step = 0; step < 45; ++step) model->Step(dt, none);
+    Require(model->controller.State() == DrivingState::Flying, "Helper waits out auto-land suppression");
+    return model;
+}
+
+static void TestLanding() {
+    const float dt = 1.0f / 60.0f;
+    {
+        SpaceBikeConfig storage;
+        std::unique_ptr<SimModel> model(MakeFlyingModel(&storage));
+        model->position = glm::vec3(0.0f, 105.5f, 0.0f); // clearance 5 m above A
+        model->velocity = glm::vec3(0.0f, -6.0f, 0.0f);
+        VehicleInput none;
+        model->Step(dt, none);
+        Require(model->controller.State() == DrivingState::Landing, "h=5 relative 6 m/s down auto lands");
+        Require(std::abs(model->controller.TargetHeight() - 5.0f) <= 0.06f, "Landing starts from current clearance");
+
+        float maxDescent = 0.0f;
+        bool reachedSurface = false;
+        for (int step = 0; step < 600 && !reachedSurface; ++step) {
+            const bool wasLanding = model->controller.State() == DrivingState::Landing;
+            const float before = model->ClearanceToBody(0);
+            const auto out = model->Step(dt, none);
+            const float after = model->ClearanceToBody(0);
+            if (wasLanding && model->controller.State() == DrivingState::Landing) {
+                const float descent = (before - after) / dt;
+                maxDescent = std::max(maxDescent, descent);
+            }
+            if (model->controller.State() == DrivingState::Surface) reachedSurface = true;
+            Require(std::isfinite(out.worldVelocity.y), "Landing velocity finite");
+        }
+        Require(reachedSurface, "Landing reaches Surface");
+        Require(maxDescent <= model->config.vehicle.landingHeightRate + 0.05f,
+            "Landing clearance converges at no more than 3 m/s");
+        Require(std::abs(model->ClearanceToBody(0) - 0.5f) <= 0.11f, "Landing stops near hover height");
+        std::printf("PASS auto landing from h=5 m, max descent %.2f m/s\n", maxDescent);
+    }
+    {
+        SpaceBikeConfig storage;
+        std::unique_ptr<SimModel> model(MakeFlyingModel(&storage));
+        model->position = glm::vec3(0.0f, 105.5f, 0.0f);
+        model->velocity = glm::vec3(40.0f, 0.0f, 0.0f);
+        VehicleInput none;
+        for (int step = 0; step < 12; ++step) {
+            model->Step(dt, none);
+            Require(model->controller.State() == DrivingState::Flying,
+                "40 m/s tangential pass must not auto land");
+        }
+        std::printf("PASS 40 m/s tangential pass keeps Flying\n");
+    }
+    {
+        SpaceBikeConfig storage;
+        std::unique_ptr<SimModel> model(MakeFlyingModel(&storage));
+        model->position = glm::vec3(0.0f, 105.5f, 0.0f);
+        model->velocity = glm::vec3(30.0f, -15.0f, 0.0f); // relative speed > 12 m/s
+        VehicleInput ctrl;
+        ctrl.vertical = -1.0f;
+        model->Step(dt, ctrl);
+        Require(model->controller.State() == DrivingState::Landing,
+            "Ctrl within 8 m requests landing regardless of 12 m/s auto-land limit");
+        Require(model->config.vehicle.landingHeightRate > 0.0f, "Landing rate defaults are positive");
+        std::printf("PASS Ctrl landing request ignores auto-land speed limit\n");
+    }
+    {
+        SpaceBikeConfig storage;
+        std::unique_ptr<SimModel> model(MakeFlyingModel(&storage));
+        model->position = glm::vec3(0.0f, 120.5f, 0.0f); // clearance 20 m
+        model->velocity = glm::vec3(0.0f);
+        VehicleInput ctrl;
+        ctrl.vertical = -1.0f;
+        const auto out = model->Step(dt, ctrl);
+        Require(model->controller.State() == DrivingState::Flying, "Ctrl at range does not request landing far away");
+        Require(out.worldVelocity.y < -0.1f, "Ctrl at range descends normally");
+        std::printf("PASS Ctrl descends at range and only requests landing within 8 m\n");
+    }
+    {
+        SpaceBikeConfig storage;
+        std::unique_ptr<SimModel> model(MakeFlyingModel(&storage));
+        model->position = glm::vec3(0.0f, 105.5f, 0.0f);
+        model->velocity = glm::vec3(0.0f, -15.0f, 0.0f);
+        VehicleInput ctrl;
+        ctrl.vertical = -1.0f;
+        model->Step(dt, ctrl);
+        Require(model->controller.State() == DrivingState::Landing, "Fast Ctrl approach enters Landing");
+        model->Step(dt, VehicleInput{});
+        const float radial = glm::dot(model->velocity, glm::vec3(0.0f, 1.0f, 0.0f));
+        Require(radial >= -(model->config.vehicle.landingHeightRate + 0.05f),
+            "Landing caps the descent radialspeed to 3 m/s even from a fast approach");
+        std::printf("PASS landing caps vertical convergence speed\n");
+    }
+}
+
+static void TestLandingInterruptAndReentry() {
+    const float dt = 1.0f / 60.0f;
+    SpaceBikeConfig storage;
+    std::unique_ptr<SimModel> model(MakeFlyingModel(&storage));
+    model->position = glm::vec3(0.0f, 105.5f, 0.0f);
+    model->velocity = glm::vec3(0.0f, -6.0f, 0.0f);
+    VehicleInput none;
+    model->Step(dt, none);
+    Require(model->controller.State() == DrivingState::Landing, "Setup reaches Landing");
+
+    VehicleInput space;
+    space.vertical = 1.0f;
+    model->Step(dt, space);
+    Require(model->controller.State() == DrivingState::Flying, "Space interrupts Landing and returns to Flying");
+    for (int step = 0; step < 120; ++step) {
+        model->Step(dt, space);
+        Require(model->controller.State() == DrivingState::Flying, "Space held suppresses re-landing");
+    }
+    Require(model->velocity.y > 1.0f, "Space interrupt ascends");
+
+    // After release and a fresh approach, auto landing is armed again.
+    model->position = glm::vec3(0.0f, 105.5f, 0.0f);
+    model->velocity = glm::vec3(0.0f, -6.0f, 0.0f);
+    model->Step(dt, none);
+    Require(model->controller.State() == DrivingState::Landing, "Fresh approach after interrupt lands again");
+
+    // Immediate release after a cancel stays suppressed for the re-entry delay.
+    VehicleInput space2;
+    space2.vertical = 1.0f;
+    model->Step(dt, space2);
+    Require(model->controller.State() == DrivingState::Flying, "Second Space interrupt works");
+    model->position = glm::vec3(0.0f, 105.5f, 0.0f);
+    model->velocity = glm::vec3(0.0f, -3.0f, 0.0f);
+    bool landedEarly = false;
+    const int suppressedSteps = 12; // 0.2 s < 0.5 s delay
+    for (int step = 0; step < suppressedSteps; ++step) {
+        model->Step(dt, none);
+        if (model->controller.State() == DrivingState::Landing) landedEarly = true;
+    }
+    Require(!landedEarly, "Cancelled landing is suppressed briefly before auto re-entry");
+    std::printf("PASS Space interrupt, suppression and re-approach landing\n");
+}
+
+static void TestSurfaceTraversal() {
+    const float dt = 1.0f / 60.0f;
+    SimModel model(DefaultSpaceBikeConfig());
+    VehicleInput drive;
+    drive.forward = 1.0f;
+    ChaseCameraState camera;
+    bool reachedBottom = false;
+    float minClearance = 1.0e9f;
+    float maxClearance = -1.0e9f;
+    for (int step = 0; step < 2160; ++step) {
+        const auto out = model.Step(dt, drive);
+        Require(model.controller.State() == DrivingState::Surface, "Driving around the planet stays on Surface");
+        Require(std::isfinite(model.position.x) && std::isfinite(model.position.y) &&
+            std::isfinite(model.position.z), "Surface position stays finite");
+        const float clearance = model.ClearanceToBody(0);
+        if (step > 300) {
+            minClearance = std::min(minClearance, clearance);
+            maxClearance = std::max(maxClearance, clearance);
+        }
+        Require(std::abs(clearance - 0.5f) < 0.01f, "Surface keeps hover clearance near 0.5 m");
+        const glm::vec3 up = model.orientation * glm::vec3(0.0f, 1.0f, 0.0f);
+        const glm::vec3 forward = out.orientation * glm::vec3(1.0f, 0.0f, 0.0f);
+        Require(std::abs(glm::dot(forward, up)) < 1.0e-3f, "Forward remains tangent to the planet");
+        const glm::vec3 radial = SafeNormalize(model.position);
+        Require(glm::dot(up, radial) > 0.999f, "Bike up follows the planet radial");
+        if (model.position.y < -50.0f) reachedBottom = true;
+        const CameraPose pose = ComputeChaseCameraPose(camera, model.position, forward, up, dt, false);
+        Require(glm::dot(camera.smoothedUp, up) > 0.5f, "Chase camera up does not flip over the bottom");
+        Require(std::isfinite(pose.cameraToWorld[0][0]), "Chase camera stays finite");
+    }
+    Require(reachedBottom, "A full traversal passes under the planet");
+    std::printf("PASS full surface loop: clearance [%.5f, %.5f] m, no camera flip\n", minClearance, maxClearance);
+}
+
+static void TestSatelliteStayAndLeave() {
+    const float dt = 1.0f / 60.0f;
+    SpaceBikeConfig config = DefaultSpaceBikeConfig();
+    config.spawnBodyId = 1; // Gray A1
+    SimModel model(config);
+    Require(NearVec(model.position, glm::vec3(220.0f, 16.0f, 0.0f)), "Spawn on satellite top");
+    VehicleInput none;
+    for (int step = 0; step < 1800; ++step) {
+        model.Step(dt, none);
+        Require(model.controller.State() == DrivingState::Surface, "Stay on satellite stays Surface");
+        Require(std::abs(model.ClearanceToBody(1) - 0.5f) < 0.01f, "Satellite clearance stays 0.5 m");
+        Require(glm::length(model.position - model.CenterOfBody(1) - glm::vec3(0.0f, 16.0f, 0.0f)) < 0.05f,
+            "Relative position on satellite stays stable");
+        Require(std::isfinite(model.position.x), "Satellite position finite");
+    }
+    Require(NearVec(model.position, glm::vec3(0.0f, 16.0f, 220.0f), 0.1f), "After 30 s the bike follows A1 to (0,16,220)");
+
+    // Drive along the satellite surface, then take off.
+    VehicleInput drive;
+    drive.forward = 1.0f;
+    for (int step = 0; step < 90; ++step) {
+        model.Step(dt, drive);
+        Require(model.controller.State() == DrivingState::Surface, "Driving on satellite stays Surface");
+        Require(std::abs(model.ClearanceToBody(1) - 0.5f) < 0.02f, "Satellite driving keeps clearance");
+    }
+    VehicleInput takeoff;
+    takeoff.forward = 1.0f;
+    takeoff.vertical = 1.0f;
+    int guard = 0;
+    while (model.controller.State() != DrivingState::Flying && guard++ < 600) model.Step(dt, takeoff);
+    Require(model.controller.State() == DrivingState::Flying, "Takeoff from satellite reaches Flying");
+    const glm::vec3 departure = model.position;
+    for (int step = 0; step < 240; ++step) model.Step(dt, none);
+    Require(model.controller.State() == DrivingState::Flying, "Leaving the satellite stays in Flying");
+    Require(glm::length(model.velocity) < 0.2f, "Releasing keys after satellite takeoff brakes in world space");
+    Require(glm::length(model.position - model.CenterOfBody(1)) > 30.0f,
+        "Satellite moves on without dragging the flying bike");
+    Require(glm::length(model.position - departure) > 1.0f, "Bike moves relative to the satellite after departing");
+    std::printf("PASS satellite stay (30 s), drive, takeoff and independent flight\n");
+}
+
+static void TestRespawnAndGuards() {
+    const float dt = 1.0f / 60.0f;
+    {
+        SimModel model(DefaultSpaceBikeConfig());
+        const glm::vec3 spawnPosition = model.controller.SpawnPosition();
+        model.position = glm::vec3(0.0f, 0.0f, 0.0f);
+        model.velocity = glm::vec3(10.0f, 0.0f, 0.0f);
+        const auto out = model.Step(dt, VehicleInput{});
+        Require(out.teleport, "Center proximity triggers respawn teleport");
+        Require(NearVec(out.teleportPosition, spawnPosition), "Respawn uses A-top spawn");
+        Require(NearVec(out.teleportRotation * glm::vec3(1.0f, 0.0f, 0.0f), glm::vec3(1.0f, 0.0f, 0.0f)),
+            "Respawn faces +X");
+        Require(model.controller.State() == DrivingState::Surface && model.controller.TargetBody() == 0,
+            "Respawn returns to Surface on spawn body");
+        Require(glm::length(model.velocity) < 1.0e-6f, "Respawn zeroes velocity");
+        Require(std::abs(model.ClearanceToBody(0) - 0.5f) < 0.01f, "Respawn clearance is hover height");
+    }
+    {
+        SimModel model(DefaultSpaceBikeConfig());
+        const glm::vec3 position = model.position;
+        const glm::vec3 velocity = glm::vec3(1.0f, 2.0f, 3.0f);
+        const auto snapshots = model.SnapshotsAt(model.time);
+        const auto out = model.controller.Update(0.0f, VehicleInput{}, snapshots, position, velocity);
+        Require(!out.teleport && out.worldVelocity == velocity, "dt=0 does not advance the controller");
+        Require(model.controller.State() == DrivingState::Surface, "dt=0 keeps state");
+    }
+    {
+        SimModel model(DefaultSpaceBikeConfig());
+        VehicleInput bad;
+        bad.forward = std::nanf("");
+        bad.steer = std::nanf("");
+        bad.vertical = std::nanf("");
+        bad.mouseDelta = glm::vec2(std::nanf(""), std::numeric_limits<float>::infinity());
+        const auto out = model.Step(dt, bad);
+        Require(std::isfinite(out.worldVelocity.x) && std::isfinite(out.worldVelocity.y) &&
+            std::isfinite(out.worldVelocity.z), "Non-finite input is sanitized");
+        Require(std::isfinite(out.orientation.w), "Orientation finite after bad input");
+    }
+    {
+        SimModel model(DefaultSpaceBikeConfig());
+        model.velocity = glm::vec3(std::nanf(""), 0.0f, 0.0f);
+        const auto snapshots = model.SnapshotsAt(model.time + dt);
+        const auto out = model.controller.Update(dt, VehicleInput{}, snapshots, glm::vec3(0.0f, 101.0f, 0.0f), model.velocity);
+        Require(out.teleport, "Non-finite vehicle velocity triggers safe respawn");
+        Require(std::isfinite(out.teleportPosition.y), "Respawn teleport position finite");
+    }
+    std::printf("PASS respawn, dt=0, and non-finite guards\n");
+}
+
+
+static void TestFlightControlsAndLandingAlignment() {
+    const float dt = 1.0f / 60.0f;
+    {
+        SpaceBikeConfig storage;
+        std::unique_ptr<SimModel> model(MakeFlyingModel(&storage));
+        model->position = glm::vec3(0.0f, 200.0f, 0.0f);
+        model->velocity = glm::vec3(0.0f);
+
+        VehicleInput mouseRight;
+        mouseRight.mouseCaptured = true;
+        mouseRight.mouseDelta = glm::vec2(10.0f, 0.0f);
+        model->Step(dt, mouseRight);
+        const glm::vec3 forward = model->controller.Orientation() * glm::vec3(1.0f, 0.0f, 0.0f);
+        const glm::vec3 up = model->controller.Orientation() * glm::vec3(0.0f, 1.0f, 0.0f);
+        Require(forward.z > 0.0f, "Captured mouse right yaws right in Flying");
+        Require(up.y > 0.99f, "Mouse yaw keeps local up");
+
+        VehicleInput uncaptured;
+        uncaptured.mouseCaptured = false;
+        uncaptured.mouseDelta = glm::vec2(100.0f, 0.0f);
+        const glm::vec3 before = model->controller.Orientation() * glm::vec3(1.0f, 0.0f, 0.0f);
+        model->Step(dt, uncaptured);
+        const glm::vec3 after = model->controller.Orientation() * glm::vec3(1.0f, 0.0f, 0.0f);
+        Require(glm::dot(before, after) > 0.9999f, "Uncaptured mouse delta is ignored");
+        std::printf("PASS flight mouse look requires cursor capture and yaws right\n");
+    }
+    {
+        SpaceBikeConfig storage;
+        std::unique_ptr<SimModel> model(MakeFlyingModel(&storage));
+        model->position = glm::vec3(0.0f, 200.0f, 0.0f);
+        model->velocity = glm::vec3(0.0f);
+        VehicleInput mouseLeft;
+        mouseLeft.mouseCaptured = true;
+        mouseLeft.mouseDelta = glm::vec2(-10.0f, 0.0f);
+        model->Step(dt, mouseLeft);
+        const glm::vec3 forward = model->controller.Orientation() * glm::vec3(1.0f, 0.0f, 0.0f);
+        Require(forward.z < 0.0f, "A/D steer left rotates forward toward -Z");
+    }
+    {
+        SpaceBikeConfig storage;
+        std::unique_ptr<SimModel> model(MakeFlyingModel(&storage));
+        model->position = glm::vec3(0.0f, 200.0f, 0.0f);
+        model->velocity = glm::vec3(0.0f);
+        VehicleInput mouseUp;
+        mouseUp.mouseCaptured = true;
+        mouseUp.mouseDelta = glm::vec2(0.0f, -10.0f);
+        model->Step(dt, mouseUp);
+        const glm::vec3 forward = model->controller.Orientation() * glm::vec3(1.0f, 0.0f, 0.0f);
+        Require(forward.y > 0.0f, "Captured mouse up pitches the nose up");
+    }
+    {
+        SpaceBikeConfig storage;
+        std::unique_ptr<SimModel> model(MakeFlyingModel(&storage));
+        VehicleInput pitch;
+        pitch.mouseCaptured = true;
+        pitch.mouseDelta = glm::vec2(0.0f, -20.0f);
+        for (int step = 0; step < 10; ++step) model->Step(dt, pitch);
+        const glm::vec3 tiltedUp = model->controller.Orientation() * glm::vec3(0.0f, 1.0f, 0.0f);
+        Require(glm::dot(tiltedUp, glm::vec3(0.0f, 1.0f, 0.0f)) < 0.99f, "Pitch tilts the local up");
+
+        model->position = glm::vec3(0.0f, 105.5f, 0.0f); // clearance 5 m
+        model->velocity = glm::vec3(0.0f, -6.0f, 0.0f);
+        VehicleInput ctrl;
+        ctrl.vertical = -1.0f;
+        model->Step(dt, ctrl);
+        Require(model->controller.State() == DrivingState::Landing, "Tilted flight can enter Landing");
+        const glm::vec3 entryUp = model->controller.Orientation() * glm::vec3(0.0f, 1.0f, 0.0f);
+        Require(glm::dot(entryUp, glm::vec3(0.0f, 1.0f, 0.0f)) < 0.999f,
+            "Landing aligns local up smoothly rather than snapping in one step");
+        VehicleInput none;
+        for (int step = 0; step < 600 && model->controller.State() != DrivingState::Surface; ++step)
+            model->Step(dt, none);
+        Require(model->controller.State() == DrivingState::Surface, "Tilted landing reaches Surface");
+        const glm::vec3 finalUp = model->controller.Orientation() * glm::vec3(0.0f, 1.0f, 0.0f);
+        Require(glm::dot(finalUp, glm::vec3(0.0f, 1.0f, 0.0f)) > 0.999f,
+            "Landing finishes aligned to the radial up");
+        std::printf("PASS flight controls and smooth landing alignment\n");
+    }
+}
+
 int main() {
     TestDefaultConfig();
     TestConfigValidation();
     TestOrbitPositions();
     TestRelativeKinematics();
     TestBasisAndCamera();
+    TestTakeoffTiming();
+    TestCanFlyAndShortPress();
+    TestLanding();
+    TestLandingInterruptAndReentry();
+    TestSurfaceTraversal();
+    TestSatelliteStayAndLeave();
+    TestRespawnAndGuards();
+    TestFlightControlsAndLandingAlignment();
     std::printf("PASS all SpaceBike logic foundation tests\n");
     return 0;
 }
