@@ -15,7 +15,9 @@
 #include <filesystem>
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 #include <unordered_set>
+#include <utility>
 
 namespace engine {
 	namespace {
@@ -37,7 +39,6 @@ namespace engine {
 		constexpr float kPortalDiscTriggerCenterY = -0.08f;
 		constexpr float kPortalCameraOffset = 2.0f;
 		constexpr float kPortalCameraLookDistance = 18.0f;
-		constexpr float kDeployExtremeSpeedThreshold = 36.0f;
 		constexpr float kPortalPlaneEnterEpsilon = 0.08f;
 		constexpr float kPortalPlaneExitEpsilon = 0.02f;
 		constexpr float kPortalCollisionSoftMargin = 0.08f;
@@ -45,6 +46,34 @@ namespace engine {
 		constexpr float kPortalTeleportCooldown = 0.25f;
 		constexpr glm::vec3 kRiderLeftFootTarget(0.30f, 0.12f, -0.12f);
 		constexpr glm::vec3 kRiderRightFootTarget(-0.30f, -0.10f, 0.17f);
+
+		struct KeyBinding {
+			const char* action;
+			int key;
+		};
+		constexpr KeyBinding kBikeKeys[] = {
+			{"NextSong", GLFW_KEY_N}, {"Mute", GLFW_KEY_M}, {"Horn", GLFW_KEY_F},
+			{"SetCheckpoint", GLFW_KEY_C}, {"ClosePortal", GLFW_KEY_Q},
+			{"DebugAddFuel", GLFW_KEY_UP}, {"DebugRemoveFuel", GLFW_KEY_DOWN}
+		};
+
+		struct PickupLayout {
+			std::array<glm::vec3, 6> fuel;
+			glm::vec3 spring, horn, radio, newspaper;
+		};
+
+		// Both bikes face +Z. Keep the newspaper off the direct line of travel.
+		constexpr PickupLayout kLevelOnePickups{
+			{{{-162, 2.05f, -79}, {-142, 2.05f, -79}, {-162, 2.05f, -74},
+			  {-157, 2.05f, -74}, {-152, 2.05f, -74}, {-147, 2.05f, -74}}},
+			{-152, 2.05f, -79}, {-157, 2.05f, -79}, {-147, 1.60f, -79}, {-142, 3.05f, -74}
+		};
+		// Stagger along the sloping asphalt, clear of the kerbs and lamp posts.
+		constexpr PickupLayout kLeedsPickups{
+			{{{1.8f, -0.26f, 48.75f}, {-0.25f, -0.44f, 51}, {1.8f, -0.35f, 53.25f},
+			  {-0.25f, -0.54f, 55.5f}, {1.8f, -0.42f, 57.75f}, {-0.25f, -0.59f, 60}}},
+			{-0.25f, -0.24f, 42}, {1.8f, -0.18f, 44.25f}, {-0.25f, -0.63f, 46.5f}, {-1.35f, 0.13f, 62.25f}
+		};
 
 		class ScopedFlecsDefer {
 		public:
@@ -144,6 +173,12 @@ namespace engine {
 	}
 
 	level::level() = default;
+	level::level(glm::vec3 spawn, float yawRadians, float bikeScale)
+		: m_externalTerrain(true), m_initialSpawnPos(spawn), m_initialSpawnYaw(yawRadians),
+		  m_bikeScale(bikeScale) {
+		if (!std::isfinite(bikeScale) || bikeScale <= 0.0f)
+			throw std::invalid_argument("Bike scale must be positive and finite.");
+	}
 	level::~level() = default;
 
 	void level::OnParticleGroupRemoved(size_t particleIndex) {
@@ -263,6 +298,8 @@ namespace engine {
 	}
 
 	void level::Init(RenderSystem* render, SceneManager* scene, PhysicsSystem* physics, InputSystem* input, EventSystem* eventSys, GameplayState* state, AnimationSystem* anima, AudioSystem* audio) {
+		if (!render || !scene || !physics || !input || !eventSys || !state || !audio)
+			throw std::invalid_argument("Bikers requires a complete runtime world.");
 		InitBase(render);
 		m_render = render;
 		if (m_render) m_render->SetGameContentUiEnabled(true);
@@ -286,9 +323,17 @@ namespace engine {
 		RemoveWidget(kWinUiPath);
 		RefreshAbilityHintUi();
 		m_deployHoldTimer = 0.0f;
+		m_deployConsumedUntilRelease = false;
+		PrepareGameplay();
+		if (!m_externalTerrain) LoadLevelOneTerrain();
+		InitBike();
+		if (!m_externalTerrain) PopulateLevelOne();
+		PopulatePickups();
+	}
+
+	void level::PrepareGameplay() {
 		m_checkpointCooldown = 0.0f;
 		m_radioInputCooldown = 0.0f;
-		m_deployConsumedUntilRelease = false;
 		m_deployPortalCharging = false;
 		m_deployPortalEntryFloorCenter = glm::vec3(0.0f);
 		m_deployPortalEntryNormal = glm::vec3(0.0f, 0.0f, 1.0f);
@@ -304,27 +349,29 @@ namespace engine {
 
 		m_audio->LoadSound("NextSong", "Assets/Sounds/Button.mp3");
 		m_audio->SetVolume("NextSong", 0.7f);
-		// N key cycles songs
-		m_input->MapKeyboardAction("NextSong", GLFW_KEY_N);
-		m_input->MapKeyboardAction("Mute", GLFW_KEY_M);
-		m_input->MapKeyboardAction("SetCheckpoint", GLFW_KEY_C);
-		m_input->MapKeyboardAction("ClosePortal", GLFW_KEY_Q);
-		// Reserve Up/Down for fuel testing in this project; W/S still drive the bike.
+		// The editor and its Play world share an input system.
 		m_input->UnmapKeyboardAction("MoveForward", GLFW_KEY_UP);
 		m_input->UnmapKeyboardAction("MoveBackward", GLFW_KEY_DOWN);
-		m_input->MapKeyboardAction("DebugAddFuel", GLFW_KEY_UP);
-		m_input->MapKeyboardAction("DebugRemoveFuel", GLFW_KEY_DOWN);
+		for (const auto& binding : kBikeKeys) {
+			m_input->UnmapKeyboardAction(binding.action, binding.key);
+			m_input->MapKeyboardAction(binding.action, binding.key);
+		}
 
-		// load the terrain and static models
-		//m_scene->LoadModel(m_render, "Assets/Models/TScene.glb", engine::ModelPhysicsType::Static, 0.0f, glm::scale(glm::mat4(1.0f), glm::vec3(2.0f)));
+		m_audio->LoadSound("Jump", "Assets/Sounds/jump_effect.mp3");
+		m_audio->LoadSound("SpringJump", "Assets/Sounds/spring.mp3");
+		m_audio->LoadSound("PortalWarp", "Assets/Sounds/deepBass.mp3");
+		m_audio->LoadSound("PortalPlaced", "Assets/Sounds/portalPlace.mp3");
+		m_audio->LoadSound("PortalPlacing1", "Assets/Sounds/portalPlacing1.mp3");
+		m_audio->LoadSound("PortalPlacing2", "Assets/Sounds/portalPlacing2.mp3");
+		m_audio->SetVolume("SpringJump", 1.5f);
+		m_audio->SetVolume("PortalWarp", 0.8f);
+		m_audio->SetVolume("PortalPlaced", 1.2f);
+		m_audio->SetVolume("PortalPlacing1", 0.9f);
+		m_audio->SetVolume("PortalPlacing2", 0.6f);
+	}
+
+	void level::LoadLevelOneTerrain() {
 		m_scene->LoadModel(m_render, "Assets/Models/Level.glb", engine::ModelPhysicsType::Static, 0.0f, glm::scale(glm::mat4(1.0f), glm::vec3(2.0f)));
-		//
-		//m_scene->LoadModel(m_render, "Assets/Models/forest.glb", engine::ModelPhysicsType::Static, 0.0f, glm::scale(glm::mat4(1.0f), glm::vec3(2.0f)));
-
-		//m_scene->LoadModel(m_render, "Assets/Models/testCurvePlane.glb", engine::ModelPhysicsType::Static, 0.0f, CplaneSpawnPos);
-		////m_scene->LoadModel(m_render, "Assets/Models/sponza.glb", engine::ModelPhysicsType::Static, 0.0f, CplaneSpawnPos);
-
-		//m_scene->LoadModel(m_render, "Assets/Models/darkRoom.glb", engine::ModelPhysicsType::Static, 0.0f, darkRoomSpawnPos);
 
 		// rocket stand and rocket at (225.92, 99.24, -291.96)
 		// Collect ALL mesh entities created by this load (before/after diff),
@@ -349,49 +396,71 @@ namespace engine {
 						m_rocket2Entities.push_back(e);
 				});
 		}
+	}
 
-		//TODO:change
-		glm::mat4 BikeSpawnPos = glm::translate(glm::mat4(1.0f), glm::vec3(-152, 3, -84));
-		//glm::mat4 BikeSpawnPos = glm::translate(glm::mat4(1.0f), glm::vec3(-152 + 360, 3 + 90, -84 - 90));//测试胜利位置用的
-		glm::mat4 tbpos = glm::translate(BikeSpawnPos, glm::vec3(2,4,-157));\
-		glm::mat4 FinalPos = glm::translate(glm::mat4(1.0f), glm::vec3(218.83, 91.0f, -197.74f));
-		glm::mat4 bikeAnchorWorld = glm::mat4(0.0f); // sentinel: [3][3]==0 means anchor not found
+	void level::FollowBike() {
+		auto& camera = mState->camera;
+		camera.RequestFollow();
+		camera.SetOrbit(mState->player.State().bikeYaw, camera.State().Pitch, camera.State().Distance, true);
+		camera.RefreshFollowPreview(mState->player.State());
+	}
 
-		m_render->load_animated_model("Assets/Models/character.glb", FinalPos);
-		flecs::entity playerBike = m_scene->LoadModel(m_render, "Assets/Models/tbikeWithAnchor.glb", engine::ModelPhysicsType::CustomC, 90.0f, BikeSpawnPos);
-		CreatePortalShardEffect(m_scene->get_world(), "PortalShardEffect", BikeSpawnPos);
-
-		// 3. ��ʼ������������
-		m_bikeController = std::make_unique<BikeController>(m_physics->GetJoltSystem(), m_input, &mState->player);
-		m_audio->LoadSound("Jump", "Assets/Sounds/jump_effect.mp3");
-		m_audio->LoadSound("SpringJump", "Assets/Sounds/spring.mp3");
-		m_audio->LoadSound("PortalWarp", "Assets/Sounds/deepBass.mp3");
-		m_audio->LoadSound("PortalPlaced", "Assets/Sounds/portalPlace.mp3");
-		m_audio->LoadSound("PortalPlacing1", "Assets/Sounds/portalPlacing1.mp3");
-		m_audio->LoadSound("PortalPlacing2", "Assets/Sounds/portalPlacing2.mp3");
-		m_audio->SetVolume("SpringJump", 1.5f);
-		m_audio->SetVolume("PortalWarp", 0.8f);
-		m_audio->SetVolume("PortalPlaced", 1.2f);
-		m_audio->SetVolume("PortalPlacing1", 0.9f);
-		m_audio->SetVolume("PortalPlacing2", 0.6f);
-
-
-		m_bikeController->SetAudioSystem(m_audio);
-		flecs::entity bikeEntity = m_scene->find_entity("Bike_0");
-		m_bikeEntity = bikeEntity;
-		if (bikeEntity.is_valid()) {
-			uint32_t bikeBodyID = JPH::BodyID::cInvalidBodyID;
-			if (bikeEntity.has<PhysicsBody>()) bikeBodyID = bikeEntity.get<PhysicsBody>().bodyID;
-			else if (bikeEntity.has<CompoundParent>()) bikeBodyID = bikeEntity.get<CompoundParent>().bodyID;
-			m_bikeController->Init(bikeBodyID);
+	void level::InitBike() {
+		// Keep the compound sub-shapes in bike-local axes. Rotating the import
+		// would bake yaw into each hull as well as the Jolt body.
+		const auto spawn = glm::translate(glm::mat4(1.0f), m_initialSpawnPos);
+		const auto bikeSpawn = glm::scale(spawn, glm::vec3(m_bikeScale));
+		const float bodyYaw = m_initialSpawnYaw + glm::pi<float>(); // bike mesh faces +Z
+		const auto bodyPose = glm::rotate(spawn, bodyYaw, glm::vec3(0, 1, 0));
+		const auto riderSpawn = m_externalTerrain
+			? glm::scale(bodyPose, glm::vec3(m_bikeScale))
+			: glm::translate(glm::mat4(1.0f), glm::vec3(218.83f, 91.0f, -197.74f));
+		std::unordered_set<uint64_t> existingSkins;
+		if (m_externalTerrain) {
+			m_scene->get_world().query<const SkinComponent>().each(
+				[&](flecs::entity e, const SkinComponent&) { existingSkins.insert(e.id()); });
 		}
+		m_render->load_animated_model("Assets/Models/character.glb", riderSpawn);
+		m_bikeEntity = m_scene->LoadModel(m_render, "Assets/Models/tbikeWithAnchor.glb",
+			engine::ModelPhysicsType::CustomC, 90.0f, bikeSpawn);
+		const auto bikeEntity = m_bikeEntity;
+		const uint32_t bikeBodyID = GetBikeBodyID();
+		auto* physicsWorld = m_physics->GetJoltSystem();
+		if (!physicsWorld || bikeBodyID == JPH::BodyID::cInvalidBodyID ||
+			!physicsWorld->GetBodyInterface().IsAdded(JPH::BodyID(bikeBodyID)))
+			throw std::runtime_error("Unable to create the Bikers player body.");
+
+		if (m_externalTerrain) {
+			physicsWorld->GetBodyInterface().SetRotation(JPH::BodyID(bikeBodyID),
+				JPH::Quat::sRotation(JPH::Vec3::sAxisY(), bodyYaw), JPH::EActivation::Activate);
+		}
+		CreatePortalShardEffect(m_scene->get_world(), "PortalShardEffect", bikeSpawn);
+
+		m_bikeController = std::make_unique<BikeController>(physicsWorld, m_input, &mState->player);
+		m_bikeController->SetAudioSystem(m_audio);
+		m_bikeController->Init(bikeBodyID, m_bikeScale);
+		if (m_externalTerrain) {
+			auto& camera = mState->camera;
+			// Keep a manual lens only when the scene explicitly opts out of automatic FOV.
+			if (camera.State().mode == CameraMode::Free && !camera.State().automaticFov)
+				camera.UseAutomaticFov(false);
+			FollowBike();
+		}
+
+		glm::mat4 localLightOffset = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.7f, 1.7f));
+		flecs::entity headlight = m_scene->create_light_entity("headlight", engine::LightType::Spot, glm::vec3(1.0f, 0.95f, 0.85f), 15.0f, localLightOffset, 40.0f, glm::vec3(0.0f, 0, 1.0f), 15.0f, 25.0f);
+		flecs::entity playerLight = m_scene->create_light_entity("playerLight", engine::LightType::Point, glm::vec3(1.0f, 1.0f, 1.0f), 1.0f, glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 1.0f, 0.0f)), 20.0f, glm::vec3(0, -1, 0), 0, 0, m_bikeEntity);
+		playerLight.get_mut<engine::LightComponent>().specularMultiplier = 0.0f;
+		headlight.child_of(m_bikeEntity);
+
+		glm::mat4 bikeAnchorWorld = glm::mat4(0.0f); // sentinel: [3][3]==0 means anchor not found
 
 		{
 			// --- Find the first skinned entity (the character) ---
 			flecs::entity charEntity;
 			m_scene->get_world().query<SkinComponent>()
 				.each([&](flecs::entity e, SkinComponent&) {
-				if (!charEntity.is_valid()) charEntity = e;
+				if (!existingSkins.contains(e.id()) && !charEntity.is_valid()) charEntity = e;
 					});
 
 			// --- Find specific bike-part entities by name substring ---
@@ -401,7 +470,14 @@ namespace engine {
 			flecs::entity pedalLEntity;   // pedal_left_8   �C left pedal plate
 			flecs::entity pedalREntity;   // pedal_right_9  �C right pedal plate
 			m_scene->get_world().query<CompoundParent>()
-				.each([&](flecs::entity e, CompoundParent&) {
+				.each([&](flecs::entity e, CompoundParent& part) {
+				if (part.bodyID != bikeBodyID) return;
+				if (m_externalTerrain) {
+					// The compound offsets already contain the import scale.
+					const glm::mat4 transform = bodyPose * part.localOffset;
+					e.get_mut<LocalTransform>().matrix = transform;
+					e.get_mut<WorldTransform>().matrix = transform;
+				}
 				const char* n = e.name();
 				if (!n) return;
 				if (!handleLEntity.is_valid() && strstr(n, "handle_left_4"))  handleLEntity = e;
@@ -522,6 +598,7 @@ namespace engine {
 				// 3. ִ�б�������ʱ���е� set ��������������Ч�����Ǳ�ѹ����У�
 				world.query<SkinComponent>()
 					.each([&](flecs::entity e, SkinComponent&) {
+					if (existingSkins.contains(e.id())) return;
 					e.set<RiderBinding>({ bikeEntity.id(), seatOffset });
 					e.set<RiderIKComponent>(rik);   // copy to each mesh part
 					if (!e.has<AnimationComponent>()) {
@@ -545,11 +622,8 @@ namespace engine {
 			}
 		}
 
-		//collision event test
 		{
-			std::string bikeBodyIDStr;
-			if (bikeEntity.has<CompoundParent>())
-				bikeBodyIDStr = std::to_string(bikeEntity.get<CompoundParent>().bodyID);
+			const std::string bikeBodyIDStr = std::to_string(bikeBodyID);
 
 			m_event->Subscribe(EventType::Collision, [this, bikeBodyIDStr](Event& e) {
 				auto& col = static_cast<CollisionEvent&>(e);
@@ -576,11 +650,11 @@ namespace engine {
 				float bikeSpeed = mState->player.State().bikeSpeed;     // horizontal speed (m/s)
 
 				// Normalised alignment: how much of the bike's speed is directed into the wall
-				float normalAlignment = (bikeSpeed > 0.5f)
+				float normalAlignment = (bikeSpeed > 0.5f * m_bikeScale)
 					? glm::clamp(impactSpeed / bikeSpeed, 0.0f, 1.0f)
 					: 0.0f;
 
-				if (impactSpeed < kLightHitSpeed) return; // too slow, no effect
+				if (impactSpeed < kLightHitSpeed * m_bikeScale) return; // too slow, no effect
 
 				if (normalAlignment < kScrapeThreshold) {
 					// Side scrape: tangential contact, no damage
@@ -612,7 +686,7 @@ namespace engine {
 						if (bi.IsAdded(bikeId)) {
 							const JPH::RVec3 bikePos = bi.GetPosition(bikeId);
 							const float contactHeight = col.GetContactPoint().y - static_cast<float>(bikePos.GetY());
-							lowBikeContact = contactHeight < kLowContactHeight;
+							lowBikeContact = contactHeight < kLowContactHeight * m_bikeScale;
 						}
 					}
 				}
@@ -629,7 +703,7 @@ namespace engine {
 
 				const bool hardFrontalWallImpact =
 					wallLikeNormal &&
-					impactSpeed >= kWallFatalSpeed &&
+					impactSpeed >= kWallFatalSpeed * m_bikeScale &&
 					normalAlignment >= kWallFrontalThreshold;
 				if (hardFrontalWallImpact) {
 					killFromCollision();
@@ -639,13 +713,13 @@ namespace engine {
 					return;
 				}
 
-				if ((stepLikeNormal || lowBikeContact) && impactSpeed < kStepForgivenessSpeed) {
+				if ((stepLikeNormal || lowBikeContact) && impactSpeed < kStepForgivenessSpeed * m_bikeScale) {
 					printf("[Collision] Step/low contact ignored: speed=%.2f m/s align=%.2f normalY=%.2f\n",
 						impactSpeed, normalAlignment, contactNormalN.y);
 					return;
 				}
 
-				if (impactSpeed >= kFatalSpeed && normalAlignment >= kFrontalThreshold) {
+				if (impactSpeed >= kFatalSpeed * m_bikeScale && normalAlignment >= kFrontalThreshold) {
 					// Fatal frontal collision -> game over
 					killFromCollision();
 					printf("[Collision] FATAL: speed=%.2f m/s align=%.2f | %s vs %s\n",
@@ -654,7 +728,9 @@ namespace engine {
 				}
 				});
 		}
+	}
 
+	void level::PopulateLevelOne() {
 		// light source 
 		glm::mat4 emissivecubeSpawnPos = glm::translate(glm::mat4(1.0f), glm::vec3(60.0f, 3.0f, 200.0f));
 		flecs::entity emCubeEntity = m_scene->LoadModel(m_render, "Assets/DELETE_LATER/em1.gltf", engine::ModelPhysicsType::Dynamic, 0.01f, emissivecubeSpawnPos, engine::RenderLayer::Emissive);
@@ -662,24 +738,6 @@ namespace engine {
 		flecs::entity emc = m_scene->create_light_entity("emCubeLight", engine::LightType::Point, glm::vec3(1.0f, 1.0f, 1.0f), 8.0f, glm::mat4(1.0f), 10.0f, glm::vec3(0, -1, 0), 0, 0, emCubeEntity);
 		emc.get_mut<engine::LightComponent>().specularMultiplier = 0.0f;
 
-
-
-
-
-
-
-
-		//light
-		glm::mat4 localLightOffset = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.7f, 1.7f));
-		flecs::entity headlight = m_scene->create_light_entity("headlight", engine::LightType::Spot, glm::vec3(1.0f, 0.95f, 0.85f), 15.0f, localLightOffset, 40.0f, glm::vec3(0.0f, 0, 1.0f), 15.0f, 25.0f);
-		flecs::entity playerLight = m_scene->create_light_entity("playerLight", engine::LightType::Point, glm::vec3(1.0f, 1.0f, 1.0f), 1.0f, glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 1.0f, 0.0f)), 20.0f, glm::vec3(0, -1, 0), 0, 0, playerBike);
-		playerLight.get_mut<engine::LightComponent>().specularMultiplier = 0.0f;
-		if (bikeEntity.is_valid())
-		{
-			headlight.child_of(bikeEntity);
-		}
-
-		// ̫���������ƹ�
 		glm::vec3 sunDir = glm::normalize(glm::vec3(-0.5f, 1.0f, -0.3f));
 		m_scene->create_light_entity("MainSun", engine::LightType::Directional, glm::vec3(1.2f, 0.95f, 0.8f),
             2.5f, glm::mat4(1), 0, -sunDir);
@@ -701,531 +759,6 @@ namespace engine {
 
 		m_scene->print_all_entities();
 
-
-		{
-
-			//280，47，513
-			//-175，-28，8
-			static const glm::vec3 kCollectPos[6] = {
-				{  60.0f, 21.0f,  70.0f }, { 270.0f, 66.0f,  311.0f }, { 107.0f, -43.0f,  282.0f },
-				{ 280.0f, 47.0f,  513.0f }, {  -175.0f, -28.0f, 8.0f }, //{ 15.0f, 1.0f,   2.0f },
-				{-54,28,71.5}
-				
-			};
-			
-			constexpr int kTotalCollectibles = 6;
-			mState->level.totalCollectibles = kTotalCollectibles;
-			mState->level.collectedItems = 0;
-			mState->level.allCollected = false;
-			m_collectedGasPickupIndices.clear();
-			m_allCollectSoundDelay = -1.0f;
-
-			// Load GLB once to register mesh/material assets, then hide all created entities
-			flecs::entity gasAsset = m_scene->LoadModel(
-				m_render, "Assets/Models/gas_tank.glb",
-				engine::ModelPhysicsType::Static, 0.0f,
-				glm::translate(glm::mat4(1.0f), kCollectPos[0]), engine::RenderLayer::Emissive);
-			
-			uint32_t collectMeshIdx = 0;
-			uint32_t collectMatIdx  = 0;
-			if (gasAsset.is_valid()) {
-
-				if (gasAsset.has<MeshComponent>())     collectMeshIdx = gasAsset.get<MeshComponent>().meshIndex;
-				if (gasAsset.has<MaterialComponent>()) collectMatIdx  = gasAsset.get<MaterialComponent>().materialIndex;
-
-				auto& world = m_scene->get_world();
-				ScopedFlecsDefer defer(world);
-				world.query<const MeshComponent>()
-					.each([&](flecs::entity e, const MeshComponent& mc) {
-						if (mc.meshIndex < collectMeshIdx) return;
-						e.set<EntityStatus>({ false, false });
-						if (e.has<PhysicsBody>()) {
-							JPH::BodyID bid(e.get<PhysicsBody>().bodyID);
-							JPH::BodyInterface& bi = m_physics->GetJoltSystem()->GetBodyInterface();
-							if (bi.IsAdded(bid)) { bi.RemoveBody(bid); bi.DestroyBody(bid); }
-							e.remove<PhysicsBody>();
-						}
-
-					});
-
-			}
-
-			// Tilt applied once; spinning rotates around local (tilted) Y for wobble effect
-			const glm::mat4 kTankTilt = glm::rotate(glm::mat4(1.0f), glm::radians(35.0f), glm::vec3(1.0f, 0.0f, 0.0f));
-
-			// Create physics-free visual entities, each with tilt.
-			m_gasPickupEntities.resize(kTotalCollectibles);
-			for (int i = 0; i < kTotalCollectibles; ++i) {
-				std::string eName = "gas_tank_pickup_" + std::to_string(i);
-				glm::mat4 t = glm::translate(glm::mat4(1.0f), kCollectPos[i]) * kTankTilt;
-				auto& pickup = m_gasPickupEntities[i];
-				pickup.initialTransform = t;
-				pickup.collected = false;
-				pickup.entity = m_scene->create_dynamic_entity(
-					eName.c_str(), collectMeshIdx, collectMatIdx, t);
-				pickup.entity.set<EntityStatus>({ true, false });
-				pickup.entity.set<engine::LayerComponent>({ engine::RenderLayer::Emissive });
-
-				// =======================================================
-				// 【新增】：为每个收集物挂载一个点光源
-				// =======================================================
-				std::string lightName = "gas_light_" + std::to_string(i);
-
-				// 因为光源是收集物的子实体，所以这里的 Transform 是“局部偏移”
-				// 使用单位矩阵，意味着光源就在收集物的正中心
-				glm::mat4 localLightOffset = glm::mat4(1.0f);
-
-				flecs::entity pickupLight = m_scene->create_light_entity(
-					lightName.c_str(),
-					engine::LightType::Point,
-					glm::vec3(1.1f, 0.8f, 0.5f), // 颜色：科技感青蓝色 (你可以按喜好调成金黄色 1.0, 0.8, 0.2)
-					10.5f,                        // 光照强度：不需要太亮，起点缀作用
-					localLightOffset,            // 位置偏移：模型正中心
-					5.0f,                        // 影响半径：5 米范围，避免性能浪费
-					glm::vec3(0, -1, 0),         // 点光源方向随意
-					0.0f, 0.0f,                  // 聚光灯锥角随意
-					pickup.entity       // 【核心】绑定为该收集物的子实体！
-				);
-
-				// (可选) 如果你觉得这个光反光太抢眼，也可以像单车灯一样关掉高光
-				pickupLight.get_mut<engine::LightComponent>().specularMultiplier = 0.0f;
-			}
-
-			for (int i = 0; i < kTotalCollectibles; ++i) {
-				size_t tid = Triggers().AddSphereTrigger(
-					kCollectPos[i],
-					/*radius=*/2.5f,
-					/*particleIndex=*/static_cast<size_t>(-1),
-					/*color=*/glm::vec3(1.0f, 0.85f, 0.0f),
-					/*isVisible=*/false,
-					/*oneShot=*/false // Collected guard allows debug removal and recollection.
-				);
-				Triggers().SetTriggerCallbacks(tid,
-					[this, i]() { CollectGasTank(static_cast<size_t>(i)); });
-			}
-
-
-			m_audio->LoadSound("Collect",     "Assets/Sounds/equip.mp3");
-			m_audio->SetVolume("Collect",     0.5f);
-			m_audio->LoadSound("AllCollectd", "Assets/Sounds/AllCollectd.mp3");
-			m_audio->SetVolume("AllCollectd", 0.8f);
-
-		/*	if (mState->player.State().isExtremeSpeed == true)
-			{
-				audioSystem->LoadSound("ExtremeSpeed0", "Assets/Sounds/deepBass.mp3");
-				audioSystem->LoadSound("ExtremeSpeed1", "Assets/Sounds/breath.mp3");
-
-				audioSystem->SetVolume("ExtremeSpeed0", 2.5f);
-				audioSystem->SetVolume("ExtremeSpeed1", 2.5f);
-				audioSystem->SetPitch("ExtremeSpeed0", 1.0f);
-				audioSystem->SetPitch("ExtremeSpeed1", 1.0f);
-
-				audioSystem->PlayLoop("ExtremeSpeed0");
-				audioSystem->PlayOneShot("ExtremeSpeed1");
-			}*/
-			m_audio->LoadSound("ExtremeSpeed0", "Assets/Sounds/deepBass.mp3");
-			m_audio->LoadSound("ExtremeSpeed1", "Assets/Sounds/breath.mp3");
-			
-			
-
-
-			if (mState->player.State().isExtremeSpeed)
-			{
-				
-				m_audio->SetVolume("ExtremeSpeed0", 2.5f);
-				m_audio->SetVolume("ExtremeSpeed1", 2.5f);
-				m_audio->SetPitch("ExtremeSpeed0", 1.0f);
-				m_audio->SetPitch("ExtremeSpeed1", 1.0f);
-
-				m_audio->PlayLoop("ExtremeSpeed0");
-				m_audio->PlayOneShot("ExtremeSpeed1");
-			}
-
-			m_event->Subscribe(EventType::ItemCollected, [this](Event& e) {
-				auto& col = static_cast<ItemCollectedEvent&>(e);
-				int collected = col.GetCurrentTotal();
-				Log(std::format("[Collection] {}/{} collected\n",
-					collected, mState->level.totalCollectibles));
-
-				m_audio->PlayOneShot("Collect");
-
-				// 1. 保留特定里程碑（每收集 5 个）的特殊音效/延迟逻辑
-				if (collected % 5 == 0) {
-					m_allCollectSoundDelay = 0.6f;
-				}
-			});
-
-			// === 事件订阅：全部收集完毕 ===
-			m_event->Subscribe(EventType::AllItemsCollected, [this](Event& /*e*/) {
-				if (!mState->level.allCollected) return;
-				Log(std::format("[Collection] ALL {} ITEMS COLLECTED!\n",
-					mState->level.totalCollectibles));
-				Toast("All gas tanks collected! Bike fully lightened!");
-			});
-		}
-		// ========================================================= 
-
-		m_input->MapKeyboardAction("Horn", GLFW_KEY_F);
-
-		// =========================================================
-		// Pickup: Jump unlock — model: spring.glb
-		// Placed to the right of the bike spawn point
-		// =========================================================
-		{//-127,25 -72
-			
-			
-			constexpr glm::vec3 kSpringPickupPos = glm::vec3(413.0f, 56.0f, 458.0f);
-			//constexpr glm::vec3 kSpringPickupPos = glm::vec3(65.0f, 21.0f, 70.0f);//测试位置
-			const glm::mat4 kSpringTransform =
-				glm::translate(glm::mat4(1.0f), kSpringPickupPos) *
-				glm::rotate(glm::mat4(1.0f), glm::radians(35.0f), glm::vec3(1.0f, 0.0f, 0.0f)) *
-				glm::scale(glm::mat4(1.0f), glm::vec3(0.1f / 3.0f));
-
-			// Load GLB to register mesh/material assets with the renderer
-			flecs::entity springAsset = m_scene->LoadModel(
-				m_render, "Assets/Models/spring.glb",
-				engine::ModelPhysicsType::Static, 0.0f, kSpringTransform);
-
-			// Get base mesh/mat indices from the first entity, then hide & strip physics
-			// from ALL entities this load created (one per GLB mesh node)
-			uint32_t springMeshIdx = 0, springMatIdx = 0;
-			if (springAsset.is_valid()) {
-				if (springAsset.has<MeshComponent>())     springMeshIdx = springAsset.get<MeshComponent>().meshIndex;
-				if (springAsset.has<MaterialComponent>()) springMatIdx  = springAsset.get<MaterialComponent>().materialIndex;
-				auto& world = m_scene->get_world();
-				ScopedFlecsDefer defer(world);
-				world.query<const MeshComponent>()
-					.each([&](flecs::entity e, const MeshComponent& mc) {
-						if (mc.meshIndex < springMeshIdx) return;
-						e.set<EntityStatus>({ false, false });
-						if (e.has<PhysicsBody>()) {
-							JPH::BodyID bid(e.get<PhysicsBody>().bodyID);
-							JPH::BodyInterface& bi = m_physics->GetJoltSystem()->GetBodyInterface();
-							if (bi.IsAdded(bid)) { bi.RemoveBody(bid); bi.DestroyBody(bid); }
-							e.remove<PhysicsBody>();
-						}
-					});
-			}
-			// Create a single physics-free visual entity (physicsBodyID = ~0u → no body)
-			m_springPickupEntity = m_scene->create_dynamic_entity(
-				"SpringPickup", springMeshIdx, springMatIdx, kSpringTransform);
-
-			size_t jumpPickupTrigger = Triggers().AddSphereTrigger(
-				kSpringPickupPos,
-				/*radius=*/2.5f,
-				/*particleIndex=*/static_cast<size_t>(-1),
-				/*color=*/glm::vec3(0.2f, 0.8f, 1.0f),
-				/*isVisible=*/false,
-				/*oneShot=*/true
-			);
-			Triggers().SetTriggerCallbacks(jumpPickupTrigger,
-				[this]() {
-					ScopedFlecsDefer defer(m_scene->get_world());
-					mState->player.UnlockJump();
-					RefreshAbilityHintUi();
-					if (m_springPickupEntity.is_valid() && m_bikeEntity.is_valid()) {
-						// Mount spring to bottom-center of bike frame, flipped upside down
-						glm::mat4 mountT =
-							glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, -0.35f, 0.4f)) *
-							glm::scale(glm::mat4(1.0f), glm::vec3(0.1f / 3.0f));
-						m_springBaseMountT = mountT;
-						m_springPickupEntity.child_of(m_bikeEntity);
-						m_springPickupEntity.set<LocalTransform>({ mountT });
-						m_springMountedEntity = m_springPickupEntity; // keep ref for jump animation
-						m_springPickupEntity = {};                    // stop spinning
-					} else if (m_springPickupEntity.is_valid()) {
-						m_springPickupEntity.set<EntityStatus>({ false, false });
-						m_springPickupEntity = {};
-					}
-					m_audio->PlayOneShot("AllCollectd");
-					Log("[Pickup] Jump ability unlocked!\n");
-					Toast("Jump unlocked! Press Space to jump.");
-					//解锁跳跃
-					ShowAbilityUnlockPopup("Jump Unlocked");
-				},
-				nullptr
-			);
-		}
-
-		// =========================================================
-		// Pickup: Horn unlock — model: air_horn.glb
-		// Placed to the left of the bike spawn point
-		// =========================================================
-		{
-			constexpr glm::vec3 kHornPickupPos = glm::vec3(-127.0f, 25.0f, -72.0f);
-			//constexpr glm::vec3 kHornPickupPos = glm::vec3(70.0f, 21.0f, 70.0f);//测试位置
-			const glm::mat4 kHornTransform =
-				glm::translate(glm::mat4(1.0f), kHornPickupPos) *
-				glm::rotate(glm::mat4(1.0f), glm::radians(180.0f), glm::vec3(1.0f, 0.0f, 0.0f)) *  // correct upside-down orientation
-				glm::rotate(glm::mat4(1.0f), glm::radians(30.0f),  glm::vec3(1.0f, 0.0f, 0.0f)) *  // cosmetic tilt
-				glm::scale(glm::mat4(1.0f), glm::vec3(1.0f / 3.0f));
-
-			// Load GLB to register mesh/material assets with the renderer
-			flecs::entity hornAsset = m_scene->LoadModel(
-				m_render, "Assets/Models/air_horn.glb",
-				engine::ModelPhysicsType::Static, 0.0f, kHornTransform);
-
-			// Get base mesh/mat indices from the first entity, then hide & strip physics
-			// from ALL entities this load created (one per GLB mesh node)
-			uint32_t hornMeshIdx = 0, hornMatIdx = 0;
-			if (hornAsset.is_valid()) {
-				if (hornAsset.has<MeshComponent>())     hornMeshIdx = hornAsset.get<MeshComponent>().meshIndex;
-				if (hornAsset.has<MaterialComponent>()) hornMatIdx  = hornAsset.get<MaterialComponent>().materialIndex;
-				auto& world = m_scene->get_world();
-				ScopedFlecsDefer defer(world);
-				world.query<const MeshComponent>()
-					.each([&](flecs::entity e, const MeshComponent& mc) {
-						if (mc.meshIndex < hornMeshIdx) return;
-						e.set<EntityStatus>({ false, false });
-						if (e.has<PhysicsBody>()) {
-							JPH::BodyID bid(e.get<PhysicsBody>().bodyID);
-							JPH::BodyInterface& bi = m_physics->GetJoltSystem()->GetBodyInterface();
-							if (bi.IsAdded(bid)) { bi.RemoveBody(bid); bi.DestroyBody(bid); }
-							e.remove<PhysicsBody>();
-						}
-					});
-			}
-			// Create a single physics-free visual entity (physicsBodyID = ~0u → no body)
-			m_hornPickupEntity = m_scene->create_dynamic_entity(
-				"HornPickup", hornMeshIdx, hornMatIdx, kHornTransform);
-
-			size_t hornPickupTrigger = Triggers().AddSphereTrigger(
-				kHornPickupPos,
-				/*radius=*/2.5f,
-				/*particleIndex=*/static_cast<size_t>(-1),
-				/*color=*/glm::vec3(1.0f, 0.9f, 0.1f),
-				/*isVisible=*/false,
-				/*oneShot=*/true
-			);
-			Triggers().SetTriggerCallbacks(hornPickupTrigger,
-				[this]() {
-					ScopedFlecsDefer defer(m_scene->get_world());
-					mState->player.UnlockHorn();
-					RefreshAbilityHintUi();//刷新提示UI
-					if (m_hornPickupEntity.is_valid() && m_bikeEntity.is_valid()) {
-						// Mount horn above right handlebar, no tilt (keep 180° X flip for model orientation)
-						m_hornBaseMountT =
-							glm::translate(glm::mat4(1.0f), glm::vec3(-0.38f, 1.75f, 1.30f)) *
-							glm::rotate(glm::mat4(1.0f), glm::radians(180.0f), glm::vec3(1.0f, 0.0f, 0.0f)) *
-							glm::rotate(glm::mat4(1.0f), glm::radians(90.0f),  glm::vec3(1.0f, 0.0f, 0.0f)) *
-							glm::scale(glm::mat4(1.0f), glm::vec3(1.0f / 3.0f));
-						m_hornPickupEntity.child_of(m_bikeEntity);
-						m_hornPickupEntity.set<LocalTransform>({ m_hornBaseMountT });
-						m_hornMountedEntity = m_hornPickupEntity; // keep ref for squeeze animation
-						m_hornPickupEntity = {};                  // stop spinning
-					} else if (m_hornPickupEntity.is_valid()) {
-						m_hornPickupEntity.set<EntityStatus>({ false, false });
-						m_hornPickupEntity = {};
-					}
-					m_audio->PlayOneShot("AllCollectd");
-					Log("[Pickup] Horn ability unlocked!\n");
-					Toast("Horn unlocked! Press F to honk.");
-					//解锁喇叭
-					ShowAbilityUnlockPopup("Horn Unlocked");
-				},
-				nullptr
-			);
-		}
-
-		// =========================================================
-		// Pickup: Radio — model placed at (-18.399, 1, -100.533).
-		// Touch the trigger once to unlock background music.
-		// All .mp3 files in Assets/Sounds/RadioMusic/ are loaded
-		// automatically. Songs cycle with the N key.
-		// =========================================================
-		{
-			namespace fs = std::filesystem;
-
-			const glm::vec3 kRadioPickupPos = glm::vec3(-133.11f, 1.5f, -95.13f);
-			const glm::mat4 kRadioTransform = glm::translate(glm::mat4(1.0f), kRadioPickupPos)
-				* glm::scale(glm::mat4(1.0f), glm::vec3(3.0f));
-
-			// Load radio.glb as a static model — EntityStatus{true,true} auto-visible
-			m_radioPickupEntity = m_scene->LoadModel(
-				m_render, "Assets/Models/radio.glb",
-				engine::ModelPhysicsType::Static, 0.0f, kRadioTransform);
-
-			// Collect ALL mesh nodes of the radio (base meshIdx and above) so the
-			// entire model disappears on pickup, not just the first node.
-			if (m_radioPickupEntity.is_valid() && m_radioPickupEntity.has<MeshComponent>()) {
-				uint32_t radioBaseMesh = m_radioPickupEntity.get<MeshComponent>().meshIndex;
-				m_scene->get_world().query<const MeshComponent>()
-					.each([&](flecs::entity e, const MeshComponent& mc) {
-						if (mc.meshIndex >= radioBaseMesh)
-							m_radioPickupEntities.push_back(e);
-					});
-			}
-
-			// Scan RadioMusic/ and load every .mp3 found (sorted by filename)
-			const fs::path radioDir = "Assets/Sounds/RadioMusic";
-			std::vector<fs::path> songFiles;
-			if (fs::exists(radioDir) && fs::is_directory(radioDir)) {
-				for (const auto& entry : fs::directory_iterator(radioDir)) {
-					const auto& p = entry.path();
-					if (p.extension() == ".mp3" || p.extension() == ".MP3")
-						songFiles.push_back(p);
-				}
-				std::sort(songFiles.begin(), songFiles.end());
-			}
-			for (int i = 0; i < static_cast<int>(songFiles.size()); ++i) {
-				std::string soundName = std::format("RadioSong{}", i);
-				std::string filePath  = songFiles[i].generic_string();
-				std::string label     = songFiles[i].stem().string();
-				m_audio->LoadSound(soundName, filePath);
-				m_audio->SetVolume(soundName, 0.35f);
-				m_radioSongs.push_back(std::move(soundName));
-				m_radioLabels.push_back(std::move(label));
-				printf("[Radio] Loaded song %d: %s\n", i, songFiles[i].filename().string().c_str());
-			}
-			if (m_radioSongs.empty())
-				printf("[Radio] WARNING: No .mp3 files found in %s\n", radioDir.string().c_str());
-
-			// oneShot=true: fires once on first contact, then permanently disabled
-			size_t radioTrigger = Triggers().AddSphereTrigger(
-				kRadioPickupPos,
-				/*radius=*/2.5f,
-				/*particleIndex=*/static_cast<size_t>(-1),
-				/*color=*/glm::vec3(0.0f, 1.0f, 0.5f),
-				/*isVisible=*/false,
-				/*oneShot=*/true
-			);
-			Triggers().SetTriggerCallbacks(radioTrigger,
-				[this]() {
-					ScopedFlecsDefer defer(m_scene->get_world());
-					mState->player.UnlockRadio();
-					for (auto& re : m_radioPickupEntities)
-						if (re.is_valid()) re.set<EntityStatus>({ false, false });
-					if (m_radioSongs.empty()) return;
-					// Step 1: play pickup jingle immediately
-					m_audio->LoadSound("RadioOn", "Assets/Sounds/radio_on.mp3");
-					m_audio->SetVolume("RadioOn", 0.5f);
-					m_audio->PlayOneShot("RadioOn");
-					// Step 2 & 3 handled by timers in Update:
-					//   0.5s → boardcast.mp3
-					//   boardcast duration → bg music loop starts
-
-					// =========================================================
-					m_audio->LoadSound("RadioBuzz", "Assets/Sounds/buzz.mp3");
-					m_audio->SetVolume("RadioBuzz", 0.25f); // 噪音通常比较刺耳，建议音量给低一点
-					m_audio->PlayLoop("RadioBuzz");
-					m_audio->LoadSound("RadioBuzz1", "Assets/Sounds/buzz1.mp3");
-					m_audio->SetVolume("RadioBuzz1", 0.25f); // 噪音通常比较刺耳，建议音量给低一点
-					m_audio->PlayLoop("RadioBuzz1");
-
-					// Step 2 & 3 handled by timers in Update:
-					m_radioBroadcastDelay = 0.5f;
-
-				// Mount satellite to character's back (bike-local space)
-				if (m_satelliteEntity.is_valid() && m_bikeEntity.is_valid()) {
-					const glm::mat4 satMountT =
-						glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 1.5f, -0.5f)) *
-						glm::scale(glm::mat4(1.0f), glm::vec3(0.009f));
-					m_satelliteEntity.child_of(m_bikeEntity);
-					m_satelliteEntity.set<LocalTransform>({ satMountT });
-					m_satelliteEntity.set<EntityStatus>({ true, true });
-				}
-				},
-				nullptr
-			);
-
-		}
-
-		// =========================================================
-		// Newspaper pickup — near radio; shows UFO.png for 5 s on trigger
-		// =========================================================
-		{
-			constexpr glm::vec3 kNewsPickupPos = glm::vec3(-142.0f, 2.25f, -95.13f); // 收音机右边
-			
-			const glm::mat4 kNewsTransform =
-				glm::translate(glm::mat4(1.0f), kNewsPickupPos) *
-				glm::rotate(glm::mat4(1.0f), glm::radians(90.0f), glm::vec3(0.0f, 1.0f, 0.0f)) *
-				glm::scale(glm::mat4(1.0f), glm::vec3(1.5f));
-
-			// Load GLB to register mesh/material assets, then hide all created nodes
-			flecs::entity newsAsset = m_scene->LoadModel(
-				m_render, "Assets/Models/newspapaer.glb",
-				engine::ModelPhysicsType::Static, 0.0f, kNewsTransform);
-
-			uint32_t newsMeshIdx = 0, newsMatIdx = 0;
-			if (newsAsset.is_valid()) {
-				if (newsAsset.has<MeshComponent>())     newsMeshIdx = newsAsset.get<MeshComponent>().meshIndex;
-				if (newsAsset.has<MaterialComponent>()) newsMatIdx  = newsAsset.get<MaterialComponent>().materialIndex;
-				auto& world = m_scene->get_world();
-				ScopedFlecsDefer defer(world);
-				world.query<const MeshComponent>()
-					.each([&](flecs::entity e, const MeshComponent& mc) {
-						if (mc.meshIndex < newsMeshIdx) return;
-						e.set<EntityStatus>({ false, false });
-						if (e.has<PhysicsBody>()) {
-							JPH::BodyID bid(e.get<PhysicsBody>().bodyID);
-							JPH::BodyInterface& bi = m_physics->GetJoltSystem()->GetBodyInterface();
-							if (bi.IsAdded(bid)) { bi.RemoveBody(bid); bi.DestroyBody(bid); }
-							e.remove<PhysicsBody>();
-						}
-					});
-			}
-			// Single physics-free visual entity for the spinning pickup
-			m_newspaperEntity = m_scene->create_dynamic_entity(
-				"NewspaperPickup", newsMeshIdx, newsMatIdx, kNewsTransform);
-
-			size_t newsTrigger = Triggers().AddSphereTrigger(
-				kNewsPickupPos,
-				/*radius=*/2.5f,
-				/*particleIndex=*/static_cast<size_t>(-1),
-				/*color=*/glm::vec3(1.0f, 1.0f, 0.5f),
-				/*isVisible=*/false,
-				/*oneShot=*/true
-			);
-			Triggers().SetTriggerCallbacks(newsTrigger,
-				[this]() {
-					ScopedFlecsDefer defer(m_scene->get_world());
-					// Play flip sound
-					m_audio->LoadSound("Flip", "Assets/Sounds/flip.mp3");
-					m_audio->PlayOneShot("Flip");
-					// Hide newspaper model
-					if (m_newspaperEntity.is_valid())
-						m_newspaperEntity.set<EntityStatus>({ false, false });
-					// Show UFO fullscreen image; timer will dismiss it after 5s
-					AddWidget("Assets/ui/UFONews.ui.json");
-					m_ufoDisplayTimer = 5.0f;
-					Log("[Newspaper] UFO news! Showing for 5s.\n");
-				},
-				nullptr
-			);
-		}
-
-		// =========================================================
-		// Satellite — pre-loaded hidden; mounted to character's back on radio pickup
-		// =========================================================
-		{
-			flecs::entity satAsset = m_scene->LoadModel(
-				m_render, "Assets/Models/satellite.glb",
-				engine::ModelPhysicsType::Static, 0.0f, glm::mat4(1.0f));
-
-			uint32_t satMeshIdx = 0, satMatIdx = 0;
-			if (satAsset.is_valid()) {
-				if (satAsset.has<MeshComponent>())     satMeshIdx = satAsset.get<MeshComponent>().meshIndex;
-				if (satAsset.has<MaterialComponent>()) satMatIdx  = satAsset.get<MaterialComponent>().materialIndex;
-				auto& world = m_scene->get_world();
-				ScopedFlecsDefer defer(world);
-				world.query<const MeshComponent>()
-					.each([&](flecs::entity e, const MeshComponent& mc) {
-						if (mc.meshIndex < satMeshIdx) return;
-						e.set<EntityStatus>({ false, false });
-						if (e.has<PhysicsBody>()) {
-							JPH::BodyID bid(e.get<PhysicsBody>().bodyID);
-							JPH::BodyInterface& bi = m_physics->GetJoltSystem()->GetBodyInterface();
-							if (bi.IsAdded(bid)) { bi.RemoveBody(bid); bi.DestroyBody(bid); }
-							e.remove<PhysicsBody>();
-						}
-					});
-			}
-			m_satelliteEntity = m_scene->create_dynamic_entity(
-				"SatelliteMount", satMeshIdx, satMatIdx, glm::mat4(1.0f));
-			m_satelliteEntity.set<EntityStatus>({ false, false }); // hidden until radio picked up
-		}
-
-	
 		{
 			const glm::vec3 kCheckpointPos   = glm::vec3(374.91f, 77.54f, 296.48f);
 			const float     kCheckpointRadius = 19.80f;
@@ -1415,6 +948,363 @@ namespace engine {
 		}
 	}
 
+	void level::PopulatePickups() {
+		const auto& layout = m_externalTerrain ? kLeedsPickups : kLevelOnePickups;
+		const float pickupRadius = 2.5f * m_bikeScale;
+		// Mesh slots can be shared across imports. Only touch parts from
+		// this import, including all the pieces of the drive-through radio.
+		const auto loadPickup = [&](const char* path, const glm::mat4& transform,
+			RenderLayer layer = RenderLayer::Default, std::vector<flecs::entity>* visibleParts = nullptr) {
+			const auto first = m_scene->LoadModel(m_render, path, ModelPhysicsType::Static, 0.0f, transform, layer);
+			if (!first.is_valid() || !first.has<ModelPartSource>())
+				throw std::runtime_error(std::string("Cannot load Bikers pickup: ") + path);
+			const auto instance = first.get<ModelPartSource>().instance;
+			auto& world = m_scene->get_world();
+			ScopedFlecsDefer defer(world);
+			world.query<const ModelPartSource>().each([&](flecs::entity e, const ModelPartSource& source) {
+				if (source.instance != instance) return;
+				if (visibleParts) visibleParts->push_back(e);
+				e.set<EntityStatus>({visibleParts != nullptr, false});
+				if (e.has<PhysicsBody>()) {
+					auto& bodies = m_physics->GetJoltSystem()->GetBodyInterface();
+					const JPH::BodyID id(e.get<PhysicsBody>().bodyID);
+					if (bodies.IsAdded(id)) bodies.RemoveBody(id);
+					bodies.DestroyBody(id);
+					e.remove<PhysicsBody>();
+				}
+			});
+			return std::pair{first.get<MeshComponent>().meshIndex, first.get<MaterialComponent>().materialIndex};
+		};
+
+		{
+			const auto& kCollectPos = layout.fuel;
+			const int kTotalCollectibles = static_cast<int>(kCollectPos.size());
+			mState->level.totalCollectibles = kTotalCollectibles;
+			mState->level.collectedItems = 0;
+			mState->level.allCollected = false;
+			m_collectedGasPickupIndices.clear();
+			m_allCollectSoundDelay = -1.0f;
+
+			const auto [collectMeshIdx, collectMatIdx] = loadPickup("Assets/Models/gas_tank.glb",
+				glm::translate(glm::mat4(1.0f), kCollectPos.front()), RenderLayer::Emissive);
+
+			// Tilt applied once; spinning rotates around local (tilted) Y for wobble effect
+			const glm::mat4 kTankTilt = glm::rotate(glm::mat4(1.0f), glm::radians(35.0f), glm::vec3(1.0f, 0.0f, 0.0f));
+
+			// Create physics-free visual entities, each with tilt.
+			m_gasPickupEntities.resize(kTotalCollectibles);
+			for (int i = 0; i < kTotalCollectibles; ++i) {
+				std::string eName = "gas_tank_pickup_" + std::to_string(i);
+				const auto t = glm::scale(glm::translate(glm::mat4(1.0f), kCollectPos[i]) * kTankTilt, glm::vec3(m_bikeScale));
+				auto& pickup = m_gasPickupEntities[i];
+				pickup.initialTransform = t;
+				pickup.collected = false;
+				pickup.entity = m_scene->create_dynamic_entity(
+					eName.c_str(), collectMeshIdx, collectMatIdx, t);
+				pickup.entity.set<EntityStatus>({ true, false });
+				pickup.entity.set<engine::LayerComponent>({ engine::RenderLayer::Emissive });
+
+				const std::string lightName = "gas_light_" + std::to_string(i);
+				auto pickupLight = m_scene->create_light_entity(lightName.c_str(), LightType::Point,
+					glm::vec3(1.1f, 0.8f, 0.5f), 10.5f, glm::mat4(1.0f), 5.0f,
+					glm::vec3(0, -1, 0), 0.0f, 0.0f, pickup.entity);
+				pickupLight.get_mut<engine::LightComponent>().specularMultiplier = 0.0f;
+			}
+
+			for (int i = 0; i < kTotalCollectibles; ++i) {
+				size_t tid = Triggers().AddSphereTrigger(
+					kCollectPos[i],
+					/*radius=*/pickupRadius,
+					/*particleIndex=*/static_cast<size_t>(-1),
+					/*color=*/glm::vec3(1.0f, 0.85f, 0.0f),
+					/*isVisible=*/false,
+					/*oneShot=*/false // Collected guard allows debug removal and recollection.
+				);
+				Triggers().SetTriggerCallbacks(tid,
+					[this, i]() { CollectGasTank(static_cast<size_t>(i)); });
+			}
+
+
+			m_audio->LoadSound("Collect",     "Assets/Sounds/equip.mp3");
+			m_audio->SetVolume("Collect",     0.5f);
+			m_audio->LoadSound("AllCollectd", "Assets/Sounds/AllCollectd.mp3");
+			m_audio->SetVolume("AllCollectd", 0.8f);
+
+			m_audio->LoadSound("ExtremeSpeed0", "Assets/Sounds/deepBass.mp3");
+			m_audio->LoadSound("ExtremeSpeed1", "Assets/Sounds/breath.mp3");
+			if (mState->player.State().isExtremeSpeed)
+			{
+				
+				m_audio->SetVolume("ExtremeSpeed0", 2.5f);
+				m_audio->SetVolume("ExtremeSpeed1", 2.5f);
+				m_audio->SetPitch("ExtremeSpeed0", 1.0f);
+				m_audio->SetPitch("ExtremeSpeed1", 1.0f);
+
+				m_audio->PlayLoop("ExtremeSpeed0");
+				m_audio->PlayOneShot("ExtremeSpeed1");
+			}
+
+			m_event->Subscribe(EventType::ItemCollected, [this](Event& e) {
+				auto& col = static_cast<ItemCollectedEvent&>(e);
+				int collected = col.GetCurrentTotal();
+				Log(std::format("[Collection] {}/{} collected\n",
+					collected, mState->level.totalCollectibles));
+
+				m_audio->PlayOneShot("Collect");
+
+				// 1. 保留特定里程碑（每收集 5 个）的特殊音效/延迟逻辑
+				if (collected % 5 == 0) {
+					m_allCollectSoundDelay = 0.6f;
+				}
+			});
+
+			// === 事件订阅：全部收集完毕 ===
+			m_event->Subscribe(EventType::AllItemsCollected, [this](Event& /*e*/) {
+				if (!mState->level.allCollected) return;
+				Log(std::format("[Collection] ALL {} ITEMS COLLECTED!\n",
+					mState->level.totalCollectibles));
+				Toast("All gas tanks collected! Bike fully lightened!");
+			});
+		}
+
+		// Spring unlocks jumping.
+		{
+			const auto& kSpringPickupPos = layout.spring;
+			const glm::mat4 kSpringTransform =
+				glm::translate(glm::mat4(1.0f), kSpringPickupPos) *
+				glm::rotate(glm::mat4(1.0f), glm::radians(35.0f), glm::vec3(1.0f, 0.0f, 0.0f)) *
+				glm::scale(glm::mat4(1.0f), glm::vec3(m_bikeScale * (0.1f / 3.0f)));
+			const auto [springMeshIdx, springMatIdx] = loadPickup("Assets/Models/spring.glb", kSpringTransform);
+			m_springPickupEntity = m_scene->create_dynamic_entity(
+				"SpringPickup", springMeshIdx, springMatIdx, kSpringTransform);
+			m_springPickupEntity.set<EntityStatus>({ true, false });
+
+			size_t jumpPickupTrigger = Triggers().AddSphereTrigger(
+				kSpringPickupPos,
+				/*radius=*/pickupRadius,
+				/*particleIndex=*/static_cast<size_t>(-1),
+				/*color=*/glm::vec3(0.2f, 0.8f, 1.0f),
+				/*isVisible=*/false,
+				/*oneShot=*/true
+			);
+			Triggers().SetTriggerCallbacks(jumpPickupTrigger,
+				[this]() {
+					ScopedFlecsDefer defer(m_scene->get_world());
+					mState->player.UnlockJump();
+					RefreshAbilityHintUi();
+					if (m_springPickupEntity.is_valid() && m_bikeEntity.is_valid()) {
+						// Mount spring to bottom-center of bike frame, flipped upside down
+						glm::mat4 mountT =
+							glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, -0.35f, 0.4f)) *
+							glm::scale(glm::mat4(1.0f), glm::vec3(0.1f / 3.0f));
+						m_springBaseMountT = mountT;
+						m_springPickupEntity.child_of(m_bikeEntity);
+						m_springPickupEntity.set<LocalTransform>({ mountT });
+						m_springMountedEntity = m_springPickupEntity; // keep ref for jump animation
+						m_springPickupEntity = {};                    // stop spinning
+					} else if (m_springPickupEntity.is_valid()) {
+						m_springPickupEntity.set<EntityStatus>({ false, false });
+						m_springPickupEntity = {};
+					}
+					m_audio->PlayOneShot("AllCollectd");
+					Log("[Pickup] Jump ability unlocked!\n");
+					Toast("Jump unlocked! Press Space to jump.");
+					//解锁跳跃
+					ShowAbilityUnlockPopup("Jump Unlocked");
+				},
+				nullptr
+			);
+		}
+
+
+		// Horn
+		{
+			const auto& kHornPickupPos = layout.horn;
+			const glm::mat4 kHornTransform =
+				glm::translate(glm::mat4(1.0f), kHornPickupPos) *
+				glm::rotate(glm::mat4(1.0f), glm::radians(180.0f), glm::vec3(1.0f, 0.0f, 0.0f)) *  // correct upside-down orientation
+				glm::rotate(glm::mat4(1.0f), glm::radians(30.0f),  glm::vec3(1.0f, 0.0f, 0.0f)) *  // cosmetic tilt
+				glm::scale(glm::mat4(1.0f), glm::vec3(m_bikeScale / 3.0f));
+			const auto [hornMeshIdx, hornMatIdx] = loadPickup("Assets/Models/air_horn.glb", kHornTransform);
+			m_hornPickupEntity = m_scene->create_dynamic_entity(
+				"HornPickup", hornMeshIdx, hornMatIdx, kHornTransform);
+			m_hornPickupEntity.set<EntityStatus>({ true, false });
+
+			size_t hornPickupTrigger = Triggers().AddSphereTrigger(
+				kHornPickupPos,
+				/*radius=*/pickupRadius,
+				/*particleIndex=*/static_cast<size_t>(-1),
+				/*color=*/glm::vec3(1.0f, 0.9f, 0.1f),
+				/*isVisible=*/false,
+				/*oneShot=*/true
+			);
+			Triggers().SetTriggerCallbacks(hornPickupTrigger,
+				[this]() {
+					ScopedFlecsDefer defer(m_scene->get_world());
+					mState->player.UnlockHorn();
+					RefreshAbilityHintUi();//刷新提示UI
+					if (m_hornPickupEntity.is_valid() && m_bikeEntity.is_valid()) {
+						// Mount horn above right handlebar, no tilt (keep 180° X flip for model orientation)
+						m_hornBaseMountT =
+							glm::translate(glm::mat4(1.0f), glm::vec3(-0.38f, 1.75f, 1.30f)) *
+							glm::rotate(glm::mat4(1.0f), glm::radians(180.0f), glm::vec3(1.0f, 0.0f, 0.0f)) *
+							glm::rotate(glm::mat4(1.0f), glm::radians(90.0f),  glm::vec3(1.0f, 0.0f, 0.0f)) *
+							glm::scale(glm::mat4(1.0f), glm::vec3(1.0f / 3.0f));
+						m_hornPickupEntity.child_of(m_bikeEntity);
+						m_hornPickupEntity.set<LocalTransform>({ m_hornBaseMountT });
+						m_hornMountedEntity = m_hornPickupEntity; // keep ref for squeeze animation
+						m_hornPickupEntity = {};                  // stop spinning
+					} else if (m_hornPickupEntity.is_valid()) {
+						m_hornPickupEntity.set<EntityStatus>({ false, false });
+						m_hornPickupEntity = {};
+					}
+					m_audio->PlayOneShot("AllCollectd");
+					Log("[Pickup] Horn ability unlocked!\n");
+					Toast("Horn unlocked! Press F to honk.");
+					//解锁喇叭
+					ShowAbilityUnlockPopup("Horn Unlocked");
+				},
+				nullptr
+			);
+		}
+
+		// =========================================================
+		// Pickup: Radio
+		// Touch the trigger once to unlock background music.
+		// All .mp3 files in Assets/Sounds/RadioMusic/ are loaded
+		// automatically. Songs cycle with the N key.
+		// =========================================================
+		{
+			namespace fs = std::filesystem;
+
+			const auto& kRadioPickupPos = layout.radio;
+			const auto kRadioTransform = glm::translate(glm::mat4(1.0f), kRadioPickupPos)
+				* glm::scale(glm::mat4(1.0f), glm::vec3(3.0f * m_bikeScale));
+			loadPickup("Assets/Models/radio.glb", kRadioTransform, RenderLayer::Default, &m_radioPickupEntities);
+
+			// Scan RadioMusic/ and load every .mp3 found (sorted by filename)
+			const fs::path radioDir = "Assets/Sounds/RadioMusic";
+			std::vector<fs::path> songFiles;
+			if (fs::exists(radioDir) && fs::is_directory(radioDir)) {
+				for (const auto& entry : fs::directory_iterator(radioDir)) {
+					const auto& p = entry.path();
+					if (p.extension() == ".mp3" || p.extension() == ".MP3")
+						songFiles.push_back(p);
+				}
+				std::sort(songFiles.begin(), songFiles.end());
+			}
+			for (int i = 0; i < static_cast<int>(songFiles.size()); ++i) {
+				std::string soundName = std::format("RadioSong{}", i);
+				std::string filePath  = songFiles[i].generic_string();
+				std::string label     = songFiles[i].stem().string();
+				m_audio->LoadSound(soundName, filePath);
+				m_audio->SetVolume(soundName, 0.35f);
+				m_radioSongs.push_back(std::move(soundName));
+				m_radioLabels.push_back(std::move(label));
+				printf("[Radio] Loaded song %d: %s\n", i, songFiles[i].filename().string().c_str());
+			}
+			if (m_radioSongs.empty())
+				printf("[Radio] WARNING: No .mp3 files found in %s\n", radioDir.string().c_str());
+
+			// oneShot=true: fires once on first contact, then permanently disabled
+			size_t radioTrigger = Triggers().AddSphereTrigger(
+				kRadioPickupPos,
+				/*radius=*/pickupRadius,
+				/*particleIndex=*/static_cast<size_t>(-1),
+				/*color=*/glm::vec3(0.0f, 1.0f, 0.5f),
+				/*isVisible=*/false,
+				/*oneShot=*/true
+			);
+			Triggers().SetTriggerCallbacks(radioTrigger,
+				[this]() {
+					ScopedFlecsDefer defer(m_scene->get_world());
+					mState->player.UnlockRadio();
+					for (auto& re : m_radioPickupEntities)
+						if (re.is_valid()) re.set<EntityStatus>({ false, false });
+					if (m_radioSongs.empty()) return;
+					// Step 1: play pickup jingle immediately
+					m_audio->LoadSound("RadioOn", "Assets/Sounds/radio_on.mp3");
+					m_audio->SetVolume("RadioOn", 0.5f);
+					m_audio->PlayOneShot("RadioOn");
+					// Step 2 & 3 handled by timers in Update:
+					//   0.5s → boardcast.mp3
+					//   boardcast duration → bg music loop starts
+
+					// =========================================================
+					m_audio->LoadSound("RadioBuzz", "Assets/Sounds/buzz.mp3");
+					m_audio->SetVolume("RadioBuzz", 0.25f); // 噪音通常比较刺耳，建议音量给低一点
+					m_audio->PlayLoop("RadioBuzz");
+					m_audio->LoadSound("RadioBuzz1", "Assets/Sounds/buzz1.mp3");
+					m_audio->SetVolume("RadioBuzz1", 0.25f); // 噪音通常比较刺耳，建议音量给低一点
+					m_audio->PlayLoop("RadioBuzz1");
+
+					// Step 2 & 3 handled by timers in Update:
+					m_radioBroadcastDelay = 0.5f;
+
+				// Mount satellite to character's back (bike-local space)
+				if (m_satelliteEntity.is_valid() && m_bikeEntity.is_valid()) {
+					const glm::mat4 satMountT =
+						glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 1.5f, -0.5f)) *
+						glm::scale(glm::mat4(1.0f), glm::vec3(0.009f));
+					m_satelliteEntity.child_of(m_bikeEntity);
+					m_satelliteEntity.set<LocalTransform>({ satMountT });
+					m_satelliteEntity.set<EntityStatus>({ true, false });
+				}
+				},
+				nullptr
+			);
+
+		}
+
+		// Newspaper shows the UFO image for five seconds.
+		{
+			const auto& kNewsPickupPos = layout.newspaper;
+			const glm::mat4 kNewsTransform =
+				glm::translate(glm::mat4(1.0f), kNewsPickupPos) *
+				glm::rotate(glm::mat4(1.0f), glm::radians(90.0f), glm::vec3(0.0f, 1.0f, 0.0f)) *
+				glm::scale(glm::mat4(1.0f), glm::vec3(1.5f * m_bikeScale));
+			const auto [newsMeshIdx, newsMatIdx] = loadPickup("Assets/Models/newspapaer.glb", kNewsTransform);
+			m_newspaperEntity = m_scene->create_dynamic_entity(
+				"NewspaperPickup", newsMeshIdx, newsMatIdx, kNewsTransform);
+			m_newspaperEntity.set<EntityStatus>({ true, false });
+
+			size_t newsTrigger = Triggers().AddSphereTrigger(
+				kNewsPickupPos,
+				/*radius=*/pickupRadius,
+				/*particleIndex=*/static_cast<size_t>(-1),
+				/*color=*/glm::vec3(1.0f, 1.0f, 0.5f),
+				/*isVisible=*/false,
+				/*oneShot=*/true
+			);
+			Triggers().SetTriggerCallbacks(newsTrigger,
+				[this]() {
+					ScopedFlecsDefer defer(m_scene->get_world());
+					// Play flip sound
+					m_audio->LoadSound("Flip", "Assets/Sounds/flip.mp3");
+					m_audio->PlayOneShot("Flip");
+					// Hide newspaper model
+					if (m_newspaperEntity.is_valid())
+						m_newspaperEntity.set<EntityStatus>({ false, false });
+					// Show UFO fullscreen image; timer will dismiss it after 5s
+					AddWidget("Assets/ui/UFONews.ui.json");
+					m_ufoDisplayTimer = 5.0f;
+					Log("[Newspaper] UFO news! Showing for 5s.\n");
+				},
+				nullptr
+			);
+		}
+
+		// =========================================================
+		// Satellite — pre-loaded hidden; mounted to character's back on radio pickup
+		// =========================================================
+		{
+			const auto [satMeshIdx, satMatIdx] = loadPickup("Assets/Models/satellite.glb", glm::mat4(1.0f));
+			m_satelliteEntity = m_scene->create_dynamic_entity(
+				"SatelliteMount", satMeshIdx, satMatIdx, glm::mat4(1.0f));
+			m_satelliteEntity.set<EntityStatus>({ false, false }); // hidden until radio picked up
+		}
+	}
+
 	void level::CollectGasTank(size_t index) {
 		if (index >= m_gasPickupEntities.size()) return;
 		auto& pickup = m_gasPickupEntities[index];
@@ -1587,7 +1477,7 @@ namespace engine {
 			static_cast<float>(bodyPos.GetZ()));
 		const glm::vec3 samplePos(
 			static_cast<float>(bodyPos.GetX()),
-			static_cast<float>(bodyPos.GetY()) + 2.5f,
+			static_cast<float>(bodyPos.GetY()) + 2.5f * m_bikeScale,
 			static_cast<float>(bodyPos.GetZ()));
 
 		constexpr float kPortalVolumeHalfDepth = cfg::kPortalSurfaceHalfDepth;
@@ -1717,7 +1607,7 @@ namespace engine {
 
 				const bool preserveExtremeTraversal =
 					mState->player.State().isExtremeSpeed ||
-					currentSpeed >= kDeployExtremeSpeedThreshold;
+					currentSpeed >= mState->player.State().ExtremeSpeedThreshold();
 
 				PortalCameraRequest cameraRequest{};
 				cameraRequest.entrySurface = portal.surfaceTransform;
@@ -1745,7 +1635,7 @@ namespace engine {
 				// The shockwave begins between the soles in the exit pose and stays there.
 				const glm::vec3 feetOffset = (kRiderLeftFootTarget + kRiderRightFootTarget) * 0.5f -
 					glm::vec3(0.0f, 0.06f, 0.0f);
-				const JPH::Vec3 exitFeet = exitRot * JPH::Vec3(feetOffset.x, feetOffset.y, feetOffset.z);
+				const JPH::Vec3 exitFeet = (exitRot * JPH::Vec3(feetOffset.x, feetOffset.y, feetOffset.z)) * m_bikeScale;
 				mState->vehiclePresentation.OnPortalTraversal(mappedBodyPos +
 					glm::vec3(exitFeet.GetX(), exitFeet.GetY(), exitFeet.GetZ()), preserveExtremeTraversal);
 
@@ -1774,8 +1664,16 @@ namespace engine {
 	}
 
 	void level::UpdatePresentation(float dt) {
-		if (mState && m_scene && m_render)
+		if (!mState || !m_scene || !m_render) return;
+		if (!m_externalTerrain) {
 			UpdateBikersPresentation(dt, *mState, *m_scene, m_render->GetParticles());
+			return;
+		}
+
+		// Imported particles keep their authored positions and control flags.
+		mState->hud.Update(dt, mState->player.State(), mState->frame);
+		mState->vehiclePresentation.Update(dt, mState->player.State(), mState->level,
+			mState->frame, m_bikeEntity.id(), GetBikeBodyID());
 	}
 
     void level::RefreshEditorCameraPreview() {
@@ -1800,8 +1698,7 @@ namespace engine {
 		}
 	}
 
-	void level::Update(float dt) {
-		const bool acceptDriveInput = !mState->camera.FreeFlightOwnsDriveInput();
+	void level::UpdateGameplayInput(float dt) {
 		if (mState->player.CanControl() && m_input) {
 			const bool addFuel = m_input->IsGameplayActionPressed("DebugAddFuel");
 			const bool removeFuel = m_input->IsGameplayActionPressed("DebugRemoveFuel");
@@ -1817,7 +1714,9 @@ namespace engine {
 			}
 		}
 
-		if (mState->player.CanControl() && m_input && m_input->IsGameplayActionPressed("ClosePortal")) {
+		// Q descends in the scanner camera. Only close a portal while driving.
+		if (mState->player.CanControl() && !mState->camera.FreeFlightOwnsDriveInput() &&
+			m_input && m_input->IsGameplayActionPressed("ClosePortal")) {
 			CloseActivePortals(true);
 			if (m_input->IsGameplayActionHeld("DEPLOY")) {
 				m_deployConsumedUntilRelease = true;
@@ -1846,7 +1745,7 @@ namespace engine {
 					JPH::Quat currentRot = bi.GetRotation(id);
 
 					JPH::Vec3 fwd = currentRot.RotateAxisZ();
-					const glm::vec3 bikeForward = NormalizeFlat(glm::vec3(-fwd.GetX(), 0.0f, -fwd.GetZ()));
+					const glm::vec3 bikeForward = NormalizeFlat(glm::vec3(fwd.GetX(), 0.0f, fwd.GetZ()));
 					const float currentYaw = BikeYawFromForward(CameraFlatForward(mState, bikeForward));
 
 					// 预抬高 3.5f，以抵消 DEPLOY 落地时的悬空衰减量
@@ -1874,24 +1773,11 @@ namespace engine {
 			m_winUiDelayTimer -= dt;
 			if (m_winUiDelayTimer <= 0.0f) {
 				ShowWinScreen();
-				if (m_winUiVisible) return;
 			}
 		}
+	}
 
-		const bool canRespawnNow = mState && !mState->player.State().isAlive && mState->player.State().controlEnabled;
-
-		if (mState) {
-			if (!mState->player.State().isAlive && canRespawnNow) {
-				if (!m_respawnPromptVisible) {
-					m_respawnPromptVisible = AddWidget(kRespawnPromptUiPath);
-				}
-			}
-			else if (m_respawnPromptVisible) {
-				RemoveWidget(kRespawnPromptUiPath);
-				m_respawnPromptVisible = false;
-			}
-		}
-
+	void level::UpdateGameplayObjects(float dt, bool acceptDriveInput) {
 		//倒计时隐藏能力解锁提示
 		if (m_abilityUnlockPopupVisible) {
 			m_abilityUnlockPopupTimer -= dt;
@@ -2157,11 +2043,27 @@ namespace engine {
 				}
 			}
 		}
+	}
+
+	void level::Update(float dt) {
+		const bool acceptDriveInput = !mState->camera.FreeFlightOwnsDriveInput();
+		UpdateGameplayInput(dt);
+		if (m_winUiVisible) return;
+
+		const bool canRespawnNow = !mState->player.State().isAlive && mState->player.State().controlEnabled;
+		if (canRespawnNow && !m_respawnPromptVisible) {
+			m_respawnPromptVisible = AddWidget(kRespawnPromptUiPath);
+		} else if (!canRespawnNow && m_respawnPromptVisible) {
+			RemoveWidget(kRespawnPromptUiPath);
+			m_respawnPromptVisible = false;
+		}
+
+		UpdateGameplayObjects(dt, acceptDriveInput);
 
 		// =========================================================
 		// 长按 DEPLOY 键：急速状态下展开传送门；死亡时在尸体处原地复活
 		// =========================================================
-		const bool deployHeld = mState->player.State().controlEnabled && m_input && m_input->IsGameplayActionHeld("DEPLOY");
+		const bool deployHeld = mState->player.State().controlEnabled && m_input->IsGameplayActionHeld("DEPLOY");
 		auto cancelDeployPortalCharge = [&]() {
 			if (!m_deployPortalCharging) {
 				return;
@@ -2196,7 +2098,7 @@ namespace engine {
 					const float horizontalSpeed = std::sqrt(
 						currentVelocity.GetX() * currentVelocity.GetX() +
 						currentVelocity.GetZ() * currentVelocity.GetZ());
-					const bool isExtremeForDeploy = (mState->player.State().isExtremeSpeed || horizontalSpeed >= kDeployExtremeSpeedThreshold);
+					const bool isExtremeForDeploy = (mState->player.State().isExtremeSpeed || horizontalSpeed >= mState->player.State().ExtremeSpeedThreshold());
 
 					if (isExtremeForDeploy) {
 						const JPH::RVec3 currentPos = bi.GetPosition(id);
@@ -2207,9 +2109,9 @@ namespace engine {
 
 						m_deployPortalEntryNormal = -entryForward;
 						m_deployPortalEntryFloorCenter = glm::vec3(
-							static_cast<float>(currentPos.GetX()) + entryForward.x * kDeployPortalDistance,
+							static_cast<float>(currentPos.GetX()) + entryForward.x * kDeployPortalDistance * m_bikeScale,
 							static_cast<float>(currentPos.GetY()),
-							static_cast<float>(currentPos.GetZ()) + entryForward.z * kDeployPortalDistance);
+							static_cast<float>(currentPos.GetZ()) + entryForward.z * kDeployPortalDistance * m_bikeScale);
 						m_deployPortalCheckpointBodyPos = glm::vec3(
 							m_checkpointPos.x,
 							m_checkpointPos.y - 3.5f,
@@ -2228,7 +2130,7 @@ namespace engine {
 						const float progress = std::clamp(m_deployHoldTimer / kDeployPortalHoldDuration, 0.0f, 1.0f);
 						const float easedProgress = SmoothStep01(progress);
 						mState->vehiclePresentation.SetPortalOpeningProgress(easedProgress);
-						const float portalScale = kDeployPortalMinScale + (1.0f - kDeployPortalMinScale) * easedProgress;
+						const float portalScale = m_bikeScale * (kDeployPortalMinScale + (1.0f - kDeployPortalMinScale) * easedProgress);
 						const float portalHalfHeight = kDeployPortalHeight * portalScale * 0.5f;
 						const float portalVerticalOffset = kDeployPortalVerticalOffset * portalScale;
 						const glm::vec3 entryCenter(
@@ -2308,98 +2210,12 @@ namespace engine {
 			cancelDeployPortalCharge();
 		}
 
-		// 当长按时间超过 1.5 秒时，只处理急速放门或死亡原地复活
+		// Completing the opening above consumes this press. A dead player
+		// can instead use the same hold to respawn in place.
 		if (m_deployHoldTimer >= kDeployPortalHoldDuration && !m_deployConsumedUntilRelease) {
 			bool deployActionHandled = false;
-			bool portalDeployHandled = false;
-			if (mState && mState->player.State().isAlive && mState->player.State().isExtremeSpeed && m_hasCheckpoint && m_render && m_physics) {
-				const uint32_t bikeBodyID = GetBikeBodyID();
-				if (bikeBodyID != JPH::BodyID::cInvalidBodyID) {
-					JPH::BodyInterface& bi = m_physics->GetJoltSystem()->GetBodyInterface();
-					JPH::BodyID id(bikeBodyID);
-					if (bi.IsAdded(id)) {
-						const JPH::RVec3 currentPos = bi.GetPosition(id);
-						const JPH::Quat currentRot = bi.GetRotation(id);
-						const JPH::Vec3 currentFwd = currentRot.RotateAxisZ();
-						const float currentYaw = std::atan2(-currentFwd.GetX(), -currentFwd.GetZ());
-						const glm::vec3 entryForward = BikeForwardFromYaw(currentYaw);
-						const glm::vec3 entryNormal = -entryForward;
-						constexpr float kDeployPortalDistance = 18.0f;
-						constexpr float kPortalCameraOffset = 2.0f;
-						constexpr float kPortalCameraLookDistance = 18.0f;
-
-						const float entryFloorY = static_cast<float>(currentPos.GetY());
-						const glm::vec3 entryCenter(
-							static_cast<float>(currentPos.GetX()) + entryForward.x * kDeployPortalDistance,
-							entryFloorY + kDeployPortalHeight * 0.5f + kDeployPortalVerticalOffset,
-							static_cast<float>(currentPos.GetZ()) + entryForward.z * kDeployPortalDistance);
-						const glm::mat4 entrySurface = MakeDeployPortalSurface(entryCenter, entryNormal);
-
-						const glm::vec3 checkpointBodyPos(m_checkpointPos.x, m_checkpointPos.y - 3.5f, m_checkpointPos.z);
-						const glm::vec3 checkpointForward = BikeForwardFromYaw(m_checkpointYaw);
-						const glm::vec3 checkpointCenter(
-							checkpointBodyPos.x,
-							checkpointBodyPos.y + kDeployPortalHeight * 0.5f + kDeployPortalVerticalOffset,
-							checkpointBodyPos.z);
-						const glm::mat4 checkpointSurface = MakeDeployPortalSurface(checkpointCenter, checkpointForward);
-
-						const glm::vec3 checkpointExitPosition(
-							checkpointBodyPos.x + checkpointForward.x * kDeployPortalExitOffset,
-							checkpointBodyPos.y,
-							checkpointBodyPos.z + checkpointForward.z * kDeployPortalExitOffset);
-						const glm::vec3 entryExitPosition(
-							entryCenter.x + entryNormal.x * kDeployPortalExitOffset,
-							entryFloorY,
-							entryCenter.z + entryNormal.z * kDeployPortalExitOffset);
-
-						m_portals[0].enabled = true;
-						m_portals[0].surfaceTransform = entrySurface;
-						m_portals[0].inverseSurfaceTransform = glm::inverse(entrySurface);
-						m_portals[0].exitSurfaceTransform = checkpointSurface;
-						m_portals[0].inverseExitSurfaceTransform = glm::inverse(checkpointSurface);
-						m_portals[0].exitPosition = checkpointExitPosition;
-						m_portals[0].exitYaw = m_checkpointYaw;
-						m_portals[0].previousLocalZ = 0.0f;
-						m_portals[0].hasPreviousSample = false;
-
-						m_portals[1].enabled = true;
-						m_portals[1].surfaceTransform = checkpointSurface;
-						m_portals[1].inverseSurfaceTransform = glm::inverse(checkpointSurface);
-						m_portals[1].exitSurfaceTransform = entrySurface;
-						m_portals[1].inverseExitSurfaceTransform = glm::inverse(entrySurface);
-						m_portals[1].exitPosition = entryExitPosition;
-						m_portals[1].exitYaw = BikeYawFromForward(entryNormal);
-						m_portals[1].previousLocalZ = 0.0f;
-						m_portals[1].hasPreviousSample = false;
-						m_portalPairCooldown = 0.0f;
-
-						const glm::vec3 entryCamera = entryCenter + entryNormal * kPortalCameraOffset + glm::vec3(0.0f, 0.8f, 0.0f);
-						const glm::vec3 checkpointCamera = checkpointCenter + checkpointForward * kPortalCameraOffset + glm::vec3(0.0f, 0.8f, 0.0f);
-						m_render->SetPortalPreviewPair(
-							entrySurface,
-							checkpointCamera,
-							checkpointCamera + checkpointForward * kPortalCameraLookDistance,
-							checkpointSurface,
-							entryCamera,
-							entryCamera + entryNormal * kPortalCameraLookDistance,
-							glm::vec3(0.0f, 1.0f, 0.0f),
-							80.0f);
-
-						if (m_audio) {
-							m_audio->PlayOneShot("PortalWarp");
-						}
-						mState->vehiclePresentation.BeginPortalOpening();
-						mState->vehiclePresentation.SetPortalOpeningProgress(1.0f);
-						m_render->ClearCheckpointReplica();
-						Toast("Portal Deployed");
-						portalDeployHandled = true;
-					}
-				}
-			}
-			deployActionHandled = portalDeployHandled;
-
-			if (!portalDeployHandled && mState && !mState->player.State().isAlive && canRespawnNow && m_scene && m_physics) {
-				flecs::entity bikeEntity = m_scene->find_entity("Bike_0");
+			if (canRespawnNow && m_scene && m_physics) {
+				flecs::entity bikeEntity = m_bikeEntity;
 				if (bikeEntity.is_valid()) {
 					uint32_t bikeBodyID = JPH::BodyID::cInvalidBodyID;
 					if (bikeEntity.has<PhysicsBody>()) bikeBodyID = bikeEntity.get<PhysicsBody>().bodyID;
@@ -2416,7 +2232,7 @@ namespace engine {
 						JPH::RVec3 currentPos = bi.GetPosition(id);
 						JPH::Quat currentRot = bi.GetRotation(id);
 						JPH::Vec3 fwd = currentRot.RotateAxisZ();
-						currentPos.SetY(currentPos.GetY() + 1.0f);
+						currentPos.SetY(currentPos.GetY() + m_bikeScale);
 
 						float currentYaw = std::atan2(-fwd.GetX(), -fwd.GetZ());
 						uprightRot = JPH::Quat::sRotation(JPH::Vec3::sAxisY(), currentYaw + JPH::JPH_PI);
@@ -2426,10 +2242,11 @@ namespace engine {
 						bi.SetLinearVelocity(id, JPH::Vec3::sZero());
 						bi.SetAngularVelocity(id, JPH::Vec3::sZero());
 
-						ReleaseRocketCamera(false);
+						if (m_rocketCameraActive) ReleaseRocketCamera(false);
 						mState->camera.CancelPortal();
 						mState->player.Respawn(currentYaw, glm::vec3(static_cast<float>(currentPos.GetX()), static_cast<float>(currentPos.GetY()), static_cast<float>(currentPos.GetZ())));
-						mState->camera.ResetFollow();
+						if (m_externalTerrain) FollowBike();
+						else mState->camera.ResetFollow();
 
 						RemoveWidget(kRespawnPromptUiPath);
 						m_respawnPromptVisible = false;
@@ -2456,6 +2273,7 @@ namespace engine {
 
 		// ���Ʋ��� Debug ���� (ֻ��������ؿ�����Ҫ����Щ)
 #ifndef NDEBUG
+		if (m_externalTerrain) return;
 		m_render->mDebugRenderer.DrawBox(glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(1.0f, 1.0f, 1.0f), glm::vec3(0.0f, 1.0f, 0.0f));
 		m_render->mDebugRenderer.DrawLine(glm::vec3(3.0f, 0.0f, 0.0f), glm::vec3(3.0f, 5.0f, 0.0f), glm::vec3(1.0f, 0.0f, 0.0f));
 		m_render->mDebugRenderer.DrawSphere(glm::vec3(-4.0f, 2.0f, 0.0f), 2.0f, glm::vec3(0.0f, 0.0f, 1.0f));
@@ -2464,12 +2282,16 @@ namespace engine {
 	}
 
 	void level::Shutdown() {
-		if (m_render) m_render->ClearCheckpointReplica();
+		if (m_render) {
+			m_render->ClearCheckpointReplica();
+			m_render->DisablePortalPreview();
+		}
+		RemoveWidget("Assets/ui/UFONews.ui.json");
 		m_gasPickupEntities.clear();
 		m_collectedGasPickupIndices.clear();
 		if (m_input) {
-			m_input->UnmapKeyboardAction("DebugAddFuel", GLFW_KEY_UP);
-			m_input->UnmapKeyboardAction("DebugRemoveFuel", GLFW_KEY_DOWN);
+			for (const auto& binding : kBikeKeys)
+				m_input->UnmapKeyboardAction(binding.action, binding.key);
 			m_input->MapKeyboardAction("MoveForward", GLFW_KEY_UP);
 			m_input->MapKeyboardAction("MoveBackward", GLFW_KEY_DOWN);
 		}
@@ -2494,11 +2316,13 @@ namespace engine {
 		m_deployPortalCheckpointBodyPos = glm::vec3(0.0f);
 		m_deployPortalCheckpointForward = glm::vec3(0.0f, 0.0f, -1.0f);
 		if (mState) {
-			mState->camera.CancelPortal();
+			ResetPortalCameraState();
 			mState->vehiclePresentation.CancelPortalOpening();
-			mState->renderOverrides.iblEnabled.reset();
+			if (!m_externalTerrain) {
+				mState->renderOverrides.iblEnabled.reset();
+				ReleaseRocketCamera(false);
+			}
 		}
-		ReleaseRocketCamera(false);
 		m_bikeController.reset();
 	}
 

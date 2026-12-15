@@ -17,6 +17,15 @@ are removed after the test without changing the source project.
 
 ## Generic scene projects
 
+The storage suite also covers migration from a single Main scene, saving and
+moving a three-level project, independent edits to a copy, startup selection,
+invalid scene lists and rollback after a failed descriptor update.
+
+Run `Tests/Project/run-generic-play-integration-tests.ps1 -MultiSceneOnly` to
+test the File menu, Play/Stop in a non-startup level and startup selection in
+the standalone runtime. It uses temporary scene files, actual ImGui input
+and hidden Vulkan windows. The full integration suite includes these checks.
+
 `Tests/Project/run-generic-project-tests.ps1` compiles the production scene validator and transactional project storage service. It covers stable IDs, parent cycles/missing parents, finite transforms, rigid camera poses, resource traversal, Unicode Save As, changed/new asset synchronization, saving an opened package, project relocation, protected unrelated destinations, and rollback after a read-only scene blocks the commit. Fixtures are created under `Intermediate/Diagnostics/generic-project` and cleaned up without touching repository assets.
 
 After building Release Editor/Engine, `Tests/Project/run-generic-play-integration-tests.ps1` runs a hidden real Vulkan Application. It imports repeated multi-mesh GLBs and static/dynamic instances, deletes a mesh, authors a hierarchy/light/camera/particle group, and checks reconstruction before physics, simulation, pause/resume, restart, Stop restoring original entity/body handles, another Play, and scene reopening. This suite needs a working Vulkan device and the repository Assets.
@@ -40,6 +49,19 @@ The integration suite also rejects a malformed document after subsystem initiali
 On Windows, restricted process sandboxes may deny `std::filesystem::weakly_canonical` metadata access even where file writes are allowed, or block MSVC PDB service communication. Run these local test scripts in the normal developer terminal when those environment restrictions occur.
 
 ## Native descriptor and snapshot compatibility
+
+After building Release x64, run
+`Tests/Project/run-generic-play-integration-tests.ps1 -BikersLevel2Only`
+to exercise the Bikers scene menu callbacks and the Leeds level. This test
+uses a temporary copy of the two scene files and the repository's GLB assets.
+It checks the scaled bike and rider, speed threshold, ground contact and
+temporary lights. A probe along the asphalt collects six tanks and unlocks
+jumping, the horn and radio. A separate probe opens the newspaper. Stop must
+restore the authored world, and a save must preserve the complete document.
+Standalone play also checks the sun, render settings and automatic lens.
+
+Run `Tests/Physics/run-bike-scale-tests.ps1` with a Debug x64 Jolt build to
+compare matched pedal, steering, braking and jump input at both scales.
 
 From the repository root, run:
 

@@ -439,6 +439,7 @@ Pixel TestParity(Gpu& gpu) {
     };
     float maximumError=0;
     Pixel skyLitWall{};
+    Pixel fullCoverageSource{};
     constexpr int localizedCutout = 9;
     constexpr int disabledCutout = 16;
     constexpr int behindTarget = 17;
@@ -543,9 +544,10 @@ Pixel TestParity(Gpu& gpu) {
         begin(gbuffer,&deferredDepth,{});drawGeometry(geometryPipeline.handle,object,test!=13);
         for(const auto& target:gbuffer)gpu.Barrier(target.image,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         gpu.Barrier(deferredDepth.image,VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,1,1,VK_IMAGE_ASPECT_DEPTH_BIT);
-        if (wallTest) begin(giLit, nullptr, {});
+        const bool writeGiSource = wallTest || test == 0 || test == 7;
+        if (writeGiSource) begin(giLit, nullptr, {});
         else begin(lit, nullptr, {});
-        vkCmdBindPipeline(gpu.command, VK_PIPELINE_BIND_POINT_GRAPHICS, wallTest ? giPipeline.handle : lightingPipeline.handle);
+        vkCmdBindPipeline(gpu.command, VK_PIPELINE_BIND_POINT_GRAPHICS, writeGiSource ? giPipeline.handle : lightingPipeline.handle);
         const VkDescriptorSet sets[]{sceneSet,gbufferSet};
         vkCmdBindDescriptorSets(gpu.command,VK_PIPELINE_BIND_POINT_GRAPHICS,lightingLayout.handle,0,2,sets,0,nullptr);
         struct Parameters{glm::mat4 inverse;VkClearColorValue clear;};const Parameters parameters{glm::inverse(scene.projCam),clear};vkCmdPushConstants(gpu.command,lightingLayout.handle,VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(parameters),&parameters);vkCmdDraw(gpu.command,3,1,0,0);vkCmdEndRendering(gpu.command);gpu.Submit();
@@ -652,12 +654,23 @@ Pixel TestParity(Gpu& gpu) {
             Require(data[i][1] == -308 && data[i][2] == -1042 && data[i][3] == -581,
                 "RGBA16F did not retain all three weight chunks and the dielectric tint");
         }
-        if (wallTest) {
+        if (writeGiSource) {
             const auto source = gpu.Read(giLit[2].image, size, 0, 1, 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
             const auto wall = std::find_if(source.begin(), source.end(), [](const auto& pixel) { return pixel[3] > .5f; });
-            Require(wall != source.end(), "Sky-lit wall fixture did not rasterize");
+            Require(wall != source.end(), "GI source fixture did not rasterize");
             const auto sample = *wall;
-            if (test == tintedWall) {
+            if (test == 0) {
+                fullCoverageSource = sample;
+                Require(sample[0] > .01f, "Fully covered emitter produced no GI radiance");
+            } else if (test == 7) {
+                // These draws differ only in base alpha. Scale both reflected
+                // and emissive radiance by coverage exactly once at the source.
+                for (int c = 0; c < 3; ++c)
+                    Require(std::abs(sample[c] - fullCoverageSource[c] * .75f) < .001f,
+                        "Partial emitter coverage did not scale the GI source");
+                std::cout << "PASS GI source red at full and 75% coverage "
+                          << fullCoverageSource[0] << '/' << sample[0] << '\n';
+            } else if (test == tintedWall) {
                 Require(std::abs(sample[0] - skyLitWall[0] * (1.f - 9.f / 49.f) / .96f) < .001f &&
                     std::abs(sample[1] - skyLitWall[1] / .96f) < .0001f,
                     "GI source did not subtract the tinted dielectric energy from diffuse IBL");
@@ -1460,17 +1473,14 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
     for (int i = 0; i < 3; ++i) parameters.axes[i] = glm::mat4(1)[i];
     parameters.radius = 3.f;
     const auto flatInverse = glm::inverse(projection);
-    gpu.Upload(depth.image, size, 1, flatDepths.data(), flatDepths.size() * sizeof(float), VK_IMAGE_ASPECT_DEPTH_BIT);
     gpu.Upload(normal.image, size, 1, flatNormals.data(), flatNormals.size() * sizeof(Pixel));
     gpu.Upload(source.image, size, 1, flatEmission.data(), flatEmission.size() * sizeof(Pixel));
     bind(6, previousSignal);
     bind(7, previousGuide);
-    parameters.flags = sliceFlags;
     auto tracePixels = [&]() {
         draw(trace.handle, half, {raw});
         return gpu.Read(raw.image, half);
     };
-    const auto fullBudget = tracePixels();
     std::vector<Pixel> motionPixels(size * size);
     for (uint32_t y = 0; y < size; ++y) for (uint32_t x = 0; x < size; ++x) {
         const uint32_t index = y * size + x;
@@ -1485,67 +1495,73 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
     }
     gpu.Upload(motion.image, size, 1, motionPixels.data(), motionPixels.size() * sizeof(Pixel));
     gpu.Upload(previousGuide.image, half, 1, priorGeometry.data(), priorGeometry.size() * sizeof(Pixel));
-    auto confident = fullBudget;
-    for (auto& pixel : confident) pixel[3] = 1.f;
-    gpu.Upload(previousSignal.image, half, 1, confident.data(), confident.size() * sizeof(Pixel));
-    parameters.flags = sliceFlags | adaptiveFlag;
-    Require(tracePixels() == fullBudget, "SSGI reduced samples with no valid history");
-    parameters.flags |= 1u;
-    const auto adaptiveBudget = tracePixels();
-    std::vector<size_t> adaptiveReceivers;
-    double fullEnergy = 0, adaptiveEnergy = 0;
-    for (size_t i = 0; i < fullBudget.size(); ++i) {
-        if (i % half < half - 1 && adaptiveBudget[i] != fullBudget[i])
-            adaptiveReceivers.push_back(i);
-        fullEnergy += fullBudget[i][0];
-        adaptiveEnergy += adaptiveBudget[i][0];
-    }
-    std::cout << "Adaptive SSGI receivers " << adaptiveReceivers.size() << ", diffuse energy "
-              << fullEnergy << " to " << adaptiveEnergy << '\n';
-    Require(!adaptiveReceivers.empty(), "SSGI kept all samples on the flat surface with trusted history");
-    Require(fullEnergy > 0 && adaptiveEnergy > fullEnergy * .70 && adaptiveEnergy < fullEnergy * 1.30,
-        "SSGI adaptive sampling changed too much of the diffuse contribution");
+    std::vector<Pixel> confident;
+    for (uint32_t method : {16u << 8, sliceFlags}) {
+        gpu.Upload(depth.image, size, 1, flatDepths.data(), flatDepths.size() * sizeof(float), VK_IMAGE_ASPECT_DEPTH_BIT);
+        parameters.flags = method;
+        const auto fullBudget = tracePixels();
+        confident = fullBudget;
+        for (auto& pixel : confident) pixel[3] = 1.f;
+        gpu.Upload(previousSignal.image, half, 1, confident.data(), confident.size() * sizeof(Pixel));
+        parameters.flags = method | adaptiveFlag;
+        Require(tracePixels() == fullBudget, "SSGI reduced samples with no valid history");
+        parameters.flags |= 1u;
+        const auto adaptiveBudget = tracePixels();
+        std::vector<size_t> adaptiveReceivers;
+        double fullEnergy = 0, adaptiveEnergy = 0;
+        for (size_t i = 0; i < fullBudget.size(); ++i) {
+            if (i % half < half - 1 && adaptiveBudget[i] != fullBudget[i])
+                adaptiveReceivers.push_back(i);
+            fullEnergy += fullBudget[i][0];
+            adaptiveEnergy += adaptiveBudget[i][0];
+        }
+        std::cout << (method == sliceFlags ? "Adaptive slice" : "Adaptive ray") << " receivers " << adaptiveReceivers.size() << ", diffuse energy "
+                  << fullEnergy << " to " << adaptiveEnergy << '\n';
+        Require(!adaptiveReceivers.empty(), "SSGI kept all samples on the flat surface with trusted history");
+        Require(fullEnergy > 0 && adaptiveEnergy > fullEnergy * .70 && adaptiveEnergy < fullEnergy * 1.30,
+            "SSGI adaptive sampling changed too much of the diffuse contribution");
 
-    auto lowConfidence = confident;
-    for (auto& pixel : lowConfidence) pixel[3] = .5f;
-    gpu.Upload(previousSignal.image, half, 1, lowConfidence.data(), lowConfidence.size() * sizeof(Pixel));
-    Require(tracePixels() == fullBudget, "SSGI reduced samples before its history became confident");
-    draw(temporal.handle, half, {history, guide});
-    const auto converged = gpu.Read(history.image, half);
-    Require(std::any_of(converged.begin(), converged.end(), [](const auto& pixel) { return pixel[3] == .75f; }),
-        "SSGI did not accumulate confidence for reprojected lighting");
-    gpu.Upload(previousSignal.image, half, 1, confident.data(), confident.size() * sizeof(Pixel));
-    for (auto& pixel : motionPixels) pixel[0] = 2.0f / size;
-    gpu.Upload(motion.image, size, 1, motionPixels.data(), motionPixels.size() * sizeof(Pixel));
-    Require(tracePixels() == fullBudget, "SSGI reduced samples on moving geometry");
-    for (auto& pixel : motionPixels) { pixel[0] = 0; pixel[2] *= 2; }
-    gpu.Upload(motion.image, size, 1, motionPixels.data(), motionPixels.size() * sizeof(Pixel));
-    Require(tracePixels() == fullBudget, "SSGI reduced samples on a disocclusion");
-    draw(temporal.handle, half, {history, guide});
-    const auto disoccluded = gpu.Read(history.image, half);
-    Require(std::all_of(disoccluded.begin(), disoccluded.end(), [](const auto& pixel) { return pixel[3] == 0.f; }),
-        "SSGI retained confidence after a disocclusion");
-    for (auto& pixel : motionPixels) pixel[2] *= .5f;
-    gpu.Upload(motion.image, size, 1, motionPixels.data(), motionPixels.size() * sizeof(Pixel));
+        auto lowConfidence = confident;
+        for (auto& pixel : lowConfidence) pixel[3] = .5f;
+        gpu.Upload(previousSignal.image, half, 1, lowConfidence.data(), lowConfidence.size() * sizeof(Pixel));
+        Require(tracePixels() == fullBudget, "SSGI reduced samples before its history became confident");
+        draw(temporal.handle, half, {history, guide});
+        const auto converged = gpu.Read(history.image, half);
+        Require(std::any_of(converged.begin(), converged.end(), [](const auto& pixel) { return pixel[3] == .75f; }),
+            "SSGI did not accumulate confidence for reprojected lighting");
+        gpu.Upload(previousSignal.image, half, 1, confident.data(), confident.size() * sizeof(Pixel));
+        for (auto& pixel : motionPixels) pixel[0] = 2.0f / size;
+        gpu.Upload(motion.image, size, 1, motionPixels.data(), motionPixels.size() * sizeof(Pixel));
+        Require(tracePixels() == fullBudget, "SSGI reduced samples on moving geometry");
+        for (auto& pixel : motionPixels) { pixel[0] = 0; pixel[2] *= 2; }
+        gpu.Upload(motion.image, size, 1, motionPixels.data(), motionPixels.size() * sizeof(Pixel));
+        Require(tracePixels() == fullBudget, "SSGI reduced samples on a disocclusion");
+        draw(temporal.handle, half, {history, guide});
+        const auto disoccluded = gpu.Read(history.image, half);
+        Require(std::all_of(disoccluded.begin(), disoccluded.end(), [](const auto& pixel) { return pixel[3] == 0.f; }),
+            "SSGI retained confidence after a disocclusion");
+        for (auto& pixel : motionPixels) pixel[2] *= .5f;
+        gpu.Upload(motion.image, size, 1, motionPixels.data(), motionPixels.size() * sizeof(Pixel));
 
-    // Punch out an adjacent depth texel between half-resolution receivers.
-    // The local edge guard must detect it even when quad derivatives cannot.
-    auto edgeDepths = flatDepths;
-    for (const auto receiver : adaptiveReceivers) {
-        const size_t x = receiver % half, y = receiver / half;
-        edgeDepths[(2 * y + 1) * size + 2 * x + 2] = 1.f;
+        // Punch out an adjacent depth texel between half-resolution receivers.
+        // The local edge guard must detect it even when quad derivatives cannot.
+        auto edgeDepths = flatDepths;
+        for (const auto receiver : adaptiveReceivers) {
+            const size_t x = receiver % half, y = receiver / half;
+            edgeDepths[(2 * y + 1) * size + 2 * x + 2] = 1.f;
+        }
+        gpu.Upload(depth.image, size, 1, edgeDepths.data(), edgeDepths.size() * sizeof(float), VK_IMAGE_ASPECT_DEPTH_BIT);
+        const auto adaptiveEdges = tracePixels();
+        parameters.flags = method;
+        const auto fullEdges = tracePixels();
+        for (const auto receiver : adaptiveReceivers)
+            Require(adaptiveEdges[receiver] == fullEdges[receiver], "SSGI reduced samples at a depth edge");
     }
-    gpu.Upload(depth.image, size, 1, edgeDepths.data(), edgeDepths.size() * sizeof(float), VK_IMAGE_ASPECT_DEPTH_BIT);
-    const auto adaptiveEdges = tracePixels();
-    parameters.flags = sliceFlags;
-    const auto fullEdges = tracePixels();
-    for (const auto receiver : adaptiveReceivers)
-        Require(adaptiveEdges[receiver] == fullEdges[receiver], "SSGI reduced samples at a depth edge");
     parameters.projection = perspective;
     for (int i = 0; i < 3; ++i) parameters.axes[i] = view[i];
     gpu.Upload(depth.image, size, 1, depths.data(), depths.size() * sizeof(float), VK_IMAGE_ASPECT_DEPTH_BIT);
     gpu.Upload(source.image, size, 1, emission.data(), emission.size() * sizeof(Pixel));
-    std::cout << "PASS adaptive SSGI slice steps on trusted history, full steps on reset, motion, disocclusion and edges\n";
+    std::cout << "PASS adaptive SSGI rays and slice steps, full budget on reset, motion, disocclusion and edges\n";
 
     const auto makeHierarchy = [&](std::span<const float> sceneDepths, uint32_t extent) {
         constexpr uint32_t levels = 4;
@@ -1716,13 +1732,13 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
     // Keep depth and normals constant. One bright neighbor spans the entire
     // min/max range but should not preserve a moving orange trail at full
     // weight. Clip the RGB vector together so its hue survives attenuation.
-    const auto currentRc = image(half, VK_FORMAT_R32G32B32A32_SFLOAT);
-    bind(4, currentRc);
+    const auto syntheticSignal = image(half, VK_FORMAT_R32G32B32A32_SFLOAT);
+    bind(4, syntheticSignal);
     std::vector<Pixel> localLight(half * half, Pixel{0,0,0,.5f});
     std::vector<Pixel> oldLight(half * half, Pixel{1,.5f,0,.5f});
     localLight[impulse + 2] = {1,1,0,.5f};
     const auto compareHistory = [&](float offset) {
-        gpu.Upload(currentRc.image, half, 1, localLight.data(), localLight.size() * sizeof(Pixel));
+        gpu.Upload(syntheticSignal.image, half, 1, localLight.data(), localLight.size() * sizeof(Pixel));
         gpu.Upload(previousSignal.image, half, 1, oldLight.data(), oldLight.size() * sizeof(Pixel));
         return jitteredRc(offset)[impulse];
     };
@@ -1855,10 +1871,10 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
         const float r = float(((x / 4) ^ (y / 4)) & 1u);
         patches[y * half + x] = {r, .25f, 1.f - r, .5f};
     }
-    gpu.Upload(currentRc.image, half, 1, patches.data(), patches.size() * sizeof(Pixel));
+    gpu.Upload(syntheticSignal.image, half, 1, patches.data(), patches.size() * sizeof(Pixel));
     std::fill(priorGeometry.begin(), priorGeometry.end(), Pixel{0,0,1,4});
     gpu.Upload(previousGuide.image, half, 1, priorGeometry.data(), priorGeometry.size() * sizeof(Pixel));
-    bind(6, currentRc);
+    bind(6, syntheticSignal);
     bind(7, previousGuide);
     DrawFullscreen(gpu, spatial.handle, half, {filtered}, rawLayout, std::span(&set, 1), &rc, sizeof(rc));
     const auto smoothed = gpu.Read(filtered.image, half);
@@ -1870,14 +1886,88 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
         peakChroma = std::max(peakChroma, std::abs(p[0] - p[2]));
     }
     std::cout << "RC patch peak red-blue contrast 1 -> " << peakChroma << '\n';
-    Require(peakChroma < .35f, "RC filter left prominent color blotches");
+    Require(peakChroma < .10f, "RC filter reinforced alternating probe colors");
     std::cout << "PASS four-level RC, interval occlusion, hierarchy parity, diagnostics, backfaces and Portal isolation"
               << ", floor chroma=" << rcChroma << ", sloped emitter peak=" << rcPeak << '\n';
+
+    // Non-RC history has a tighter neighborhood clamp. Light the rows above
+    // and below the measured row to put the entire impulse in the valid range.
+    gpu.Upload(bright.image, size, 1, clearMask.data(), clearMask.size() * sizeof(Pixel));
+    const auto uploadHalf = [&](Image target, const std::vector<Pixel>& pixels) {
+        gpu.Upload(target.image, half, 1, pixels.data(), pixels.size() * sizeof(Pixel));
+    };
+    std::vector<Pixel> rows(half * half, Pixel{0,0,0,.5f});
+    for (uint32_t x = 0; x < half; ++x)
+        rows[(half / 2 - 1) * half + x][2] = rows[(half / 2 + 1) * half + x][2] = 1.f;
+    for (auto& p : blueImpulse) p[3] = .5f;
+    uploadHalf(syntheticSignal, rows);
+    bind(4, syntheticSignal);
+    bind(5, motion);
+    bind(6, previousSignal);
+    bind(7, previousGuide);
+    for (uint32_t method : {4u << 8, sliceFlags | adaptiveFlag}) {
+        auto ssgi = rc;
+        ssgi.flags = method | 1u;
+        const auto jittered = [&](float shift) {
+            for (auto& m : motionPixels) m[0] = shift / size;
+            gpu.Upload(motion.image, size, 1, motionPixels.data(), motionPixels.size() * sizeof(Pixel));
+            DrawFullscreen(gpu, temporal.handle, half, {history, guide}, rawLayout, std::span(&set, 1), &ssgi, sizeof(ssgi));
+            return gpu.Read(history.image, half);
+        };
+        uploadHalf(previousSignal, blueImpulse);
+        uploadHalf(previousGuide, priorGeometry);
+        const auto leftShift = jittered(.75f);
+        const auto rightShift = jittered(-.75f);
+        const auto center = leftShift[impulse][2];
+        const auto shoulder = leftShift[impulse - 1][2];
+        auto invalid = priorGeometry;
+        invalid[impulse][3] *= 2.f;
+        uploadHalf(previousGuide, invalid);
+        Require(jittered(.75f)[impulse - 1][2] == 0.f, "SSGI history crossed a depth edge");
+        invalid[impulse] = {0,0,-1,4};
+        uploadHalf(previousGuide, invalid);
+        Require(jittered(-.75f)[impulse + 1][2] == 0.f, "SSGI history crossed an opposing normal");
+
+        // The outer tap at native x=19 can reach x=15 only across x=17.
+        // The strip has the same normal and depth at both endpoints.
+        const auto filteredSignal = [&](const std::vector<Pixel>& geometry) {
+            uploadHalf(previousGuide, geometry);
+            DrawFullscreen(gpu, spatial.handle, half, {filtered}, rawLayout, std::span(&set, 1), &ssgi, sizeof(ssgi));
+            return gpu.Read(filtered.image, half);
+        };
+        constexpr Pixel hdr{.25f,.75f,2.f,.5f};
+        std::vector<Pixel> strip(half * half, hdr);
+        uploadHalf(previousSignal, strip);
+        for (const auto& p : filteredSignal(priorGeometry)) for (int c = 0; c < 3; ++c)
+            Require(std::abs(p[c] - hdr[c]) < .002f, "SSGI filter lost constant HDR radiance");
+        auto divider = priorGeometry;
+        for (uint32_t y = 0; y < half; ++y) {
+            std::fill_n(strip.begin() + y * half, 9, Pixel{0,0,0,.5f});
+            divider[y * half + 8][3] = 2.f;
+        }
+        uploadHalf(previousSignal, strip);
+        const auto connected = filteredSignal(priorGeometry);
+        const auto blocked = filteredSignal(divider);
+        for (uint32_t y = 0; y < half; ++y) divider[y * half + 8] = {};
+        const auto masked = filteredSignal(divider);
+        std::cout << ((method & 8u) ? "Visibility slices" : "Ray march") << " jitter center +/- "
+                  << center << '/' << rightShift[impulse][2] << ", shoulders " << shoulder << '/'
+                  << rightShift[impulse + 1][2] << ", neighbor blue (open/wall/Portal) "
+                  << connected[impulse - 1][2] << '/' << blocked[impulse - 1][2] << '/' << masked[impulse - 1][2] << '\n';
+        // A 0.75 native-pixel shift divides a half-resolution impulse 5:3.
+        Require(center > .3f && shoulder > .15f && std::abs(3.f * center - 5.f * shoulder) < .01f &&
+            center == rightShift[impulse][2] && shoulder == rightShift[impulse + 1][2],
+            "SSGI history shifted asymmetrically under subpixel motion");
+        Require(connected[impulse - 1][2] > .01f, "SSGI filter dropped its outer ring on a connected surface");
+        for (const auto* field : {&blocked, &masked}) {
+            Require((*field)[impulse - 1][2] < .001f, "SSGI filter crossed a foreground or Portal strip");
+            Require((*field)[impulse + 1][2] > 1.f, "SSGI filter erased the lit side of a strip");
+        }
+    }
 
     // Trace the same floor/wall geometry with the production Deferred SSR
     // shader. A bright, constant hit and a known environment make the specular
     // correction predictable independently of which wall pixel is hit.
-    gpu.Upload(bright.image, size, 1, clearMask.data(), clearMask.size() * sizeof(Pixel));
     gpu.Upload(depth.image, size, 1, depths.data(), depths.size() * sizeof(float), VK_IMAGE_ASPECT_DEPTH_BIT);
     for (auto& normal : normals) normal[3] = .10f;
     gpu.Upload(normal.image, size, 1, normals.data(), normals.size() * sizeof(Pixel));

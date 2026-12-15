@@ -13,9 +13,16 @@ int main(int argc, char** argv) try {
     namespace fs = std::filesystem;
     const auto arguments = engine::apps::CommandLinePaths(argc, argv);
     fs::path projectPath;
+    std::string sceneId;
     // Resolve arguments before discovery or the project asset mount changes cwd.
     for (std::size_t index = 1; index < arguments.size(); ++index) {
         auto argument = arguments[index];
+        if (argument == "--scene") {
+            if (!sceneId.empty() || ++index >= arguments.size() || arguments[index].empty())
+                throw std::runtime_error("Specify one Bikers level with --scene level1 or --scene level2.");
+            sceneId = engine::ProjectPathText(arguments[index]);
+            continue;
+        }
         if (argument == "--project") {
             if (++index >= arguments.size()) throw std::runtime_error("--project requires a project file.");
             argument = arguments[index];
@@ -31,10 +38,17 @@ int main(int argc, char** argv) try {
     engine::apps::UseRepositoryAssets(arguments.front());
     if (projectPath.empty())
         projectPath = fs::current_path() / "Projects/Bikers/Bikers.steerproj";
-    const auto project = engine::ProjectDescriptor::Load(projectPath);
+    const auto project = sceneId.empty() ? engine::ProjectDescriptor::Load(projectPath)
+                                        : engine::ProjectDescriptor::LoadMetadata(projectPath);
+    if (!sceneId.empty() && project.contentModule != "bikers")
+        throw std::runtime_error("--scene is only available for Bikers.");
     auto options = project.contentModule == "scene"
         ? engine::GenericProjectOptions(project, false)
-        : engine::bikers::CreateOptions(project, false);
+        : engine::bikers::CreateOptions(project, false, sceneId);
+    if (!sceneId.empty()) {
+        if (options.genericScene) project.ReadScene(sceneId);
+        else engine::ProjectDescriptor::ValidateOptionalSnapshot(std::filesystem::u8path(options.sceneSnapshotPath));
+    }
     fs::current_path(project.assetRoot.parent_path());
 
     engine::StartupSplash splash;

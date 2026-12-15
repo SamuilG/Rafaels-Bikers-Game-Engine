@@ -20,6 +20,7 @@ inline nlohmann::json SerializeCameraSettings(const CameraSettings& settings) {
         {"Fov", settings.fov},
         {"NearPlane", settings.nearPlane},
         {"FarPlane", settings.farPlane},
+        {"MoveSpeed", settings.moveSpeed},
         {"Yaw", settings.yaw},
         {"Pitch", settings.pitch},
         {"Distance", settings.distance},
@@ -61,6 +62,7 @@ inline CameraSettings DeserializeCameraSettings(const nlohmann::json& value) {
     number("Fov", settings.fov);
     number("NearPlane", settings.nearPlane);
     number("FarPlane", settings.farPlane);
+    number("MoveSpeed", settings.moveSpeed);
     number("Yaw", settings.yaw);
     number("Pitch", settings.pitch);
     number("Distance", settings.distance);

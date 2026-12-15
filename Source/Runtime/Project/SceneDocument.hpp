@@ -7,6 +7,9 @@ namespace engine {
 class SceneManager;
 class RenderSystem;
 
+// A new level uses the same default camera and sun as the unsaved workspace.
+nlohmann::json NewSceneDocument();
+
 // Authoring document, not a snapshot of transient simulation/GPU state.
 // These functions throw on malformed data or unsupported native-only content.
 nlohmann::json CaptureSceneDocument(SceneManager& scene, RenderSystem& renderer);

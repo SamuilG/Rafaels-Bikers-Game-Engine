@@ -1,8 +1,11 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "name": "Rafael's Bikers",
   "contentModule": "bikers",
   "startupScene": "level1",
   "assetRoot": "../../Assets",
-  "sceneSnapshot": "Scenes/Main.snapshot.json"
+  "scenes": [
+    { "id": "level1", "name": "Level 1", "kind": "snapshot", "path": "Scenes/Main.snapshot.json" },
+    { "id": "level2", "name": "Level 2 - BackToLeeds", "kind": "document", "path": "Scenes/BackToLeeds.scene.json" }
+  ]
 }

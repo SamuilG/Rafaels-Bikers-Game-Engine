@@ -16,7 +16,7 @@ layout(location = 0) out vec4 color;
 
 vec4 upsample(ivec2 pixel, vec4 center) {
     ivec2 size = textureSize(filteredIndirect, 0);
-    vec2 grid = (vec2(pixel) - 1.0) * 0.5;
+    vec2 grid = ssgiHalfGrid(vec2(pixel));
     ivec2 origin = ivec2(floor(grid));
     vec2 fraction = fract(grid);
     vec4 sum = vec4(0.0);
@@ -46,7 +46,6 @@ void main() {
     vec3 bounced = vec3(0.0);
     vec4 center = surfaceGuide(pixel);
     if (center.w > 0.0 && ssgi.strength > 0.0) {
-        vec3 incident = upsample(pixel, center).rgb;
         vec4 material = texelFetch(albedo, pixel, 0);
         float metal = texelFetch(emissiveMetallic, pixel, 0).a;
         vec4 surface = texelFetch(gMaterial, pixel, 0);
@@ -55,7 +54,8 @@ void main() {
             vec3 f0 = pbrFresnelTerms(material.rgb, metal, pbrUnpackDielectric(surface.gba)).rgb;
             diffuseResponse *= (1.0 - metal) * clamp(1.0 - f0, 0.0, 1.0);
         }
-        bounced = diffuseResponse * incident * ssgi.strength * material.a;
+        if (any(greaterThan(diffuseResponse, vec3(0.0))))
+            bounced = diffuseResponse * upsample(pixel, center).rgb * ssgi.strength * material.a;
     }
     if (indirectOnly) {
         color.rgb = clamp(bounced, vec3(0.0), vec3(65504.0));

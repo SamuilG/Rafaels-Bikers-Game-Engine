@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <cctype>
+#include <optional>
 #include <vector>
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -41,12 +42,59 @@ inline void ReplaceFile(const fs::path& source, const fs::path& target) {
 #endif
 }
 
+namespace detail {
+enum class Change { Save, Add, Startup };
+
+inline nlohmann::json Manifest(const ProjectDescriptor& project) {
+    const auto relative = [&](const fs::path& path) {
+        return ProjectPathText(path.lexically_relative(project.filePath.parent_path()));
+    };
+    nlohmann::json manifest{
+        {"name", project.name}, {"contentModule", "scene"},
+        {"startupScene", project.startupScene}, {"assetRoot", relative(project.assetRoot)}
+    };
+    // Keep single Main projects readable by earlier releases until the first
+    // additional level is created. Never write two sources of scene selection.
+    if (project.scenes.size() == 1 && project.startupScene == "main" &&
+        project.scenes.front().name == "Main" && project.scenes.front().path.filename() == "Main.scene.json") {
+        manifest["schemaVersion"] = 1;
+        manifest["sceneSnapshot"] = relative(project.scenes.front().path);
+    } else {
+        manifest["schemaVersion"] = 2;
+        auto& scenes = manifest["scenes"] = nlohmann::json::array();
+        for (const auto& entry : project.scenes)
+            scenes.push_back({{"id", entry.id}, {"name", entry.name}, {"path", relative(entry.path)}});
+    }
+    return manifest;
+}
+
+inline ProjectScene AllocateScene(const ProjectDescriptor& project, const std::string& requested) {
+    const auto name = NormalizeSceneName(requested);
+    const auto key = SceneNameKey(name);
+    std::set<std::string> used;
+    for (const auto& entry : project.scenes) {
+        if (SceneNameKey(entry.name) == key)
+            throw std::runtime_error("A scene with this name already exists. Choose another name.");
+        used.insert(entry.id);
+        used.insert(SceneNameKey(ProjectPathText(entry.path.filename())));
+    }
+    // Display names never become paths. Skip both registered IDs and any
+    // unregistered files a user may already have put in the scene directory.
+    for (size_t index = project.scenes.size() + 1; ; ++index) {
+        const auto id = "scene-" + std::to_string(index);
+        const auto filename = id + ".scene.json";
+        const auto path = project.assetRoot.parent_path() / "Scenes" / filename;
+        if (!used.contains(id) && !used.contains(filename) && !fs::exists(path) && !fs::is_symlink(path))
+            return {id, name, path};
+    }
+}
+
 // Files are staged before modifying the destination. Existing files are backed
 // up, the descriptor is committed last, and failed commits restore prior files.
 // Only our own newly-created staging/package directories are removed on error.
-inline ProjectDescriptor Save(const fs::path& requested, const fs::path& activeAssets,
+inline ProjectDescriptor Commit(const fs::path& requested, const fs::path& activeAssets,
+    const ProjectDescriptor* current, Change change, const std::string& selection,
     const nlohmann::json& scene) {
-    ValidateSceneDocument(scene);
     const auto descriptor = fs::weakly_canonical(fs::absolute(requested));
     auto extension = ProjectPathText(descriptor.extension());
     std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char ch) {
@@ -58,7 +106,7 @@ inline ProjectDescriptor Save(const fs::path& requested, const fs::path& activeA
     const auto source = fs::weakly_canonical(fs::absolute(activeAssets));
     if (!fs::is_directory(source / "Shaders"))
         throw std::runtime_error("The active Assets directory has no Shaders directory.");
-    ValidateSceneDocumentAssets(scene, source);
+    if (change != Change::Startup) ValidateSceneDocumentAssets(scene, source);
     if (Within(descriptor, source))
         throw std::runtime_error("Choose a project location outside the active Assets directory.");
     const auto packageName = descriptor.stem().native() + fs::path(".steer").native();
@@ -73,31 +121,51 @@ inline ProjectDescriptor Save(const fs::path& requested, const fs::path& activeA
         if (!markerStream || nlohmann::json::parse(markerStream) != ownership)
             throw std::runtime_error("The companion .steer folder belongs to another project. Choose another filename.");
     }
+    const auto sceneRoot = package / "Scenes";
+    std::optional<ProjectDescriptor> existing;
     if (fs::exists(descriptor)) {
-        // Only establish ownership of the existing destination here. Loading
-        // its old scene would prevent a valid edited scene from repairing a
-        // deleted model reference, missing snapshot, or other stale disk data.
-        std::ifstream existingStream(descriptor);
-        if (!existingStream) throw std::runtime_error("Cannot read the existing project descriptor.");
-        const auto existing = nlohmann::json::parse(existingStream);
-        const auto pointsTo = [&](const char* key, const fs::path& expected) {
-            if (!existing.is_object() || !existing.contains(key) || !existing[key].is_string()) return false;
-            const auto value = existing[key].get<std::string>();
-            if (value.empty() || value.find('\0') != std::string::npos) return false;
-            const auto relative = fs::u8path(value);
-            if (relative.is_absolute() || relative.has_root_name() || relative.has_root_directory()) return false;
-            return fs::weakly_canonical(descriptor.parent_path() / relative) == fs::weakly_canonical(expected);
-        };
-        if (!existing.is_object() || !existing.contains("schemaVersion") || !existing["schemaVersion"].is_number_integer() ||
-            existing["schemaVersion"] != 1 || existing.value("contentModule", nlohmann::json{}) != "scene" ||
-            existing.value("startupScene", nlohmann::json{}) != "main" ||
-            !pointsTo("assetRoot", package / "Assets") ||
-            !pointsTo("sceneSnapshot", package / "Scenes/Main.scene.json") || newPackage)
+        existing = ProjectDescriptor::LoadMetadata(descriptor);
+        if (newPackage || existing->contentModule != "scene" || existing->assetRoot != package / "Assets" ||
+            fs::weakly_canonical(sceneRoot) != sceneRoot)
             throw std::runtime_error("This file is not an editable scene project created by Save Project As. Choose another filename.");
+        for (const auto& entry : existing->scenes)
+            if (entry.path.parent_path() != sceneRoot || !ProjectPathText(entry.path).ends_with(".scene.json"))
+                throw std::runtime_error("Save this project under a new name to use the standard Scenes directory.");
     }
     else if (!newPackage) {
         throw std::runtime_error("A companion .steer folder already exists without its project file. Choose another filename.");
     }
+    const bool inPlace = current && descriptor == current->filePath;
+    if (current && current->contentModule != "scene")
+        throw std::runtime_error("Only generic scene projects support multiple scenes.");
+    if (inPlace && (!existing || existing->scenes != current->scenes || existing->startupScene != current->startupScene))
+        throw std::runtime_error("The project scene list changed on disk. Reopen it or save to a new project file.");
+
+    ProjectDescriptor target;
+    target.filePath = descriptor;
+    target.name = inPlace ? current->name : ProjectPathText(descriptor.stem());
+    target.contentModule = "scene";
+    target.assetRoot = package / "Assets";
+    target.startupScene = current ? current->startupScene : "main";
+    if (current) {
+        target.scenes = current->scenes;
+        if (!inPlace) for (auto& entry : target.scenes) {
+            const auto file = entry.path.filename();
+            entry.path = sceneRoot / (ProjectPathText(file).ends_with(".scene.json") ? file : fs::path("Main.scene.json"));
+        }
+    } else target.scenes.push_back({"main", "Main", sceneRoot / "Main.scene.json"});
+    if (existing && !inPlace && existing->scenes != target.scenes)
+        throw std::runtime_error("The destination contains a different set of scenes. Choose another project filename.");
+
+    std::string activeId = selection;
+    if (change == Change::Add) {
+        target.scenes.push_back(AllocateScene(target, selection));
+        activeId = target.scenes.back().id;
+    } else if (change == Change::Startup) {
+        current->ReadScene(selection);
+        target.startupScene = selection;
+    }
+    const auto& active = target.Scene(activeId);
     static std::atomic<unsigned long long> sequence{0};
     const auto token = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
         "-" + std::to_string(sequence.fetch_add(1));
@@ -119,7 +187,7 @@ inline ProjectDescriptor Save(const fs::path& requested, const fs::path& activeA
     bool packageCreated = false;
     try {
         const auto destinationAssets = package / "Assets";
-        if (fs::weakly_canonical(source) != fs::weakly_canonical(destinationAssets)) {
+        if (change != Change::Startup && source != fs::weakly_canonical(destinationAssets)) {
             for (const auto& item : fs::recursive_directory_iterator(source)) {
                 if (item.is_symlink())
                     throw std::runtime_error("Project packaging requires regular asset files; symbolic link: " + ProjectPathText(item.path()));
@@ -138,15 +206,20 @@ inline ProjectDescriptor Save(const fs::path& requested, const fs::path& activeA
                 replacements.push_back({staged, target});
             }
         }
-        stageJson("Main.scene.json", package / "Scenes/Main.scene.json", scene);
-        stageJson("owner.json", marker, ownership);
-        const nlohmann::json manifest = {
-            {"schemaVersion", 1}, {"name", ProjectPathText(descriptor.stem())},
-            {"contentModule", "scene"}, {"startupScene", "main"},
-            {"assetRoot", ProjectPathText(fs::path(packageName) / "Assets")},
-            {"sceneSnapshot", ProjectPathText(fs::path(packageName) / "Scenes/Main.scene.json")}
-        };
-        stageJson("project.steerproj", descriptor, manifest); // Commit the entry point last.
+        if (change != Change::Startup)
+            stageJson(fs::path("Scenes") / active.path.filename(), active.path, scene);
+        // Save Project As carries the inactive scenes too. Never rewrite their
+        // files on ordinary Save or Save Scene As.
+        if (current && !inPlace) {
+            for (const auto& entry : target.scenes) {
+                if (entry.id == activeId) continue;
+                auto other = current->ReadScene(entry.id);
+                if (source != current->assetRoot) ValidateSceneDocumentAssets(other, source);
+                stageJson(fs::path("Scenes") / entry.path.filename(), entry.path, other);
+            }
+        }
+        if (newPackage) stageJson("owner.json", marker, ownership);
+        stageJson("project.steerproj", descriptor, Manifest(target)); // Commit the entry point last.
         if (newPackage) {
             packageCreated = fs::create_directory(package);
             if (!packageCreated) throw std::runtime_error("The project destination changed during save. Choose another filename.");
@@ -169,7 +242,12 @@ inline ProjectDescriptor Save(const fs::path& requested, const fs::path& activeA
             ReplaceFile(replacement.staged, replacement.target);
             replacement.installed = true;
         }
-        const auto saved = ProjectDescriptor::Load(descriptor);
+        const auto saved = ProjectDescriptor::LoadMetadata(descriptor);
+        if (change != Change::Startup) saved.ReadScene(activeId);
+        if (current && !inPlace) {
+            for (const auto& entry : saved.scenes)
+                if (entry.id != activeId) saved.ReadScene(entry.id);
+        }
         std::error_code ignored;
         fs::remove_all(staging, ignored);
         return saved;
@@ -196,6 +274,46 @@ inline ProjectDescriptor Save(const fs::path& requested, const fs::path& activeA
         else failure += " Recovery files were kept in " + ProjectPathText(staging);
         throw std::runtime_error(failure);
     }
+}
+} // namespace detail
+
+// A native module owns its descriptor and shared asset tree. Only replace the
+// selected document, keeping its catalog, other levels and snapshots intact.
+inline void SaveNativeScene(const ProjectDescriptor& current, const std::string& id, const nlohmann::json& scene) {
+    const auto onDisk = ProjectDescriptor::LoadMetadata(current.filePath);
+    const auto& target = onDisk.Scene(id);
+    if (current.contentModule == "scene" || current.contentModule != onDisk.contentModule ||
+        current.assetRoot != onDisk.assetRoot || current.Scene(id) != target || target.nativeSnapshot)
+        throw std::runtime_error("The active project scene changed on disk. Reopen it before saving.");
+    ValidateSceneDocumentAssets(scene, onDisk.assetRoot);
+    const auto staging = target.path.parent_path() /
+        (".steer-save-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    if (!fs::create_directory(staging)) throw std::runtime_error("Cannot stage the scene file.");
+    std::error_code ignored;
+    const auto file = staging / target.path.filename();
+    try {
+        WriteJson(file, scene);
+        ReplaceFile(file, target.path);
+    } catch (...) {
+        fs::remove(file, ignored);
+        fs::remove(staging, ignored);
+        throw;
+    }
+    fs::remove(staging, ignored);
+}
+
+inline ProjectDescriptor Save(const fs::path& requested, const fs::path& activeAssets,
+    const nlohmann::json& scene, const ProjectDescriptor* current = nullptr, const std::string& activeId = "main") {
+    return detail::Commit(requested, activeAssets, current, detail::Change::Save, activeId, scene);
+}
+
+inline ProjectDescriptor AddScene(const ProjectDescriptor& current, const fs::path& activeAssets,
+    const std::string& name, const nlohmann::json& scene) {
+    return detail::Commit(current.filePath, activeAssets, &current, detail::Change::Add, name, scene);
+}
+
+inline ProjectDescriptor SetStartupScene(const ProjectDescriptor& current, const std::string& id) {
+    return detail::Commit(current.filePath, current.assetRoot, &current, detail::Change::Startup, id, {});
 }
 } // namespace project_storage
 } // namespace engine

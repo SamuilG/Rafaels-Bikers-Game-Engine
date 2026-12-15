@@ -909,7 +909,7 @@ namespace engine {
                         }
 
                         if (strstr(name, "frontwheel.001_3") || strstr(name, "Rear wheel_1") || strstr(name, "Pedal.002_7") || strstr(name, "WholePedal_6")) {
-                            float currentSpeed = mState ? mState->player.State().bikeSpeed : 0.0f;
+                            float currentSpeed = mState ? mState->player.State().ReferenceSpeed() : 0.0f;
                             speed += 0.001f * currentSpeed;
                             glm::mat4 selfRot = glm::rotate(glm::mat4(1.0f), speed, glm::vec3(1.0f, 0.0f, 0.0f));
                             finalOffset = finalOffset * selfRot;
@@ -985,7 +985,7 @@ namespace engine {
                         }
 
                         if (bikeBodyID != JPH::BodyID::cInvalidBodyID) {
-                            const glm::vec3 bikePos = cameraState.OcclusionTarget(mState->player.State().position);
+                            const glm::vec3 bikePos = cameraState.OcclusionTarget(mState->player.State().position, mState->player.State().bikeScale);
 
                             std::vector<uint32_t> ignoredIDs;
                             ignoredIDs.push_back(bikeBodyID);

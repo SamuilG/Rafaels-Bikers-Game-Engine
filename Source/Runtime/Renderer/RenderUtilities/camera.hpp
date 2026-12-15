@@ -24,7 +24,6 @@ namespace cfg
 	constexpr float kPortalSurfaceHalfDepth = 0.04f;
 	constexpr float kPortalCameraClipSafetyMargin = 0.06f;
 	
-	constexpr float kCameraBaseSpeed = 2.0f;
 	constexpr float kCameraFastMult = 5.f;
 	constexpr float kCameraSlowMult = 0.05f;
 	constexpr float kCameraMouseSensitivity = 0.005f;

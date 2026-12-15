@@ -17,6 +17,9 @@ struct FrameExecution;
 // scene or names its UI, audio or HUD assets.
 struct ApplicationOptions {
     std::function<std::unique_ptr<GameScene>()> createScene;
+    // Optional gameplay for a document-backed world. Its Init runs after
+    // the authored scene has been restored, only in Play or standalone.
+    std::function<std::unique_ptr<GameScene>()> createRuntimeScene;
     std::string windowTitle = "Steer Engine";
     std::string imguiIniPath;
     bool editorAvailable = false;

@@ -24,7 +24,7 @@ inline bool DrawGameCameraInspector(flecs::entity entity, const CameraState& liv
         return std::string(_SL(text)) + "###GameCamera" + id;
     };
     float labelWidth = 0.0f;
-    for (const char* text : {"Camera Mode", "FOV", "Near Clip", "Far Clip", "Yaw", "Pitch", "Distance",
+    for (const char* text : {"Camera Mode", "Free Move Speed", "FOV", "Near Clip", "Far Clip", "Yaw", "Pitch", "Distance",
         "Cutout Response", "Target Height"})
         labelWidth = std::max(labelWidth, ImGui::CalcTextSize(_SL(text)).x);
     // Keep right-hand labels visible in the default narrow inspector dock.
@@ -41,6 +41,9 @@ inline bool DrawGameCameraInspector(flecs::entity entity, const CameraState& liv
     bool changed = ImGui::Combo(label("Camera Mode", "Mode").c_str(), &mode, modes, 2);
     const bool enterFree = changed && mode == 1;
     if (changed) settings.mode = mode == 1 ? CameraMode::Free : CameraMode::Follow;
+    const bool speedChanged = ImGui::DragFloat(label("Free Move Speed", "MoveSpeed").c_str(), &settings.moveSpeed,
+        0.1f, CameraState::kMinMoveSpeed, CameraState::kMaxMoveSpeed, "%.1f m/s", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::SetItemTooltip("%s", _SL("Controls keyboard movement in Free Camera mode."));
 
     ImGui::SeparatorText(_SL("Lens"));
     changed |= ImGui::Checkbox(label("Automatic FOV", "AutomaticFov").c_str(), &settings.automaticFov);
@@ -78,10 +81,12 @@ inline bool DrawGameCameraInspector(flecs::entity entity, const CameraState& liv
     ImGui::EndDisabled();
     ImGui::PopItemWidth();
 
-    if (!changed || takenOver || !settings.IsValid()) return false;
+    if ((!changed && !speedChanged) || takenOver || !settings.IsValid()) return false;
     if (enterFree) component.freeTransform = live.camera2world;
     component.settings = settings;
-    component.settingsDirty = true;
+    // Speed edits should not reapply the authored initial pose or camera mode.
+    component.settingsDirty |= changed;
+    component.moveSpeedDirty |= speedChanged;
     entity.modified<GameCameraComponent>();
     return true;
 }

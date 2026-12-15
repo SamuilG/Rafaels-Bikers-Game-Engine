@@ -119,12 +119,20 @@ int main() {
     camera.Update(0.05f, input, player);
     PublishGameCameraPose(authoringWorld, camera);
     SameMatrix(entity.get<GameCameraComponent>().freeTransform, shot, "free-fly runtime input does not alter authored transform");
+    const auto flownPose = camera.State().camera2world;
+    freeEdit.settings.moveSpeed = 14.0f;
+    freeEdit.moveSpeedDirty = true;
+    Require(ApplyGameCameraEdits(authoringWorld, camera, player) && camera.State().moveSpeed == 14.0f,
+        "speed-only edit updates the runtime camera");
+    SameMatrix(camera.State().camera2world, flownPose, "speed-only edit does not return to the saved pose");
+    Require(!ApplyGameCameraEdits(authoringWorld, camera, player), "speed-only edit is consumed once");
 
     flecs::world playWorld;
     CameraController playCamera;
     const auto playEntity = EnsureGameCameraEntity(playWorld, playCamera);
     CopyGameCameraAuthoring(entity, playEntity);
     Require(ApplyGameCameraEdits(playWorld, playCamera, player), "Play copies unsaved camera settings");
+    Require(playCamera.State().moveSpeed == 14.0f, "Play uses authored movement speed");
     SameMatrix(playCamera.State().camera2world, shot, "Play starts at the authored free pose, not drifted runtime pose");
     playEntity.get_mut<GameCameraComponent>().settings.fov = 90;
     Require(entity.get<GameCameraComponent>().settings.fov == 61, "Play world cannot mutate retained authoring world");

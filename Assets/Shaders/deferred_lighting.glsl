@@ -85,7 +85,7 @@ void main() {
         oColor = vec4(clamp(radiance, 0.0, 65504.0) * albedo.a, albedo.a);
         oSceneMask = vec4(1.0,0.0,0.0,1.0);
 #ifdef PBR_GI_SOURCE
-        oGiSource = vec4(diffuse, 1.0);
+        oGiSource = vec4(clamp(diffuse * albedo.a, 0.0, 65504.0), 1.0);
 #endif
         return;
     }
@@ -94,6 +94,7 @@ void main() {
     oColor = vec4(color * albedo.a, albedo.a);
     oSceneMask = vec4(1.0, 0.0, 0.0, 1.0);
 #ifdef PBR_GI_SOURCE
-    oGiSource = vec4(clamp(giSource + emission.rgb, vec3(0.0), vec3(65504.0)), 1.0);
+    // Match visible cutout coverage at the emitter as well as the receiver.
+    oGiSource = vec4(clamp((giSource + emission.rgb) * albedo.a, 0.0, 65504.0), 1.0);
 #endif
 }

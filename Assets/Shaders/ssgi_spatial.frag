@@ -10,6 +10,8 @@ layout(location = 0) out vec4 filtered;
 // A rejected guide closes the entire spoke, including any coplanar receiver
 // behind that silhouette. Test depth locally so sloping floors stay connected.
 vec4 filterRc(ivec2 pixel, ivec2 size, vec4 center) {
+    // At 4 px probe spacing the fourth ring lands on the same checker
+    // phase as the center and can reinforce alternating probe colors.
     int radius = min(8, 3 * rcSpacing(0) / 2);
     vec4 sum = texelFetch(temporalIndirect, pixel, 0);
     float total = 1.0;
@@ -23,12 +25,15 @@ vec4 filterRc(ivec2 pixel, ivec2 size, vec4 center) {
         for (int i = 2; i <= radius; i += 2) {
             ivec2 tap = pixel + axis * i;
             if (any(lessThan(tap, ivec2(0))) || any(greaterThanEqual(tap, size))) break;
-            float midDepth = texelFetch(geometryGuide, tap - axis, 0).w;
+            vec4 mid = texelFetch(geometryGuide, tap - axis, 0);
+            float midDepth = mid.w;
             vec4 guide = texelFetch(geometryGuide, tap, 0);
             if (midDepth <= 0.0 || guide.w <= 0.0) break;
             float tolerance = max(0.025, lastDepth * 0.018);
             float gap = max(abs(lastDepth - midDepth), abs(midDepth - guide.w));
             visibility = min(visibility, 1.0 - smoothstep(tolerance, 2.5 * tolerance, gap));
+            float facing = min(dot(center.xyz, mid.xyz), dot(center.xyz, guide.xyz));
+            visibility = min(visibility, smoothstep(0.50, 0.90, facing));
             if (visibility <= 0.0) break;
             lastDepth = guide.w;
             float d = float(i) / float(radius);
@@ -55,13 +60,25 @@ void main() {
         filtered = filterRc(pixel, size, center);
         return;
     }
-    float total = 0.0;
+    // Slices and rays sample per half pixel. Gather two rings without
+    // bridging a gap in the guide or filtering across a portal silhouette.
+    filtered = texelFetch(temporalIndirect, pixel, 0);
+    float total = 1.0;
     for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
-        ivec2 tap = clamp(pixel + ivec2(x, y), ivec2(0), size - 1);
-        float weight = guideWeight(center, texelFetch(geometryGuide, tap, 0)) /
-            (1.0 + float(x * x + y * y));
-        filtered += texelFetch(temporalIndirect, tap, 0) * weight;
-        total += weight;
+        if (x == 0 && y == 0) continue;
+        ivec2 axis = ivec2(x, y);
+        ivec2 nearTap = clamp(pixel + axis, ivec2(0), size - 1);
+        ivec2 farTap = clamp(pixel + axis * 2, ivec2(0), size - 1);
+        vec4 nearGuide = texelFetch(geometryGuide, nearTap, 0);
+        vec4 farGuide = texelFetch(geometryGuide, farTap, 0);
+        float support = guideWeight(center, nearGuide);
+        float d2 = float(x*x + y*y);
+        float wn = support / (1.0 + 0.35 * d2);
+        float wf = support * guideWeight(nearGuide, farGuide) /
+            (1.0 + 1.4 * d2);
+        filtered += texelFetch(temporalIndirect, nearTap, 0) * wn +
+                    texelFetch(temporalIndirect, farTap, 0) * wf;
+        total += wn + wf;
     }
     filtered /= max(total, 1e-5);
 }

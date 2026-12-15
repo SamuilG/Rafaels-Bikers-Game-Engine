@@ -65,6 +65,14 @@ namespace {
         player.PublishMotion(20.0f, 0.0f, 0.0f, 0.0f);
         hud.Update(0.0f, player.State(), PlayingFrame());
         Near(hud.State().energy, 0.0f, "demo energy clamps to zero");
+
+        hud.ResetForNewRun();
+        player.SetBikeScale(0.75f);
+        player.PublishMotion(7.5f, 0.0f, 0.0f, 0.0f);
+        hud.Update(2.0f, player.State(), PlayingFrame());
+        Near(hud.State().speedKmh, 27.0f, "scaled bike shows actual speed");
+        Near(hud.State().distanceMeters, 15.0f, "scaled bike covers less road");
+        Near(hud.State().energy, 0.4f, "same pedal effort gives the same energy warning");
     }
 
     void HeadlessSimulation() {

@@ -23,7 +23,7 @@ void update_camera(engine::CameraController& controller, const engine::PlayerSta
             input.distanceDelta = controller.FollowScrollDelta(-inputSys->GetScrollY());
             input.fovDelta = ((allowZoomOut && inputSys->IsActionHeld("ZoomOut") ? 1.0f : 0.0f) -
                               (inputSys->IsActionHeld("ZoomIn") ? 1.0f : 0.0f)) * 70.0f * dt;
-            const float speed = cfg::kCameraBaseSpeed *
+            const float speed = controller.State().moveSpeed *
                 (inputSys->IsActionHeld("Fast") ? cfg::kCameraFastMult : 1.0f) *
                 (inputSys->IsActionHeld("Slow") ? cfg::kCameraSlowMult : 1.0f);
             // Uncaptured Scene keys belong to the editor tools (Q/W/E/R/F).

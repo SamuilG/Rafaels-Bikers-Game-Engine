@@ -3,18 +3,45 @@
 Open `Bikers.steerproj` in the Steer Editor to load the Bikers content project.
 The repository descriptor locates resources through `../../Assets`, relative to
 the descriptor itself. The process working directory does not determine project
-paths. `Scenes/Main.snapshot.json` is the project-local scene snapshot; its
-absence is allowed for a project that has not been saved yet.
+paths. The default scene is **Level 1**. Its optional overrides live in
+`Scenes/Main.snapshot.json`.
+
+Use **File > Open Scene > Level 2 - BackToLeeds** to switch to the Leeds
+streets. Save or discard edits when prompted. **Ctrl+S** saves only the active
+level. Level 2 uses the complete `Scenes/BackToLeeds.scene.json` document and
+`Assets/Leeds-Detail-TreeLOD-PBR-Repaired.glb`. It retains its own lighting,
+materials, physics, camera settings and post-processing. Play adds the bike
+and rider on the road facing +Z. Both are 75% of their Level 1 size. The same
+pedal input gives 75% of the speed, with matching steering and jump timing.
+Ride straight from spawn to collect the spring, horn, radio and six fuel
+tanks. The newspaper sits off to the side just past the last tank. Stop
+returns to the authored scene. The rocket finish stays in Level 1.
+Switch back via **File > Open Scene > Level 1**.
+
+From the repository root, run `Bin\Release-x64\Demo.exe --scene level2` to
+start directly in Leeds. For a packaged copy, add `--project <path to Bikers.steerproj>`.
 
 Use the editor's top **Play / Pause / Stop** controls to run inside the **Game
 Viewport** tab. **Scene Viewport** has an independent editor camera; the two
 viewports share one rendering surface and remain peer tabs. Stop returns to
 the original editable scene, preserving unsaved edits. The optional **Project >
-Run Saved Project in Separate Window** command launches the saved project in
+Run Saved Project in Separate Window** command launches the selected saved level in
 the standalone Demo application.
 
-During Play, capture the mouse in the **Game Viewport**. From the follow camera,
-press **T** to enter free flight and scan surfaces in view up to 100 m away.
+Both levels use the same controls. During Play, capture the mouse in the
+**Game Viewport** with the middle button. In the follow camera, alternate
+**left and right mouse clicks** to pedal. Use **A/D** to steer and **S** to
+brake or reverse. Pick up the spring to jump with **Space**, the horn to honk
+with **F**, and the radio to switch tracks with **N** or mute with **M**
+after the opening broadcast.
+
+Press **C** to place a beacon. At extreme speed, hold **R** for 1.5 seconds
+to open a portal ahead of the bike linked to the beacon. The speed threshold
+is 36 m/s in Level 1 and 27 m/s in Leeds. Press **Q** while riding to close
+the pair. After a crash, hold **R** to respawn in place.
+
+From the follow camera, press **T** to enter free flight. Move with **WASD**,
+ascend or descend with **E/Q** and scan surfaces in view up to 100 m away.
 Hold the **left mouse button** to scan continuously into round points. Click
 the **right mouse button** to sample 950,000 positions by default in one
 frame and add soft Gaussian splats that follow the surface. The splats store
@@ -49,7 +76,7 @@ Press **`'`** (apostrophe) to clear all snapshots and both point cloud styles.
 Press **T** again to return to the follow camera. If the scene starts with an
 authored Free Camera, use **T** to enter follow mode first.
 
-In the follow camera, press **0** to toggle restricted vision. This view shades
+In either level's follow camera, press **0** to toggle restricted vision. This view shades
 the environment in grayscale using inverted SSAO and fades it to black at 15 m.
 While snapshots are active, surfaces visible in any snapshot use normal scene
 shading. Unseen surfaces remain black. Clearing snapshots restores the
@@ -70,8 +97,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File Tools/Package-BikersProject.
 
 The default output is `Intermediate/Packages/Bikers`. Packaging refuses an
 existing destination and does not delete or overwrite it. The package contains
-`Bikers.steerproj`, this README, the complete `Assets` directory, `gamecontrollerdb.txt`, an existing
-scene snapshot if present, and the Bikers module/scene/controller/HUD source
+`Bikers.steerproj`, this README, the complete `Assets` directory, `gamecontrollerdb.txt`,
+the Leeds scene, the optional Level 1 snapshot, and the Bikers module/scene/controller/HUD source
 files under their original `Source` paths. It does not include engine binaries
 or a copy of the complete engine source tree. The packaged descriptor uses
 `assetRoot: "Assets"`, so the complete package directory can be moved and opened
@@ -84,8 +111,8 @@ module must be built and registered in the application's project factory before
 the Editor can open a descriptor naming it. Rebuild the hosts to use changes to
 the packaged Bikers source.
 
-During gameplay, press **Up Arrow** to collect one fuel tank and **Down Arrow**
+In either level, press **Up Arrow** to collect one fuel tank and **Down Arrow**
 to undo the most recent fuel collection. Each press changes the count once,
 between zero and the six tanks in the level. These test controls update mounted
 tanks, collection state and bike mass together; removed tanks return to their
-original pickup locations. Use **W/S** for forward/backward movement.
+original pickup locations.

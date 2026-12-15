@@ -14,6 +14,7 @@ struct GameCameraComponent {
     CameraSettings settings;
     glm::mat4 freeTransform = CameraState{}.camera2world;
     bool settingsDirty = false;
+    bool moveSpeedDirty = false;
 };
 
 inline constexpr const char* kGameCameraEntityName = "PlayerCamera";
@@ -45,9 +46,13 @@ inline bool ApplyGameCameraEdits(flecs::world& world, CameraController& camera, 
     const auto entity = FindGameCameraEntity(world);
     if (!IsEntityAlive(entity)) return false;
     auto& component = entity.get_mut<GameCameraComponent>();
-    if (!component.settingsDirty || !camera.ApplySettings(component.settings, component.freeTransform, player))
+    if (component.settingsDirty) {
+        if (!camera.ApplySettings(component.settings, component.freeTransform, player)) return false;
+    } else if (!component.moveSpeedDirty || !camera.SetMoveSpeed(component.settings.moveSpeed)) {
         return false;
+    }
     component.settingsDirty = false;
+    component.moveSpeedDirty = false;
     entity.modified<GameCameraComponent>();
     return true;
 }

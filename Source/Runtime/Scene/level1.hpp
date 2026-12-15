@@ -15,6 +15,8 @@ namespace engine {
     class level : public GameScene {
     public:
         level();
+        // The host has loaded the scene. Yaw uses gameplay axes (zero faces -Z).
+        level(glm::vec3 spawn, float yawRadians, float bikeScale = 1.0f);
         ~level() override;
         float m_deployHoldTimer = 0.0f;
         bool m_deployConsumedUntilRelease = false;
@@ -35,6 +37,14 @@ namespace engine {
         }
 
     private:
+        void PrepareGameplay();
+        void LoadLevelOneTerrain();
+        void InitBike();
+        void FollowBike();
+        void PopulateLevelOne();
+        void PopulatePickups();
+        void UpdateGameplayInput(float dt);
+        void UpdateGameplayObjects(float dt, bool acceptDriveInput);
         void ReleaseRocketCamera(bool freezeVictoryPose);
         RenderSystem* m_render = nullptr;
         SceneManager* m_scene = nullptr;
@@ -45,6 +55,10 @@ namespace engine {
         AnimationSystem* m_anima = nullptr;
         AudioSystem* m_audio = nullptr;
 
+        bool m_externalTerrain = false;
+        glm::vec3 m_initialSpawnPos = glm::vec3(-152.0f, 3.0f, -84.0f);
+        float m_initialSpawnYaw = 0.0f;
+        float m_bikeScale = 1.0f;
         std::unique_ptr<BikeController> m_bikeController;
 
         // sound delay — matches TestScene pattern
@@ -62,7 +76,6 @@ namespace engine {
         // Spinning pickup entities
         flecs::entity m_springPickupEntity;
         flecs::entity m_hornPickupEntity;
-        flecs::entity m_radioPickupEntity;
         struct GasPickup {
             flecs::entity entity;
             glm::mat4 initialTransform = glm::mat4(1.0f);
@@ -74,7 +87,6 @@ namespace engine {
         void RemoveLastGasTank();
         void RefreshGasCollectionState();
         std::vector<flecs::entity> m_radioPickupEntities;
-        bool m_radioCollected;
         float m_checkpointCooldown = 0.0f;
         float m_radioInputCooldown = 0.0f;
         // Mounted horn — kept after collection for squeeze animation
@@ -89,10 +101,6 @@ namespace engine {
 
         // Rocket — hidden at start, mounted to rear frame on first gas tank collection
         flecs::entity m_rocketEntity;
-        // 用于极速传送的固定出生点信息
-        glm::vec3 m_initialSpawnPos = glm::vec3(-152.0f, 3.0f, -84.0f); // 替换为你的真实起点
-        float m_initialSpawnYaw = 0.0f; // 根据你的起点朝向调整 (通常是 0 或 PI)
-
 
         // Newspaper pickup — shows UFO image for 5s on trigger
         flecs::entity m_newspaperEntity;

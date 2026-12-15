@@ -164,7 +164,18 @@ and [Screen Space Indirect Lighting with Visibility Bitmask](https://cdrinmatane
 
 **Ray march** uses cosine-weighted rays with 12 near depth steps and
 intersection refinement. Radii above 12 scene units add up to 12 farther steps.
-**SSGI rays** sets the number of rays per half-resolution pixel (4–16, default 4).
+**SSGI rays** sets the maximum rays per half-resolution pixel (4–16, default 4).
+The trace compares projected depth directly and refines the first crossing
+four times. An unresolved silhouette blocks the ray.
+
+Both methods distribute directions across neighboring pixels and a 32-frame
+sequence. With more than four steps per side or at least eight rays, a stable
+receiver can use two thirds of its budget, rounded up (minimum four). For
+example, 12 steps become 8 and 16 rays become 11. Newly visible surfaces,
+depth edges, unreliable history and motion above 1.25 native pixels per frame
+use the full budget. Each 8×8 tile of half-resolution pixels refreshes at
+full budget once every eight frames. Profile a moving camera as well as a
+stationary one when choosing an upper limit.
 
 **Radiance Cascades (RC)** is an optional screen-space method for a single
 diffuse bounce. It uses the same strength, scene-unit radius and HDR source as
@@ -194,7 +205,12 @@ aligned with the next angular subdivision. Each ray can inherit the matching
 farther interval independently before the two results are averaged. Opaque
 hits block continuation. Rays leaving the screen stay open and contribute
 no farther radiance. The 2×2 spatial sampling pattern stays fixed across
-frames. The extra ray work is confined to the coarser levels.
+frames. The extra ray work is confined to the coarser levels. Each interval
+refines its first depth crossing three times. A crossing outside the allowed
+thickness blocks farther intervals and contributes no radiance. Near the
+slab boundary, radiance fades to reduce sudden changes in the hit color.
+The resolve evaluates opposite direction pairs together and fetches only
+the member facing the receiver.
 
 During both merging and C0 reconstruction, matching surface normals and
 plane distances qualify a neighboring probe. One to five depth and portal
@@ -231,6 +247,7 @@ that inspection. SSGI has its own temporal accumulation and works with TAA off.
 
 When enabled, Deferred Lighting writes a separate HDR radiance source. It contains
 shadowed direct diffuse, diffuse IBL reflected by the surface, and emission.
+The source is weighted by the emitter's visible coverage.
 This lets a red wall lit by the sky transfer color onto the floor even outside
 a spotlight's beam. Specular highlights and previously accumulated GI are
 excluded from the source. The final HDR pass uses the same SSR and SSAO base
@@ -239,13 +256,18 @@ material response. Samples with no visible source contribute zero.
 
 Rigid and skinned motion vectors are shared with TAA. Changing the SSGI sampling
 method or its settings invalidates the GI history. The history uses previous
-depth, normals and local radiance bounds to reject or constrain history. The spatial filter and
-final upsampling compare depth and normals. Portal surfaces reject both the
+depth, normals and local radiance bounds to reject or constrain history.
+Each of the four history taps is validated independently. Reprojection and
+upsampling align to the actual native pixel centers, including the shorter
+final interval on an odd-sized axis. Slices and rays use a two-ring spatial
+filter that checks the intervening surface before accepting an outer sample.
+Portal surfaces reject both the
 emitter and receiver roles. Transparent surfaces and remote Portal views keep
 their existing shading. Areas outside the view or behind visible surfaces
 depend on the environment fallback.
 
-A fixed 720 x 500 view of the repository's Sponza asset on an RTX 2060 SUPER
+The following measurements predate adaptive ray sampling and the shared
+history filter. A fixed 720 x 500 view of Sponza on an RTX 2060 SUPER
 measured 22,630 upward-facing pixels in the center floor band. At strength 1,
 the mean linear GI luminance rose from 0.000343 at radius 12 and four rays to
 0.001139 at radius 32 and four rays, 0.001174 at eight rays, and 0.001187 at

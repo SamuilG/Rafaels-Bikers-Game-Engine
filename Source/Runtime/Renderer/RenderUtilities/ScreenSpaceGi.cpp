@@ -258,6 +258,9 @@ void ScreenSpaceGi::Record(VkCommandBuffer cmd, const ImageAndView& output, cons
         const auto rays = uint32_t(std::clamp(settings.rayCount,
             ScreenSpaceGiSettings::kMinRayCount, ScreenSpaceGiSettings::kMaxRayCount));
         samplingFlags = rays << 8u;
+        // Smaller budgets do not amortize the motion and history checks.
+        // Use the same flag for shader confidence and Frame Graph reads.
+        if (rays >= 8u) samplingFlags |= kAdaptiveSteps;
     }
     Parameters parameters{scene.projection, {scene.camera[0], scene.camera[1], scene.camera[2]},
         std::clamp(settings.radius, 0.5f, ScreenSpaceGiSettings::kMaxRadius),

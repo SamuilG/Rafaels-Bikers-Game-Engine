@@ -39,7 +39,7 @@ namespace engine {
     private:
         void ReportProgress(float progress, std::string_view stage) const;
         bool ReloadCurrentScene();
-        std::unique_ptr<GameScene> CreateScene() const;
+        void InitializeScene(bool restoreRenderSettings);
         void ApplySceneWorkspace(bool restoreRenderSettings);
         void InitializeCameraDefaults();
         void RefreshGameCameraEntity();

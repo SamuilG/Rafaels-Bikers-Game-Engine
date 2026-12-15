@@ -32,7 +32,7 @@ namespace engine {
         BikeController(JPH::PhysicsSystem* joltPhysics, InputSystem* input, PlayerController* player);
         ~BikeController() = default;
 
-        void Init(uint32_t chassisBodyID);
+        void Init(uint32_t chassisBodyID, float bikeScale = 1.0f);
         void Update(float dt, bool acceptDriveInput = true);
         void SampleMotion();
         void SetAudioSystem(AudioSystem* audio) { m_audio = audio; }

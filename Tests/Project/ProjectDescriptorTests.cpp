@@ -79,6 +79,28 @@ namespace {
         throw std::runtime_error(std::string("accepted invalid project: ") + message);
     }
 
+    void TestNativeSceneCatalog() {
+        Fixture fixture;
+        const std::string manifest = R"({"schemaVersion":2,"name":"Bikers","contentModule":"bikers",
+            "startupScene":"level1","assetRoot":"../../Assets","scenes":[
+            {"id":"level1","name":"First","kind":"snapshot","path":"Scenes/Main.snapshot.json"},
+            {"id":"level2","name":"Second","kind":"document","path":"Scenes/Second.scene.json"}]})";
+        fixture.Write(manifest);
+        const auto project = ProjectDescriptor::Load(fixture.descriptor);
+        Require(project.Scene("level1").nativeSnapshot && !project.Scene("level2").nativeSnapshot &&
+            project.snapshotPath == fixture.project / "Scenes" / "Main.snapshot.json" &&
+            project.Scene("level2").path == fixture.project / "Scenes" / "Second.scene.json",
+            "native catalog should resolve each kind relative to the project");
+        Reject(fixture, Replace(manifest, "\"startupScene\":\"level1\"", "\"startupScene\":\"level2\""), "missing startup document");
+        Reject(fixture, Replace(manifest, "Second.scene.json", "Second.snapshot.json"), "document with snapshot suffix");
+        Reject(fixture, Replace(manifest, "Scenes/Second.scene.json", "../Scenes/Second.scene.json"), "external native scene");
+        Reject(fixture, Replace(manifest, "\"snapshot\"", "\"other\""), "unknown scene kind");
+        fs::create_directories(fixture.project / "Scenes");
+        std::ofstream(project.snapshotPath) << "not a snapshot";
+        Reject(fixture, manifest, "malformed native startup snapshot");
+        std::puts("PASS native catalog with optional snapshot, independent scene document and safe paths");
+    }
+
     void TestDescriptorRelativePaths() {
         Fixture fixture;
         fixture.Write(Manifest());
@@ -257,6 +279,7 @@ namespace {
 
 int main() try {
     TestDescriptorRelativePaths();
+    TestNativeSceneCatalog();
     TestPackagedAssetsAndDefaultSnapshot();
     TestSchemaAndMalformedInput();
     TestRequiredStrings();
@@ -266,7 +289,7 @@ int main() try {
     TestContentRegistryIsHostOwned();
     TestEditingProjectFrameGate();
     TestExistingSnapshotPreflight();
-    std::puts("All 10 project descriptor/frame regression groups passed (real temporary files, no GPU).");
+    std::puts("All 11 project descriptor/frame regression groups passed (real temporary files, no GPU).");
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "FAIL: %s\n", error.what());

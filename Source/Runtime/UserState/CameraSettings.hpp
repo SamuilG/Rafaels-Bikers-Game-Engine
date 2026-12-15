@@ -13,6 +13,7 @@ struct CameraSettings {
     float fov = 85.0f; // vertical field of view in degrees
     float nearPlane = 0.1f;
     float farPlane = 1000.0f;
+    float moveSpeed = CameraState::kDefaultMoveSpeed;
     float yaw = 0.0f; // orbit angles in radians
     float pitch = 0.0f;
     float distance = 5.0f;
@@ -28,6 +29,7 @@ struct CameraSettings {
             std::isfinite(fov) && fov >= 10.0f && fov <= 120.0f &&
             std::isfinite(nearPlane) && nearPlane >= 0.001f &&
             std::isfinite(farPlane) && farPlane > nearPlane && farPlane <= 1000000.0f &&
+            std::isfinite(moveSpeed) && moveSpeed >= CameraState::kMinMoveSpeed && moveSpeed <= CameraState::kMaxMoveSpeed &&
             std::isfinite(yaw) && yaw >= glm::radians(-180.0f) && yaw <= glm::radians(180.0f) &&
             std::isfinite(pitch) &&
             pitch >= glm::radians(-85.0f) && pitch <= glm::radians(85.0f) &&
@@ -45,6 +47,7 @@ struct CameraSettings {
         settings.fov = state.targetFov;
         settings.nearPlane = state.nearPlane;
         settings.farPlane = state.farPlane;
+        settings.moveSpeed = state.moveSpeed;
         settings.yaw = std::remainder(state.targetYaw, glm::radians(360.0f));
         settings.pitch = std::clamp(state.targetPitch, glm::radians(-85.0f), glm::radians(85.0f));
         settings.distance = std::clamp(state.targetDistance, 2.0f, 70.0f);

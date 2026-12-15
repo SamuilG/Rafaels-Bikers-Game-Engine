@@ -10,6 +10,7 @@ New-Item -ItemType Directory -Force -Path $outputDirectory | Out-Null
 
 $sources = @(
     'Tests/EditorUI/SceneGizmoTests.cpp',
+    'Source/Runtime/UI/SwitchLanguage.cpp',
     'ThirdParty/imgui/ImGuizmo/ImGuizmo.cpp',
     'ThirdParty/imgui/imgui.cpp',
     'ThirdParty/imgui/imgui_draw.cpp',

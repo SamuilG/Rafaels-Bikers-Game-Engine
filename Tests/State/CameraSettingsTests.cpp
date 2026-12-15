@@ -1,4 +1,5 @@
 #include "Runtime/UserState/CameraController.hpp"
+#include "Runtime/Scene/CameraSerialization.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -39,6 +40,7 @@ void TestImmediateFollowPreview() {
     settings.distance = 8.0f;
     settings.nearPlane = 0.3f;
     settings.farPlane = 2400.0f;
+    settings.moveSpeed = 18.5f;
     Require(camera.ApplySettings(settings, glm::mat4(1.0f), player), "manual authored settings apply without a simulation step");
     const auto& state = camera.State();
     Near(state.cameraFov, 47.0f, "manual lens is visible immediately while paused");
@@ -48,6 +50,7 @@ void TestImmediateFollowPreview() {
     Near(state.camera2world[3].z, 29.0f, "orbit yaw immediately rotates the shoulder offset");
     Near(state.nearPlane, 0.3f, "authored near plane reaches the published state");
     Near(state.farPlane, 2400.0f, "authored far plane reaches the published state");
+    Near(state.moveSpeed, 18.5f, "authored free movement speed applies in advance of Free mode");
     Require(engine::CameraSettings::FromState(state) == settings, "manual initial migration preserves all authoring fields");
 
     settings.automaticFov = true;
@@ -83,6 +86,8 @@ void TestValidationAndAtomicRejection() {
     settings = valid; settings.nearPlane = 1.0e29f; settings.farPlane = 1.0e30f; reject(settings);
     settings = valid; settings.fov = 121.0f; reject(settings);
     settings = valid; settings.fov = std::numeric_limits<float>::quiet_NaN(); reject(settings);
+    settings = valid; settings.moveSpeed = 0.0f; reject(settings);
+    settings = valid; settings.moveSpeed = std::numeric_limits<float>::infinity(); reject(settings);
     settings = valid; settings.yaw = std::numeric_limits<float>::infinity(); reject(settings);
     settings = valid; settings.yaw = 1.0e30f; reject(settings);
     settings = valid; settings.yaw = -1.0e30f; reject(settings);
@@ -172,6 +177,7 @@ void TestAuthoredSettingsSurviveSimulationAndReset() {
     engine::CameraSettings settings;
     settings.nearPlane = 0.25f;
     settings.farPlane = 2500.0f;
+    settings.moveSpeed = 12.0f;
     settings.occlusionFadeEnabled = false;
     settings.occlusionFadeCoverage = 0.6f;
     settings.occlusionFadeSpeed = 12.0f;
@@ -188,6 +194,7 @@ void TestAuthoredSettingsSurviveSimulationAndReset() {
     camera.ResetFollow();
     Near(camera.State().nearPlane, settings.nearPlane, "follow reset retains authored near plane");
     Near(camera.State().farPlane, settings.farPlane, "follow reset retains authored far plane");
+    Near(camera.State().moveSpeed, settings.moveSpeed, "follow reset retains authored movement speed");
     Require(camera.State().occlusionFadeEnabled == settings.occlusionFadeEnabled,
         "follow reset retains authored occlusion toggle");
     Near(camera.State().occlusionFadeCoverage, settings.occlusionFadeCoverage, "follow reset retains occlusion coverage");
@@ -198,6 +205,17 @@ void TestAuthoredSettingsSurviveSimulationAndReset() {
     Near(camera.State().cameraRoll, 0.0f, "authoring preview clears runtime lean");
     std::puts("PASS authored/runtime separation and lens/occlusion preservation on follow reset");
 }
+
+void TestMovementSpeedSerialization() {
+    engine::CameraSettings settings;
+    settings.moveSpeed = 24.5f;
+    auto json = engine::SerializeCameraSettings(settings);
+    Require(engine::DeserializeCameraSettings(json) == settings, "authored speed survives a save and reopen");
+    json.erase("MoveSpeed");
+    Near(engine::DeserializeCameraSettings(json).moveSpeed, engine::CameraState::kDefaultMoveSpeed,
+        "older camera settings retain the original speed");
+    std::puts("PASS movement-speed scene serialization and legacy default");
+}
 } // namespace
 
 int main() {
@@ -205,6 +223,7 @@ int main() {
     TestValidationAndAtomicRejection();
     TestFreePoseAndTemporaryOwnership();
     TestAuthoredSettingsSurviveSimulationAndReset();
+    TestMovementSpeedSerialization();
     std::puts("All camera settings tests passed.");
     return 0;
 }

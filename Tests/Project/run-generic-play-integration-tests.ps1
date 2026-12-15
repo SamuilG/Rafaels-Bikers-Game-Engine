@@ -1,4 +1,6 @@
+param([switch] $MultiSceneOnly, [switch] $BikersLevel2Only)
 $ErrorActionPreference = 'Stop'
+if ($MultiSceneOnly -and $BikersLevel2Only) { throw 'Choose either -MultiSceneOnly or -BikersLevel2Only.' }
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/generic-play-integration'
 $projectFile = Join-Path $repoRoot 'Intermediate/Projects/Editor.vcxproj'
@@ -56,14 +58,19 @@ if ($LASTEXITCODE -ne 0) {
 
 $stdout = Join-Path $outputDirectory 'results.txt'
 $stderr = Join-Path $outputDirectory 'errors.txt'
-$process = Start-Process -FilePath $executable -ArgumentList ('"' + $outputDirectory + '"') `
+$testArguments = '"' + $outputDirectory + '"'
+if ($MultiSceneOnly) { $testArguments += ' --multi-scene' }
+if ($BikersLevel2Only) { $testArguments += ' --bikers-level2' }
+$process = Start-Process -FilePath $executable -ArgumentList $testArguments `
     -WorkingDirectory $repoRoot -WindowStyle Hidden -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
 # Retain the native process handle before it exits. Windows PowerShell 5 can
 # otherwise return a null ExitCode for a short-lived Start-Process -PassThru.
 $null = $process.Handle
-if (-not $process.WaitForExit(180000)) {
+# Seven separate Vulkan application lifetimes, including the level selection
+# checks for the editor and standalone game, can exceed three minutes.
+if (-not $process.WaitForExit(360000)) {
     Stop-Process -Id $process.Id -ErrorAction SilentlyContinue
-    throw 'The hidden integration process exceeded 180 seconds; see its diagnostics.'
+    throw 'The hidden integration process exceeded 360 seconds; see its diagnostics.'
 }
 $process.WaitForExit()
 Get-Content -LiteralPath $stdout -Tail 30

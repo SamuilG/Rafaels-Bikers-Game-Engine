@@ -91,7 +91,7 @@ namespace engine {
         static ImDrawList* GetGameViewportDrawList();
         static bool IsGameViewportVisible();
         static void DrawGameViewport(VkDescriptorSet gameTexId, EditorState& editor, bool playing, bool paused, bool freeCameraPreview = false);
-        static void DrawSceneViewport(VkDescriptorSet sceneTexId, RenderSystem* renderSys, SceneManager* sceneManager, EditorSceneAdapter& editorScene, const glm::mat4& view, glm::mat4& proj, flecs::entity_t& selected_id, EditorState& editor, const RenderSettings& render);
+        static void DrawSceneViewport(VkDescriptorSet sceneTexId, RenderSystem* renderSys, SceneManager* sceneManager, EditorSceneAdapter& editorScene, glm::mat4& view, glm::mat4& proj, flecs::entity_t& selected_id, EditorState& editor, const RenderSettings& render);
 
 
         //================Editor Panels 编辑器面板=============================

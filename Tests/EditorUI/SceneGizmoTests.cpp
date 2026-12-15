@@ -70,9 +70,9 @@ void FocusFitsCompleteBounds() {
 }
 
 struct Fixture {
-    EditorGizmoSettings settings;
-    bool cameraIcon = true, frustum = true, full = false, canTransform = true, noScale = false;
-    float preview = 5;
+    EditorState editor;
+    CameraState playerCamera;
+    bool canTransform = true, noScale = false;
     ImGuiWindow* child = nullptr;
     ImVec2 imageOrigin;
     gizmo::ToolbarResult toolbar;
@@ -81,7 +81,7 @@ struct Fixture {
         ImGui::SetNextWindowPos(ImVec2(0, 0));
         ImGui::SetNextWindowSize(ImVec2(746, 420));
         ImGui::Begin("Fixture", nullptr, ImGuiWindowFlags_NoDecoration);
-        toolbar = gizmo::DrawToolbar(settings, true, canTransform, false, noScale, cameraIcon, frustum, full, preview);
+        toolbar = gizmo::DrawToolbar(editor, true, canTransform, false, noScale, &playerCamera);
         imageOrigin = ImGui::GetCursorScreenPos();
         ImGui::Dummy(ImGui::GetContentRegionAvail());
         for (auto* window : GImGui->Windows)
@@ -112,23 +112,39 @@ void RealToolbarInput() {
     Check(f.child->ContentSize.y <= f.child->InnerRect.GetHeight(), "both toolbar rows must fit without clipping");
     Check(f.imageOrigin.y >= f.child->Pos.y + f.child->Size.y, "toolbar must reserve pixels outside the scene picking rectangle");
     Check(ImGui::GetDrawData()->TotalVtxCount > 0, "toolbar must produce actual draw data");
-    f.Activate("E Rotate"); Check(f.settings.tool == EditorTransformTool::Rotate, "rotate button must change production tool");
-    f.Activate("World"); Check(f.settings.localSpace, "World button must change production space");
-    f.Activate("Snap"); Check(f.settings.snap, "snap checkbox must change production snapping");
+    f.Activate("E Rotate"); Check(f.editor.gizmos.tool == EditorTransformTool::Rotate, "rotate button must change production tool");
+    f.Activate("World"); Check(f.editor.gizmos.localSpace, "World button must change production space");
+    f.Activate("Snap"); Check(f.editor.gizmos.snap, "snap checkbox must change production snapping");
     f.Activate("F Frame"); Check(f.toolbar.focus, "frame button must emit the camera framing request");
     f.noScale = true;
-    f.Activate("R Scale"); Check(f.settings.tool == EditorTransformTool::Rotate, "camera/light scale button must be disabled");
+    f.Activate("R Scale"); Check(f.editor.gizmos.tool == EditorTransformTool::Rotate, "camera/light scale button must be disabled");
     f.canTransform = false;
-    f.Activate("W Move"); Check(f.settings.tool == EditorTransformTool::Rotate, "read-only selection must not enable move");
-    f.Activate("Q Select"); Check(f.settings.tool == EditorTransformTool::Select, "select-only remains usable");
+    f.Activate("W Move"); Check(f.editor.gizmos.tool == EditorTransformTool::Rotate, "read-only selection must not enable move");
+    f.Activate("Q Select"); Check(f.editor.gizmos.tool == EditorTransformTool::Select, "select-only remains usable");
     io.AddMousePosEvent(f.child->Pos.x + 5, f.child->Pos.y + 5);
     f.Frame(); f.Frame();
     Check(f.toolbar.hovered, "real pointer over toolbar must block scene picking");
     f.Activate("Gizmos");
     Check(ImGui::IsPopupOpen("GizmoDisplay", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel), "Gizmos button must open actual display controls");
     Check(f.toolbar.hovered, "open settings must block scene input");
+    f.Frame();
+    f.editor.sceneCamera.SetMoveSpeed(7.0f);
+    const float editorFov = f.editor.sceneCamera.State().cameraFov;
+    f.playerCamera.camera2world = glm::translate(glm::mat4(1), {5, 9, -11}) *
+        glm::rotate(glm::mat4(1), 0.8f, glm::vec3(0, 1, 0));
+    f.playerCamera.moveSpeed = 24.f;
+    f.playerCamera.cameraFov = 110.f;
+    auto* popup = GImGui->OpenPopupStack.back().Window;
+    Check(popup != nullptr, "Gizmos popup must have an active window");
+    ImGui::ActivateItemByID(popup->GetID("Align to Player Camera"));
+    f.Frame();
+    Check(f.toolbar.alignedCamera && f.editor.sceneCamera.State().camera2world == f.playerCamera.camera2world &&
+        f.editor.sceneCamera.State().mode == CameraMode::Free, "align must copy the live player position and rotation");
+    Near(f.editor.sceneCamera.State().moveSpeed, 7.f);
+    Near(f.editor.sceneCamera.State().cameraFov, editorFov);
+    Near(f.playerCamera.moveSpeed, 24.f);
     ImGui::DestroyContext();
-    std::cout << "PASS real ImGui toolbar actions, disabled tools, popup and pointer isolation\n";
+    std::cout << "PASS real ImGui toolbar actions, disabled tools, pointer isolation and player camera alignment\n";
 }
 
 void ManipulatorConfiguration() {

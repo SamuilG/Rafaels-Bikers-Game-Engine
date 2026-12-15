@@ -153,6 +153,29 @@ void PreflightSceneDocumentResources(const Json& document, const fs::path& asset
     (void)DecodeModels(document, assetRoot);
 }
 
+Json NewSceneDocument() {
+    CameraController camera;
+    InitializeDefaultGameCamera(camera, PlayerState{});
+    const auto pose = Matrix(camera.State().camera2world);
+    LightComponent sun;
+    sun.type = LightType::Directional;
+    sun.primaryDirectional = true;
+    sun.color = {1.2f, 0.95f, 0.8f};
+    sun.intensity = 2.5f;
+    sun.range = 0;
+    sun.direction = NormalizeLightDirection({0.5f, -1.0f, 0.3f});
+    const Json status{{"visible", true}, {"physics", false}};
+    return {{"schemaVersion", 1}, {"models", Json::array()}, {"particles", Json::array()},
+        {kSceneRenderSettings, SerializeRenderSettings(RenderSettings{})},
+        {"entities", Json::array({
+            {{"id", NewSceneIdentity()}, {"name", kGameCameraEntityName}, {"parent", nullptr},
+             {"transform", pose}, {"status", status}, {"layer", 0},
+             {"camera", {{"settings", SerializeCameraSettings(CameraSettings::FromState(camera.State()))}, {"freeTransform", pose}}}},
+            {{"id", NewSceneIdentity()}, {"name", "MainSun"}, {"parent", nullptr},
+             {"transform", Matrix(glm::mat4(1))}, {"status", status}, {"layer", 0}, {"light", SerializeLight(sun)}}
+        })}};
+}
+
 Json CaptureSceneDocument(SceneManager& scene, RenderSystem& renderer) {
     Json result{{"schemaVersion", 1}, {"models", Json::array()}, {"entities", Json::array()}, {"particles", Json::array()}};
     result[kSceneRenderSettings] = SerializeRenderSettings(renderer.GetRenderSettings());

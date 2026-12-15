@@ -6,6 +6,10 @@ enum class CameraMode { Follow, Free, Portal, Cinematic };
 
 // Published camera snapshot. CameraController exposes this only by const reference.
 struct CameraState {
+    static constexpr float kDefaultMoveSpeed = 2.0f;
+    static constexpr float kMinMoveSpeed = 0.1f;
+    static constexpr float kMaxMoveSpeed = 200.0f;
+
     CameraMode mode = CameraMode::Follow;
     bool thirdPersonMode = true;
     // Third-person camera occlusion cutout controls.
@@ -20,6 +24,7 @@ struct CameraState {
     float targetFov = 85.0f;
     float nearPlane = 0.1f;
     float farPlane = 1000.0f;
+    float moveSpeed = kDefaultMoveSpeed; // Free-camera units per second.
     float Yaw = 0.0f, Pitch = 0.0f, Distance = 5.0f;
     float targetYaw = 0.0f, targetPitch = 0.0f, targetDistance = 5.0f;
     float cameraIdleTimer = 0.0f;
@@ -37,8 +42,8 @@ struct CameraState {
     glm::mat4 portalCameraExitSurface = glm::mat4(1.0f);
     glm::mat4 portalCameraInverseExitSurface = glm::mat4(1.0f);
 
-    glm::vec3 OcclusionTarget(const glm::vec3& playerPosition) const {
-        return playerPosition + glm::vec3(0.0f, occlusionTargetHeight, 0.0f);
+    glm::vec3 OcclusionTarget(const glm::vec3& playerPosition, float bikeScale = 1.0f) const {
+        return playerPosition + glm::vec3(0.0f, occlusionTargetHeight * bikeScale, 0.0f);
     }
 };
 

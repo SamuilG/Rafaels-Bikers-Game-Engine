@@ -30,7 +30,7 @@ public:
 
         // Preserve the demo's speed-derived presentation values. These are not
         // a stamina simulation or a completed race/lap-recording system.
-        mState.energy = std::clamp(1.0f - mState.speedKmh / 60.0f, 0.0f, 1.0f);
+        mState.energy = std::clamp(1.0f - mState.speedKmh / (60.0f * player.bikeScale), 0.0f, 1.0f);
         mState.stamina = mState.energy;
         mState.isLowEnergy = mState.energy <= 0.25f;
         mState.warningColor = mState.isLowEnergy

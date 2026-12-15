@@ -69,6 +69,7 @@ float rcVisibility(ivec2 receiver, ivec2 pixel, float z0, float z1) {
         float tolerance = max(0.025, expected * 0.01) + abs(z1 - z0) * 0.5 / float(span);
         float gap = abs(linearDepth(depth) - expected);
         visibility = min(visibility, 1.0 - smoothstep(tolerance, 2.0 * tolerance, gap));
+        if (visibility <= 0.0) return 0.0;
     }
     return visibility;
 }

@@ -10,9 +10,13 @@ vec4 integrateProbe(ivec2 probe, ivec2 bins, vec3 normal) {
     vec2 phase = rcPhase(probe);
     vec4 sum = vec4(0.0);
     float total = 0.0;
-    for (int y = 0; y < bins.y; ++y) for (int x = 0; x < bins.x; ++x) {
+    // rcDirection pairs each bin with its antipode. Exactly one is in
+    // the receiver hemisphere, even if its normal differs from the probe.
+    for (int y = 0; y < bins.y; ++y) for (int x = 0; x < bins.x / 2; ++x) {
         ivec2 bin = ivec2(x, y);
-        float cosine = max(dot(normal, rcDirection(bin, bins, phase)), 0.0);
+        float projected = dot(normal, rcDirection(bin, bins, phase));
+        if (projected < 0.0) bin = ivec2(x + bins.x / 2, bins.y - 1 - y);
+        float cosine = abs(projected);
         vec4 ray = texelFetch(rcIntervals, probe * bins + bin, 0);
         sum += vec4(ray.rgb, 1.0 - ray.a) * cosine;
         total += cosine;

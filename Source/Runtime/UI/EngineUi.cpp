@@ -82,9 +82,30 @@ namespace engine {
         std::string s_CurrentDirectory = "Assets";
         char s_NewFolderName[128] = "NewFolder";
         std::string s_CreateFolderError;
-        std::string s_PendingProjectPath;
-        bool s_PendingNewProject = false;
-        bool s_ConfirmProjectChange = false;
+        enum class WorkspaceChange { None, OpenProject, CloseProject, OpenScene, NewScene, SaveSceneAs };
+
+        // Menus close before the modal opens. Hold a copy of the destination,
+        // since saving in the modal may replace the host's scene list.
+        struct WorkspaceDialog {
+            WorkspaceChange action = WorkspaceChange::None;
+            std::string target;
+            char name[512]{};
+            bool opening = false;
+
+            void Request(WorkspaceChange change, const std::string& destination = {}) {
+                action = change;
+                target = destination;
+                name[0] = '\0';
+                opening = true;
+            }
+        };
+        WorkspaceDialog s_WorkspaceDialog;
+
+        const char* SceneName(const EditorProjectActions& project, const std::string& id) {
+            for (const auto& entry : project.scenes)
+                if (entry.id == id) return entry.name.c_str();
+            return id.c_str();
+        }
 
         std::string ChooseProjectFile(const std::string& currentProject) {
 #if defined(_WIN32)
@@ -203,6 +224,64 @@ namespace engine {
 
         std::string PanelTitle(const char* label, const char* id) {
             return std::string(_SL(label)) + "###" + id;
+        }
+
+        template<class Submit>
+        void DrawWorkspaceDialog(EditorProjectActions& project, const Submit& submit) {
+            auto& dialog = s_WorkspaceDialog;
+            const bool create = dialog.action == WorkspaceChange::NewScene;
+            const bool copy = dialog.action == WorkspaceChange::SaveSceneAs;
+            const bool needsProject = (create || copy) && project.projectFile.empty();
+            const auto title = PanelTitle(create ? "New Scene" : copy ? "Save Scene As" : "Save current scene?",
+                "SaveBeforeProjectChange");
+            if (dialog.opening) {
+                ImGui::OpenPopup(title.c_str());
+                dialog.opening = false;
+            }
+            if (!ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 520.0f);
+            bool entered = false;
+            if (create || copy) {
+                ImGui::TextUnformatted(_SL("Scene name"));
+                if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+                ImGui::SetNextItemWidth(420.0f);
+                entered = ImGui::InputText("##SceneName", dialog.name, sizeof(dialog.name), ImGuiInputTextFlags_EnterReturnsTrue);
+                if (ImGui::IsItemEdited()) project.error.clear();
+                if (needsProject)
+                    ImGui::TextUnformatted(_SL("Choose a project file first. Your current scene will be saved as Main."));
+                if (copy)
+                    ImGui::TextUnformatted(_SL("Continue editing a copy. The original scene file stays unchanged."));
+            }
+            if (dialog.action == WorkspaceChange::OpenScene)
+                ImGui::Text(_SL("Open scene  %s"), SceneName(project, dialog.target));
+            if (!needsProject && !copy) {
+                if (!project.activeScene.empty())
+                    ImGui::Text(_SL("Current scene  %s"), SceneName(project, project.activeScene));
+                ImGui::TextUnformatted(_SL("Discard loses changes since the last save."));
+            }
+            if (!project.error.empty()) ImGui::TextColored(ImVec4(0.85f, 0.2f, 0.15f, 1.0f), "%s", project.error.c_str());
+            ImGui::PopTextWrapPos();
+
+            const bool validName = !(create || copy) || std::string_view(dialog.name).find_first_not_of(" \t\r\n") != std::string_view::npos;
+            ImGui::BeginDisabled(!validName);
+            const bool save = ImGui::Button(create ? _SL("Save and Create") : _SL("Save")) || entered;
+            bool discard = false;
+            if (!needsProject && !copy) {
+                ImGui::SameLine();
+                discard = ImGui::Button(create ? _SL("Discard and Create") : _SL("Discard"));
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            const bool cancel = ImGui::Button(_SL("Cancel")) || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+            // Keep the input and error visible on failed saves or a cancelled file picker.
+            const bool saveCurrent = save && (!copy || needsProject);
+            if (cancel || (validName && (save || discard) && submit(saveCurrent))) {
+                project.error.clear();
+                dialog = {};
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
         }
 
         const char* RenderPathLabel(RenderPath path) {
@@ -984,7 +1063,7 @@ namespace engine {
 	}
 
 
-	void EngineUi::DrawSceneViewport(VkDescriptorSet sceneTexId, RenderSystem* renderSys, SceneManager* sceneManager, EditorSceneAdapter& editorScene, const glm::mat4& view, glm::mat4& proj, flecs::entity_t& selected_id, EditorState& editor, const RenderSettings& render) {
+	void EngineUi::DrawSceneViewport(VkDescriptorSet sceneTexId, RenderSystem* renderSys, SceneManager* sceneManager, EditorSceneAdapter& editorScene, glm::mat4& view, glm::mat4& proj, flecs::entity_t& selected_id, EditorState& editor, const RenderSettings& render) {
 		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
 		ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, editor.showEngineUi ? 1.0f : 0.0f);
 		ImGui::PushStyleColor(ImGuiCol_WindowBg, editor.showEngineUi
@@ -1042,11 +1121,11 @@ namespace engine {
             if ((particle && editor.gizmos.tool != EditorTransformTool::Select) ||
                 ((camera || light) && editor.gizmos.tool == EditorTransformTool::Scale))
                 editor.gizmos.tool = EditorTransformTool::Move;
-            const auto toolbar = editor_gizmo::DrawToolbar(editor.gizmos, particle || hasEntity,
-                canTransform, particle, camera || light, editor.showPlayerCameraIcon, editor.showPlayerCameraFrustum,
-                editor.playerCameraFrustumUseFarClip, editor.playerCameraFrustumPreviewDistance);
+            const auto toolbar = editor_gizmo::DrawToolbar(editor, particle || hasEntity,
+                canTransform, particle, camera || light, renderSys ? &renderSys->GetGameCameraState() : nullptr);
             toolbarHovered = toolbar.hovered;
             frameSelection = toolbar.focus;
+            if (toolbar.alignedCamera) view = glm::inverse(editor.sceneCamera.State().camera2world);
             if (editor.isSceneViewportFocused && !mouseCaptured && !ImGui::GetIO().WantTextInput &&
                 !ImGui::GetIO().KeyCtrl && !ImGui::GetIO().KeyAlt && !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() &&
                 !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) &&
@@ -2659,6 +2738,9 @@ namespace engine {
         if (selected_id != 0 && !inspected.alive) selected_id = 0;
         if (editor.showEntityInspector && (selected_id == 0 || !editorScene.Scene())) {
             if (ImGui::Begin(PanelTitle("Entity Inspector", "EntityInspector").c_str(), &editor.showEntityInspector)) {
+                ImGui::SeparatorText(_SL("Scene Viewport Camera"));
+                editor_gizmo::DrawSceneCameraSpeed(editor.sceneCamera);
+                ImGui::Spacing();
                 ImGui::TextWrapped("Select an entity in the hierarchy or scene viewport to inspect its components.");
                 if (editor.activeParticleIndex >= 0 && ImGui::Button("Open Particles")) editor.showParticlePanel = true;
             }
@@ -2690,6 +2772,8 @@ namespace engine {
 					// 可见性切换组件// Visibility Toggle Component
                     const auto entity = editorScene.SelectedEntity();
                     const bool isCamera = entity.has<GameCameraComponent>();
+                    if (ImGui::CollapsingHeader(_SL("Scene Viewport Camera")))
+                        editor_gizmo::DrawSceneCameraSpeed(editor.sceneCamera);
                     if (!isCamera) {
                         static flecs::entity_t renameId = 0;
                         static char name[1024] = {};
@@ -2884,13 +2968,15 @@ namespace engine {
 	}
 
     void EngineUi::DrawMainMenuBar(RenderSystem* renderSys, SceneManager* sceneManager, EditorState& editor, RenderSettings& render, const RenderCapabilities& capabilities, bool& appRunning, EditorPlayController* play) {
-        if (!editor.showEngineUi) return;
+        if (!editor.showEngineUi || !appRunning) return;
         const auto showPlayTransition = [](const char* message) {
             ShowToast(message);
             // The next frame may block on scene initialization: show full opacity now.
             s_ToastTimer = TOAST_DURATION - 0.2f;
         };
         EditorProjectActions* project = renderSys ? &renderSys->ProjectActions() : nullptr;
+        const bool hasCatalog = project && (project->genericScene || !project->scenes.empty());
+        const bool documentScene = project && static_cast<bool>(project->saveProject);
         const std::string snapshotPath = project && !project->snapshotFile.empty()
             ? project->snapshotFile : "Assets/MySceneSave.json";
         const auto reportError = [&](const std::string& error) {
@@ -2899,7 +2985,7 @@ namespace engine {
             ShowToast(error);
             editor.showConsole = true;
         };
-        const auto openProject = [&](const std::string& path, bool discardConfirmed = false) {
+        const auto openProject = [&](const std::string& path) {
             if (path.empty()) return;
             if (play && play->IsPlaying()) {
                 ShowToast("Stop Play mode before opening another project");
@@ -2909,10 +2995,8 @@ namespace engine {
                 reportError("This host does not support opening projects.");
                 return;
             }
-            if (project->genericScene && !discardConfirmed) {
-                s_PendingProjectPath = path;
-                s_PendingNewProject = false;
-                s_ConfirmProjectChange = true;
+            if (hasCatalog) {
+                s_WorkspaceDialog.Request(WorkspaceChange::OpenProject, path);
                 return;
             }
             try {
@@ -2929,25 +3013,27 @@ namespace engine {
             }
             catch (const std::exception& error) { reportError(error.what()); }
         };
-        const auto snapshot = [&](bool save) {
+        const auto snapshot = [&](bool save) -> bool {
             if (play && play->IsPlaying()) {
                 ShowToast("Stop Play mode before saving or loading the editable scene");
-                return;
+                return false;
             }
             try {
                 const bool ok = save ? SaveProject(sceneManager, renderSys, snapshotPath)
                                      : LoadProject(sceneManager, renderSys, snapshotPath);
                 ShowToast(ok ? (save ? "Scene snapshot saved" : "Scene snapshot loaded") : "Snapshot failed - see Console");
                 if (!ok) editor.showConsole = true;
+                return ok;
             }
             catch (const std::exception& error) { reportError(error.what()); }
+            return false;
         };
         const auto saveProject = [&](bool saveAs) -> bool {
             if (play && play->IsPlaying()) {
                 ShowToast("Stop Play mode before saving the editable project");
                 return false;
             }
-            if (!project || !project->genericScene || !project->saveProject) return false;
+            if (!documentScene || (saveAs && !project->genericScene)) return false;
             try {
                 const auto path = saveAs || project->projectFile.empty()
                     ? ChooseSaveProjectFile(project->projectFile) : project->projectFile;
@@ -2957,7 +3043,7 @@ namespace engine {
                 if (!error.empty()) reportError(error);
                 else {
                     LogPrintf("[Project] Saved project: %s\n", project->projectFile.c_str());
-                    ShowToast("Project and scene saved");
+                    ShowToast(project->genericScene ? _SL("Project and scene saved") : _SL("Scene saved"));
                     return true;
                 }
             }
@@ -2966,10 +3052,8 @@ namespace engine {
         };
         const auto newProject = [&]() {
             if (!project || !project->closeProject) return;
-            if (project->genericScene) {
-                s_PendingProjectPath.clear();
-                s_PendingNewProject = true;
-                s_ConfirmProjectChange = true;
+            if (hasCatalog) {
+                s_WorkspaceDialog.Request(WorkspaceChange::CloseProject);
             }
             else {
                 project->closeProject();
@@ -2977,14 +3061,15 @@ namespace engine {
             }
         };
         // UI authoring owns its own save shortcut. Do not handle project keys while typing.
-        if (!ImGui::GetIO().WantTextInput && !(editor.showGameUiEditor && UIEditorWindow::WantsKeyboardCapture()) && ImGui::GetIO().KeyCtrl) {
+        if (!ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup) &&
+            !(editor.showGameUiEditor && UIEditorWindow::WantsKeyboardCapture()) && ImGui::GetIO().KeyCtrl) {
             if (ImGui::IsKeyPressed(ImGuiKey_S, false)) {
-                if (project && project->genericScene) saveProject(ImGui::GetIO().KeyShift);
+                if (documentScene) saveProject(ImGui::GetIO().KeyShift);
                 else if (!ImGui::GetIO().KeyShift) snapshot(true);
             }
             if (ImGui::IsKeyPressed(ImGuiKey_O, false)) {
                 if (ImGui::GetIO().KeyShift) {
-                    if (!project || !project->genericScene) snapshot(false);
+                    if (!documentScene) snapshot(false);
                 }
                 else if (project && project->openProject) browseProject();
             }
@@ -3000,7 +3085,7 @@ namespace engine {
             return;
         }
         if (ImGui::BeginMenu(_SL("File"))) {
-            if (ImGui::MenuItem("New Project", nullptr, false,
+            if (ImGui::MenuItem(_SL("New Project"), nullptr, false,
                 project && static_cast<bool>(project->closeProject) && (!play || !play->IsPlaying()))) {
                 newProject();
             }
@@ -3017,18 +3102,49 @@ namespace engine {
                 catch (const std::exception& error) { reportError(error.what()); }
             }
             ImGui::Separator();
-            if (project && project->genericScene) {
-                const bool canSave = static_cast<bool>(project->saveProject) && (!play || !play->IsPlaying());
-                if (ImGui::MenuItem("Save Project", "Ctrl+S", false, canSave)) saveProject(false);
-                if (ImGui::MenuItem("Save Project As...", "Ctrl+Shift+S", false, canSave)) saveProject(true);
-                ImGui::TextDisabled("%s", project->projectFile.empty() ? "Unsaved project" : project->projectFile.c_str());
-                ImGui::TextWrapped("Saves the scene and its Assets in a companion .steer folder beside the project file.");
+            const bool canSave = !play || (!play->IsPlaying() && play->PendingCommand() == EditorPlayController::Command::None);
+            if (documentScene) {
+                if (ImGui::MenuItem(project->genericScene ? _SL("Save Project") : _SL("Save Scene"), "Ctrl+S", false, canSave))
+                    saveProject(false);
+                if (project->genericScene && ImGui::MenuItem(_SL("Save Project As..."), "Ctrl+Shift+S", false, canSave))
+                    saveProject(true);
+                ImGui::TextDisabled("%s", project->projectFile.empty() ? _SL("Unsaved project") : project->projectFile.c_str());
             }
             else {
-                if (ImGui::MenuItem(_SL("Save Scene Snapshot"), "Ctrl+S", false, !play || !play->IsPlaying())) snapshot(true);
-                if (ImGui::MenuItem(_SL("Load Scene Snapshot"), "Ctrl+Shift+O", false, !play || !play->IsPlaying())) snapshot(false);
+                if (ImGui::MenuItem(_SL("Save Scene Snapshot"), "Ctrl+S", false, canSave)) snapshot(true);
+                if (ImGui::MenuItem(_SL("Load Scene Snapshot"), "Ctrl+Shift+O", false, canSave)) snapshot(false);
                 ImGui::TextDisabled("%s", snapshotPath.c_str());
-                ImGui::TextWrapped("This native project uses its compiled game module. Snapshots preserve supported overrides, not a complete scene.");
+            }
+            if (hasCatalog) {
+                ImGui::Separator();
+                if (!project->activeScene.empty())
+                    ImGui::Text(_SL("Current scene  %s"), SceneName(*project, project->activeScene));
+                if (!project->startupScene.empty())
+                    ImGui::TextDisabled(_SL("Startup scene  %s"), SceneName(*project, project->startupScene));
+                if (project->newScene && ImGui::MenuItem(_SL("New Scene..."), nullptr, false, canSave))
+                    s_WorkspaceDialog.Request(WorkspaceChange::NewScene);
+                if (ImGui::BeginMenu(_SL("Open Scene"), canSave && project->openScene && !project->scenes.empty())) {
+                    for (const auto& entry : project->scenes) {
+                        const bool current = entry.id == project->activeScene;
+                        const char* tag = entry.id == project->startupScene ? _SL("Startup") : nullptr;
+                        ImGui::PushID(entry.id.c_str());
+                        if (ImGui::MenuItem(entry.name.c_str(), tag, current, !current))
+                            s_WorkspaceDialog.Request(WorkspaceChange::OpenScene, entry.id);
+                        ImGui::PopID();
+                    }
+                    ImGui::EndMenu();
+                }
+                if (project->saveSceneAs && ImGui::MenuItem(_SL("Save Scene As..."), nullptr, false, canSave))
+                    s_WorkspaceDialog.Request(WorkspaceChange::SaveSceneAs);
+                if (project->setStartupScene && ImGui::MenuItem(_SL("Set as Startup Scene"), nullptr, false, canSave &&
+                    !project->projectFile.empty() && project->activeScene != project->startupScene)) {
+                    try {
+                        const auto error = project->setStartupScene();
+                        if (error.empty()) ShowToast(_SL("Startup scene updated"));
+                        else reportError(error);
+                    }
+                    catch (const std::exception& error) { reportError(error.what()); }
+                }
             }
             ImGui::Separator();
             if (ImGui::MenuItem(_SL("Exit Engine"), "F4")) appRunning = false;
@@ -3053,8 +3169,12 @@ namespace engine {
                 }
                 catch (const std::exception& error) { reportError(error.what()); }
             }
-            ImGui::TextWrapped("Play runs inside Game Viewport. Stop restores the editable scene, including unsaved changes.");
-            ImGui::TextWrapped("The separate window command loads the saved project. Save before launching it to include edits.");
+            if (project && project->genericScene) {
+                ImGui::TextWrapped("%s", _SL("Play runs the current scene. A separate window runs the saved startup scene."));
+            } else {
+                ImGui::TextWrapped("Play runs inside Game Viewport. Stop restores the editable scene, including unsaved changes.");
+                ImGui::TextWrapped("The separate window command loads the saved project. Save before launching it to include edits.");
+            }
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu(_SL("Window"))) {
@@ -3193,43 +3313,44 @@ namespace engine {
         ImGui::EndMainMenuBar();
         if (play) ImGui::PopStyleVar();
 
-        if (s_ConfirmProjectChange) {
-            ImGui::OpenPopup("Save current project?###SaveBeforeProjectChange");
-            s_ConfirmProjectChange = false;
-        }
-        if (ImGui::BeginPopupModal("Save current project?###SaveBeforeProjectChange", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-            ImGui::TextUnformatted("Save your current scene before changing projects?");
-            ImGui::TextUnformatted("Discard continues without saving changes since the last save.");
-            bool proceed = false;
-            if (ImGui::Button("Save", ImVec2(100.0f, 0.0f))) proceed = saveProject(false);
-            ImGui::SameLine();
-            if (ImGui::Button("Discard", ImVec2(100.0f, 0.0f))) proceed = true;
-            ImGui::SameLine();
-            if (ImGui::Button("Cancel", ImVec2(100.0f, 0.0f))) {
-                s_PendingProjectPath.clear();
-                s_PendingNewProject = false;
-                ImGui::CloseCurrentPopup();
-            }
-            if (proceed) {
-                ImGui::CloseCurrentPopup();
-                if (s_PendingNewProject && project && project->closeProject) {
-                    project->closeProject();
-                    appRunning = false;
+        if (!appRunning) return;
+        if (project && s_WorkspaceDialog.action != WorkspaceChange::None) {
+            DrawWorkspaceDialog(*project, [&](bool saveCurrent) {
+                if (play && (play->IsPlaying() || play->PendingCommand() != EditorPlayController::Command::None)) return false;
+                if (saveCurrent && !(documentScene ? saveProject(false) : snapshot(true))) return false;
+                const auto& dialog = s_WorkspaceDialog;
+                try {
+                    std::string error;
+                    switch (dialog.action) {
+                    case WorkspaceChange::OpenProject: error = project->openProject(dialog.target); break;
+                    case WorkspaceChange::CloseProject: project->closeProject(); break;
+                    case WorkspaceChange::OpenScene: error = project->openScene(dialog.target); break;
+                    case WorkspaceChange::NewScene: error = project->newScene(dialog.name); break;
+                    case WorkspaceChange::SaveSceneAs:
+                        error = project->saveSceneAs(dialog.name, CaptureSceneDocument(*sceneManager, *renderSys));
+                        break;
+                    default: return false;
+                    }
+                    if (!error.empty()) { reportError(error); return false; }
+                    if (dialog.action == WorkspaceChange::SaveSceneAs)
+                        ShowToast(_SL("Scene copy saved"));
+                    else
+                        appRunning = false; // The host changes worlds after the frame ends.
+                    return true;
                 }
-                else openProject(s_PendingProjectPath, true);
-                s_PendingProjectPath.clear();
-                s_PendingNewProject = false;
-            }
-            ImGui::EndPopup();
+                catch (const std::exception& error) { reportError(error.what()); return false; }
+            });
+            return;
         }
 
-        if (project && !project->error.empty() && !ImGui::IsPopupOpen("Project Error###EditorProjectError"))
-            ImGui::OpenPopup("Project Error###EditorProjectError");
-        if (ImGui::BeginPopupModal("Project Error###EditorProjectError", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        const auto errorTitle = PanelTitle("Project Error", "EditorProjectError");
+        if (project && !project->error.empty() && !ImGui::IsPopupOpen(errorTitle.c_str()))
+            ImGui::OpenPopup(errorTitle.c_str());
+        if (ImGui::BeginPopupModal(errorTitle.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
             ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 560.0f);
             ImGui::TextUnformatted(project ? project->error.c_str() : "Project action failed.");
             ImGui::PopTextWrapPos();
-            if (ImGui::Button("OK", ImVec2(100.0f, 0.0f))) {
+            if (ImGui::Button(_SL("OK"), ImVec2(100.0f, 0.0f))) {
                 if (project) project->error.clear();
                 ImGui::CloseCurrentPopup();
             }
@@ -3239,9 +3360,7 @@ namespace engine {
 
     void EngineUi::ResetForNewProject() {
         ResetFrameGraphPanel();
-        s_PendingProjectPath.clear();
-        s_PendingNewProject = false;
-        s_ConfirmProjectChange = false;
+        s_WorkspaceDialog = {};
         s_ResetEditorLayout = false;
         s_CurrentDirectory = "Assets";
         std::snprintf(s_NewFolderName, sizeof(s_NewFolderName), "%s", "NewFolder");

@@ -192,9 +192,19 @@ void ModeAndTakeover() {
     std::puts("PASS mode popup preserves pose; temporary camera owners lock real controls");
 }
 
+void MoveSpeed() {
+    Fixture f;
+    f.Number("MoveSpeed", "18.5");
+    Near(f.Camera().settings.moveSpeed, 18.5f, "free flight speed is editable through the inspector");
+    Require(f.Camera().moveSpeedDirty && !f.Camera().settingsDirty, "speed input must not schedule a camera pose change");
+    Require(engine::ApplyGameCameraEdits(f.world, f.controller, engine::PlayerState{}), "speed setting reaches controller");
+    Near(f.controller.State().moveSpeed, 18.5f, "controller receives the authored movement speed");
+    std::puts("PASS real speed input independently edits the authored camera movement speed");
+}
+
 void Language() {
     Fixture f;
-    const char* controls[] = {"Mode", "AutomaticFov", "Fov", "NearClip", "FarClip", "Yaw", "Pitch",
+    const char* controls[] = {"Mode", "MoveSpeed", "AutomaticFov", "Fov", "NearClip", "FarClip", "Yaw", "Pitch",
         "Distance", "ResetOrbit", "OcclusionEnabled", "FadeSpeed", "TargetHeight"};
     std::unordered_map<ImGuiID, std::string> english;
     for (const char* control : controls) english.emplace(f.Id(control), f.Control(control).label);
@@ -220,7 +230,7 @@ void Language() {
 
 void NarrowLayout() {
     Fixture f(300.0f);
-    const char* controls[] = {"Mode", "AutomaticFov", "Fov", "NearClip", "FarClip", "Yaw", "Pitch",
+    const char* controls[] = {"Mode", "MoveSpeed", "AutomaticFov", "Fov", "NearClip", "FarClip", "Yaw", "Pitch",
         "Distance", "ResetOrbit", "OcclusionEnabled", "FadeSpeed", "TargetHeight"};
     for (const auto language : {engine::Language::English, engine::Language::Chinese}) {
         engine::Translator::SetLanguage(language);
@@ -257,6 +267,7 @@ int main() {
     LensAndOrbit();
     Occlusion();
     ModeAndTakeover();
+    MoveSpeed();
     Language();
     NarrowLayout();
     std::puts("PASS all camera inspector tests (real ImGui and Flecs, no graphics backend)");

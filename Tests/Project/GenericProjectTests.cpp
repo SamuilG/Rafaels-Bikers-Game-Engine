@@ -320,6 +320,123 @@ static void SaveRoundTrip() {
     std::puts("PASS Unicode Save As, repeated Save, new assets, own-root Save and relocated reopen");
 }
 
+static void MultipleScenesRoundTrip() {
+    Fixture fixture;
+    const auto path = fixture.root / "saved/World.steerproj";
+    const auto package = fixture.root / "saved/World.steer";
+    const auto mainScene = Document();
+    // A genuine single-scene project, independent of the current writer.
+    Write(package / "Assets/Shaders/example.spv", "shared shader");
+    Write(package / ".steer-project.json", R"({"schemaVersion":1,"project":"World.steerproj"})");
+    Write(package / "Scenes/Main.scene.json", mainScene.dump());
+    Write(path, R"({"schemaVersion":1,"contentModule":"scene","name":"World","startupScene":"main",
+        "assetRoot":"World.steer/Assets","sceneSnapshot":"World.steer/Scenes/Main.scene.json"})");
+    const auto legacy = ProjectDescriptor::Load(path);
+    Require(legacy.scenes.size() == 1 && legacy.Scene("main").name == "Main" &&
+        legacy.Scene("main").path == legacy.snapshotPath && legacy.ReadScene("main") == mainScene,
+        "legacy project did not provide its original Main scene");
+
+    auto level = mainScene;
+    level["entities"][1]["name"] = "第一关入口";
+    const auto upgraded = project_storage::AddScene(legacy, legacy.assetRoot, "  第一关  ", level);
+    const auto manifest = Json::parse(Read(path));
+    Require(manifest.at("schemaVersion") == 2 && !manifest.contains("sceneSnapshot") &&
+        upgraded.scenes.size() == 2 && upgraded.scenes.back().name == "第一关" &&
+        upgraded.startupScene == "main" && upgraded.snapshotPath == legacy.snapshotPath,
+        "adding a named scene failed to migrate the legacy project or changed startup");
+    const auto levelId = upgraded.scenes.back().id;
+    Require(upgraded.Scene(levelId).path != legacy.snapshotPath && upgraded.ReadScene(levelId) == level &&
+        upgraded.ReadScene("main") == mainScene, "Save Scene As overwrote the source scene");
+    const auto branched = project_storage::AddScene(upgraded, upgraded.assetRoot, "夜间版本", level);
+    const auto variantId = branched.scenes.back().id;
+    auto variant = level;
+    variant["entities"][1]["transform"][12] = 24;
+    project_storage::Save(path, branched.assetRoot, variant, &branched, variantId);
+    const auto edited = ProjectDescriptor::Load(path);
+    Require(edited.startupScene == "main" && edited.ReadScene("main") == mainScene &&
+        edited.ReadScene(levelId) == level && edited.ReadScene(variantId) == variant,
+        "editing a copy overwrote another level or changed the startup scene");
+    project_storage::SetStartupScene(edited, levelId);
+    const auto reopened = ProjectDescriptor::Load(path);
+    Require(reopened.startupScene == levelId && reopened.snapshotPath == reopened.Scene(levelId).path &&
+        reopened.ReadScene(levelId) == level && reopened.ReadScene(variantId) == variant,
+        "reopening did not select the requested startup scene with its saved content");
+
+    const auto destination = fixture.root / "export";
+    fs::create_directory(destination);
+    const auto copyName = fs::u8path("副本.steerproj");
+    auto pending = variant;
+    pending["entities"][2]["name"] = "仅在副本中";
+    project_storage::Save(destination / copyName, reopened.assetRoot, pending, &reopened, variantId);
+    Require(reopened.ReadScene(variantId) == variant, "Save Project As modified the original scene");
+    const auto moved = fixture.root / "moved";
+    fs::rename(destination, moved);
+    fs::rename(package, fixture.root / "original-assets-offline");
+    const auto copy = ProjectDescriptor::Load(moved / copyName);
+    Require(copy.scenes.size() == 3 && copy.startupScene == levelId && copy.Scene(variantId).name == "夜间版本" &&
+        copy.ReadScene("main") == mainScene && copy.ReadScene(levelId) == level && copy.ReadScene(variantId) == pending &&
+        Read(copy.assetRoot / "Shaders/example.spv") == "shared shader",
+        "relocated Save Project As lost a level, unsaved edit, shared asset, name, or startup choice");
+    std::puts("PASS legacy migration, independent scene edits, Unicode names, startup choice and multi-scene Save As");
+}
+
+static void MultipleSceneFailures() {
+    Fixture fixture;
+    const auto path = fixture.root / "saved/World.steerproj";
+    const auto mainScene = Document();
+    const auto original = project_storage::Save(path, fixture.root / "source/Assets", mainScene);
+    const auto project = project_storage::AddScene(original, original.assetRoot, "Bridge", mainScene);
+    const auto other = project.scenes.back();
+    const auto manifest = Read(path);
+    const auto mainFile = Read(project.snapshotPath);
+    const auto otherFile = Read(other.path);
+    for (const char* name : {"   ", "bridge", "  MAIN ", "../main", "a\\b", "a##b", ".", "..", "a\nb"})
+        Reject([&] { project_storage::AddScene(project, project.assetRoot, name, mainScene); }, "accepted an invalid or duplicate name");
+    Reject([&] { project_storage::AddScene(project, project.assetRoot, std::string(129, 'x'), mainScene); }, "accepted oversized name");
+    Reject([&] { project_storage::SetStartupScene(project, "missing"); }, "accepted an unknown startup ID");
+    Reject([&] { project_storage::Save(path, project.assetRoot, mainScene, &project, "missing"); }, "saved to an unknown scene ID");
+    Require(Read(path) == manifest && Read(project.snapshotPath) == mainFile && Read(other.path) == otherFile,
+        "failed scene operation changed a saved project");
+
+    const auto rejectManifest = [&](auto mutate, const char* message) {
+        auto value = Json::parse(manifest);
+        mutate(value);
+        Write(path, value.dump());
+        Reject([&] { ProjectDescriptor::Load(path); }, message);
+    };
+    rejectManifest([](Json& j) { j["startupScene"] = "missing"; }, "accepted unknown startup scene");
+    rejectManifest([](Json& j) { j["scenes"].clear(); }, "accepted empty scene list");
+    rejectManifest([](Json& j) { j["scenes"][1]["id"] = j["scenes"][0]["id"]; }, "accepted duplicate scene ID");
+    rejectManifest([](Json& j) { j["scenes"][1]["name"] = "MAIN"; }, "accepted duplicate scene name");
+    rejectManifest([](Json& j) { j["scenes"][1]["path"] = j["scenes"][0]["path"]; }, "accepted aliased scene files");
+    rejectManifest([](Json& j) { j["scenes"][1]["path"] = "../Outside.scene.json"; }, "accepted scene outside project");
+    rejectManifest([&](Json& j) { j["scenes"][1]["path"] = ProjectPathText(other.path); }, "accepted absolute scene path");
+    Write(path, manifest);
+
+    Write(other.path, "{broken");
+    const auto damaged = ProjectDescriptor::Load(path);
+    Require(damaged.ReadScene("main") == mainScene, "a damaged inactive scene blocked the startup scene");
+    Reject([&] { damaged.ReadScene(other.id); }, "opened a corrupt inactive scene");
+    Reject([&] { project_storage::SetStartupScene(damaged, other.id); }, "made a corrupt scene the startup scene");
+    Require(Read(path) == manifest, "failed startup change broke the last valid startup selection");
+    Write(other.path, otherFile);
+#ifdef _WIN32
+    // Fail at the final manifest replacement, after the extra scene has been staged.
+    const auto attributes = GetFileAttributesW(path.c_str());
+    Require(SetFileAttributesW(path.c_str(), attributes | FILE_ATTRIBUTE_READONLY) != 0, "cannot mark project read-only");
+    struct RestoreProjectAttributes {
+        fs::path path; DWORD attributes;
+        ~RestoreProjectAttributes() { SetFileAttributesW(path.c_str(), attributes); }
+    } restore{path, attributes};
+    Reject([&] { project_storage::AddScene(project, project.assetRoot, "Uncommitted", mainScene); }, "overwrote read-only manifest");
+    Require(Read(path) == manifest && Read(project.snapshotPath) == mainFile && Read(other.path) == otherFile,
+        "failed scene commit changed an existing file");
+    for (const auto& item : fs::directory_iterator(other.path.parent_path()))
+        Require(item.path() == other.path || item.path() == project.snapshotPath, "failed scene commit left an orphan file");
+#endif
+    std::puts("PASS scene catalog validation, lazy scene checks and rollback of a failed scene addition");
+}
+
 static void ResourcePreflight() {
     Fixture fixture;
     const auto assets=fixture.root/"source/Assets";
@@ -454,6 +571,7 @@ static void ImportExternalAssets() {
 
 int main() try {
     ValidateDocuments(); SaveRoundTrip(); ResourcePreflight(); FailurePreservesFiles();
+    MultipleScenesRoundTrip(); MultipleSceneFailures();
     ImportExternalAssets();
     std::puts("All generic project storage and schema tests passed.");
     return 0;

@@ -1191,7 +1191,7 @@ namespace engine {
             {
                 const auto& sceneCamera = mState->editor.showEngineUi
                     ? mState->editor.sceneCamera.State() : mState->camera.State();
-                const glm::mat4 view = glm::inverse(sceneCamera.camera2world);
+                glm::mat4 view = glm::inverse(sceneCamera.camera2world);
                 const auto canvas = ViewportPixelExtent(false);
                 auto gizmoProj = editor_viewport::CanvasProjection(sceneCamera, {canvas.width, canvas.height});
                 //3D 场景拖放接收器绘制视口上的拖放目标
@@ -1676,7 +1676,7 @@ namespace engine {
             if (renderingGameCamera && renderCamera.mode == CameraMode::Follow) {
                 constexpr float kOcclusionOuterRadius = 8.0f;
                 sceneUniforms.occlusionTargetAndRadius = glm::vec4(
-                    renderCamera.OcclusionTarget(mState->player.State().position), kOcclusionOuterRadius);
+                    renderCamera.OcclusionTarget(mState->player.State().position, mState->player.State().bikeScale), kOcclusionOuterRadius);
             }
             const glm::mat4 portalShardClipFromWorld = sceneUniforms.projCam;
 

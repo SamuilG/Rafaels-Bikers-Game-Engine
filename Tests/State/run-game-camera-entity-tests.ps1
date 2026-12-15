@@ -9,7 +9,7 @@ $vcvars = Join-Path $visualStudio 'VC/Auxiliary/Build/vcvars64.bat'
 New-Item -ItemType Directory -Force -Path $outputDirectory | Out-Null
 
 $arguments = @('/nologo', '/std:c++20', '/EHsc', '/MDd', '/Od', '/Zi', '/utf-8', '/MP2', '/Dflecs_STATIC=')
-foreach ($include in @('Source', 'ThirdParty/flecs-4.1.4/include', 'ThirdParty/glm/include')) { $arguments += '/I"' + (Join-Path $repoRoot $include) + '"' }
+foreach ($include in @('Source', 'ThirdParty/flecs-4.1.4/include', 'ThirdParty/glm/include', 'ThirdParty/imgui')) { $arguments += '/I"' + (Join-Path $repoRoot $include) + '"' }
 foreach ($source in @('Tests/State/GameCameraEntityTests.cpp', 'ThirdParty/flecs-4.1.4/distr/flecs.c')) { $arguments += '"' + (Join-Path $repoRoot $source) + '"' }
 $arguments += '/Fo"' + $outputDirectory + '\\"'
 $arguments += '/Fd"' + (Join-Path $outputDirectory 'compile.pdb') + '"'

@@ -22,7 +22,7 @@ namespace engine
     {
     }
 
-    void BikeController::Init(uint32_t chassisBodyID)
+    void BikeController::Init(uint32_t chassisBodyID, float bikeScale)
     {
         if (!m_joltPhysics || !m_player || chassisBodyID == JPH::BodyID::cInvalidBodyID) return;
 
@@ -30,7 +30,8 @@ namespace engine
         m_bicycle->chassisID = JPH::BodyID(chassisBodyID);
 
         JPH::BodyInterface& bi = m_joltPhysics->GetBodyInterface();
-        bi.SetGravityFactor(m_bicycle->chassisID, 1.5f);
+        m_player->SetBikeScale(bikeScale);
+        bi.SetGravityFactor(m_bicycle->chassisID, 1.5f * m_player->State().bikeScale);
         m_motionResetRevision = m_player->State().motionResetRevision;
         m_engineForce = 0.0f;
         m_lastPedal = -1;
@@ -85,21 +86,21 @@ namespace engine
         float currentYaw = std::atan2(-fwd.GetX(), -fwd.GetZ());
 
         JPH::Vec3 vel = bi.GetLinearVelocity(id);
-        const float speed = std::sqrt(vel.GetX() * vel.GetX() + vel.GetZ() * vel.GetZ());
-
-        float forwardX = -std::sin(currentYaw);
-        float forwardZ = -std::cos(currentYaw);
-        float signedSpeed = vel.GetX() * forwardX + vel.GetZ() * forwardZ;
-        m_bicycle->currentSpeed = signedSpeed;
+        // Tune steering and pedal response in full-size bike units. Convert forces
+        // and distances back to world units, keeping the same cadence and airtime.
+        const auto& player = m_player->State();
+        const float scale = player.bikeScale;
+        const float speed = player.ReferenceSpeed();
+        const float signedSpeed = m_bicycle->currentSpeed / scale;
 
         JPH::RVec3 centerPos = bi.GetPosition(id);
-        JPH::RRayCast ray{ centerPos, JPH::Vec3(0.0f, -1.8f, 0.0f) }; // Check 1.8 units below center of mass
+        JPH::RRayCast ray{ centerPos, JPH::Vec3(0.0f, -1.8f * scale, 0.0f) };
         JPH::RayCastResult hit;
         JPH::IgnoreSingleBodyFilter bodyFilter(id);
         bool isGrounded = m_joltPhysics->GetNarrowPhaseQuery().CastRay(ray, hit, { }, { }, bodyFilter);
 
-        if (input && m_player->State().jumpEnabled && isGrounded && input->IsGameplayActionPressed("Jump")) {
-            vel.SetY(vel.GetY() + 16.0f); // Higher impulse to counteract the 3x gravity
+        if (input && player.jumpEnabled && isGrounded && input->IsGameplayActionPressed("Jump")) {
+            vel.SetY(vel.GetY() + 16.0f * scale);
             bi.SetLinearVelocity(id, vel);
             if (m_audio) m_audio->PlayOneShot("SpringJump");
         }
@@ -167,7 +168,7 @@ namespace engine
             // 2. Ϊ�˴��ƾ���ƽ�⣬����������ʩ��һ��΢С��������������
             if (bi.GetAngularVelocity(id).LengthSq() < 0.1f) {
                 JPH::Vec3 rightDir = currentRot.RotateAxisX();
-                bi.AddImpulse(id, rightDir * 0.5f); // ������һ�²���
+                bi.AddImpulse(id, rightDir * (0.5f * scale)); // ������һ�²���
             }
 
             // 3. �ؼ���ֱ�� return������ִ���·��κ� SetRotation �� SetAngularVelocity �Ĵ���
@@ -198,7 +199,6 @@ namespace engine
         bi.SetRotation(id, finalRot, JPH::EActivation::Activate);
 
 
-        const float maxSpeed = 40.0f;
         float slipAngle = m_bicycle->steerAngle * 0.5f;
         if (signedSpeed < 0.0f) slipAngle = -slipAngle;
         float moveYaw = newYaw + slipAngle;
@@ -279,13 +279,13 @@ namespace engine
 
         if (std::abs(m_engineForce) > 10.0f) {
             // �����ġ�������ҲҪ�ĳ� m_engineForce
-            bi.AddForce(id, moveDirJPH * m_engineForce);
+            bi.AddForce(id, moveDirJPH * (m_engineForce * scale));
         }
 
         if (speed > 0.1f) {
             const float rollingFriction = 3.0f;
             float forceDir = signedSpeed > 0 ? -1.0f : 1.0f;
-            bi.AddForce(id, moveDirJPH * (speed * rollingFriction * forceDir));
+            bi.AddForce(id, moveDirJPH * (player.bikeSpeed * rollingFriction * forceDir));
         }
 
 

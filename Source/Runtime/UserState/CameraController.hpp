@@ -38,6 +38,7 @@ public:
         mState.automaticFov = settings.automaticFov;
         mState.nearPlane = settings.nearPlane;
         mState.farPlane = settings.farPlane;
+        mState.moveSpeed = settings.moveSpeed;
         mState.Yaw = mState.targetYaw = settings.yaw;
         mState.Pitch = mState.targetPitch = settings.pitch;
         mState.Distance = mState.targetDistance = settings.distance;
@@ -63,7 +64,7 @@ public:
         if (!std::isfinite(player.position.x) || !std::isfinite(player.position.y) ||
             !std::isfinite(player.position.z)) return false;
         const glm::vec3 right(std::cos(mState.Yaw), 0.0f, -std::sin(mState.Yaw));
-        mState.followTargetPos = player.position + right + glm::vec3(0.0f, -1.0f, 0.0f);
+        mState.followTargetPos = FollowTarget(player, right);
         const glm::vec3 target = mState.followTargetPos + glm::vec3(0.0f, 1.6f, 0.0f);
         const glm::vec3 offset(
             mState.Distance * std::cos(mState.Pitch) * std::sin(mState.Yaw),
@@ -122,6 +123,12 @@ public:
 
     void SetOcclusionFadeEnabled(bool enabled) {
         mState.occlusionFadeEnabled = enabled;
+    }
+
+    bool SetMoveSpeed(float speed) {
+        if (IsTakenOver() || !std::isfinite(speed)) return false;
+        mState.moveSpeed = std::clamp(speed, CameraState::kMinMoveSpeed, CameraState::kMaxMoveSpeed);
+        return true;
     }
 
     void SetOcclusionFadeCoverage(float coverage) {
@@ -184,6 +191,7 @@ public:
         mState.cameraFov = mState.targetFov;
         mState.nearPlane = previous.nearPlane;
         mState.farPlane = previous.farPlane;
+        mState.moveSpeed = previous.moveSpeed;
         mState.occlusionFadeEnabled = previous.occlusionFadeEnabled;
         mState.occlusionFadeCoverage = previous.occlusionFadeCoverage;
         mState.occlusionFadeSpeed = previous.occlusionFadeSpeed;
@@ -269,7 +277,7 @@ public:
                 right.y = 0.0f;
                 right = normalize_or(right, glm::vec3(std::cos(mState.Yaw), 0.0f, -std::sin(mState.Yaw)));
             }
-            mState.followTargetPos = player.position + right + glm::vec3(0.0f, -1.0f, 0.0f);
+            mState.followTargetPos = FollowTarget(player, right);
         }
         auto& cam = mState.camera2world;
         if (input.fovDelta != 0.0f) SetFov(mState.targetFov + input.fovDelta);
@@ -328,7 +336,7 @@ public:
 		float minAlignSpeed = 2.0f;
 		if (!mState.portalCameraActive && !input.holdAutoAlign &&
 			(mState.cameraIdleTimer > autoAlignDelay || player.isExtremeSpeed) &&
-			std::abs(player.bikeSpeed) > minAlignSpeed) {
+			std::abs(player.ReferenceSpeed()) > minAlignSpeed) {
 			float fullEffectDist = 2.0f;
 			float noEffectDist = 20.0f;
 			float distanceFactor = 1.0f - glm::clamp((mState.Distance - fullEffectDist) / (noEffectDist - fullEffectDist), 0.0f, 1.0f);
@@ -463,6 +471,12 @@ private:
         mFreeFlightOwnsDriveInput = false;
         HoldAutoAlign();
         return true;
+    }
+    static glm::vec3 FollowTarget(const PlayerState& player, const glm::vec3& right) {
+        // Scale the over-the-shoulder aim point with the rider. Portal and
+        // orbit cameras both add their 1.6 m eye offset to this target.
+        return player.position + right * player.bikeScale +
+            glm::vec3(0.0f, 0.6f * player.bikeScale - 1.6f, 0.0f);
     }
     static float FollowFovForDistance(float distance) {
         constexpr float minDistance = 2.0f, defaultDistance = 5.0f, maxDistance = 70.0f;

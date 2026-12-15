@@ -1,10 +1,12 @@
 #pragma once
 
-#include "../UserState/EditorGizmoSettings.hpp"
+#include "../UserState/EditorState.hpp"
 #include "EditorTheme.hpp"
+#include "SwitchLanguage.hpp"
 #include <imgui.h>
 #include <ImGuizmo/ImGuizmo.h>
 #include <array>
+#include <cfloat>
 #include <cmath>
 
 namespace engine::editor_gizmo {
@@ -48,12 +50,21 @@ inline void DrawVisibilityOptions(EditorGizmoSettings& settings, bool& cameraIco
     ImGui::SliderFloat("Handle size", &settings.handleSize, 0.07f, 0.25f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 }
 
-struct ToolbarResult { bool hovered = false; bool focus = false; };
+inline void DrawSceneCameraSpeed(CameraController& camera) {
+    float speed = camera.State().moveSpeed;
+    ImGui::TextUnformatted(_SL("Free Move Speed"));
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::SliderFloat("##SceneCameraMoveSpeed", &speed, CameraState::kMinMoveSpeed,
+        CameraState::kMaxMoveSpeed, "%.2f m/s", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp))
+        camera.SetMoveSpeed(speed);
+}
+
+struct ToolbarResult { bool hovered = false; bool focus = false; bool alignedCamera = false; };
 // A dedicated strip reserves its own pixels; no controls float over pickable geometry.
-inline ToolbarResult DrawToolbar(EditorGizmoSettings& settings, bool canFocus,
-    bool canTransform, bool moveOnly, bool noScale, bool& cameraIcon, bool& cameraFrustum,
-    bool& fullFrustum, float& previewDistance) {
+inline ToolbarResult DrawToolbar(EditorState& editor, bool canFocus, bool canTransform, bool moveOnly,
+    bool noScale, const CameraState* playerCamera) {
     ToolbarResult result;
+    auto& settings = editor.gizmos;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(4, 3));
     ImGui::BeginChild("SceneTools", ImVec2(0, ImGui::GetFrameHeight() * 2 + 12),
         ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
@@ -92,7 +103,17 @@ inline ToolbarResult DrawToolbar(EditorGizmoSettings& settings, bool canFocus,
     ImGui::SameLine();
     if (ImGui::Button(settings.visible ? "Gizmos" : "Gizmos (off)")) ImGui::OpenPopup("GizmoDisplay");
     if (ImGui::BeginPopup("GizmoDisplay")) {
-        DrawVisibilityOptions(settings, cameraIcon, cameraFrustum, fullFrustum, previewDistance);
+        ImGui::SeparatorText(_SL("Scene Viewport Camera"));
+        DrawSceneCameraSpeed(editor.sceneCamera);
+        ImGui::BeginDisabled(!playerCamera);
+        if (ImGui::Button(_SL("Align to Player Camera")) && playerCamera && editor.sceneCamera.RequestFree()) {
+            result.alignedCamera = editor.sceneCamera.SetFreeTransform(playerCamera->camera2world);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndDisabled();
+        ImGui::Separator();
+        DrawVisibilityOptions(settings, editor.showPlayerCameraIcon, editor.showPlayerCameraFrustum,
+            editor.playerCameraFrustumUseFarClip, editor.playerCameraFrustumPreviewDistance);
         ImGui::EndPopup();
     }
     result.hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) || ImGui::IsAnyItemActive() ||

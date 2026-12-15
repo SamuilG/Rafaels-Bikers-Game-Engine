@@ -14,15 +14,27 @@ layout(push_constant) uniform SsgiParameters {
 } ssgi;
 
 const uint ssgiHistoryValid = 1u;
+const uint ssgiVisibilitySlices = 8u;
 const uint ssgiAdaptiveSteps = 16u;
 const uint ssgiRadianceCascades = 32u;
 bool usesRc() { return (ssgi.flags & ssgiRadianceCascades) != 0u; }
+bool usesSlices() { return (ssgi.flags & ssgiVisibilitySlices) != 0u; }
+int sampleCount() { return int((ssgi.flags >> 8u) & 0xffu); }
+bool adaptiveSampling() { return (ssgi.flags & ssgiAdaptiveSteps) != 0u; }
 int rcDebugView() { return usesRc() ? int(ssgi.flags >> 24) : 0; }
 int rcSpacing(int level) { return ((ssgi.flags & 64u) != 0u ? 8 : 4) << level; }
 
 ivec2 ssgiSize() { return textureSize(ssgiDepth, 0); }
 ivec2 ssgiFullPixel(ivec2 halfPixel) { return min(halfPixel * 2 + 1, ssgiSize() - 1); }
 vec2 ssgiUv(ivec2 pixel) { return (vec2(pixel) + 0.5) / vec2(ssgiSize()); }
+
+// Map full-resolution pixel indices to the centers selected by ssgiFullPixel.
+// On odd axes the last two samples are one pixel apart instead of two.
+vec2 ssgiHalfGrid(vec2 pixel) {
+    vec2 extent = vec2(ssgiSize() - 1);
+    vec2 last = floor(extent * 0.5);
+    return clamp(max((pixel - 1.0) * 0.5, last + (pixel - extent)), vec2(0.0), last);
+}
 
 float linearDepth(float depth) {
     mat4 p = ssgi.projection;
@@ -50,8 +62,7 @@ bool reprojectGuide(sampler2D historyGuide, ivec2 pixel, vec4 guide, vec4 motion
     vec2 previousUv = ssgiUv(pixel) + motion.xy;
     if (!(motion.w >= 0.5 && motion.z > 0.0) ||
         !all(greaterThanEqual(previousUv, vec2(0.0))) || !all(lessThan(previousUv, vec2(1.0)))) return false;
-    // Map through the full-resolution grid to handle odd target sizes.
-    previous = ivec2(previousUv * vec2(ssgiSize())) / 2;
+    previous = ivec2(ssgiHalfGrid(vec2(pixel) + motion.xy * vec2(ssgiSize())) + 0.5);
     vec4 oldGuide = texelFetch(historyGuide, previous, 0);
     return oldGuide.w > 0.0 && dot(guide.xyz, oldGuide.xyz) >= normalThreshold &&
         abs(motion.z - oldGuide.w) <= max(0.035, motion.z * relativeDepthThreshold);

@@ -2,9 +2,15 @@
 
 #include <functional>
 #include <string>
+#include <vector>
 #include "ThirdParty/json/json.hpp"
 
 namespace engine {
+
+struct EditorSceneEntry {
+    std::string id;
+    std::string name;
+};
 
 // The editor submits host actions; it never destroys/reloads an Application
 // from inside a render frame. Empty callback results mean success.
@@ -19,6 +25,15 @@ struct EditorProjectActions {
     // A successful save binds this session to the chosen descriptor without
     // destroying its authoring world or changing the active asset directory.
     std::function<std::string(const std::string&, const nlohmann::json&)> saveProject;
+    // Scene IDs are independent of display names. Only changing the editing
+    // world (open/new) needs the host to restart after the frame.
+    std::vector<EditorSceneEntry> scenes;
+    std::string activeScene;
+    std::string startupScene;
+    std::function<std::string(const std::string&)> openScene;
+    std::function<std::string(const std::string&)> newScene;
+    std::function<std::string(const std::string&, const nlohmann::json&)> saveSceneAs;
+    std::function<std::string()> setStartupScene;
     std::function<void()> closeProject;
     std::function<std::string()> runProject;
 };

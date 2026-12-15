@@ -68,6 +68,13 @@ void TestSpeedAndDeathPresentation() {
     presentation.Update(kDt, player, level, frame, 71, 7);
     Near(presentation.State().speedFactor, 0.5f * 5.0f * kDt, "30 m/s targets half strength with the previous response");
     const float previous = presentation.State().speedFactor;
+    VehiclePresentation scaled;
+    PlayerState smaller = player;
+    smaller.bikeScale = 0.75f;
+    smaller.bikeSpeed *= smaller.bikeScale;
+    scaled.Update(kDt, smaller, level, frame, 71, 7);
+    Near(scaled.State().speedFactor, previous, "same speed effect on a proportionally slower bike");
+
     player.bikeSpeed = -40.0f;
     player.isAlive = false;
     player.deathFactor = 0.65f;

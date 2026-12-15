@@ -83,7 +83,7 @@ public:
         mState.portalTransition = BuildPortalTransition(level, entityId, bodyId);
 
         if (!frame.runSimulationSystems || !std::isfinite(dt) || dt <= 0.0f) return;
-        const float speed = std::isfinite(player.bikeSpeed) ? std::abs(player.bikeSpeed) : 0.0f;
+        const float speed = std::isfinite(player.bikeSpeed) ? std::abs(player.ReferenceSpeed()) : 0.0f;
         const float target = std::clamp((speed - 20.0f) / 20.0f, 0.0f, 1.0f);
         // Preserve the previous 5*dt response, while keeping long frames bounded.
         mState.speedFactor += (target - mState.speedFactor) * std::min(5.0f * dt, 1.0f);

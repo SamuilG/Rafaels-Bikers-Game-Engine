@@ -47,34 +47,35 @@ vec4 traceInterval(vec3 origin, vec3 direction, ivec2 receiver, float start, flo
         float depth = texelFetch(ssgiDepth, pixel, 0).r;
         if (depth >= 1.0 || clip.z < depth * clip.w) continue;
 
-        // Refine long steps before testing the surface slab. This keeps a
-        // narrow emitter from falling between the endpoints of a far step.
-        float delta = -(origin.z + direction.z * t) - linearDepth(depth);
-        if (delta > thickness) {
-            float low = t - stride;
-            for (int j = 0; j < 3; ++j) {
-                float mid = 0.5 * (low + t);
-                vec4 test = base + slope * mid;
-                vec2 coord = test.xy / test.w * 0.5 + 0.5;
-                ivec2 tap = clamp(ivec2(coord * vec2(ssgiSize())), ivec2(0), ssgiSize() - 1);
-                float d = texelFetch(ssgiDepth, tap, 0).r;
-                if (d < 1.0 && test.z >= d * test.w && any(notEqual(tap, receiver))) {
-                    t = mid;
-                    pixel = tap;
-                    uv = coord;
-                    delta = -(origin.z + direction.z * mid) - linearDepth(d);
-                } else low = mid;
-            }
-            if (delta > thickness) continue;
+        // Locate the first crossing even when the coarse endpoint is inside
+        // the slab. Otherwise a small camera movement can change the source
+        // texel by a whole step at an emitter boundary.
+        float low = t - stride;
+        for (int j = 0; j < 3; ++j) {
+            float mid = 0.5 * (low + t);
+            vec4 test = base + slope * mid;
+            vec2 coord = test.xy / test.w * 0.5 + 0.5;
+            ivec2 tap = clamp(ivec2(coord * vec2(ssgiSize())), ivec2(0), ssgiSize() - 1);
+            float d = texelFetch(ssgiDepth, tap, 0).r;
+            if (d < 1.0 && test.z >= d * test.w && any(notEqual(tap, receiver))) {
+                t = mid;
+                pixel = tap;
+                uv = coord;
+                depth = d;
+            } else low = mid;
         }
-        vec4 hit = surfaceGuide(pixel);
-        // Opaque backfaces and portal pixels block farther light but emit none.
+        // Reject unresolved silhouettes, portals and backfaces without
+        // importing light from a farther cascade through the blocker.
         extend = false;
-        if (hit.w <= 0.0) return vec4(0.0);
-        float facing = dot(rcRotation() * hit.xyz, -direction);
+        float delta = -(origin.z + direction.z * t) - linearDepth(depth);
+        if (delta > thickness || texelFetch(ssgiBright, pixel, 0).a > 1.5) return vec4(0.0);
+        vec3 normal = texelFetch(ssgiNormal, pixel, 0).xyz;
+        if (dot(normal, normal) < 0.25) return vec4(0.0);
+        float facing = dot(rcRotation() * normalize(normal), -direction);
         float edge = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
         float weight = smoothstep(0.02, 0.2, facing) * smoothstep(0.0, 0.04, edge) *
-            (1.0 - smoothstep(ssgi.radius * 0.8, ssgi.radius, t));
+            (1.0 - smoothstep(ssgi.radius * 0.8, ssgi.radius, t)) *
+            (1.0 - smoothstep(thickness * 0.65, thickness, delta));
         return vec4(texelFetch(radianceSource, pixel, 0).rgb * weight, 0.0);
     }
     return openRay;
@@ -94,6 +95,7 @@ void extendIntervals(ivec2 receiver, vec3 position, vec3 normal, int spacing,
         ivec2 probe = clamp(ivec2(floor(grid)) + ivec2(x, y), ivec2(0), rcGrid(spacing) - 1);
         vec2 bilinear = mix(1.0 - f, f, vec2(x, y));
         float w = bilinear.x * bilinear.y * rcWeight(receiver, rcPixel(probe, spacing), spacing, position, normal);
+        if (w <= 0.0) continue;
         ivec2 texel = probe * bins + child;
         sumA += w * texelFetch(rcIntervals, texel, 0);
         sumB += w * texelFetch(rcIntervals, texel + axis, 0);

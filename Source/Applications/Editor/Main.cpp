@@ -1,10 +1,9 @@
 #include "../ApplicationPaths.hpp"
+#include "SceneWorkspace.hpp"
 #include "Runtime/Core/Application.hpp"
 #include "Runtime/Project/ProjectDescriptor.hpp"
 #include "Runtime/Project/EditorProjectActions.hpp"
 #include "Runtime/Project/GenericProject.hpp"
-#include "Runtime/Project/ProjectStorage.hpp"
-#include "Runtime/Project/SceneDocument.hpp"
 #include "Runtime/Renderer/RenderSystem.hpp"
 #include "Runtime/Scene/blank.hpp"
 #include "Projects/Bikers/BikersProject.hpp"
@@ -17,19 +16,21 @@
 namespace {
 namespace fs = std::filesystem;
 
-engine::ApplicationOptions ProjectOptions(const engine::ProjectDescriptor& project) {
+engine::ApplicationOptions ProjectOptions(const engine::ProjectDescriptor& project, const std::string& editingScene = {}) {
     // Executable-owned registry: Engine has no dependency on native game modules.
-    if (project.contentModule == "bikers") return engine::bikers::CreateOptions(project, true);
-    if (project.contentModule == "scene") return engine::GenericProjectOptions(project, true);
+    if (project.contentModule == "bikers") return engine::bikers::CreateOptions(project, true, editingScene);
+    if (project.contentModule == "scene") return engine::GenericProjectOptions(project, true, editingScene);
     throw std::runtime_error("This editor has no registered content module: " + project.contentModule);
 }
 
-std::string RunProject(const fs::path& executable, const engine::ProjectDescriptor& project) {
+std::string RunProject(const fs::path& executable, const engine::ProjectDescriptor& project, const std::string& editingScene) {
     if (!fs::is_regular_file(executable))
         return "Build the Demo target for this configuration before running the project.";
 #ifdef _WIN32
     // No shell is involved; project paths are passed directly to the executable.
     std::wstring command = L"\"" + executable.wstring() + L"\" --project \"" + project.filePath.wstring() + L"\"";
+    if (project.contentModule == "bikers" && !project.scenes.empty())
+        command += L" --scene " + fs::path(project.Scene(editingScene).id).wstring();
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION process{};
@@ -61,18 +62,20 @@ int main(int argc, char** argv) try {
 #else
     const auto demoExecutable = executable.parent_path() / "Demo";
 #endif
-    std::optional<engine::ProjectDescriptor> currentProject;
+    engine::apps::SceneWorkspace workspace;
+    auto& currentProject = workspace.project;
     if (initialProject) {
         currentProject = engine::ProjectDescriptor::Load(*initialProject);
         ProjectOptions(*currentProject);
     }
 
     for (;;) {
-        std::optional<engine::ProjectDescriptor> nextProject;
+        engine::apps::SceneWorkspace next;
         bool closeProject = false;
         engine::ApplicationOptions options;
         if (currentProject) {
-            options = ProjectOptions(*currentProject);
+            if (workspace.editingScene.empty()) workspace.editingScene = currentProject->startupScene;
+            options = ProjectOptions(*currentProject, workspace.editingScene);
             fs::current_path(currentProject->assetRoot.parent_path());
         } else {
             fs::current_path(engineDirectory);
@@ -89,24 +92,16 @@ int main(int argc, char** argv) try {
         options.configureRenderer = [&, configureContent = std::move(configureContent)](engine::RenderSystem& renderer) {
             if (configureContent) configureContent(renderer);
             engine::EditorProjectActions actions;
-            actions.genericScene = !currentProject || currentProject->contentModule == "scene";
+            workspace.Configure(actions, renderer, next, fs::current_path() / "Assets", ProjectOptions);
             if (fs::is_regular_file(exampleProject)) actions.exampleProjectFile = engine::ProjectPathText(exampleProject);
-            if (currentProject) {
-                actions.projectName = currentProject->name;
-                actions.projectFile = engine::ProjectPathText(currentProject->filePath);
-                actions.snapshotFile = engine::ProjectPathText(currentProject->snapshotPath);
-            }
             actions.openProject = [&](const std::string& path) -> std::string {
                 try {
                     auto candidate = engine::ProjectDescriptor::Load(fs::u8path(path));
                     ProjectOptions(candidate);
-                    if (candidate.contentModule == "scene") {
-                        std::ifstream stream(candidate.snapshotPath);
-                        if (!stream) throw std::runtime_error("Cannot read the project's startup scene.");
-                        const auto document = nlohmann::json::parse(stream);
-                        engine::PreflightSceneDocumentResources(document, candidate.assetRoot);
+                    if (!candidate.scenes.empty() && !candidate.Scene(candidate.startupScene).nativeSnapshot) {
+                        engine::PreflightSceneDocumentResources(candidate.ReadScene(candidate.startupScene), candidate.assetRoot);
                     }
-                    nextProject = std::move(candidate);
+                    next = {std::move(candidate), {}};
                     return {};
                 } catch (const std::exception& error) {
                     return error.what();
@@ -114,24 +109,9 @@ int main(int argc, char** argv) try {
             };
             actions.closeProject = [&] { closeProject = true; };
             actions.runProject = [&] {
-                return currentProject ? RunProject(demoExecutable, *currentProject) : "Save this project before running it in a separate window.";
+                return currentProject ? RunProject(demoExecutable, *currentProject, workspace.editingScene) :
+                    "Save this project before running it in a separate window.";
             };
-            if (actions.genericScene) {
-                actions.saveProject = [&](const std::string& path, const nlohmann::json& scene) -> std::string {
-                    try {
-                        const auto candidate = engine::project_storage::Save(fs::u8path(path), fs::current_path() / "Assets", scene);
-                        currentProject = candidate;
-                        auto& current = renderer.ProjectActions();
-                        current.projectName = candidate.name;
-                        current.projectFile = engine::ProjectPathText(candidate.filePath);
-                        current.snapshotFile = engine::ProjectPathText(candidate.snapshotPath);
-                        current.error.clear();
-                        glfwSetWindowTitle(renderer.GetGLFWWindow(), ("Steer Engine - " + candidate.name).c_str());
-                        return {};
-                    }
-                    catch (const std::exception& error) { return error.what(); }
-                };
-            }
             renderer.SetEditorProjectActions(std::move(actions));
         };
         {
@@ -140,9 +120,8 @@ int main(int argc, char** argv) try {
             app.ShowMainWindow();
             app.Run();
         }
-        if (nextProject) currentProject = std::move(nextProject);
-        else if (closeProject) currentProject.reset();
-        else break;
+        if (!next.project && !closeProject) break;
+        workspace = std::move(next);
     }
     return 0;
 }

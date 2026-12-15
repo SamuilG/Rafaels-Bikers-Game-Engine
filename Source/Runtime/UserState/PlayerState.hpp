@@ -15,6 +15,11 @@ struct PlayerState {
 
     // Horizontal speed in metres per second; angles are in radians.
     float bikeSpeed = 0.0f;
+    float bikeScale = 1.0f;
+    // Compare motion at the original bike size without changing HUD units.
+    float ReferenceSpeed() const { return bikeSpeed / bikeScale; }
+    float ExtremeSpeedThreshold() const { return 36.0f * bikeScale; }
+
     float bikeYaw = 0.0f;
     float bikeSteerAngle = 0.0f;
     float bikeLeanAngle = 0.0f;

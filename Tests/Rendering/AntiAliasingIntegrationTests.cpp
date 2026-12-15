@@ -1053,6 +1053,16 @@ void RunEditorRegression() {
             Require(std::isfinite(graph.passes[trace].gpu.milliseconds.value_or(-1.0)) &&
                 graph.passes[trace].gpu.milliseconds.value_or(-1.0) >= 0.0, "Missing SSGI GPU timestamp");
         }
+        state.render.ssgi.method = ScreenSpaceGiMethod::RayMarch;
+        for (int rays : {4, 8, 16}) {
+            state.render.ssgi.rayCount = rays;
+            frame();
+            Require(!traceSamplesHistory() && !samplesGiHistory(), "Ray budget change kept stale GI history");
+            for (int i = 0; i < 8; ++i) frame();
+            Require(samplesGiHistory() && traceSamplesHistory() == (rays >= 8),
+                "Ray march history usage did not match the adaptive sampling budget");
+        }
+        state.render.ssgi.rayCount = ScreenSpaceGiSettings::kMinRayCount;
         const auto checkCascades = [&]() {
             const auto& graph = renderer.GetFrameGraph();
             const auto& passes = graph.passes;
@@ -1093,7 +1103,7 @@ void RunEditorRegression() {
         };
         state.render.ssgi.method = ScreenSpaceGiMethod::RadianceCascades;
         frame(); checkCascades();
-        Require(!samplesGiHistory(), "RC inherited visibility-slice history");
+        Require(!samplesGiHistory(), "RC inherited ray march history");
         for (int i = 0; i < 8; ++i) frame();
         Require(samplesGiHistory(), "RC never accumulated history");
         const auto rcProfile = renderer.GetFrameGraph().profileContext.settings;

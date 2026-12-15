@@ -1,25 +1,31 @@
 #include "BikersProject.hpp"
 
 #include "Runtime/Project/ProjectDescriptor.hpp"
+#include "Runtime/Scene/blank.hpp"
 #include "Runtime/Scene/level1.hpp"
 #include "Runtime/Renderer/RenderSystem.hpp"
 #include "Runtime/AudioSystem/AudioSystem.hpp"
 #include "Runtime/UI/GameUi.hpp"
 #include <algorithm>
 #include <filesystem>
+#include <numbers>
 #include <stdexcept>
 
 namespace engine::bikers {
 
-ApplicationOptions CreateOptions(const ProjectDescriptor& project, bool editor) {
+ApplicationOptions CreateOptions(const ProjectDescriptor& project, bool editor, const std::string& sceneId) {
     if (project.contentModule != "bikers")
         throw std::runtime_error("Bikers project cannot load content module: " + project.contentModule);
-    if (project.startupScene != "level1")
-        throw std::runtime_error("Bikers project does not provide startup scene: " + project.startupScene);
+    const auto& id = sceneId.empty() ? project.startupScene : sceneId;
+    const auto* entry = project.scenes.empty() ? nullptr : &project.Scene(id);
+    const bool leeds = id == "level2";
+    if ((leeds && (!entry || entry->nativeSnapshot)) ||
+        (!leeds && (id != "level1" || (entry && !entry->nativeSnapshot))))
+        throw std::runtime_error("Unsupported Bikers scene or scene kind: " + id);
 
     // Check core content before constructing Vulkan/physics systems.
     for (const auto* relative : {
-        "Models/Level.glb", "Models/tbikeWithAnchor.glb", "Models/character.glb",
+        "Models/tbikeWithAnchor.glb", "Models/character.glb",
         "ui/MainMenu.ui.json", "ui/HUD.ui.json",
         "ui/AbilityUnlock.ui.json", "ui/PauseMenu.ui.json", "ui/Settings.ui.json",
         "ui/Win.ui.json", "ui/RespawnPrompt.ui.json", "Sounds/BikeChain.mp3" }) {
@@ -29,19 +35,34 @@ ApplicationOptions CreateOptions(const ProjectDescriptor& project, bool editor) 
     }
 
     ApplicationOptions options;
-    options.createScene = [] { return std::make_unique<level>(); };
     options.windowTitle = editor ? "Steer Engine - " + project.name : project.name + " - Demo";
+    if (entry) options.windowTitle += " / " + entry->name;
     options.imguiIniPath = (project.filePath.parent_path() / ".steer" /
         (editor ? "Editor.ini" : "Demo.ini")).string();
     options.editorAvailable = editor;
     options.showEditorInitially = editor;
     options.runtimeUiEnabled = true;
-    options.startPlaying = false;
+    options.startPlaying = leeds && !editor;
     options.editingProject = editor;
     options.playInEditorAvailable = editor;
-    options.sceneSnapshotPath = ProjectPathText(project.snapshotPath);
-    options.editorCameraPosition = glm::vec3(-145.0f, 10.0f, -72.0f);
-    options.editorCameraTarget = glm::vec3(-152.0f, 3.0f, -84.0f);
+    options.sceneSnapshotPath = ProjectPathText(entry ? entry->path : project.snapshotPath);
+    if (leeds) {
+        options.genericScene = true;
+        options.createScene = [] { return std::make_unique<blank>(); };
+        options.createRuntimeScene = [] {
+            // Start above the asphalt, looking down the road in +Z.
+            constexpr float leedsBikeScale = 0.75f;
+            return std::make_unique<level>(glm::vec3(0.8f, 0.20f, 38.0f), std::numbers::pi_v<float>, leedsBikeScale);
+        };
+        options.editorCameraPosition = {0.8f, 3.2f, 31.0f};
+        options.editorCameraTarget = {0.8f, 0.4f, 44.0f};
+    } else {
+        if (!std::filesystem::is_regular_file(project.assetRoot / "Models/Level.glb"))
+            throw std::runtime_error("Bikers Level 1 requires Models/Level.glb.");
+        options.createScene = [] { return std::make_unique<level>(); };
+        options.editorCameraPosition = {-145.0f, 10.0f, -72.0f};
+        options.editorCameraTarget = {-152.0f, 3.0f, -84.0f};
+    }
     options.configureRenderer = [](RenderSystem& renderer) {
         renderer.EnableSceneScanner();
         renderer.EnableRestrictedPlayerView("Bike_0::headlight", "Bike_0");
@@ -73,7 +94,7 @@ ApplicationOptions CreateOptions(const ProjectDescriptor& project, bool editor) 
     options.updateAudio = [](AudioSystem& audio, const PlayerState& player,
         const FrameExecution& frame) {
         const float speed = frame.runSimulationSystems
-            ? std::clamp(player.bikeSpeed / 40.0f, 0.0f, 1.0f) : 0.0f;
+            ? std::clamp(player.ReferenceSpeed() / 40.0f, 0.0f, 1.0f) : 0.0f;
         audio.SetRuntimeVolume("BikeChain", speed);
         audio.SetPitch("BikeChain", 0.75f + speed * 1.25f);
     };

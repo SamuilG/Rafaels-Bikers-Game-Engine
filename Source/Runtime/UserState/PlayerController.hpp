@@ -51,12 +51,17 @@ public:
         if (!enabled) ++mState.motionResetRevision;
     }
 
+    void SetBikeScale(float scale) {
+        mState.bikeScale = std::isfinite(scale) && scale > 0.0f ? scale : 1.0f;
+        mState.isExtremeSpeed = mState.bikeSpeed >= mState.ExtremeSpeedThreshold();
+    }
+
     void PublishMotion(float speedMps, float yaw, float steer, float lean) {
         mState.bikeSpeed = std::isfinite(speedMps) ? std::abs(speedMps) : 0.0f;
         mState.bikeYaw = std::isfinite(yaw) ? yaw : 0.0f;
         mState.bikeSteerAngle = std::isfinite(steer) ? steer : 0.0f;
         mState.bikeLeanAngle = std::isfinite(lean) ? lean : 0.0f;
-        mState.isExtremeSpeed = mState.bikeSpeed >= 36.0f;
+        mState.isExtremeSpeed = mState.bikeSpeed >= mState.ExtremeSpeedThreshold();
     }
 
     // The four-argument overload preserves position when only telemetry changes.

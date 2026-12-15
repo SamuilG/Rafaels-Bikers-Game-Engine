@@ -70,6 +70,20 @@ namespace {
         std::puts("PASS spawn placement, authoring movement, idempotence and no simulation advancement");
     }
 
+    void TestScaledRider() {
+        engine::CameraController camera;
+        engine::PlayerState player;
+        player.bikeScale = 0.75f;
+        Require(camera.RefreshFollowPreview(player), "scaled rider preview");
+        const auto preview = camera.State();
+        SameVector(glm::vec3(preview.camera2world[3]), {0.75f, 0.45f, 5.0f},
+            "scale the shoulder offset without changing camera distance");
+        SameVector(preview.OcclusionTarget(player.position, player.bikeScale), {0.0f, 0.6f, 0.0f},
+            "cast toward the scaled rider");
+        camera.Update(1.0f / 60.0f, {}, player);
+        SameMatrix(camera.State().camera2world, preview.camera2world, "scaled preview matches live follow");
+    }
+
     void TestCurrentOrbitAndPendingTargets() {
         engine::CameraController camera;
         engine::PlayerState player;
@@ -141,6 +155,7 @@ namespace {
 
 int main() {
     TestInitialPoseAndEditedPosition();
+    TestScaledRider();
     TestCurrentOrbitAndPendingTargets();
     TestMatchesLiveFollowPoseIncludingRoll();
     TestOtherModesAndInvalidPositions();

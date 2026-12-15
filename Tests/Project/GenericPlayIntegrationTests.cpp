@@ -5,11 +5,18 @@
 #include "Runtime/Scene/EditorSceneAdapter.hpp"
 #include "Runtime/Project/SceneDocument.hpp"
 #include "Runtime/Project/ProjectDescriptor.hpp"
+#include "Runtime/Project/GenericProject.hpp"
+#include "Runtime/Project/ProjectStorage.hpp"
+#include "Applications/Editor/SceneWorkspace.hpp"
+#include <imgui_internal.h>
 #include "Projects/Bikers/BikersProject.hpp"
 #include "Runtime/AudioSystem/AudioSystem.hpp"
 #include "Runtime/Input/InputSystem.hpp"
 #include "Runtime/Physics/PhysicsSystem.hpp"
 #include "Runtime/UserState/GameplayState.hpp"
+#include <Jolt/Physics/Body/BodyFilter.h>
+#include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/RayCast.h>
 
 #include <algorithm>
 #include <chrono>
@@ -704,6 +711,163 @@ void TestPlayAndDocumentReopen(const fs::path& outputDirectory) {
     std::cout << "[PASS] independent PBR material instances reach draw batches and survive Play, Restart, Stop and reopen\n";
 }
 
+// Drive the real File menu with ImGui input after the hidden editor has stopped
+// simulating. Bind the host callbacks to a temporary package, never repo Assets.
+void TestSceneMenu(Context& context, const ProjectDescriptor& project) {
+    apps::SceneWorkspace workspace{project, "main"}, next;
+    auto& renderer = *context.renderer;
+    auto& actions = renderer.ProjectActions();
+    workspace.Configure(actions, renderer, next, project.assetRoot);
+    auto& io = ImGui::GetIO();
+    UserState ui;
+    ui.editor.showEngineUi = true;
+    bool running = true;
+    const auto frame = [&] {
+        io.DisplaySize = ImVec2(1280, 800);
+        io.DeltaTime = 1.0f / 60;
+        ImGui::NewFrame();
+        EngineUi::DrawMainMenuBar(&renderer, context.authoring, ui.editor, ui.render, ui.capabilities, running);
+        ImGui::Render();
+    };
+    const auto activate = [&](ImGuiID id) {
+        ImGui::ActivateItemByID(id);
+        frame(); frame();
+    };
+    const auto window = [](const char* name) {
+        auto* w = ImGui::FindWindowByName(name);
+        Require(w && w->Active, std::string("Missing menu window: ") + name);
+        return w;
+    };
+    const auto file = [&](const char* item) {
+        activate(ImHashStr("File", 0, window("##MainMenuBar")->GetID("##MenuBar")));
+        activate(window("###Menu_00")->GetID(item));
+    };
+    const auto button = [&](const char* label) {
+        activate(window("###SaveBeforeProjectChange")->GetID(label));
+    };
+    const auto chooseMain = [&] {
+        file("Open Scene");
+        activate(ImHashStr("Main", 0, window("###Menu_01")->GetID("main")));
+    };
+    frame(); frame();
+    file("Save Scene As...");
+    io.AddInputCharactersUTF8("Main"); frame();
+    button("Save");
+    Require(!actions.error.empty() && workspace.editingScene == "main" && running, "Duplicate scene changed the current world");
+    activate(window("###SaveBeforeProjectChange")->GetID("##SceneName"));
+    io.AddKeyEvent(ImGuiMod_Ctrl, true); io.AddKeyEvent(ImGuiKey_A, true); frame();
+    io.AddKeyEvent(ImGuiKey_A, false); io.AddKeyEvent(ImGuiMod_Ctrl, false); frame();
+    io.AddInputCharactersUTF8("夜景"); frame();
+    button("Save");
+    Require(running && actions.error.empty() && actions.scenes.size() == 3 && actions.scenes.back().name == "夜景" &&
+        actions.activeScene == actions.scenes.back().id, "Save Scene As did not bind a named copy: " + actions.error);
+    const auto copyId = actions.activeScene;
+    context.authoring->DestroyEntity(context.authoring->find_entity("MainSun"));
+    io.AddKeyEvent(ImGuiMod_Ctrl, true); io.AddKeyEvent(ImGuiKey_S, true); frame();
+    io.AddKeyEvent(ImGuiKey_S, false); io.AddKeyEvent(ImGuiMod_Ctrl, false); frame();
+    Require(workspace.project->ReadScene(copyId)["entities"].size() == 1 &&
+        workspace.project->ReadScene("main")["entities"].size() == 2, "Ctrl+S did not edit just the new copy");
+    chooseMain(); button("Cancel");
+    Require(running && !next.project && actions.activeScene == copyId, "Cancel switched scenes");
+    file("Set as Startup Scene");
+    Require(actions.startupScene == copyId && ProjectDescriptor::Load(project.filePath).startupScene == copyId,
+        "Startup selection did not persist");
+    chooseMain(); button("Discard");
+    Require(!running && next.project && next.editingScene == "main" && next.project->startupScene == copyId,
+        "Open Scene changed startup or queued the wrong scene");
+    // Exercise a second transition independently, still using the edited copy.
+    next = {};
+    running = true;
+    frame();
+    file("New Scene...");
+    io.AddInputCharactersUTF8("新关卡"); frame();
+    button("Discard and Create");
+    Require(!running && next.project && next.project->Scene(next.editingScene).name == "新关卡" &&
+        next.project->ReadScene(next.editingScene)["entities"].size() == 2 &&
+        next.project->ReadScene(copyId)["entities"].size() == 1, "New Scene did not create a separate default world");
+    project_storage::SetStartupScene(*next.project, project.startupScene);
+    renderer.SetEditorProjectActions({});
+    std::cout << "[PASS] File menu duplicate retry, Unicode copy, Ctrl+S, Cancel, startup, Open Scene and New Scene\n";
+}
+
+void TestMultipleProjectScenes(const fs::path& outputDirectory) {
+    // Package only an empty asset root. Neither level references external assets,
+    // so the hidden Application can use the normal test host's shaders and fonts.
+    const auto root = outputDirectory / ("multi-scene-" + NewSceneIdentity());
+    Require(fs::create_directory(root), "Cannot create a temporary multi-scene project");
+    struct Cleanup {
+        fs::path root;
+        ~Cleanup() { std::error_code ignored; fs::remove_all(root, ignored); }
+    } cleanup{root};
+    const auto assets = root / "source/Assets";
+    fs::create_directories(assets / "Shaders");
+    auto first = NewSceneDocument();
+    auto second = NewSceneDocument();
+    first[kSceneRenderSettings]["bloomExposure"] = 0.75f;
+    second[kSceneRenderSettings]["bloomExposure"] = 1.5f;
+    const auto saved = project_storage::Save(root / "World.steerproj", assets, first);
+    const auto levels = project_storage::AddScene(saved, saved.assetRoot, "第二关", second);
+    project_storage::SetStartupScene(levels, levels.scenes.back().id);
+    const auto project = ProjectDescriptor::Load(saved.filePath);
+    Context context;
+    {
+        auto options = GenericProjectOptions(project, true, "main");
+        options.createScene = [&] { return std::make_unique<ObservedScene>(context); };
+        options.configureRenderer = [&](RenderSystem& renderer) { context.renderer = &renderer; };
+        options.updateAudio = [&](AudioSystem&, const PlayerState&, const FrameExecution&) {
+            auto& play = *context.renderer->GetEditorPlayController();
+            Require(play.Error().empty(), "Multi-scene Play failed: " + play.Error());
+            if (context.phase == Phase::Start) {
+                context.authored = CaptureSceneDocument(*context.authoring, *context.renderer);
+                Require(play.RequestPlay(), "Cannot play the non-startup level");
+                context.phase = Phase::AwaitPlay;
+            } else if (context.phase == Phase::AwaitPlay) {
+                Require(play.IsSimulating() && context.firstSimulationUpdates == 1,
+                    "Play did not simulate the selected scene");
+                // Runtime changes must not affect the original editing world.
+                context.runtime->DestroyEntity(context.runtime->find_entity("MainSun"));
+                Require(play.RequestStop(), "Cannot stop the non-startup level");
+                context.phase = Phase::AwaitStop;
+            } else if (context.phase == Phase::AwaitStop) {
+                Require(!play.IsPlaying(), "Stop did not return to the non-startup level");
+                EqualDocument(context.authored, CaptureSceneDocument(*context.authoring, *context.renderer));
+                context.phase = Phase::Done;
+                glfwSetWindowShouldClose(context.renderer->GetGLFWWindow(), GLFW_TRUE);
+            }
+        };
+        Application application(std::move(options));
+        Require(context.renderer->GetRenderSettings().bloomExposure == 0.75f,
+            "The editor loaded the startup level instead of the selected level");
+        Require(IsEntityAlive(context.authoring->find_entity("MainSun")), "New scene has no sun");
+        const auto camera = FindGameCameraEntity(context.authoring->get_world());
+        Require(IsEntityAlive(camera), "New scene has no PlayerCamera");
+        // ObservedScene checks this unsaved lens and the full authoring document
+        // on the very first simulation tick, before any runtime edits.
+        camera.get_mut<GameCameraComponent>().settings.fov = 63.0f;
+        camera.get_mut<GameCameraComponent>().settingsDirty = true;
+        camera.modified<GameCameraComponent>();
+        application.Run();
+        Require(context.phase == Phase::Done, "Multi-scene Play exited before Stop");
+        TestSceneMenu(context, project);
+    }
+    {
+        auto options = GenericProjectOptions(ProjectDescriptor::Load(project.filePath), false);
+        RenderSystem* renderer = nullptr;
+        bool simulated = false;
+        options.configureRenderer = [&](RenderSystem& system) { renderer = &system; };
+        options.updateAudio = [&](AudioSystem&, const PlayerState&, const FrameExecution& frame) {
+            Require(frame.runSimulationSystems && renderer->GetRenderSettings().bloomExposure == 1.5f,
+                "Standalone Demo did not simulate the saved startup scene");
+            simulated = true;
+            glfwSetWindowShouldClose(renderer->GetGLFWWindow(), GLFW_TRUE);
+        };
+        Application application(std::move(options));
+        application.Run();
+        Require(simulated, "Standalone Demo exited before loading the startup level");
+    }
+    std::cout << "[PASS] Editor Play/Stop isolates a selected non-startup scene and Demo runs the saved startup scene\n";
+}
+
 struct NativeContext {
     RenderSystem* renderer = nullptr;
     SceneManager* authoring = nullptr;
@@ -711,6 +875,9 @@ struct NativeContext {
     GameplayState* gameplay = nullptr;
     int initialized = 0;
     int updates = 0;
+    float simulatedSeconds = 0.0f;
+    bool perturbChassis = true;
+    GameScene* activeScene = nullptr;
     int phase = 0;
     int pausedFrames = 0;
     int updatesAtPause = 0;
@@ -733,10 +900,12 @@ public:
         if (!mContext.authoring) mContext.authoring = scene;
         else mContext.runtime = scene;
         mContext.gameplay = state;
+        mContext.activeScene = mScene.get();
         ++mContext.initialized;
     }
     void Update(float dt) override {
-        if (++mContext.updates != 1) {
+        mContext.simulatedSeconds += dt;
+        if (++mContext.updates != 1 || !mContext.perturbChassis) {
             mScene->Update(dt);
             return;
         }
@@ -920,15 +1089,246 @@ void TestNativeBikersCompatibility(const fs::path& outputDirectory) {
     std::cout << "[PASS] Bikers Render Settings and material instance survive Play, Stop, snapshot save and reopen\n";
     std::cout << "[PASS] native Bikers factory, compound vehicle, simulation, Restart, Pause and original-world Stop remain compatible\n";
 }
+
+void CheckLeedsPickups(NativeContext& context, flecs::entity bike) {
+    auto& game = *context.gameplay;
+    const auto& player = game.player.State();
+    auto& scene = *context.runtime;
+    const auto& bikeAsset = bike.get<ModelAssetReference>().asset;
+    Require(bikeAsset && !bikeAsset->model.scenes.empty(), "No imported bike model");
+    const float originalScale = glm::length(glm::vec3(bikeAsset->model.scenes.front().transform[0]));
+    const float runtimeScale = glm::length(glm::vec3(bike.get<WorldTransform>().matrix[0]));
+    Require(player.bikeScale == 0.75f && player.ExtremeSpeedThreshold() == 27.0f &&
+        std::abs(runtimeScale - originalScale * player.bikeScale) < 0.001f,
+        "Leeds mesh scale and portal speed threshold must agree");
+    Require(scene.get_world().count<RiderBinding>() > 0, "Missing rider binding");
+    Require(game.level.totalCollectibles == 6 && game.level.collectedItems == 0 &&
+        !player.jumpEnabled && !player.hornEnabled && !player.radioEnabled, "Pickups triggered at spawn");
+
+    // The observer wraps the GameScene. Exercise the native scene's own
+    // trigger volumes with a probe following the asphalt under the spawn lane.
+    const auto news = scene.find_entity("NewspaperPickup");
+    Require(IsEntityAlive(news) && news.get<EntityStatus>().should_render, "Missing newspaper");
+    auto& physics = *scene.get_physics_system()->get_system();
+    const JPH::BodyID chassis(bike.get<CompoundParent>().bodyID);
+    for (float z = 38; z <= 63; z += 0.5f) {
+        const JPH::RRayCast ray{JPH::RVec3(0.8f, 1.5f, z), JPH::Vec3(0, -5, 0)};
+        JPH::RayCastResult hit;
+        Require(physics.GetNarrowPhaseQuery().CastRay(ray, hit, {}, {}, JPH::IgnoreSingleBodyFilter(chassis)),
+            "No road under the Leeds pickups");
+        context.activeScene->UpdateTriggers({0.8f, 1.5f - 5.0f * hit.mFraction + 0.45f, z});
+    }
+    Require(player.jumpEnabled && player.hornEnabled && player.radioEnabled && game.level.allCollected &&
+        game.level.collectedItems == 6, "The spawn lane did not unlock all abilities and six tanks");
+    for (const auto* part : {"SpringPickup", "HornPickup", "SatelliteMount", "gas_tank_pickup_0",
+        "gas_tank_pickup_1", "gas_tank_pickup_2", "gas_tank_pickup_3", "gas_tank_pickup_4", "gas_tank_pickup_5"}) {
+        const auto mounted = bike.lookup(part);
+        Require(IsEntityAlive(mounted) && mounted.get<EntityStatus>().should_render && !mounted.has<PhysicsBody>(),
+            std::string("Missing or colliding bike attachment: ") + part);
+    }
+    Require(news.get<EntityStatus>().should_render, "Straight-line riding unexpectedly opened the newspaper");
+    context.activeScene->UpdateTriggers(glm::vec3(news.get<WorldTransform>().matrix[3]));
+    Require(!news.get<EntityStatus>().should_render &&
+        context.renderer->GetRuntimeUiController()->IsWidgetVisible("Assets/ui/UFONews.ui.json"),
+        "The newspaper did not display its story");
+    std::cout << "[PASS] Scaled Leeds bike, six tanks, spring, horn, radio and optional newspaper" << std::endl;
+}
+
+void TestBikersLevel2(const fs::path& outputDirectory) {
+    // Use the shipped catalog and assets, but keep both scene files and ImGui
+    // preferences in a scratch project, even if the editor writes on shutdown.
+    const auto source = ProjectDescriptor::Load("Projects/Bikers/Bikers.steerproj");
+    Require(source.startupScene == "level1" && source.Scene("level1").nativeSnapshot &&
+        !source.Scene("level2").nativeSnapshot, "Expected a native first level and a document-backed second level");
+    const auto root = outputDirectory / ("bikers-" + NewSceneIdentity());
+    Require(fs::create_directory(root), "Cannot create a temporary Bikers project");
+    struct Cleanup {
+        fs::path root;
+        ~Cleanup() { std::error_code ignored; fs::remove_all(root, ignored); }
+    } cleanup{root};
+    fs::create_directory(root / "Scenes");
+    for (const auto& entry : source.scenes) {
+        if (entry.nativeSnapshot && !fs::exists(entry.path)) continue;
+        fs::copy_file(entry.path, root / "Scenes" / entry.path.filename());
+    }
+    const auto file = root / source.filePath.filename();
+    auto catalog = Json::parse(std::ifstream(source.filePath));
+    catalog["assetRoot"] = ProjectPathText(fs::relative(source.assetRoot, root));
+    std::ofstream(file) << catalog;
+    apps::SceneWorkspace first{ProjectDescriptor::Load(file), "level1"}, second, back;
+    const auto editorOptions = [&](apps::SceneWorkspace& workspace, apps::SceneWorkspace& next, NativeContext& context) {
+        auto options = bikers::CreateOptions(*workspace.project, true, workspace.editingScene);
+        const auto configure = options.configureRenderer;
+        options.configureRenderer = [&, configure](RenderSystem& renderer) {
+            configure(renderer);
+            context.renderer = &renderer;
+            EditorProjectActions actions;
+            workspace.Configure(actions, renderer, next, workspace.project->assetRoot,
+                [](const ProjectDescriptor& project, const std::string& id) { bikers::CreateOptions(project, true, id); });
+            renderer.SetEditorProjectActions(std::move(actions));
+        };
+        options.initializeAudio = [initialize = options.initializeAudio](AudioSystem& audio) {
+            initialize(audio);
+            audio.SetMasterVolume(0.0f);
+        };
+        return options;
+    };
+    {
+        NativeContext context;
+        Application application(editorOptions(first, second, context));
+        auto& actions = context.renderer->ProjectActions();
+        Require(actions.activeScene == "level1" && actions.startupScene == "level1" && actions.openScene &&
+            std::any_of(actions.scenes.begin(), actions.scenes.end(), [](const auto& s) { return s.id == "level2"; }),
+            "Bikers does not list Level 2 in the first level's scene menu");
+        const auto error = actions.openScene("level2");
+        Require(error.empty() && second.project && second.editingScene == "level2", "Cannot open Bikers Level 2: " + error);
+    }
+    std::cout << "[PASS] Bikers workspace selected Level 2 from Level 1" << std::endl;
+
+    const auto document = second.project->ReadScene("level2");
+    const auto expectedSettings = ReadSceneRenderSettings(document);
+    const auto& entities = document.at("entities");
+    const auto sun = std::find_if(entities.begin(), entities.end(), [](const Json& e) { return e.at("name") == "MainSun"; });
+    Require(expectedSettings && sun != entities.end() && sun->contains("light"), "Missing Leeds lighting or render settings");
+    NativeContext context;
+    context.perturbChassis = false;
+    auto options = editorOptions(second, back, context);
+    Require(options.genericScene && options.createRuntimeScene &&
+        options.sceneSnapshotPath == ProjectPathText(second.project->Scene("level2").path),
+        "Level 2 requires the selected scene document and a dedicated gameplay factory");
+    const auto observe = [&](auto factory) {
+        return [&context, factory] { return std::make_unique<ObservedNativeScene>(context, factory()); };
+    };
+    options.createScene = observe(options.createScene);
+    options.createRuntimeScene = observe(options.createRuntimeScene);
+    const auto checkScene = [&](SceneManager& scene, const std::string& stage) {
+        const auto light = scene.find_entity("MainSun");
+        Require(IsEntityAlive(light) && light.has<LightComponent>() && light.has<SceneEntityIdentity>() &&
+            light.get<SceneEntityIdentity>().value == sun->at("id").get<std::string>(), stage + " replaced the Leeds sun");
+        EqualDocument(sun->at("light"), SerializeLight(light.get<LightComponent>()), stage + "/MainSun");
+        Require(context.renderer->GetRenderSettings() == *expectedSettings, stage + " changed Leeds render settings");
+        const bool playing = stage == "Play" || stage == "Standalone";
+        // The authored sun stays put. Only the two bike lights and six pickup lights are transient.
+        Require(scene.get_world().count<LightComponent>() == (playing ? 9 : 1) &&
+            IsEntityAlive(scene.find_entity("Bike_0::headlight")) == playing &&
+            IsEntityAlive(scene.find_entity("SpringPickup")) == playing &&
+            scene.get_world().count<PortalShardEmitter>() == (playing ? 1 : 0),
+            stage + " has the wrong set of Bikers actors or lights");
+        Require(scene.get_world().count<SceneEntityIdentity>() >= static_cast<int>(entities.size()),
+            stage + " lost authored Leeds entities");
+    };
+    Phase phase = Phase::Start;
+    options.updateAudio = [&, update = options.updateAudio](AudioSystem& audio, const PlayerState& player, const FrameExecution& frame) {
+        update(audio, player, frame);
+        auto& play = *context.renderer->GetEditorPlayController();
+        Require(play.Error().empty(), "Level 2 Play failed: " + play.Error());
+        if (phase == Phase::Start) {
+            checkScene(*context.authoring, "Editor");
+            Require(context.initialized == 1 && !IsEntityAlive(context.authoring->find_entity("Bike_0")),
+                "Level 2 spawned a runtime vehicle in the editor");
+            context.originalEntities = context.authoring->get_entity_count();
+            Require(play.RequestPlay(), "Cannot play Level 2");
+            phase = Phase::AwaitPlay;
+        } else if (phase == Phase::AwaitPlay) {
+            Require(play.IsSimulating() && context.initialized == 2 && context.runtime != context.authoring &&
+                frame.runSimulationSystems && context.gameplay->player.CanControl(), "Level 2 did not start isolated gameplay");
+            if (context.simulatedSeconds < 0.75f) return;
+            checkScene(*context.runtime, "Play");
+            Require(!context.gameplay->renderOverrides.iblEnabled &&
+                context.gameplay->camera.State().mode == CameraMode::Follow, "Unexpected IBL override or camera mode");
+            const auto bike = context.runtime->find_entity("Bike_0");
+            Require(IsEntityAlive(bike) && bike.has<CompoundParent>(), "Level 2 has no compound vehicle");
+            const JPH::BodyID chassis(bike.get<CompoundParent>().bodyID);
+            auto& physics = *context.runtime->get_physics_system()->get_system();
+            auto& bodies = physics.GetBodyInterface();
+            Require(bodies.IsAdded(chassis), "Level 2 chassis is missing from physics");
+            const auto position = bodies.GetPosition(chassis);
+            JPH::RayCastResult road;
+            const JPH::RRayCast ray{position, JPH::Vec3(0, -1.8f, 0)};
+            Require(physics.GetNarrowPhaseQuery().CastRay(ray, road, {}, {}, JPH::IgnoreSingleBodyFilter(chassis)) &&
+                bodies.GetMotionType(road.mBodyID) == JPH::EMotionType::Static && std::abs(bodies.GetLinearVelocity(chassis).GetY()) < 1.0f &&
+                bodies.GetRotation(chassis).RotateAxisY().GetY() > 0.9f, "Vehicle did not settle upright on the Leeds road");
+            std::cout << "[PASS] Level 2 bike settled at (" << position.GetX() << ", " << position.GetY() << ", "
+                << position.GetZ() << ") with ground clearance " << road.mFraction * 1.8f << " m" << std::endl;
+            CheckLeedsPickups(context, bike);
+            phase = Phase::Simulating;
+        } else if (phase == Phase::Simulating) {
+            Require(context.gameplay->level.allCollected && context.gameplay->player.CanControl(),
+                "Pickup state did not survive a full simulation frame");
+            Require(play.RequestStop(), "Cannot stop Level 2");
+            phase = Phase::AwaitStop;
+        } else if (phase == Phase::AwaitStop) {
+            Require(!play.IsPlaying() && context.authoring->get_entity_count() == context.originalEntities &&
+                !IsEntityAlive(context.authoring->find_entity("Bike_0")), "Stop did not restore the original Level 2 world");
+            checkScene(*context.authoring, "Stop");
+            phase = Phase::Done;
+            glfwSetWindowShouldClose(context.renderer->GetGLFWWindow(), GLFW_TRUE);
+        }
+    };
+    auto application = std::make_unique<Application>(std::move(options));
+    application->Run();
+    Require(phase == Phase::Done, "Level 2 exited before Stop");
+    auto& actions = context.renderer->ProjectActions();
+    const auto saved = CaptureSceneDocument(*context.authoring, *context.renderer);
+    Require(actions.saveProject && actions.saveProject(actions.projectFile, saved).empty(),
+        "Failed to save the editable Leeds document");
+    const auto reopened = ProjectDescriptor::Load(file).ReadScene("level2");
+    Require(ReadSceneRenderSettings(reopened) == expectedSettings && reopened.at("entities").size() == entities.size(),
+        "Saving and reopening changed the Leeds settings or entity count");
+    const auto& restored = reopened.at("entities");
+    const auto savedSun = std::find_if(restored.begin(), restored.end(), [](const Json& e) { return e.at("name") == "MainSun"; });
+    Require(savedSun != restored.end(), "Saving Level 2 removed the sun");
+    EqualDocument(sun->at("light"), savedSun->at("light"), "Saved/MainSun");
+    Require(Json::parse(std::ifstream(file)) == catalog, "Saving Level 2 rewrote the project catalog");
+    EqualDocument(document, reopened, "Leeds round trip");
+    Require(actions.activeScene == "level2" && actions.startupScene == "level1" && actions.openScene &&
+        actions.openScene("level1").empty() && back.project && back.editingScene == "level1",
+        "Cannot return from Level 2 to the original Bikers level");
+    std::cout << "[PASS] Bikers Level 2 keeps MainSun and all render settings through Play and Stop, then returns to Level 1\n";
+    application.reset();
+
+    // Exercise the standalone host's direct scene selection against the saved document.
+    context = NativeContext{};
+    context.perturbChassis = false;
+    auto standalone = bikers::CreateOptions(ProjectDescriptor::Load(file), false, "level2");
+    standalone.createRuntimeScene = observe(standalone.createRuntimeScene);
+    standalone.configureRenderer = [&, configure = standalone.configureRenderer](RenderSystem& renderer) {
+        configure(renderer);
+        context.renderer = &renderer;
+    };
+    standalone.initializeAudio = [initialize = standalone.initializeAudio](AudioSystem& audio) {
+        initialize(audio);
+        audio.SetMasterVolume(0.0f);
+    };
+    standalone.updateAudio = [&](AudioSystem&, const PlayerState&, const FrameExecution& frame) {
+        Require(frame.runSimulationSystems && context.authoring && context.gameplay->player.CanControl() &&
+            IsEntityAlive(context.authoring->find_entity("Bike_0")), "Standalone Level 2 did not start with a live rider");
+        checkScene(*context.authoring, "Standalone");
+        const auto& camera = context.gameplay->camera.State();
+        const auto& lens = FindGameCameraEntity(context.authoring->get_world()).get<GameCameraComponent>().settings;
+        Require(camera.mode == CameraMode::Follow && camera.nearPlane == lens.nearPlane &&
+            camera.farPlane == lens.farPlane && camera.automaticFov == lens.automaticFov &&
+            (lens.automaticFov || camera.targetFov == lens.fov), "Standalone camera lost the Leeds lens");
+        glfwSetWindowShouldClose(context.renderer->GetGLFWWindow(), GLFW_TRUE);
+    };
+    Application demo(std::move(standalone));
+    demo.Run();
+    Require(context.updates > 0, "Standalone Level 2 did not simulate");
+    std::cout << "[PASS] Standalone Bikers Level 2 restores the saved world, lighting and lens with a live rider\n";
+}
 } // namespace
 
 int main(int argc, char** argv) {
     try {
-        Require(argc == 2, "Usage: GenericPlayIntegrationTests.exe <output-directory>");
+        const bool level2Only = argc == 3 && std::string(argv[2]) == "--bikers-level2";
+        Require(argc == 2 || level2Only || (argc == 3 && std::string(argv[2]) == "--multi-scene"),
+            "Usage: GenericPlayIntegrationTests.exe <output-directory> [--multi-scene | --bikers-level2]");
         const auto outputDirectory = fs::absolute(fs::u8path(argv[1]));
         fs::create_directories(outputDirectory);
-        TestPlayAndDocumentReopen(outputDirectory);
-        TestNativeBikersCompatibility(outputDirectory);
+        if (argc == 2) TestPlayAndDocumentReopen(outputDirectory);
+        if (level2Only) TestBikersLevel2(outputDirectory);
+        else TestMultipleProjectScenes(outputDirectory);
+        if (argc == 2) TestNativeBikersCompatibility(outputDirectory);
         std::cout << "Generic Play integration checks passed.\n";
         return 0;
     } catch (const std::exception& error) {

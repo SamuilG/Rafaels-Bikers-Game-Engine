@@ -27,6 +27,7 @@ namespace engine {
         AnimationSystem* editorAnimation = nullptr;
         AudioSystem* editorAudio = nullptr;
         float editorMasterVolume = 1.0f;
+        bool editorGameUiEnabled = false;
         std::unique_ptr<GameScene> editorGameScene;
         RenderSystem::SceneTransientResources editorResources;
         std::unique_ptr<EventSystem> playEvents;
@@ -110,7 +111,6 @@ namespace engine {
             runtimeUiController->SetQuitHandler([this]() { mEditorPlay.RequestStop(); });
         if (runtimeUiController && mOptions.preloadRuntimeUi)
             mOptions.preloadRuntimeUi(*runtimeUiController);
-        m_currentScene = CreateScene();
         if (mOptions.initializeAudio) mOptions.initializeAudio(*audioSystem);
 
         eventSystem->Subscribe(EventType::Collision, [this](Event& e) {
@@ -120,16 +120,7 @@ namespace engine {
 
 
         ReportProgress(0.82f, "Loading level...");
-        // ==============================================================
-        // 【核心】：加载当前关卡 (未来切换关卡，只需要 new 不同的 Scene 即可)
-        // ==============================================================
-        InitializeCameraDefaults();
-        m_currentScene->Init(renderSystem, sceneManager, physicsSystem, inputSystem, eventSystem, &mGameplayState, animationSystem, audioSystem);
-        ApplySceneWorkspace(true);
-        sceneManager->Update(0.0f);
-        if (mOptions.editingProject) m_currentScene->RefreshEditorCameraPreview();
-        RefreshGameCameraEntity();
-        animationSystem->Update(0.0f);
+        InitializeScene(true);
         if (runtimeUiController) runtimeUiController->SyncGameFlowUi();
         ReportProgress(1.0f, "Ready");
         } catch (...) {
@@ -250,10 +241,25 @@ namespace engine {
         }
     }
 
-    std::unique_ptr<GameScene> Application::CreateScene() const {
-        auto scene = mOptions.createScene();
-        if (!scene) throw std::runtime_error("The application scene factory returned null.");
-        return scene;
+    void Application::InitializeScene(bool restoreRenderSettings) {
+        const bool gameplay = mOptions.genericScene && mOptions.createRuntimeScene &&
+            (!mOptions.editingProject || mEditorPlaySession);
+        InitializeCameraDefaults();
+        if (gameplay) {
+            // Scene documents require a fresh world. Runtime actors are never
+            // captured into the editable document, including after a restart.
+            ApplySceneWorkspace(restoreRenderSettings);
+            ApplyGameCameraEdits(sceneManager->get_world(), mState.camera, mState.player.State());
+        }
+        m_currentScene = gameplay ? mOptions.createRuntimeScene() : mOptions.createScene();
+        if (!m_currentScene) throw std::runtime_error("The application scene factory returned null.");
+        m_currentScene->Init(renderSystem, sceneManager, physicsSystem, inputSystem,
+            eventSystem, &mGameplayState, animationSystem, audioSystem);
+        if (!gameplay) ApplySceneWorkspace(restoreRenderSettings);
+        sceneManager->Update(0.0f);
+        if (mOptions.editingProject) m_currentScene->RefreshEditorCameraPreview();
+        RefreshGameCameraEntity();
+        animationSystem->Update(0.0f);
     }
 
     void Application::ApplySceneWorkspace(bool restoreRenderSettings) {
@@ -279,8 +285,10 @@ namespace engine {
                 throw std::runtime_error("Cannot load project scene snapshot: " + documentPath);
         }
         if (mOptions.editingProject) {
+            const float sceneCameraSpeed = mState.editor.sceneCamera.State().moveSpeed;
             InitializeDefaultGameCamera(mState.editor.sceneCamera, mState.player.State(),
                 mOptions.editorCameraPosition, mOptions.editorCameraTarget);
+            mState.editor.sceneCamera.SetMoveSpeed(sceneCameraSpeed);
             mState.editor.showEngineUi = true;
         }
         if (mOptions.genericScene && documentPath.empty() && !sceneManager->GetDirectionalLight().entityId)
@@ -315,6 +323,7 @@ namespace engine {
         session->editorAnimation = animationSystem;
         session->editorAudio = audioSystem;
         session->editorMasterVolume = audioSystem->GetMasterVolume();
+        session->editorGameUiEnabled = renderSystem->IsGameContentUiEnabled();
         if (mOptions.genericScene) {
             try {
                 // Particle configurations and source model references still
@@ -360,15 +369,7 @@ namespace engine {
             mState.gameFlow = GameFlowController{};
             ResetRuntimeUi();
             if (mOptions.initializeAudio) mOptions.initializeAudio(*audioSystem);
-            m_currentScene = CreateScene();
-            InitializeCameraDefaults();
-            m_currentScene->Init(renderSystem, sceneManager, physicsSystem, inputSystem,
-                eventSystem, &mGameplayState, animationSystem, audioSystem);
-            ApplyEditorSceneToPlay();
-            sceneManager->Update(0.0f);
-            if (mOptions.editingProject) m_currentScene->RefreshEditorCameraPreview();
-            RefreshGameCameraEntity();
-            animationSystem->Update(0.0f);
+            InitializeScene(false);
             mState.gameFlow.Request(GameFlowCommand::Start);
             mState.editor.focusGameViewport = true;
             EngineUi::LogPrint("[Editor] Play session started; authoring world retained in memory.\n");
@@ -509,6 +510,7 @@ namespace engine {
         audioSystem = session->editorAudio;
         renderSystem->SetActiveScene(sceneManager, animationSystem);
         renderSystem->RestoreSceneTransientResources(std::move(session->editorResources));
+        renderSystem->SetGameContentUiEnabled(session->editorGameUiEnabled);
         renderSystem->SetAudioSystem(audioSystem);
         audioSystem->SetHostMuted(false);
         m_currentScene = std::move(session->editorGameScene);
@@ -605,14 +607,7 @@ namespace engine {
         // Only level loading failures can recover to a menu. Rebuilding an engine
         // subsystem above must finish before another frame is allowed to render.
         try {
-            m_currentScene = CreateScene();
-            InitializeCameraDefaults();
-            m_currentScene->Init(renderSystem, sceneManager, physicsSystem, inputSystem, eventSystem, &mGameplayState, animationSystem, audioSystem);
-            ApplySceneWorkspace(false);
-            sceneManager->Update(0.0f);
-            if (mOptions.editingProject) m_currentScene->RefreshEditorCameraPreview();
-            RefreshGameCameraEntity();
-            animationSystem->Update(0.0f);
+            InitializeScene(false);
             return true;
         }
         catch (const std::exception& error) {
