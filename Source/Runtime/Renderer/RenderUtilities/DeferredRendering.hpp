@@ -14,7 +14,7 @@ public:
         VkPipelineLayout skinnedLayout, VkDescriptorSetLayout sceneLayout, VkDescriptorSetLayout ssrLayout,
         VkImageView normal, VkImageView depth, VkExtent2D extent = {});
     void Shutdown(); // Device work has completed.
-    void BeginGeometry(VkCommandBuffer, const ImageAndView& normal, const ImageAndView& depth, FrameGraph*);
+    void BeginGeometry(VkCommandBuffer, const ImageAndView& normal, const ImageAndView& depth, FrameGraphCapture&);
     void EnableGi(const labut2::VulkanWindow&);
     void Light(VkCommandBuffer, const glsl::SceneUniform&, VkDescriptorSet scene, const ImageAndView& color,
         const ImageAndView& bright, const ImageAndView& normal, const ImageAndView& depth,

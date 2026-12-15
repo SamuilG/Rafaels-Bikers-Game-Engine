@@ -67,7 +67,7 @@ vec3 evaluatePbr(vec3 baseColor, float metalness, float roughness, float ao, vec
         }
 
         vec3 L = normalize(L_dir);
-        vec3 H = normalize(L + V);
+        vec3 H = dot(L+V,L+V) > 1e-10 ? normalize(L + V) : N;
 
         float NdotL = max(dot(N, L), 0.0);
         float NdotV = max(dot(N, V), 0.0001);
@@ -91,6 +91,13 @@ vec3 evaluatePbr(vec3 baseColor, float metalness, float roughness, float ao, vec
         vec3 disneyDiffuse = (baseColor / PI) * lightScatter * viewScatter;
 
         float alphaBRDF = pbrAlpha(roughness);
+#ifdef PBR_SURFACE
+        if (uMaterial.fibers.w > 0.5) {
+            totalLo += directLayers(N, V, L, H, Li, fresnel, energyCompensation,
+                disneyDiffuse, metalness, alphaBRDF, light.params.z);
+            continue;
+        }
+#endif
         float D = D_GGX(alphaBRDF, NdotH);
         float visibility = V_SmithGGXCorrelated(alphaBRDF, NdotV, NdotL);
         vec3 Lspecular = D * visibility * F * energyCompensation;
@@ -114,6 +121,12 @@ vec3 evaluatePbr(vec3 baseColor, float metalness, float roughness, float ao, vec
     // 5. Split-sum environment lighting and final HDR radiance.
     // =================================================================
     vec3 Lambient = vec3(0.0);
+#ifdef PBR_SURFACE
+    if (uMaterial.fibers.w > 0.5) {
+        Lambient = environmentLayers(N, V, baseColor, metalness, roughness, ao, fresnel, dfg, energyCompensation);
+        return clamp(Lambient + totalLo + emissive, vec3(0.0), vec3(65504.0));
+    }
+#endif
     if (uScene.iblEnabled == 1) {
         // The cosine-convolved cubemap stores irradiance / pi.
         vec3 ambientIrradiance = textureLod(uDiffuseEnvironment, environmentDirection(N, uScene.iblParams.w), 0.0).rgb;

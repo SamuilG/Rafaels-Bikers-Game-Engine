@@ -15,6 +15,7 @@
 #include <optional>
 #include <stdexcept>
 #include <cstring>
+#include <type_traits>
 #include <unordered_map>
 
 #include <glm/gtc/matrix_transform.hpp>
@@ -59,8 +60,8 @@ static float materialNumber(const tinygltf::Value& value, float fallback) {
 }
 
 // The mesh loader exposes only TEXCOORD_0. Keep the authored factors if a
-// specular map needs a different UV set or a transform we cannot sample.
-static int specularMapIndex(const tinygltf::Model& gltf, const tinygltf::Value& info) {
+// material extension needs a different UV set or a transform we cannot sample.
+static int extensionMapIndex(const tinygltf::Model& gltf, const tinygltf::Value& info) {
     if (!info.IsObject() || !info.Get("index").IsInt()) return -1;
     const auto* uv = info.Has("texCoord") ? &info.Get("texCoord") : nullptr;
     const auto& extensions = info.Get("extensions");
@@ -80,6 +81,39 @@ static int specularMapIndex(const tinygltf::Model& gltf, const tinygltf::Value& 
     }
     if (uv && (!uv->IsInt() || uv->GetNumberAsInt() != 0)) return -1;
     return texIndex(gltf, info.Get("index").GetNumberAsInt());
+}
+
+static float unitFactor(const tinygltf::Value& v, float fallback = 0.f) {
+    return std::clamp(materialNumber(v, fallback), 0.f, 1.f);
+}
+
+static glm::vec3 unitColor(const tinygltf::Value& v, glm::vec3 fallback) {
+    if (v.ArrayLen() != 3) return fallback;
+    for (int i = 0; i < 3; ++i) fallback[i] = unitFactor(v.Get(i), fallback[i]);
+    return fallback;
+}
+
+// POM and the artist-facing subsurface profile have no matching core glTF
+// fields. An optional extras.steer block also allows overriding KHR factors.
+static void loadSteerProperties(const tinygltf::Model& gltf, const tinygltf::Value& steer,
+                                EngineMaterial& material) {
+    if (!steer.IsObject()) return;
+    auto values = material.imported;
+    VisitMaterialExtensions(values, [&](const char* key, auto& field) {
+        const auto& input = steer.Get(key);
+        using T = std::decay_t<decltype(field)>;
+        if constexpr (std::is_same_v<T, glm::vec3>) field = unitColor(input, field);
+        else if constexpr (std::is_same_v<T, bool>) {
+            if (input.IsBool()) field = input.Get<bool>();
+        } else if constexpr (std::is_same_v<T, int>) {
+            if (input.IsInt()) field = input.GetNumberAsInt();
+        } else field = materialNumber(input, field);
+    });
+    // Keep invalid optional extras from corrupting the standard material.
+    if (values.Valid()) {
+        material.imported = values;
+        material.heightTexture = extensionMapIndex(gltf, steer.Get("heightTexture"));
+    }
 }
 
 static void loadMaterialProperties(const tinygltf::Model& gltf, const tinygltf::Material& mat,
@@ -102,9 +136,56 @@ static void loadMaterialProperties(const tinygltf::Model& gltf, const tinygltf::
             for (int i = 0; i < 3; ++i)
                 values.specularColorFactor[i] = std::max(0.f, materialNumber(color.Get(i), 1.f));
         }
-        material.specularTexture = specularMapIndex(gltf, specular->Get("specularTexture"));
-        material.specularColorTexture = specularMapIndex(gltf, specular->Get("specularColorTexture"));
+        material.specularTexture = extensionMapIndex(gltf, specular->Get("specularTexture"));
+        material.specularColorTexture = extensionMapIndex(gltf, specular->Get("specularColorTexture"));
     }
+    if (const auto* coat = extension("KHR_materials_clearcoat")) {
+        values.clearcoatFactor = unitFactor(coat->Get("clearcoatFactor"));
+        values.clearcoatRoughness = unitFactor(coat->Get("clearcoatRoughnessFactor"));
+        material.clearcoatTexture = extensionMapIndex(gltf, coat->Get("clearcoatTexture"));
+        material.clearcoatRoughnessTexture = extensionMapIndex(gltf, coat->Get("clearcoatRoughnessTexture"));
+        const auto& normal = coat->Get("clearcoatNormalTexture");
+        material.clearcoatNormalTexture = extensionMapIndex(gltf, normal);
+        if (normal.IsObject()) values.clearcoatNormalScale = materialNumber(normal.Get("scale"), 1.f);
+    }
+    if (const auto* sheen = extension("KHR_materials_sheen")) {
+        values.sheenColor = unitColor(sheen->Get("sheenColorFactor"), values.sheenColor);
+        values.sheenRoughness = unitFactor(sheen->Get("sheenRoughnessFactor"));
+        material.sheenColorTexture = extensionMapIndex(gltf, sheen->Get("sheenColorTexture"));
+        material.sheenRoughnessTexture = extensionMapIndex(gltf, sheen->Get("sheenRoughnessTexture"));
+    }
+    if (const auto* anisotropy = extension("KHR_materials_anisotropy")) {
+        values.anisotropyStrength = unitFactor(anisotropy->Get("anisotropyStrength"));
+        values.anisotropyRotation = materialNumber(anisotropy->Get("anisotropyRotation"), 0.f);
+        material.anisotropyTexture = extensionMapIndex(gltf, anisotropy->Get("anisotropyTexture"));
+    }
+    if (const auto* diffuse = extension("KHR_materials_diffuse_transmission")) {
+        values.diffuseTransmissionFactor = unitFactor(diffuse->Get("diffuseTransmissionFactor"));
+        values.diffuseTransmissionColor = unitColor(diffuse->Get("diffuseTransmissionColorFactor"), values.diffuseTransmissionColor);
+        material.diffuseTransmissionTexture = extensionMapIndex(gltf, diffuse->Get("diffuseTransmissionTexture"));
+        material.diffuseTransmissionColorTexture = extensionMapIndex(gltf, diffuse->Get("diffuseTransmissionColorTexture"));
+    }
+    if (const auto* transmission = extension("KHR_materials_transmission")) {
+        values.transmissionFactor = unitFactor(transmission->Get("transmissionFactor"));
+        material.transmissionTexture = extensionMapIndex(gltf, transmission->Get("transmissionTexture"));
+    }
+    if (const auto* volume = extension("KHR_materials_volume")) {
+        values.thickness = std::max(0.f, materialNumber(volume->Get("thicknessFactor"), 0.f));
+        values.attenuationDistance = std::max(0.f, materialNumber(volume->Get("attenuationDistance"), 0.f));
+        values.attenuationColor = unitColor(volume->Get("attenuationColor"), values.attenuationColor);
+        material.thicknessTexture = extensionMapIndex(gltf, volume->Get("thicknessTexture"));
+    }
+    if (const auto* film = extension("KHR_materials_iridescence")) {
+        values.iridescenceFactor = unitFactor(film->Get("iridescenceFactor"));
+        values.iridescenceIor = std::max(1.f, materialNumber(film->Get("iridescenceIor"), values.iridescenceIor));
+        values.iridescenceThicknessMin = std::max(0.f,
+            materialNumber(film->Get("iridescenceThicknessMinimum"), values.iridescenceThicknessMin));
+        values.iridescenceThicknessMax = std::max(values.iridescenceThicknessMin,
+            materialNumber(film->Get("iridescenceThicknessMaximum"), values.iridescenceThicknessMax));
+        material.iridescenceTexture = extensionMapIndex(gltf, film->Get("iridescenceTexture"));
+        material.iridescenceThicknessTexture = extensionMapIndex(gltf, film->Get("iridescenceThicknessTexture"));
+    }
+    if (mat.extras.Has("steer")) loadSteerProperties(gltf, mat.extras.Get("steer"), material);
 }
 
 static std::vector<EngineMaterial> loadMaterials(const tinygltf::Model& gltf)
@@ -168,16 +249,43 @@ static std::vector<EngineMaterial> loadMaterials(const tinygltf::Model& gltf)
         }
 
         loadMaterialProperties(gltf, mat, m);
+        m.fromGltf = true;
+        m.refractive = m.imported.transmissionFactor > 0.0f;
         out.push_back(m);
     }
     return out;
 }
 
-static constexpr int EngineMaterial::* kMaterialImages[] = {
-    &EngineMaterial::baseColorTexture, &EngineMaterial::normalTexture,
-    &EngineMaterial::metalRoughTexture, &EngineMaterial::occlusionTexture,
-    &EngineMaterial::emissiveTexture, &EngineMaterial::alphaMaskTexture,
-    &EngineMaterial::specularTexture, &EngineMaterial::specularColorTexture};
+// An sRGB texture still samples alpha linearly. A packed color/roughness
+// image can therefore be shared, but e.g. color + height R need two uploads.
+enum class ImageRole { CoreColor, CoreData, Alpha, Color, Data };
+struct MaterialImage {
+    int EngineMaterial::* field;
+    ImageRole role;
+};
+static constexpr MaterialImage kMaterialImages[] = {
+    {&EngineMaterial::baseColorTexture, ImageRole::CoreColor},
+    {&EngineMaterial::normalTexture, ImageRole::CoreData},
+    {&EngineMaterial::metalRoughTexture, ImageRole::CoreData},
+    {&EngineMaterial::occlusionTexture, ImageRole::CoreData},
+    {&EngineMaterial::emissiveTexture, ImageRole::CoreColor},
+    {&EngineMaterial::alphaMaskTexture, ImageRole::Alpha},
+    {&EngineMaterial::specularTexture, ImageRole::Alpha},
+    {&EngineMaterial::specularColorTexture, ImageRole::Color},
+    {&EngineMaterial::clearcoatTexture, ImageRole::Data},
+    {&EngineMaterial::clearcoatRoughnessTexture, ImageRole::Data},
+    {&EngineMaterial::clearcoatNormalTexture, ImageRole::Data},
+    {&EngineMaterial::sheenColorTexture, ImageRole::Color},
+    {&EngineMaterial::sheenRoughnessTexture, ImageRole::Alpha},
+    {&EngineMaterial::anisotropyTexture, ImageRole::Data},
+    {&EngineMaterial::diffuseTransmissionTexture, ImageRole::Alpha},
+    {&EngineMaterial::diffuseTransmissionColorTexture, ImageRole::Color},
+    {&EngineMaterial::heightTexture, ImageRole::Data},
+    {&EngineMaterial::transmissionTexture, ImageRole::Data},
+    {&EngineMaterial::thicknessTexture, ImageRole::Data},
+    {&EngineMaterial::iridescenceTexture, ImageRole::Data},
+    {&EngineMaterial::iridescenceThicknessTexture, ImageRole::Data}
+};
 
 static bool loadsPrimitive(const tinygltf::Primitive& primitive) {
     return primitive.mode == TINYGLTF_MODE_TRIANGLES && primitive.attributes.contains("POSITION");
@@ -189,8 +297,9 @@ static size_t primitiveMaterial(const tinygltf::Primitive& primitive) {
 
 struct ImageUsage {
     bool legacyColor = false;
-    bool linearRgb = false;
-    bool specularColor = false;
+    bool legacyData = false;
+    bool extensionColor = false;
+    bool extensionData = false;
 };
 using MaterialImageUsage = std::unordered_map<int, ImageUsage>;
 
@@ -209,12 +318,12 @@ static MaterialImageUsage collectImageUsage(
     for (size_t i = 0; i < materials.size(); ++i) {
         if (!usedMaterials[i]) continue;
         for (const auto slot : kMaterialImages) {
-            const int source = materials[i].*slot;
+            const int source = materials[i].*slot.field;
             if (source < 0) continue;
             auto& use = usage[source];
-            if (slot == &EngineMaterial::specularColorTexture) use.specularColor = true;
-            if (slot == &EngineMaterial::normalTexture || slot == &EngineMaterial::metalRoughTexture ||
-                slot == &EngineMaterial::occlusionTexture) use.linearRgb = true;
+            if (slot.role == ImageRole::CoreData) use.legacyData = true;
+            if (slot.role == ImageRole::Color) use.extensionColor = true;
+            if (slot.role == ImageRole::Data) use.extensionData = true;
         }
     }
     // Preserve the existing color space choice when a decoded image is also
@@ -230,7 +339,7 @@ static MaterialImageUsage collectImageUsage(
 
 static void loadTextures(tinygltf::Model& gltf, const MaterialImageUsage& usage, EngineModel& model)
 {
-    struct ImageIndices { int primary = -1; int specularColor = -1; };
+    struct ImageIndices { int primary = -1; int color = -1; int data = -1; };
     std::vector<ImageIndices> remap(gltf.images.size());
     model.textures.reserve(std::min(usage.size(), gltf.images.size()));
     for (size_t source = 0; source < gltf.images.size(); ++source) {
@@ -238,27 +347,29 @@ static void loadTextures(tinygltf::Model& gltf, const MaterialImageUsage& usage,
         const auto entry = usage.find(static_cast<int>(source));
         if (entry == usage.end() || image.image.empty()) continue;
 
-        // sRGB sampling leaves alpha linear, so a packed specular color/weight
-        // pair shares one upload. Never reinterpret a linear normal or ORM map
-        // as sRGB solely because a new specular color slot aliases it.
+        // Preserve the legacy interpretation if color aliases a core data
+        // slot. Extensions always get the color space defined for their role.
         const auto& use = entry->second;
         auto& indices = remap[source];
-        const bool srgb = use.legacyColor || (use.specularColor && !use.linearRgb);
-        if (use.specularColor) {
-            indices.specularColor = static_cast<int>(model.textures.size());
-            if (!srgb)
-                model.textures.push_back({image.image, image.width, image.height, ETextureSpace::srgb, image.name});
+        const bool srgb = use.legacyColor || (use.extensionColor && !use.legacyData);
+        if (srgb ? use.extensionData : use.extensionColor) {
+            (srgb ? indices.data : indices.color) = static_cast<int>(model.textures.size());
+            model.textures.push_back({image.image, image.width, image.height,
+                srgb ? ETextureSpace::unorm : ETextureSpace::srgb, image.name});
         }
         indices.primary = static_cast<int>(model.textures.size());
+        (srgb ? indices.color : indices.data) = indices.primary;
         model.textures.push_back({std::move(image.image), image.width, image.height,
             srgb ? ETextureSpace::srgb : ETextureSpace::unorm, std::move(image.name)});
     }
     for (auto& material : model.materials) {
         for (const auto slot : kMaterialImages) {
-            int& source = material.*slot;
+            int& source = material.*slot.field;
             const auto mapped = source >= 0 && static_cast<size_t>(source) < remap.size()
                 ? remap[source] : ImageIndices{};
-            source = slot == &EngineMaterial::specularColorTexture ? mapped.specularColor : mapped.primary;
+            if (slot.role == ImageRole::Color) source = mapped.color;
+            else if (slot.role == ImageRole::Data) source = mapped.data;
+            else source = mapped.primary;
         }
     }
 }

@@ -46,9 +46,34 @@ layout( set = 1, binding = 4 ) uniform sampler2D uTexNormal;
 layout( set = 1, binding = 5 ) uniform sampler2D uTexAO;
 layout(set = 1, binding = 6) uniform sampler2D uTexSpecular;
 layout(set = 1, binding = 7) uniform sampler2D uTexSpecularColor;
-layout(std140, set = 1, binding = 8) uniform MaterialUniform {
+layout(set = 1, binding = 8) uniform sampler2D uCoat;
+layout(set = 1, binding = 9) uniform sampler2D uCoatRoughness;
+layout(set = 1, binding = 10) uniform sampler2D uCoatNormal;
+layout(set = 1, binding = 11) uniform sampler2D uSheen;
+layout(set = 1, binding = 12) uniform sampler2D uSheenRoughness;
+layout(set = 1, binding = 13) uniform sampler2D uAnisotropy;
+layout(set = 1, binding = 14) uniform sampler2D uDiffuseTransmission;
+layout(set = 1, binding = 15) uniform sampler2D uDiffuseTransmissionColor;
+layout(set = 1, binding = 16) uniform sampler2D uHeight;
+layout(set = 1, binding = 17) uniform sampler2D uTransmission;
+layout(set = 1, binding = 18) uniform sampler2D uThickness;
+layout(set = 1, binding = 19) uniform sampler2D uIridescence;
+layout(set = 1, binding = 20) uniform sampler2D uFilmThickness;
+#ifdef PBR_TRANSPARENT
+layout(set = 3, binding = 0) uniform sampler2D uRefractionBackground;
+#endif
+layout(std140, set = 1, binding = 21) uniform MaterialUniform {
     vec4 strengths; // Normal XY scale, occlusion strength, emissive strength, IOR.
     vec4 specular;  // Linear RGB color, dielectric weight.
+    vec4 coat;  // Weight, roughness, normal scale, normal texture present.
+    vec4 sheen;
+    vec4 fibers; // Anisotropy, radians, direction map present, layered shading.
+    vec4 diffuseTransmission;
+    vec4 parallax; // Depth in UV units, steps, source, reserved.
+    vec4 volume; // Transmission, thickness, absorption distance, reserved.
+    vec4 absorption; // Linear transmittance per absorption distance, SSS radius.
+    vec4 subsurface;
+    vec4 film; // Weight, IOR, min and max nanometers.
 } uMaterial;
 
 #include "pbr_scene.glsl"
@@ -60,9 +85,9 @@ vec3 LIGHT_POS = uScene.lightPos.xyz;
 vec3 LIGHT_COLOR = uScene.lightColor.rgb;
 
 
-#ifndef PBR_GBUFFER
+#define PBR_SURFACE
+#include "pbr_layers.glsl"
 #include "pbr_lighting.glsl"
-#endif
 
 // Ordered 4x4 dither for partially covered fragments.
 float ditherThreshold4x4(vec2 fragCoord)
@@ -130,9 +155,9 @@ float cameraOcclusionCoverage()
     return coverage + (2.0 * noise - 1.0) * 0.85 * coverage * (1.0 - coverage);
 }
 
-vec3 getNormalFromMap(out float normalMapVariance, out float footprintSquared)
+vec3 getNormalFromMap(vec2 uv, out float normalMapVariance, out float footprintSquared)
 {
-    vec3 tangentNormal = texture(uTexNormal, v2fTexCoord).xyz * 2.0 - 1.0;
+    vec3 tangentNormal = texture(uTexNormal, uv).xyz * 2.0 - 1.0;
     float normalScale = uMaterial.strengths.x;
     // Averaging unit normals shortens the filtered vector. Keep that signal
     // before applying normal strength and renormalizing the shading direction.
@@ -163,8 +188,11 @@ vec3 getNormalFromMap(out float normalMapVariance, out float footprintSquared)
         }
     }
     if (normalScale == 0.0) return N;
-    vec3 T   = normalize(q1 * st2.t - q2 * st1.t);
-    vec3 B   = -normalize(cross(N, T));
+    vec3 tangent = q1 * st2.t - q2 * st1.t;
+    if (dot(tangent,tangent) < 1e-24 || dot(tangentNormal,tangentNormal) < 1e-12) return N;
+    vec3 T = normalize(tangent);
+    if (abs(dot(N,T)) > 0.999999) return N;
+    vec3 B = -normalize(cross(N, T));
     mat3 TBN = mat3(T, B, N);
 
     return normalize(TBN * tangentNormal);
@@ -173,17 +201,25 @@ vec3 getNormalFromMap(out float normalMapVariance, out float footprintSquared)
 void main()
 {
     // --- 1. 材质属性采样 ---
-    vec4 texColor = texture(uTexColor, v2fTexCoord);
+    vec2 uv = v2fTexCoord;
+    mat3 frame;
+    vec3 V;
+    if (uMaterial.parallax.x > 0.0 || uMaterial.fibers.w > 0.5) {
+        frame = surfaceFrame(normalize(v2fNormal));
+        V = normalize(uScene.cameraPos.xyz - v2fPos);
+        if (uMaterial.parallax.x > 0.0) uv = parallaxUv(frame, V);
+    }
+    vec4 texColor = texture(uTexColor, uv);
     vec3 baseColor = (texColor * pc.baseColorFactor).rgb;
 
     float finalAlpha = texColor.a * pc.baseColorFactor.a;
 
-    vec3 emissive = texture(uTexEmissive, v2fTexCoord).rgb * pc.emissiveFactor.rgb;
+    vec3 emissive = texture(uTexEmissive, uv).rgb * pc.emissiveFactor.rgb;
     emissive *= uMaterial.strengths.z;
 
     // --- ORM 贴图解析 ---
-    vec4 pbrSample = texture(uTexRoughness, v2fTexCoord);
-    vec4 aoSample  = texture(uTexAO, v2fTexCoord);
+    vec4 pbrSample = texture(uTexRoughness, uv);
+    vec4 aoSample  = texture(uTexAO, uv);
 
     float roughness = clamp(pbrSample.g * pc.roughnessFactor, 0.02, 1.0);
     float metalness = clamp(pbrSample.b * pc.metallicFactor, 0.0, 1.0);
@@ -194,15 +230,16 @@ void main()
     float ior = uMaterial.strengths.w;
     float ratio = (ior - 1.0) / (ior + 1.0);
     float f0 = ior == 1.5 ? PBR_DEFAULT_F0 : ratio * ratio;
-    vec3 tint = uMaterial.specular.rgb * texture(uTexSpecularColor, v2fTexCoord).rgb;
-    float weight = uMaterial.specular.a * texture(uTexSpecular, v2fTexCoord).a;
+    vec3 tint = uMaterial.specular.rgb * texture(uTexSpecularColor, uv).rgb;
+    float weight = uMaterial.specular.a * texture(uTexSpecular, uv).a;
     vec4 dielectric = vec4(clamp(tint * f0, 0.0, 1.0), clamp(weight, 0.0, 1.0));
 
 
     // --- 2. 几何向量计算 ---
     float normalMapVariance;
     float footprintSquared;
-    vec3 N = getNormalFromMap(normalMapVariance, footprintSquared);
+    vec3 N = getNormalFromMap(uv, normalMapVariance, footprintSquared);
+    if (uMaterial.fibers.w > 0.5) sampleLayers(uv, frame, N, V);
     vec3 dNdX = dFdx(N);
     vec3 dNdY = dFdy(N);
     float screenNormalVariance = dot(dNdX, dNdX) + dot(dNdY, dNdY);
@@ -249,6 +286,25 @@ void main()
     }
 
 #ifdef PBR_GBUFFER
+    if (uMaterial.fibers.w > 0.5) {
+        // Tangent frames, independent coat normals and all layer maps are
+        // available here. Shade these pixels once, without expanding the MRT.
+        vec3 hdr = evaluatePbr(baseColor, metalness, roughness, ao, emissive, N, dielectric);
+        oGAlbedo = vec4(layeredResponse, finalAlpha);
+        oGNormal = vec4(normalize(N), roughness);
+        vec3 scatter = layers.scattering * (1.0 - metalness);
+        if (pbrMax(scatter) > 0.0) {
+            float radiusUV = clamp(0.5 * abs(uScene.projection[1][1]) * gl_FragCoord.w *
+                uMaterial.absorption.a, 0.00006104, 0.25);
+            oGMaterial = vec4(-radiusUV, clamp(layeredDiffuse, 0.0, 65504.0));
+            oGEmissive = vec4(hdr, pbrPackRgb4(sqrt(scatter)));
+        } else {
+            float reflectionRoughness = mix(roughness, layers.coatRoughness, layers.coat);
+            oGMaterial = vec4(-1.0 - reflectionRoughness, clamp(layeredDiffuse + emissive, 0.0, 65504.0));
+            oGEmissive = vec4(hdr, pbrPackRgb4(sqrt(max(layeredReflection,vec3(0.0)))));
+        }
+        return;
+    }
     oGAlbedo = vec4(baseColor, finalAlpha);
     oGNormal = vec4(normalize(N), roughness);
     oGEmissive = vec4(clamp(emissive, vec3(0.0), vec3(65504.0)), metalness);

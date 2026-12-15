@@ -6,7 +6,7 @@
 
 namespace engine {
 inline bool IsBlendMaterial(uint32_t index, std::span<const EngineMaterial> materials) {
-    return index < materials.size() && materials[index].alphaBlend;
+    return index < materials.size() && materials[index].RequiresBlending();
 }
 struct TransparentDraw {
     const RenderBatch* batch;

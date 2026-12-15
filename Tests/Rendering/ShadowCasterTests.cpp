@@ -3,6 +3,7 @@
 #include "Runtime/Renderer/RenderUtilities/RigidDrawStream.hpp"
 #include "Runtime/Scene/SceneRenderer.hpp"
 #include "Runtime/Scene/SceneManager.hpp"
+#include "Runtime/Scene/HlodBuilder.hpp"
 #include "Runtime/Scene/SceneHierarchy.hpp"
 #include "Runtime/UserState/UserState.hpp"
 #include <algorithm>
@@ -43,6 +44,130 @@ static void TestRigidDrawOrder() {
         }
     }
     Require(order.Sort(std::vector<Draw>{}).empty(), "An empty view retained a previous instance group");
+}
+
+static void TestHlod(SceneManager& scene) {
+    // Two dense planar grids on either side of a tile boundary, plus an
+    // alpha-blended part which must never be baked into either level.
+    auto asset = std::make_shared<ModelAsset>();
+    auto& model = asset->model;
+    auto& grid = model.meshes.emplace_back();
+    constexpr uint32_t width = 65;
+    for (uint32_t y = 0; y < width; ++y) {
+        for (uint32_t x = 0; x < width; ++x) {
+            grid.positions.emplace_back(x / 16.f, y / 16.f, 0.f);
+            grid.normals.emplace_back(0, 0, 1);
+            grid.texcoords.emplace_back(x / 64.f, y / 64.f);
+            const auto i = y * width + x;
+            if (x && y) grid.indices.insert(grid.indices.end(), {
+                i - width - 1, i - width, i, i - width - 1, i, i - 1});
+        }
+    }
+    grid.localAabbMax = {4, 4, 0};
+    model.meshes.push_back(grid);
+    model.meshes[1].materialIndex = 1;
+    model.materials.resize(2);
+    model.materials[1].alphaBlend = true;
+    model.scenes = {{0, glm::mat4(1), "left"},
+        {0, glm::translate(glm::mat4(1), glm::vec3(42, 0, 0)), "right"},
+        {1, glm::mat4(1), "glass"}};
+    std::vector<EngineMesh> proxies;
+    asset->hlod = BuildHlod(model, proxies);
+    Require(asset->hlod.roots.size() == 1 && asset->hlod.cells.size() == 3 &&
+        proxies.size() == 3, "Two adjacent tiles should merge into one parent");
+    for (const auto& p : proxies) {
+        Require(!p.indices.empty() && p.indices.size() < model.meshes[0].indices.size() &&
+            p.positions.size() == p.normals.size() && p.positions.size() == p.texcoords.size() &&
+            std::ranges::max(p.indices) < p.positions.size(), "Damaged HLOD streams");
+    }
+    asset->firstMesh = 4;
+    asset->firstMaterial = 5;
+    asset->firstProxyMesh = 9;
+    asset->proxyMeshCount = uint32_t(proxies.size());
+    const auto placement = glm::translate(glm::mat4(1), glm::vec3(0, 0, -10));
+    HlodSelection lod;
+    lod.Add(asset, placement, {100, 101, 102});
+    std::vector<RenderBatch> batches(3);
+    for (uint32_t i = 0; i < 3; ++i) {
+        auto& batch = batches[i];
+        batch.entityId = 100 + i;
+        batch.meshIndex = 4 + model.scenes[i].meshIndex;
+        batch.materialIndex = 5 + model.scenes[i].meshIndex;
+        batch.transform = placement * model.scenes[i].transform;
+    }
+    std::swap(batches[0], batches[2]);
+    const auto select = [&](float d, float focal = 700.f) {
+        return lod.Select(batches, {0, 0, d - 10.f}, focal, 2.f);
+    };
+    Require(!select(1), "Near camera must retain source geometry");
+    const auto* mid = select(130);
+    Require(mid && mid->parts == 2 && mid->cells == 2 && mid->proxies.size() == 2 &&
+        !mid->replaced[0], "Midrange must preserve glass and draw each leaf once");
+    Require(!select(130, 2000), "Zoom or higher resolution should restore detail");
+    const auto* distant = select(1000);
+    Require(distant && distant->parts == 2 && distant->cells == 1 && distant->proxies.size() == 1 &&
+        distant->proxies[0].transform == placement && distant->proxies[0].materialIndex == 5 &&
+        distant->proxies[0].meshIndex == 11 && distant->proxies[0].bounds.center.z == -10,
+        "Distant parent should replace both children in the correct asset space");
+    std::vector<RenderBatch> casters;
+    const auto view = BuildFrustum(glm::mat4(1));
+    const auto visible = scene.SelectRigidRenderBatches(batches, {&view}, &casters, distant);
+    Require(casters.size() == 2 && casters[1].meshIndex == 11 && visible.size() == 1,
+        "Off-screen proxy must remain a sun caster without any duplicate source parts");
+    const auto* hysteresis = select(200);
+    Require(hysteresis && hysteresis->cells == 1, "Small camera movements must not toggle HLOD");
+    const auto original = batches[2];
+    auto checkEdit = [&] {
+        const auto* edited = select(1000);
+        Require(edited && edited->parts == 1 && !edited->replaced[2] && edited->replaced[1],
+            "An edit must invalidate its leaf and ancestors while retaining clean siblings");
+        batches[2] = original;
+    };
+    batches[2].transform[3].x += 2.f; checkEdit();
+    batches[2].materialInstance.emplace(); checkEdit();
+    batches[2].meshIndex += 1; checkEdit();
+    batches[2].materialIndex += 1; checkEdit();
+    batches[2].ditherFade = 0.5f; checkEdit();
+    batches[2].entityId += 1ull << 32; checkEdit();
+    for (auto& batch : batches) batch.transform[3].x += 50.f;
+    const auto* moved = select(1000);
+    Require(moved && moved->cells == 1 && moved->proxies[0].transform[3].x == 50.f,
+        "A rigid motion of the entire import must move its proxies");
+    batches.pop_back();
+    const auto* deleted = select(1000);
+    Require(deleted && deleted->parts == 1, "A missing part must not reappear in a proxy");
+
+    // A single near part can contain disconnected islands across a whole
+    // city. Check lossless partitioning and source-space bounds at the origin.
+    auto spanning = std::make_shared<ModelAsset>();
+    auto& islands = spanning->model.meshes.emplace_back();
+    for (float offset : {0.f, 600.f}) {
+        const auto base = uint32_t(islands.positions.size());
+        const auto& source = model.meshes.front();
+        for (auto p : source.positions) islands.positions.push_back(p + glm::vec3(offset, 0, 0));
+        for (auto index : source.indices) islands.indices.push_back(index + base);
+        islands.normals.insert(islands.normals.end(), source.normals.begin(), source.normals.end());
+        islands.texcoords.insert(islands.texcoords.end(), source.texcoords.begin(), source.texcoords.end());
+    }
+    islands.localAabbMax = {604, 4, 0};
+    spanning->model.materials.resize(1);
+    const auto origin = glm::translate(glm::mat4(1), glm::vec3(0.25f, -2, 0.5f));
+    spanning->model.scenes.push_back({0, origin, "islands"});
+    spanning->hlod = BuildHlod(spanning->model, proxies);
+    Require(proxies.size() == 2 && proxies[0].indices.size() + proxies[1].indices.size() == islands.indices.size(),
+        "Partitioning a spanning part must retain every triangle");
+    HlodSelection split;
+    split.Add(spanning, glm::mat4(1), {42});
+    RenderBatch island{};
+    island.transform = origin;
+    island.entityId = 42;
+    const std::vector<RenderBatch> sourceBatches{island};
+    const auto* exact = split.Select(sourceBatches, {}, 700.f, 2.f);
+    Require(exact && exact->parts == 1 && exact->proxies.size() == 2 && exact->proxies[0].transform == origin &&
+        scene.SelectRigidRenderBatches(sourceBatches, {&view}, &casters, exact).size() == 1 && casters.size() == 2,
+        "Only the visible island should render while both remain shadow casters");
+    asset.reset();
+    Require(!select(1000), "HLOD history must not keep an unused asset resident");
 }
 
 static void TestFrustumPlanes() {
@@ -132,6 +257,8 @@ int main() {
         auto sceneState = state.Scene();
         SceneManager scene;
         scene.SetState(&sceneState); scene.Init();
+        TestHlod(scene);
+        std::puts("PASS spatial HLOD, simplification, visibility, edits, shadow casters and retirement");
         SceneRenderer renderer(&scene);
         const glm::vec3 receiverPosition(0, 0, -5), casterPosition(5, 0, -5);
         const auto receiver = Import(scene, "receiver", receiverPosition, 0);

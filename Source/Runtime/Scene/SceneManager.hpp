@@ -28,6 +28,7 @@
 #include "SceneLighting.hpp"
 #include "SceneAssetIdentity.hpp"
 #include "ModelAsset.hpp"
+#include "HlodSelection.hpp"
 #include "CheckpointSurface.hpp"
 
 // Forward declare EngineModel to avoid including engine_model.hpp here
@@ -188,8 +189,13 @@ namespace engine {
             bool updateFrustumStats = true);
         std::vector<::RenderBatch> BuildRenderBatches(const SceneRenderRequest& request) override;
         void CollectRigidRenderCandidates(std::vector<RenderBatch>& candidates, bool prepareBounds) const;
+        const HlodFrame* SelectHlod(std::span<const RenderBatch> candidates, glm::vec3 eye,
+            float focalPixels, float pixelError) {
+            return mHlod.Select(candidates, eye, focalPixels, pixelError);
+        }
         std::vector<RenderBatch> SelectRigidRenderBatches(std::span<const RenderBatch> candidates,
-            const SceneRenderRequest& request, std::vector<RenderBatch>* shadowCasters = nullptr);
+            const SceneRenderRequest& request, std::vector<RenderBatch>* shadowCasters = nullptr,
+            const HlodFrame* hlod = nullptr);
 
         uint32_t get_last_frustum_culling_candidates() const { return mLastFrustumCullingCandidates; }
         uint32_t get_last_frustum_culling_visible() const { return mLastFrustumCullingVisible; }
@@ -261,6 +267,7 @@ namespace engine {
         uint32_t mCustomEntityCounter = 0;
         uint32_t mAnimatedEntityCounter = 0;
         std::vector<ModelImportSource> mModelImports;
+        HlodSelection mHlod;
         const ModelImportSource* mLoadingImport = nullptr;
         uint32_t mLoadingPart = 0;
         std::shared_ptr<const ModelAsset> mLoadingAsset;

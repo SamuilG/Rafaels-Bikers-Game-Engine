@@ -256,6 +256,48 @@ void TestGeometryPage(RenderSystem& renderer, const fs::path& outputDirectory) {
             "Retiring a geometry page retained one or more buffers");
     }
     std::puts("PASS 64 meshes share four GPU streams, preserve skin attributes and slot order and retire exactly once");
+
+    // One shared dense mesh, repeated enough to qualify as a large static
+    // asset. Thumbnail acquisition alone should never allocate proxies.
+    const auto baseline = renderer.GetModelResourceStatistics();
+    uint32_t proxySlot = 0;
+    for (int cycle = 0; cycle < 2; ++cycle) {
+        EngineModel city;
+        city.materials.resize(1);
+        auto& mesh = city.meshes.emplace_back();
+        constexpr uint32_t n = 25;
+        for (uint32_t y = 0; y < n; ++y) for (uint32_t x = 0; x < n; ++x) {
+            mesh.positions.emplace_back(x / 12.f, y / 12.f, 0);
+            mesh.normals.emplace_back(0, 0, 1);
+            mesh.texcoords.emplace_back(x / 24.f, y / 24.f);
+            const auto i = y * n + x;
+            if (x && y) mesh.indices.insert(mesh.indices.end(), {i-n-1, i-n, i, i-n-1, i, i-1});
+        }
+        mesh.localAabbMax = {2, 2, 0};
+        for (int i = 0; i < 512; ++i) city.scenes.push_back({0,
+            glm::translate(glm::mat4(1), glm::vec3(i % 32 * 3, 0, i / 32 * 3)), "grid"});
+        {
+            const auto lease = renderer.AcquireModelAsset(Utf8(fixture), &city);
+            const auto sourceBytes = lease->gpuBytes;
+            Require(!lease->proxyMeshCount && renderer.EnsureHlod(lease) && lease->proxyMeshCount &&
+                lease->model.meshes.size() == 1 && lease->gpuBytes == sourceBytes + lease->proxyGpuBytes,
+                "Only a static import should build separate proxy geometry");
+            if (!cycle) proxySlot = lease->firstProxyMesh;
+            const auto resident = renderer.AllocatedGpuResourceBytes();
+            const auto stats = renderer.GetModelResourceStatistics();
+            Require(resident == initial + lease->gpuBytes && stats.hlodMeshes == baseline.hlodMeshes + lease->proxyMeshCount &&
+                stats.hlodBytes == baseline.hlodBytes + lease->proxyGpuBytes && stats.hlodBytes > baseline.hlodBytes &&
+                lease->firstProxyMesh == proxySlot, "Incorrect HLOD GPU accounting or slot reuse");
+            const auto shared = renderer.AcquireModelAsset(Utf8(fixture));
+            Require(shared == lease && renderer.EnsureHlod(shared) && renderer.AllocatedGpuResourceBytes() == resident,
+                "Repeated imports must share the same HLOD geometry");
+        }
+        renderer.CollectModelResources(true);
+        Require(renderer.AllocatedGpuResourceBytes() == initial &&
+            renderer.GetModelResourceStatistics().hlodBytes == baseline.hlodBytes,
+            "Retiring an asset retained its proxy buffers");
+    }
+    std::puts("PASS HLOD delayed construction, shared residency, mesh slots and retirement");
 }
 
 void TestModelResourceOwnership(Context& context) {

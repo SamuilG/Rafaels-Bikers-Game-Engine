@@ -3,9 +3,11 @@
 #include "Runtime/Scene/blank.hpp"
 #include "Runtime/Scene/EditorSceneAdapter.hpp"
 #include "Runtime/UI/EditorHierarchyPanel.hpp"
+#include "Runtime/Project/AssetImport.hpp"
 #include "Runtime/Project/SceneDocument.hpp"
 #include <imgui_internal.h>
 #include <Jolt/Physics/Collision/Shape/ScaledShape.h>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -267,7 +269,7 @@ void RealHierarchyInteractions() {
     std::cout << "PASS expanded hierarchy scroll and Shift selection across clipped rows\n";
 }
 
-Json ExerciseGroups(Context& ctx) {
+Json ExerciseGroups(Context& ctx, const std::string& importedModel) {
     auto& scene = *ctx.scene; auto& renderer = *ctx.renderer;
     EditorSceneAdapter adapter(&scene);
     const auto initial = glm::translate(glm::mat4(1), {3, 2, -4}) * glm::scale(glm::mat4(1), glm::vec3(0.028f));
@@ -328,8 +330,10 @@ Json ExerciseGroups(Context& ctx) {
     Check(adapter.Rename(mixed.id(), "SelectedParts"), "group rename failed");
     glm::vec3 minimum, maximum;
     Check(adapter.WorldBounds(nested.id(), minimum, maximum) && glm::length(maximum - minimum) > 1, "group framing needs combined child bounds");
-    const auto dynamic = scene.LoadModel(&renderer, "Assets/Models/Beacon.glb", ModelPhysicsType::Dynamic, 1,
+    const auto dynamic = scene.LoadModel(&renderer, importedModel.c_str(), ModelPhysicsType::Dynamic, 1,
         glm::translate(glm::mat4(1), {2, 5, 0}) * glm::scale(glm::mat4(1), glm::vec3(0.5f)));
+    Check(IsEntityAlive(dynamic) && dynamic.has<MeshComponent>() && dynamic.has<PhysicsBody>(),
+        "A real GLB imported from outside Assets should load as a renderable entity with physics");
     const auto dynamicGroup = adapter.CreateGroup({dynamic.id()}, "DynamicGroup");
     Check(adapter.SetTransform(dynamicGroup.id(), dynamicGroup.get<LocalTransform>().matrix * glm::scale(glm::mat4(1), glm::vec3(2))), "dynamic group scaling failed");
     const auto dynamicShape = scene.get_physics_system()->get_body_interface().GetShape(JPH::BodyID(dynamic.get<PhysicsBody>().bodyID));
@@ -357,11 +361,35 @@ int main(int argc, char** argv) {
         Check(argc == 2, "Expected test output directory");
         const auto output = fs::absolute(argv[1]); fs::create_directories(output);
         const auto sceneFile = output / "grouped.scene.json";
+        struct ImportFixture {
+            fs::path outsideCopy, destination, importedCopy;
+            ~ImportFixture() {
+                std::error_code ignored;
+                if (!outsideCopy.empty()) fs::remove(outsideCopy, ignored);
+                if (!importedCopy.empty()) fs::remove(importedCopy, ignored);
+                if (!destination.empty()) fs::remove(destination, ignored);
+            }
+        } asset;
+        const auto fixtureId = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+        const auto root = fs::canonical("Assets");
+        const auto folder = root / ("EditorAssetImportTest-" + fixtureId);
+        Check(fs::create_directory(folder), "Could not create isolated asset import test folder");
+        asset.destination = folder;
+        const auto outsideCopy = output / fs::u8path("信标-" + fixtureId + ".glb");
+        Check(fs::copy_file(root / "Models/Beacon.glb", outsideCopy), "Could not create project-external GLB fixture");
+        asset.outsideCopy = outsideCopy;
+        asset.importedCopy = asset_import::ImportFile(asset.outsideCopy, root, asset.destination);
+        const auto modelPath = ProjectPathText(fs::path("Assets") / asset.importedCopy.lexically_relative(root));
+        Check(fs::remove(asset.outsideCopy), "Could not remove external copy before loading the imported asset");
+        asset.outsideCopy.clear();
         Json document;
         ImportedPartNames();
         HierarchyCacheInvalidation();
         { Context ctx; Application app(Options(ctx, output)); SelectionAndRenameRules(); RealHierarchyInteractions();
-          document = ExerciseGroups(ctx); std::ofstream(sceneFile) << document.dump(2); }
+          document = ExerciseGroups(ctx, modelPath);
+          Check(std::any_of(document["models"].begin(), document["models"].end(), [&](const auto& model) { return model["asset"] == modelPath; }),
+              "Saved scene must reference the project's copy of the imported GLB");
+          std::ofstream(sceneFile) << document.dump(2); }
         { Context ctx; auto options = Options(ctx, output); options.sceneSnapshotPath = sceneFile.string(); Application app(std::move(options));
           CompareDocuments(document, CaptureSceneDocument(*ctx.scene, *ctx.renderer));
           EditorSceneAdapter adapter(ctx.scene);
@@ -373,7 +401,9 @@ int main(int argc, char** argv) {
           Check(!bodies.empty() && adapter.Destroy(group.id()), "deleting a restored group failed");
           for (auto node : subtree) Check(!IsEntityAlive(node), "deleting a group must delete every child");
           Check(ctx.scene->get_world().count<PhysicsBody>() == 0, "group deletion must release every child body"); }
-        std::cout << "PASS saved hierarchy round trip, restored physics and recursive group deletion\nAll entity grouping integration tests passed.\n";
+        std::cout << "PASS saved hierarchy round trip, restored physics and recursive group deletion\n"
+            << "PASS real external GLB import with a Unicode filename, renderable entity and closed/reopened scene\n"
+            << "All entity grouping integration tests passed.\n";
         return 0;
     } catch (const std::exception& e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }
 }

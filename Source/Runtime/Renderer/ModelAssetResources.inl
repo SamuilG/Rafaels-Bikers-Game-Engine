@@ -2,8 +2,10 @@
 // only leases and mutable scene state move between editor and play worlds.
 private:
     struct GpuModelAsset {
-        std::shared_ptr<const ModelAsset> asset;
+        std::shared_ptr<ModelAsset> asset;
+        lut::Buffer materialUniforms;
         lut::DescriptorPool descriptors;
+        bool hlodAttempted = false;
     };
     struct RetiredModelAsset {
         uint64_t afterSubmission = 0;
@@ -43,6 +45,52 @@ private:
         return info.size;
     }
 
+    uint32_t AllocateMeshSlots(std::size_t count) {
+        const auto oldSize = mModel.meshes.size();
+        const auto first = mMeshSlots.Allocate(count, oldSize);
+        const auto end = first + count;
+        if (end <= oldSize) return first;
+        // An appended range consumes no free slots. Publish its size only
+        // once every stream has room, even when a proxy allocation fails.
+        try {
+            mMeshPositions.resize(end);
+            mMeshTexCoords.resize(end);
+            mMeshNormals.resize(end);
+            mMeshIndices.resize(end);
+            mModel.meshes.resize(end);
+        } catch (...) {
+            mMeshPositions.resize(oldSize);
+            mMeshTexCoords.resize(oldSize);
+            mMeshNormals.resize(oldSize);
+            mMeshIndices.resize(oldSize);
+            throw;
+        }
+        return first;
+    }
+
+    void ReleaseMeshSlots(uint32_t first, std::size_t count, RetiredModelAsset* retired) {
+        const auto release = [&](lut::Buffer& buffer) {
+            // Only page owners have allocations. Failed, unpublished uploads
+            // have no outstanding draws and need no deferred destruction.
+            if (retired && buffer.allocation) retired->buffers.push_back(std::move(buffer));
+            else buffer = {};
+        };
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto slot = first + static_cast<uint32_t>(i);
+            for (auto* buffer : {&mMeshPositions[slot], &mMeshTexCoords[slot], &mMeshNormals[slot], &mMeshIndices[slot]}) {
+                release(*buffer);
+            }
+            if (auto it = mMeshJointIndices.find(slot); it != mMeshJointIndices.end()) {
+                release(it->second); mMeshJointIndices.erase(it);
+            }
+            if (auto it = mMeshJointWeights.find(slot); it != mMeshJointWeights.end()) {
+                release(it->second); mMeshJointWeights.erase(it);
+            }
+            mModel.meshes[slot] = EngineMesh{};
+        }
+        mMeshSlots.Release(first, count);
+    }
+
     // Only called for an asset with no entity, preview, or world leases.
     void RetireModelAsset(GpuModelAsset& entry) {
         const auto& asset = *entry.asset;
@@ -50,27 +98,15 @@ private:
         retired.afterSubmission = mLastModelSubmission;
         retired.bytes = asset.gpuBytes;
         retired.descriptors = std::move(entry.descriptors);
+        if (entry.materialUniforms.allocation)
+            retired.buffers.push_back(std::move(entry.materialUniforms));
         for (std::size_t i = 0; i < asset.model.textures.size(); ++i) {
             const auto slot = asset.firstTexture + i;
             retired.images.push_back(std::move(mModelTextures[slot]));
             retired.views.push_back(std::move(mModelTextureViews[slot]));
         }
-        for (std::size_t i = 0; i < asset.model.meshes.size(); ++i) {
-            const auto slot = asset.firstMesh + i;
-            // All slices of a page belong to this single asset. Move just
-            // its owner into the fence-protected queue and clear the views.
-            for (auto* buffer : {&mMeshPositions[slot], &mMeshTexCoords[slot], &mMeshNormals[slot], &mMeshIndices[slot]}) {
-                if (buffer->allocation) retired.buffers.push_back(std::move(*buffer));
-                else *buffer = {};
-            }
-            if (auto it = mMeshJointIndices.find(static_cast<uint32_t>(slot)); it != mMeshJointIndices.end()) {
-                retired.buffers.push_back(std::move(it->second)); mMeshJointIndices.erase(it);
-            }
-            if (auto it = mMeshJointWeights.find(static_cast<uint32_t>(slot)); it != mMeshJointWeights.end()) {
-                retired.buffers.push_back(std::move(it->second)); mMeshJointWeights.erase(it);
-            }
-            mModel.meshes[slot] = EngineMesh{};
-        }
+        ReleaseMeshSlots(asset.firstMesh, asset.model.meshes.size(), &retired);
+        ReleaseMeshSlots(asset.firstProxyMesh, asset.proxyMeshCount, &retired);
         for (std::size_t i = 0; i < asset.model.materials.size(); ++i) {
             const auto slot = asset.firstMaterial + i;
             mModel.materials[slot] = EngineMaterial{};
@@ -79,7 +115,6 @@ private:
         }
         mTextureSlots.Release(asset.firstTexture, asset.model.textures.size());
         mMaterialSlots.Release(asset.firstMaterial, asset.model.materials.size());
-        mMeshSlots.Release(asset.firstMesh, asset.model.meshes.size());
         mRetiredModelAssets.push_back(std::move(retired));
     }
 
@@ -108,19 +143,18 @@ private:
         upload(&EngineMesh::indices, mMeshIndices, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
     }
 
-    void UploadModelGeometry(lut::UploadBatch& uploads, ModelAsset& asset) {
+    uint64_t UploadModelGeometry(lut::UploadBatch& uploads, uint32_t firstMesh,
+        std::size_t count, uint32_t firstMaterial) {
         constexpr std::size_t minPageMeshes = 32;
         constexpr VkDeviceSize maxPage = 128ull << 20;
         constexpr VkDeviceSize maxIndices = 64ull << 20;
         constexpr VkDeviceSize vertexStride = 2 * sizeof(glm::vec3) + sizeof(glm::vec2);
-        const auto count = asset.model.meshes.size();
         std::vector<uint32_t> rigid;
         if (count >= minPageMeshes) rigid.reserve(count);
         for (std::size_t i = 0; i < count; ++i) {
-            const auto slot = asset.firstMesh + static_cast<uint32_t>(i);
+            const auto slot = firstMesh + static_cast<uint32_t>(i);
             auto& mesh = mModel.meshes[slot];
-            mesh = asset.model.meshes[i];
-            mesh.materialIndex += asset.firstMaterial;
+            mesh.materialIndex += firstMaterial;
             const auto vertices = mesh.positions.size();
             if (count >= minPageMeshes && vertices && !mesh.indices.empty() &&
                 mesh.texcoords.size() == vertices && mesh.normals.size() == vertices &&
@@ -155,15 +189,17 @@ private:
             first = end;
             glfwPollEvents();
         }
+        uint64_t allocatedBytes = 0;
         for (std::size_t i = 0; i < count; ++i) {
-            const auto slot = asset.firstMesh + static_cast<uint32_t>(i);
+            const auto slot = firstMesh + static_cast<uint32_t>(i);
             for (auto* buffer : {&mMeshPositions[slot], &mMeshTexCoords[slot], &mMeshNormals[slot], &mMeshIndices[slot]})
-                asset.gpuBytes += ModelAllocationBytes(buffer->allocation);
+                allocatedBytes += ModelAllocationBytes(buffer->allocation);
             if (mModel.meshes[slot].isSkinned) {
-                asset.gpuBytes += ModelAllocationBytes(mMeshJointIndices.at(slot).allocation);
-                asset.gpuBytes += ModelAllocationBytes(mMeshJointWeights.at(slot).allocation);
+                allocatedBytes += ModelAllocationBytes(mMeshJointIndices.at(slot).allocation);
+                allocatedBytes += ModelAllocationBytes(mMeshJointWeights.at(slot).allocation);
             }
         }
+        return allocatedBytes;
     }
 
     std::shared_ptr<const ModelAsset> UploadModelAsset(std::string key, EngineModel model) {
@@ -177,17 +213,12 @@ private:
         const auto meshes = asset->model.meshes.size();
         asset->firstTexture = mTextureSlots.Allocate(textures, mModelTextures.size());
         asset->firstMaterial = mMaterialSlots.Allocate(materials, mModel.materials.size());
-        asset->firstMesh = mMeshSlots.Allocate(meshes, mModel.meshes.size());
+        asset->firstMesh = AllocateMeshSlots(meshes);
         mModelTextures.resize(std::max(mModelTextures.size(), asset->firstTexture + textures));
         mModelTextureViews.resize(mModelTextures.size());
         mModel.materials.resize(std::max(mModel.materials.size(), asset->firstMaterial + materials));
         mMaterialDescriptors.resize(mModel.materials.size(), VK_NULL_HANDLE);
         mDebugMaterialDescriptors.resize(mModel.materials.size(), VK_NULL_HANDLE);
-        mModel.meshes.resize(std::max(mModel.meshes.size(), asset->firstMesh + meshes));
-        mMeshPositions.resize(mModel.meshes.size());
-        mMeshTexCoords.resize(mModel.meshes.size());
-        mMeshNormals.resize(mModel.meshes.size());
-        mMeshIndices.resize(mModel.meshes.size());
         GpuModelAsset entry;
         entry.asset = asset;
         entry.descriptors = lut::create_descriptor_pool(mWindow,
@@ -208,21 +239,31 @@ private:
                 std::vector<uint8_t>().swap(texture.pixels);
                 glfwPollEvents();
             }
+            auto& uniforms = position->second.materialUniforms;
+            uniforms = UploadMaterialUniforms(asset->model.materials);
+            asset->gpuBytes += ModelAllocationBytes(uniforms.allocation);
             for (std::size_t i = 0; i < materials; ++i) {
                 auto material = asset->model.materials[i];
                 for (int* index : {&material.baseColorTexture, &material.normalTexture,
                     &material.metalRoughTexture, &material.occlusionTexture,
                     &material.emissiveTexture, &material.alphaMaskTexture,
-                    &material.specularTexture, &material.specularColorTexture})
+                    &material.specularTexture, &material.specularColorTexture,
+                    &material.clearcoatTexture, &material.clearcoatRoughnessTexture, &material.clearcoatNormalTexture,
+                    &material.sheenColorTexture, &material.sheenRoughnessTexture, &material.anisotropyTexture,
+                    &material.diffuseTransmissionTexture, &material.diffuseTransmissionColorTexture,
+                    &material.heightTexture, &material.transmissionTexture, &material.thicknessTexture,
+                    &material.iridescenceTexture, &material.iridescenceThicknessTexture})
                     if (*index >= 0) *index += asset->firstTexture;
                 const auto slot = asset->firstMaterial + static_cast<uint32_t>(i);
                 mModel.materials[slot] = material;
                 AddOneMaterialDescriptor(mDefaultSampler.handle, mMaterialDescriptors, material,
-                    position->second.descriptors.handle, slot);
+                    position->second.descriptors.handle, slot, uniforms.buffer, i * mMaterialStride);
                 AddOneMaterialDescriptor(mDebugSampler.handle, mDebugMaterialDescriptors, material,
-                    position->second.descriptors.handle, slot);
+                    position->second.descriptors.handle, slot, uniforms.buffer, i * mMaterialStride);
             }
-            UploadModelGeometry(uploads, *asset);
+            const auto& source = asset->model.meshes;
+            std::copy(source.begin(), source.end(), mModel.meshes.begin() + asset->firstMesh);
+            asset->gpuBytes += UploadModelGeometry(uploads, asset->firstMesh, meshes, asset->firstMaterial);
             uploads.Finish();
             ++mModelUploads;
             ResetPerformanceHistory();
@@ -246,6 +287,69 @@ public:
         // before allocating the replacement, avoiding a temporary double budget.
         CollectModelResources(true);
         return UploadModelAsset(key, decoded ? std::move(*decoded) : load_engine_model_glb(path.c_str()));
+    }
+
+    // Only static scene imports opt in. A lease acquired for a thumbnail or
+    // preview may already exist; editor and play share one completed result.
+    bool EnsureHlod(const std::shared_ptr<const ModelAsset>& lease) {
+        if (!lease) return false;
+        const auto it = mSharedModelAssets.find(lease->key);
+        if (it == mSharedModelAssets.end() || it->second.asset != lease) return false;
+        auto& entry = it->second;
+        if (entry.hlodAttempted) return lease->proxyMeshCount != 0;
+        entry.hlodAttempted = true;
+        const auto asset = entry.asset; // keep alive while polling events
+        const auto& model = asset->model;
+        if (model.scenes.size() < 512 || !model.skins.empty() || !model.animations.empty()) return false;
+        uint64_t triangles = 0;
+        for (const auto& part : model.scenes) {
+            if (part.skinIndex >= 0 || part.meshIndex >= model.meshes.size()) return false;
+            const auto& mesh = model.meshes[part.meshIndex];
+            if (mesh.isSkinned) return false;
+            triangles += mesh.indices.size() / 3;
+        }
+        if (triangles < 500'000) return false;
+
+        uint32_t first = 0, count = 0;
+        try {
+            std::vector<EngineMesh> proxies;
+            auto tree = BuildHlod(model, proxies, glfwPollEvents);
+            if (tree.roots.empty() || proxies.empty()) return false;
+            for (const auto& mesh : proxies) {
+                if (mesh.isSkinned || mesh.materialIndex >= model.materials.size() ||
+                    mesh.positions.empty() || mesh.indices.empty() || mesh.indices.size() % 3 ||
+                    mesh.texcoords.size() != mesh.positions.size() || mesh.normals.size() != mesh.positions.size())
+                    throw std::runtime_error("Invalid HLOD proxy mesh");
+            }
+            first = AllocateMeshSlots(proxies.size());
+            count = static_cast<uint32_t>(proxies.size());
+            std::move(proxies.begin(), proxies.end(), mModel.meshes.begin() + first);
+            lut::UploadBatch uploads(mWindow, mCmdPool.handle, mAllocator);
+            const auto bytes = UploadModelGeometry(uploads, first, count, asset->firstMaterial);
+            uploads.Finish();
+            // Draws still consult indices.size(), but no collision, picking or
+            // authoring path needs a CPU copy of the baked vertex streams.
+            for (uint32_t i = 0; i < count; ++i) {
+                auto& mesh = mModel.meshes[first + i];
+                std::vector<glm::vec3>().swap(mesh.positions);
+                std::vector<glm::vec3>().swap(mesh.normals);
+                std::vector<glm::vec2>().swap(mesh.texcoords);
+            }
+            asset->hlod = std::move(tree);
+            asset->firstProxyMesh = first;
+            asset->proxyMeshCount = count;
+            asset->proxyGpuBytes = bytes;
+            asset->gpuBytes += bytes;
+        } catch (const std::exception& error) {
+            // UploadBatch has drained any in-flight transfer on unwinding.
+            // Keep all original geometry and descriptors available for draws.
+            ReleaseMeshSlots(first, count, nullptr);
+            std::fprintf(stderr, "Using original geometry for %s. HLOD failed: %s\n",
+                asset->key.c_str(), error.what());
+            return false;
+        }
+        ResetPerformanceHistory();
+        return true;
     }
 
     // Run after UI deletion/preview cancellation and before recording the next
@@ -279,6 +383,8 @@ public:
         for (const auto& [key, entry] : mSharedModelAssets) {
             result.textures += static_cast<uint32_t>(entry.asset->model.textures.size());
             result.meshes += static_cast<uint32_t>(entry.asset->model.meshes.size());
+            result.hlodMeshes += entry.asset->proxyMeshCount;
+            result.hlodBytes += entry.asset->proxyGpuBytes;
             result.residentBytes += entry.asset->gpuBytes;
         }
         for (const auto& retired : mRetiredModelAssets) result.pendingBytes += retired.bytes;

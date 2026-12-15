@@ -123,6 +123,7 @@ namespace lut = labut2;
 #include <unordered_map>
 #include "ModelAssetSlots.hpp"
 #include "../Scene/ModelAsset.hpp"
+#include "../Scene/HlodBuilder.hpp"
 #include "RenderUtilities/frustum.hpp"
 #include "../UI/CameraGizmoGeometry.hpp"
 namespace glsl {
@@ -1070,17 +1071,7 @@ namespace engine {
             }
 
             InitThumbnailPipeline();
-
-            namespace fs = std::filesystem;
-            if (fs::exists("Assets/Models")) {
-                for (const auto& entry : fs::directory_iterator("Assets/Models")) {
-                    if (entry.path().extension() == ".glb") {
-                        std::string p = entry.path().string();
-                        std::replace(p.begin(), p.end(), '\\', '/');
-                        TryLoadModelThumbnailFromCache(p);
-                    }
-                }
-            }
+            WarmModelThumbnailCache();
             ReportInitProgress(1.0f, "Renderer ready");
         }
         // 辅助函数：构建模糊阶段的描述符集
@@ -1504,7 +1495,8 @@ namespace engine {
                     {mOffscreenImage.image, mOffscreenImage.view}}};
                 const SceneComposition::Views bright{{
                     {mBrightImage.image, mBrightImage.view}}};
-                mComposition.Configure(mWindow, mAllocator, mPipeLayout.handle, mSkinnedPipeLayout.handle, colors, bright,
+                mComposition.Configure(mWindow, mAllocator, mSceneLayout.handle, mObjectLayout.handle,
+                    mBoneLayout.handle, mDefaultGrayView.handle, colors, bright,
                     {mSsrOutputImage.image, mSsrOutputImage.view}, {mSsaoRawImage.image, mSsaoRawImage.view}, mState->render.path == RenderPath::Deferred,
                     mSceneExtent);
             }
@@ -1771,17 +1763,33 @@ namespace engine {
             const glm::vec2 cullingMargin = jittered
                 ? 1.0f / glm::vec2(mSceneExtent.width, mSceneExtent.height) : glm::vec2(0.0f);
             const glm::vec3 camPosWorld(sceneUniforms.cameraPos);
+            const bool portalEnabledForFrame = editor_viewport::PortalsEnabled(mState->editor, mRenderingGameViewport, mPortalEnabled);
+            const bool portal2EnabledForFrame = editor_viewport::PortalsEnabled(mState->editor, mRenderingGameViewport, mPortal2Enabled);
+            const auto portalAperture = portalEnabledForFrame
+                ? ProjectPortalAperture(mPortalSurfaceTransform, sceneUniforms) : std::nullopt;
+            const auto portal2Aperture = portal2EnabledForFrame
+                ? ProjectPortalAperture(mPortal2SurfaceTransform, sceneUniforms) : std::nullopt;
+            const HlodFrame* hlod = nullptr;
             std::vector<RenderBatch> finalBatches;
             std::vector<RenderBatch> shadowBatches;
             if (mSceneManager) {
                 mSceneManager->CollectRigidRenderCandidates(mRigidRenderCandidates, true);
+                // Portal cameras share the shadow list but may be right next
+                // to a far cell. Keep source detail for those frames.
+                if (mState->render.hlodEnabled && !portalAperture && !portal2Aperture) {
+                    const float focalPixels = 0.5f * mSceneExtent.height * std::abs(sceneUniforms.projection[1][1]);
+                    hlod = mSceneManager->SelectHlod(mRigidRenderCandidates, camPosWorld, focalPixels, mState->render.hlodPixelError);
+                }
                 const auto cameraFrustum = cullingEnabled
                     ? BuildFrustum(sceneUniforms.projCam, cullingMargin) : Frustum{};
                 finalBatches = mSceneManager->SelectRigidRenderBatches(mRigidRenderCandidates,
-                    {cullingEnabled ? &cameraFrustum : nullptr, cullingPadding}, &shadowBatches);
+                    {cullingEnabled ? &cameraFrustum : nullptr, cullingPadding}, &shadowBatches, hlod);
                 mState->renderStats.frustumCullingTotalCandidates = mSceneRenderer.LastFrustumCandidates();
                 mState->renderStats.frustumCullingVisibleCandidates = mSceneRenderer.LastFrustumVisible();
             }
+            mState->renderStats.hlodActiveCells = hlod ? hlod->cells : 0;
+            mState->renderStats.hlodSourceParts = hlod ? hlod->parts : 0;
+            mState->renderStats.hlodProxyDraws = hlod ? uint32_t(hlod->proxies.size()) : 0;
             // 2. 如果正在拖拽预览，把预览的 Batch 强行加进列表最后面！
             auto appendPreviewBatches = [&](std::vector<RenderBatch>& batches) {
                 if (m_previewModelPath.empty() || !m_previewPrefabCache.count(m_previewModelPath)) {
@@ -1891,12 +1899,6 @@ namespace engine {
             applyPortalTransitionVisual(finalBatches);
             SceneRenderer::ApplySkinnedPortalTransition(skinnedBatches, portalTransition);
 
-            const bool portalEnabledForFrame = editor_viewport::PortalsEnabled(mState->editor, mRenderingGameViewport, mPortalEnabled);
-            const bool portal2EnabledForFrame = editor_viewport::PortalsEnabled(mState->editor, mRenderingGameViewport, mPortal2Enabled);
-            const auto portalAperture = portalEnabledForFrame
-                ? ProjectPortalAperture(mPortalSurfaceTransform, sceneUniforms) : std::nullopt;
-            const auto portal2Aperture = portal2EnabledForFrame
-                ? ProjectPortalAperture(mPortal2SurfaceTransform, sceneUniforms) : std::nullopt;
             const bool portalVisibleForFrame = portalAperture.has_value();
             const bool portal2VisibleForFrame = portal2Aperture.has_value();
             glsl::SceneUniform portalSceneUniform = portalVisibleForFrame
@@ -2229,6 +2231,8 @@ namespace engine {
                 }
                 configuration.Add(settings.iblEnabled); configuration.Add(settings.particlesEnabled); configuration.Add(settings.frustumCullingEnabled);
                 configuration.Add(settings.gpuInstancingEnabled);
+                configuration.Add(settings.hlodEnabled);
+                configuration.Add(settings.hlodPixelError);
                 configuration.Add(settings.mosaicEnabled); configuration.Add(settings.taaHistoryWeight);
                 configuration.Add(settings.bloomExposure); configuration.Add(settings.bloomStrength);
                 configuration.Add(settings.bloom.threshold); configuration.Add(settings.bloom.softKnee);
@@ -2272,6 +2276,7 @@ namespace engine {
                                 const auto& p = batch.materialInstance->properties;
                                 sceneCamera.Add(MaterialUniform(p));
                                 sceneCamera.Add(p.useSpecularTextures);
+                                sceneCamera.Add(p.useExtensionTextures);
                                 sceneCamera.Add(material.specularTexture);
                                 sceneCamera.Add(material.specularColorTexture);
                             }
@@ -2981,7 +2986,7 @@ namespace engine {
             target.bright = create_offscreen_buffer(mWindow, mAllocator, extent);
             target.normal = create_normal_buffer(mWindow, mAllocator, extent);
             target.depth = create_depth_buffer(mWindow, mAllocator, extent);
-            target.descriptors = lut::create_descriptor_pool(mWindow, 20, 4);
+            target.descriptors = lut::create_descriptor_pool(mWindow, kMaterialTextureCount + 20, 6);
             target.surfaceSet = lut::alloc_desc_set(mWindow, target.descriptors.handle, mObjectLayout.handle);
             WritePortalSurfaceDesc(target.surfaceSet, target.color.view, target.bright.view);
             target.waveSet = lut::alloc_desc_set(mWindow, target.descriptors.handle, mPortalWaveDescLayout.handle);
@@ -3031,7 +3036,7 @@ namespace engine {
             mSsrDepthHierarchy.Configure(mWindow, mAllocator, {mDepthBuffer.image, mDepthBuffer.view}, mSceneExtent);
             mSsaoPortalDepth = create_depth_buffer(mWindow, mAllocator, mSceneExtent, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
             mOffscreenImage = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent,
-                mState->capabilities.dlssActive ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0);
+                VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
             mPortalTargets = {};
             mCachedPortalTargets.clear();
             mNormalImage = create_normal_buffer(mWindow, mAllocator, mSceneExtent);

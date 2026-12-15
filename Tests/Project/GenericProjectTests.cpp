@@ -1,4 +1,5 @@
 #include "Runtime/Project/ProjectStorage.hpp"
+#include "Runtime/Project/AssetImport.hpp"
 #include <chrono>
 #include <cstdio>
 #include <limits>
@@ -83,6 +84,8 @@ static void ValidateDocuments() {
     bad([](Json& j) { j[kSceneRenderSettings]["shadowMapResolution"] = 2048.5; }, "accepted a fractional shadow map size");
     bad([](Json& j) { j[kSceneRenderSettings]["superResolution"] = 3; }, "accepted an unknown super-resolution mode");
     bad([](Json& j) { j[kSceneRenderSettings]["gpuInstancingEnabled"] = 1; }, "accepted a non-boolean instancing flag");
+    bad([](Json& j) { j[kSceneRenderSettings]["hlodEnabled"] = 1; }, "accepted a non-boolean HLOD flag");
+    bad([](Json& j) { j[kSceneRenderSettings]["hlodPixelError"] = 0.0; }, "accepted a zero HLOD threshold");
     bad([](Json& j) { j[kSceneRenderSettings]["ambientOcclusionMode"] = 2; }, "accepted an unknown AO mode");
     bad([](Json& j) { j[kSceneRenderSettings]["ssaoRadius"] = 0; }, "accepted an out-of-range SSAO radius");
     bad([](Json& j) { j[kSceneRenderSettings]["ssaoPower"] = 0.5; }, "accepted an out-of-range SSAO power");
@@ -108,6 +111,9 @@ static void ValidateDocuments() {
     const auto legacySettings = ReadSceneRenderSettings(legacyRendering);
     Require(legacySettings && legacySettings->gpuInstancingEnabled, "Existing scenes should enable rigid instancing by default");
     auto direct = *legacySettings;
+    Require(direct.hlodEnabled && direct.hlodPixelError == 2.0f, "Existing scenes should use default spatial HLOD");
+    direct.hlodEnabled = false;
+    direct.hlodPixelError = 1.25f;
     direct.gpuInstancingEnabled = false;
     Require(DeserializeRenderSettings(SerializeRenderSettings(direct)) == direct, "Direct draw override was not saved");
     for (bool enabled : {false, true}) {
@@ -152,6 +158,26 @@ static void ValidateDocuments() {
     instance.metallicFactor = 0.2f;
     instance.roughnessFactor = 0.5f;
     instance.properties = {-0.8f, 0.7f, 2.1f, 0.35f, 1.4f, {1.2f, 0.75f, 0.5f}, true};
+    auto phaseOne = SerializeMaterialInstance(instance);
+    VisitMaterialExtensions(instance.properties, [&](const char* key, auto&) { phaseOne["properties"].erase(key); });
+    Require(DeserializeMaterialInstance(phaseOne) == instance, "phase-one material acquired visible optical effects");
+    auto partial = phaseOne;
+    partial["properties"]["clearcoatFactor"] = 0.8f;
+    auto onlyCoat = instance;
+    onlyCoat.properties.clearcoatFactor = 0.8f;
+    Require(DeserializeMaterialInstance(partial) == onlyCoat, "partial surface parameters lost their defaults");
+    auto& p = instance.properties;
+    p.clearcoatFactor = .9f; p.clearcoatRoughness = .25f; p.clearcoatNormalScale = -.75f;
+    p.sheenColor = {.7f, .05f, .2f}; p.sheenRoughness = .6f;
+    p.anisotropyStrength = .65f; p.anisotropyRotation = -1.9f;
+    p.diffuseTransmissionFactor = .3f; p.diffuseTransmissionColor = {.1f, .9f, .5f};
+    p.parallaxScale = .2f; p.parallaxSteps = 64; p.heightSource = 4;
+    p.transmissionFactor = .75f; p.thickness = .2f; p.attenuationColor = {.3f, .8f, .7f};
+    p.attenuationDistance = .7f; p.subsurfaceFactor = .45f; p.subsurfaceRadius = .07f;
+    p.subsurfaceColor = {1.f, .5f, .1f};
+    p.iridescenceFactor = .8f; p.iridescenceIor = 1.4f;
+    p.iridescenceThicknessMin = 0; p.iridescenceThicknessMax = 630.f;
+    p.useExtensionTextures = false;
     const auto serialized = SerializeMaterialInstance(instance);
     imported["entities"][2]["materialInstance"] = serialized;
     ValidateSceneDocument(imported);
@@ -171,12 +197,27 @@ static void ValidateDocuments() {
     badMaterial([](Json& m) { m["properties"]["ior"] = 0.9; });
     badMaterial([](Json& m) { m["properties"]["useSpecularTextures"] = 1; });
     badMaterial([](Json& m) { m["properties"].erase("emissiveStrength"); });
+    badMaterial([](Json& m) { m["properties"]["clearcoatFactor"] = -0.1; });
+    badMaterial([](Json& m) { m["properties"]["sheenColor"][2] = 1.1; });
+    badMaterial([](Json& m) { m["properties"]["anisotropyRotation"] = nullptr; });
+    badMaterial([](Json& m) { m["properties"]["diffuseTransmissionColor"] = {1, 0}; });
+    badMaterial([](Json& m) { m["properties"]["heightSource"] = 5; });
+    badMaterial([](Json& m) { m["properties"]["parallaxSteps"] = 12.5; });
+    badMaterial([](Json& m) { m["properties"]["parallaxSteps"] = 4294967320ULL; });
+    badMaterial([](Json& m) { m["properties"]["parallaxSteps"] = 7; });
+    badMaterial([](Json& m) { m["properties"]["parallaxScale"] = .21; });
+    badMaterial([](Json& m) { m["properties"]["transmissionFactor"] = 1.01; });
+    badMaterial([](Json& m) { m["properties"]["attenuationDistance"] = -1; });
+    badMaterial([](Json& m) { m["properties"]["subsurfaceRadius"] = 0; });
+    badMaterial([](Json& m) { m["properties"]["iridescenceThicknessMin"] = 720; });
+    badMaterial([](Json& m) { m["properties"]["iridescenceIor"] = .5; });
+    badMaterial([](Json& m) { m["properties"]["useExtensionTextures"] = 1; });
     auto snapshot = Json{{"Entities", Json::array({{{"Name","Mesh"}, {"Position",{0,0,0}},
         {"Rotation",{0,0,0}}, {"Scale",{1,1,1}}, {"MaterialInstance",serialized}}})}};
     ValidateSceneSnapshot(snapshot);
     snapshot["Entities"][0]["MaterialInstance"]["metallicFactor"] = 1.5;
     Reject([&] { ValidateSceneSnapshot(snapshot); }, "accepted an invalid native material instance");
-    std::puts("PASS material instances: numeric and color round trip, generic scene and native snapshot validation");
+    std::puts("PASS PBR phases 1-4: backward compatibility, all factors, generic and native snapshot validation");
     for (const char* path : {"../escape.glb", "Assets/../escape.glb", "C:/escape.glb", "Assets\\model.glb"}) {
         auto invalid = imported; invalid["models"][0]["asset"]=path;
         Reject([&] { ValidateSceneDocument(invalid); }, "accepted escaping model path");
@@ -355,8 +396,65 @@ static void FailurePreservesFiles() {
     std::puts("PASS failed saves preserve existing project/assets and refuse unrelated destinations");
 }
 
+static void ImportExternalAssets() {
+    Fixture fixture;
+    const auto assets = fixture.root / "source/Assets";
+    const auto external = fixture.root / fs::u8path("外部资源");
+    const auto destination = assets / fs::u8path("Models/导入");
+    fs::create_directories(destination);
+    const auto image = external / fs::u8path("纹理.png");
+    Write(image, "external image");
+    Write(destination / image.filename(), "existing image");
+    const auto importedImage = asset_import::ImportFile(image, assets, destination);
+    Require(importedImage.filename() == fs::u8path("纹理 (1).png"), "asset name collision did not get a new name");
+    Require(Read(importedImage) == "external image" && Read(destination / image.filename()) == "existing image" &&
+        Read(image) == "external image", "copy modified the source or existing asset");
+    Require(asset_import::ImportFile(importedImage, assets, destination) == importedImage,
+        "an asset already in this folder was duplicated");
+    Reject([&] { asset_import::ImportFile(image, assets, external); }, "allowed an import outside Assets");
+    Reject([&] { asset_import::ImportFile(external, assets, destination); }, "accepted a directory as an asset file");
+
+    const auto model = external / fs::u8path("大厅.GLB");
+    const auto writeModel = [&](const char* uri) {
+        std::string chunk = Json{{"asset", {{"version", "2.0"}}}, {"buffers", Json::array({{{"uri", uri}, {"byteLength", 4}}})},
+            {"images", Json::array({{{"uri", "maps/albedo%20test.png"}}})}}.dump();
+        while (chunk.size() % 4) chunk.push_back(' ');
+        const std::uint32_t header[]{0x46546c67, 2, static_cast<std::uint32_t>(20 + chunk.size()),
+            static_cast<std::uint32_t>(chunk.size()), 0x4e4f534a};
+        Write(model, std::string(reinterpret_cast<const char*>(header), sizeof(header)) + chunk);
+    };
+    Write(external / "maps/albedo test.png", "external texture");
+    Write(external / "mesh.bin", "mesh");
+    writeModel("mesh.bin");
+    const auto importedModel = asset_import::ImportFile(model, assets, destination);
+    Require(importedModel.parent_path().filename() == model.stem() && importedModel.filename() == model.filename(),
+        "GLB sidecars did not get an independent model folder");
+    Require(Read(importedModel.parent_path() / "mesh.bin") == "mesh" &&
+        Read(importedModel.parent_path() / "maps/albedo test.png") == "external texture", "missing imported GLB dependencies");
+
+    auto scene = Document();
+    const auto reference = ProjectPathText(fs::path("Assets") / fs::relative(importedModel, assets));
+    scene["models"].push_back({{"id", "external"}, {"asset", reference}, {"physicsType", 0}, {"mass", 0}, {"transform", Identity()}});
+    scene["entities"][2]["model"] = {{"instance", "external"}, {"part", 0}};
+    const auto saved = project_storage::Save(fixture.root / "saved/Imported.steerproj", assets, scene);
+    fs::remove(external / "mesh.bin");
+    Require(ProjectDescriptor::Load(saved.filePath).snapshotPath == saved.snapshotPath,
+        "project reopen depended on the original external files");
+    Reject([&] { asset_import::ImportFile(model, assets, destination); }, "accepted a GLB with a missing dependency");
+    Write(fixture.root / "outside.bin", "data");
+    writeModel("%2e%2e/outside.bin");
+    Reject([&] { asset_import::ImportFile(model, assets, destination); }, "imported an escaping GLB dependency");
+    writeModel("%E5%A4%A7%E5%8E%85.GLB");
+    Reject([&] { asset_import::ImportFile(model, assets, destination); }, "imported a dependency that conflicts with its model filename");
+    Require(!fs::exists(destination / fs::u8path("大厅 (1)")), "failed import left an incomplete asset folder");
+    for (const auto& entry : fs::directory_iterator(destination))
+        Require(!ProjectPathText(entry.path().filename()).starts_with(".steer-import-"), "import staging data was left behind");
+    std::puts("PASS external imports: Unicode, no overwrite, GLB sidecars, portable reopen and failure cleanup");
+}
+
 int main() try {
     ValidateDocuments(); SaveRoundTrip(); ResourcePreflight(); FailurePreservesFiles();
+    ImportExternalAssets();
     std::puts("All generic project storage and schema tests passed.");
     return 0;
 } catch (const std::exception& error) {

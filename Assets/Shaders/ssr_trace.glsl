@@ -145,6 +145,13 @@ void main() {
     vec4 normalData = texture(uNormalMap, uv);
     vec3 normalWorld = normalData.xyz;
     float roughness = normalData.a;
+#ifdef DEFERRED_SSR
+    vec4 material = texelFetch(gMaterial, ivec2(gl_FragCoord.xy), 0);
+    // For a diffusing surface the secondary channel carries the scattering
+    // profile. Keep its glossy environment term instead of replacing it.
+    if (material.r < 0.0 && material.r > -1.0) { oSsrColor = vec4(0.0); return; }
+    if (material.r <= -1.0) roughness = -material.r - 1.0;
+#endif
 
     // 粗糙度拦截
     if (roughness > 0.45 || length(normalWorld) < 0.1) { oSsrColor = vec4(0.0); return; }
@@ -202,10 +209,15 @@ void main() {
         ivec2 pixel = ivec2(gl_FragCoord.xy);
         vec4 albedo = texelFetch(gAlbedo, pixel, 0);
         float metalness = texelFetch(gEmissiveMetallic, pixel, 0).a;
-        vec4 material = texelFetch(gMaterial, pixel, 0);
-        vec4 fresnel = pbrFresnelTerms(albedo.rgb, metalness, pbrUnpackDielectric(material.gba));
-        vec2 dfg = textureLod(uBrdfLut, vec2(max(NdotV, 0.0001), roughness), 0.0).rg;
-        vec3 response = pbrSpecularIblResponse(fresnel, dfg, pbrEnergyCompensation(fresnel.rgb, dfg));
+        vec3 response;
+        if (material.r <= -1.0) {
+            response = pbrUnpackRgb4(metalness);
+            response *= response;
+        } else {
+            vec4 fresnel = pbrFresnelTerms(albedo.rgb, metalness, pbrUnpackDielectric(material.gba));
+            vec2 dfg = textureLod(uBrdfLut, vec2(max(NdotV, 0.0001), roughness), 0.0).rg;
+            response = pbrSpecularIblResponse(fresnel, dfg, pbrEnergyCompensation(fresnel.rgb, dfg));
+        }
         vec3 replacement = refColor * response;
         if (uScene.iblEnabled == 1) {
             vec3 worldReflection = transpose(mat3(SSR_VIEW)) * reflectDir;
@@ -214,7 +226,8 @@ void main() {
                 response * max(uScene.iblParams.z, 0.0) * max(uScene.iblParams.x, 0.0);
         }
         // RGB is a signed, premultiplied HDR correction. No hit leaves it zero.
-        vec3 correction = replacement * (confidence * material.r * albedo.a);
+        float materialAo = material.r < 0.0 ? 1.0 : material.r;
+        vec3 correction = replacement * (confidence * materialAo * albedo.a);
         oSsrColor = vec4(clamp(correction, vec3(-65504.0), vec3(65504.0)), confidence);
 #else
         float fresnelFade = mix(0.2, 1.0, pow(1.0 - NdotV, 3.0));

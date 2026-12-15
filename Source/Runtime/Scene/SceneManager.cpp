@@ -133,6 +133,7 @@ namespace engine {
     }
 
     void SceneManager::Shutdown() {
+        mHlod = {};
         mRigidRenderQuery = {};
         mTransformSystem = flecs::system{};
         if (m_world) {
@@ -174,6 +175,8 @@ namespace engine {
     flecs::entity SceneManager::InstantiateModelAsset(RenderSystem* renderSystem, const char* path,
         std::shared_ptr<const ModelAsset> asset, ModelPhysicsType physicsType, float mass,
         const glm::mat4& initialTransform, RenderLayer layer) {
+        if (physicsType == ModelPhysicsType::Static && layer == RenderLayer::Default)
+            renderSystem->EnsureHlod(asset);
         EngineModel newModel = asset->model;
         for (auto& instance : newModel.scenes) instance.transform = initialTransform * instance.transform;
         const auto baseMeshIdx = asset->firstMesh;
@@ -260,12 +263,16 @@ namespace engine {
         std::unordered_set<std::string> imports;
         m_world->each([&](const ModelPartSource& source) { imports.insert(source.instance); });
         std::erase_if(mModelImports, [&](const auto& source) { return !imports.contains(source.id); });
+        mHlod.Prune([&](uint64_t id) { return m_world->is_alive(id); });
     }
 
     flecs::entity SceneManager::load_static_model(const EngineModel& model, uint32_t baseMeshIdx, uint32_t baseMatIdx, RenderLayer layer) {
         std::print("Loading static model with {} instances\n", model.scenes.size());
         cache_model_for_culling(model, baseMeshIdx, baseMatIdx);
         flecs::entity firstEntity = flecs::entity::null();
+        const bool track = layer == RenderLayer::Default && mLoadingAsset && !mLoadingAsset->hlod.roots.empty();
+        std::vector<uint64_t> parts;
+        if (track) parts.reserve(model.scenes.size());
 
         for (const auto& instance : model.scenes) {
             auto e = CreateModelPart(*m_world, instance.name, "StaticObject", mStaticEntityCounter)
@@ -280,6 +287,7 @@ namespace engine {
             e.set<MaterialComponent>({ matIdx });
 
             RecordModelPart(e);
+            if (track) parts.push_back(e.id());
 
             if (m_physics_system) {
                 JPH::BodyID bodyID = m_physics_system->create_static_mesh_body(model.meshes[instance.meshIndex], instance.transform);
@@ -292,6 +300,7 @@ namespace engine {
                 firstEntity = e;
             }
         }
+        if (track) mHlod.Add(mLoadingAsset, mLoadingImport->transform, std::move(parts));
         return firstEntity;
     }
 
@@ -766,11 +775,21 @@ namespace engine {
     void SceneManager::CollectRigidRenderCandidates(std::vector<RenderBatch>& candidates,
         bool prepareBounds) const {
         candidates.clear();
+        // Consecutive parts of an imported Flecs table usually share one
+        // parent. Its ancestor visibility cannot change during extraction.
+        uint64_t previousParent = 0;
+        bool parentVisible = true;
         mRigidRenderQuery.each([&](flecs::entity entity, const WorldTransform& transform,
             const MeshComponent& mesh, const MaterialComponent& material, const EntityStatus& status,
             const OpacityComponent* opacity, const LayerComponent* layer,
             const CompoundParent* compound, const PhysicsBody* body) {
-            if (!status.should_render || !scene_hierarchy::Visible(entity.parent())) return;
+            if (!status.should_render) return;
+            const auto parent = entity.parent();
+            if (parent.id() != previousParent) {
+                previousParent = parent.id();
+                parentVisible = scene_hierarchy::Visible(parent);
+            }
+            if (!parentVisible) return;
 
             auto& batch = candidates.emplace_back();
             batch.meshIndex = mesh.meshIndex;
@@ -788,23 +807,30 @@ namespace engine {
 
     std::vector<RenderBatch> SceneManager::SelectRigidRenderBatches(
         std::span<const RenderBatch> candidates, const SceneRenderRequest& request,
-        std::vector<RenderBatch>* shadowCasters) {
+        std::vector<RenderBatch>* shadowCasters, const HlodFrame* hlod) {
+        const auto count = hlod ? candidates.size() - hlod->parts + hlod->proxies.size() : candidates.size();
         std::vector<RenderBatch> visible;
-        visible.reserve(candidates.size());
+        visible.reserve(count);
         if (shadowCasters) {
             shadowCasters->clear();
-            shadowCasters->reserve(candidates.size());
+            shadowCasters->reserve(count);
         }
 
-        for (const auto& batch : candidates) {
+        auto append = [&](const RenderBatch& batch) {
             // Light-space visibility is independent of the viewer's frustum.
             if (shadowCasters && batch.castShadow) shadowCasters->push_back(batch);
             if (!request.frustum || IntersectsBounds(*request.frustum, batch.bounds, request.frustumPadding))
                 visible.push_back(batch);
+        };
+        if (hlod) {
+            for (size_t i = 0; i < candidates.size(); ++i) if (!hlod->replaced[i]) append(candidates[i]);
+            for (const auto& proxy : hlod->proxies) append(proxy);
+        } else {
+            for (const auto& batch : candidates) append(batch);
         }
 
         if (request.updateFrustumStats) {
-            mLastFrustumCullingCandidates = static_cast<uint32_t>(candidates.size());
+            mLastFrustumCullingCandidates = static_cast<uint32_t>(count);
             mLastFrustumCullingVisible = static_cast<uint32_t>(visible.size());
         }
         return visible;

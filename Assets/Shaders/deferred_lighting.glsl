@@ -18,6 +18,45 @@ layout(push_constant) uniform DeferredParameters {
     mat4 inverseViewProjection;
     vec4 clearColor;
 } pc;
+
+// Gather diffuse radiance only. Preserve the receiver's specular highlights,
+// emission and coverage. Matching diffusion profiles and a world-space
+// distance test stop the filter at nearby silhouettes and separate surfaces.
+vec3 diffuseProfile(ivec2 center, vec3 N, vec4 data, float code) {
+    ivec2 size = textureSize(gDepth, 0);
+    float pixels = min(-data.r * float(size.y), 40.0);
+    if (pixels < 0.75) return data.gba;
+    vec3 strength = pbrUnpackRgb4(code);
+    strength *= strength;
+    float viewDepth = abs((uScene.camera * vec4(v2fPos,1.0)).z);
+    float worldRadius = 2.0 * pixels * viewDepth / max(1e-5, float(size.y)*abs(uScene.projection[1][1]));
+    vec3 sum = data.gba;
+    vec3 weights = vec3(1.0);
+    // A deterministic spiral. Denser rings at the center resolve the narrow
+    // green/blue profiles without introducing temporal noise.
+    for (int i=0; i<20; ++i) {
+        float t = (float(i) + 0.5) / 20.0;
+        float angle = float(i) * 2.39996323;
+        ivec2 q = center + ivec2(round(pixels * t * vec2(cos(angle),sin(angle))));
+        if (q == center || any(lessThan(q,ivec2(0))) || any(greaterThanEqual(q,size))) continue;
+        vec4 neighbor = texelFetch(gMaterial,q,0);
+        if (neighbor.r >= 0.0 || neighbor.r <= -1.0 || abs(neighbor.r-data.r) > -0.25*data.r ||
+            texelFetch(gEmissive,q,0).a != code) continue;
+        vec3 nq = texelFetch(gNormal,q,0).xyz;
+        float facing = smoothstep(0.45,0.97,dot(nq,N));
+        if (facing <= 0.0) continue;
+        vec2 uv = (vec2(q)+0.5)/vec2(size);
+        vec4 h = pc.inverseViewProjection * vec4(uv*2.0-1.0,texelFetch(gDepth,q,0).r,1.0);
+        vec3 delta = (h.xyz/h.w - v2fPos) / max(1e-6, worldRadius);
+        float r2 = dot(delta, delta);
+        if (r2 > 1.25 || abs(dot(N,delta)) > 0.32) continue;
+        vec3 width = 0.12 + 0.38 * strength;
+        vec3 w = facing * exp(-0.5 * r2 / (width * width));
+        weights += w;
+        sum += neighbor.gba * w;
+    }
+    return mix(data.gba, sum/weights, strength);
+}
 void main() {
     ivec2 pixel = ivec2(gl_FragCoord.xy);
     vec4 normal = texelFetch(gNormal, pixel, 0);
@@ -36,6 +75,20 @@ void main() {
     vec2 uv = (vec2(pixel) + 0.5) / vec2(textureSize(gDepth, 0));
     vec4 world = pc.inverseViewProjection * vec4(uv * 2.0 - 1.0, depth, 1.0);
     v2fPos = world.xyz / world.w;
+    if (material.r < 0.0) {
+        vec3 diffuse = material.gba;
+        vec3 radiance = emission.rgb;
+        if (material.r > -1.0) {
+            diffuse = diffuseProfile(pixel, normalize(normal.xyz), material, emission.a);
+            radiance += diffuse - material.gba;
+        }
+        oColor = vec4(clamp(radiance, 0.0, 65504.0) * albedo.a, albedo.a);
+        oSceneMask = vec4(1.0,0.0,0.0,1.0);
+#ifdef PBR_GI_SOURCE
+        oGiSource = vec4(diffuse, 1.0);
+#endif
+        return;
+    }
     vec3 color = evaluatePbr(albedo.rgb, emission.a, normal.a, material.r, emission.rgb,
         normalize(normal.xyz), pbrUnpackDielectric(material.gba));
     oColor = vec4(color * albedo.a, albedo.a);

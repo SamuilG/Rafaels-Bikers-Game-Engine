@@ -751,6 +751,7 @@ void record_commands(
             VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT, after,
             {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1});
     };
+    const bool deferred = aDeferred && aSceneUniform.renderMode == engine::view_mode::Default;
     auto drawTransparency = [&](const glsl::SceneUniform& camera, uint32_t view,
         const std::vector<RenderBatch>& rigid, const ImageAndView& depth, VkImageLayout before, VkExtent2D extent = {}) {
         if (!aComposition) return;
@@ -761,13 +762,17 @@ void record_commands(
         if (!draws.empty() || temporal || (view == 0 && aDlss))
             aComposition->SeedReactive(aCmdBuff, view, view != 0 && aPortalWave.wave.strength > 0.f, aFrameGraph, extent);
         if (draws.empty() || (view == 0 && aGi && aGi->settings.DebugOnly())) return;
-        aComposition->BeginTransparency(aCmdBuff, view, depth, aFrameGraph, extent);
+        const bool refractive = std::any_of(draws.begin(), draws.end(), [&](const auto& draw) {
+            return aMaterials[draw.batch->materialIndex].refractive;
+        });
+        aComposition->BeginTransparency(aCmdBuff, view, depth, graph, extent, refractive, view == 0 && deferred);
+        graphShadows(camera);
+        const auto layout = aComposition->TransparencyLayout();
         for (const auto& draw : draws) {
             const auto& batch = *draw.batch;
             const auto mesh = batch.meshIndex, material = batch.materialIndex;
             if (material >= aMaterialDescriptors.size() || mesh >= aMeshPositions.size() || mesh >= aMeshIndices.size()) continue;
             if (draw.skinned && (!aMeshJoints || !aMeshWeights || !aMeshJoints->contains(mesh) || !aMeshWeights->contains(mesh) || !aBoneDescriptorSet)) continue;
-            const auto layout = draw.skinned ? aSkinnedPipeLayout : aGraphicsLayout;
             vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, draw.skinned ? aComposition->SkinnedPipeline() : aComposition->RigidPipeline());
             const VkDescriptorSet sets[]{aSceneDescriptors, aMaterialDescriptors[material]};
             vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 2, sets, 0, nullptr);
@@ -800,9 +805,15 @@ void record_commands(
 			? static_cast<uint32_t>(float(layerResolution) * scale) : layerResolution;
 	};
 	const auto isShadowCaster = [&](const RenderBatch& batch) {
-		return batch.castShadow && !batch.isPortalClone && batch.meshIndex < aMeshInfos.size() &&
-			batch.materialIndex < aMaterialDescriptors.size() &&
-			(!aComposition || !engine::IsBlendMaterial(batch.materialIndex, aMaterials));
+		if (!batch.castShadow || batch.isPortalClone || batch.meshIndex >= aMeshInfos.size() ||
+			batch.materialIndex >= aMaterialDescriptors.size()) return false;
+		if (batch.materialIndex >= aMaterials.size()) return true;
+		// Shadow batches keep source indices for cache stability. Overrides can
+		// turn refraction either on or off independently of the source material.
+		const auto& source = aMaterials[batch.materialIndex];
+		const bool glass = batch.materialInstance && batch.materialInstance->Valid()
+			? batch.materialInstance->properties.transmissionFactor > 0.0f : source.refractive;
+		return !glass && (!aComposition || !source.alphaBlend);
 	};
 	const auto shadowBounds = [&](const RenderBatch& batch) {
 		const auto& mesh = aMeshInfos[batch.meshIndex];
@@ -1694,10 +1705,24 @@ void record_commands(
 	mrtInfo.pColorAttachments = colorAtts;
 	mrtInfo.pDepthAttachment = &depthAttachmentInfo;
 
-	const bool deferred = aDeferred && aSceneUniform.renderMode == engine::view_mode::Default;
 	const VkPipeline mainOpaquePipeline = deferred ? aDeferred->GeometryPipeline() : aGraphicsPipe;
 	const VkPipeline mainSkinnedPipeline = deferred ? aDeferred->SkinnedPipeline() : aSkinnedPipe;
-	if (deferred) aDeferred->BeginGeometry(aCmdBuff, aNormalImage, aDepthAttach, aFrameGraph);
+	if (deferred) {
+		aDeferred->BeginGeometry(aCmdBuff, aNormalImage, aDepthAttach, graph);
+		// Opaque layered surfaces need their tangent frame to shade in the
+		// geometry pass. Ordinary deferred pixels only read shadows in Light.
+		const auto layered = [&](const RenderBatch& batch) {
+			if (batch.materialIndex >= aMaterials.size()) return false;
+			const auto& mat = aMaterials[batch.materialIndex];
+			if (mat.RequiresBlending()) return false;
+			return batch.materialInstance && batch.materialInstance->Valid()
+				? batch.materialInstance->properties.UsesLayers()
+				: mat.fromGltf && mat.imported.UsesLayers();
+		};
+		if (graph && (std::any_of(aBatches.begin(), aBatches.end(), layered) ||
+			(aSkinnedBatches && std::any_of(aSkinnedBatches->begin(), aSkinnedBatches->end(), layered))))
+			graphShadows(aSceneUniform);
+	}
 	else {
 		if (aAntiAliasing && aAntiAliasing->msaa)
 			aAntiAliasing->msaa->Attach(aCmdBuff, colorAtts, depthAttachmentInfo);

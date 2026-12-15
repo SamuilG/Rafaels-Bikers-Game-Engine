@@ -176,6 +176,8 @@ struct RenderSettings {
     bool particlesEnabled = true; // Shared simulation/rendering switch.
     bool frustumCullingEnabled = false; //frustum culling
     bool gpuInstancingEnabled = true;
+    bool hlodEnabled = true;
+    float hlodPixelError = 2.0f;
     float frustumCullingPadding = 0.5f; // new frustum culling
     bool mosaicEnabled = false; // key 5 toggle
     float bloomExposure = 4.5f;      // 合成阶段曝光（传给 composite shader）。
@@ -215,6 +217,7 @@ struct RenderStatistics {
     uint32_t frustumCullingTotalCandidates = 0; // new frustum culling
     uint32_t frustumCullingVisibleCandidates = 0; // new frustum culling
     uint32_t indirectCalls = 0, indirectCommands = 0, indirectInstances = 0;
+    uint32_t hlodActiveCells = 0, hlodSourceParts = 0, hlodProxyDraws = 0;
 };
 // A level may override its environment without changing the user preference.
 struct RenderOverrides {

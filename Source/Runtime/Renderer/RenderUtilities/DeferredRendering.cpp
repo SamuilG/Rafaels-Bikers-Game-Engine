@@ -127,8 +127,8 @@ VkPipelineLayout DeferredRendering::BindReflections(VkCommandBuffer cmd, VkDescr
 void DeferredRendering::EnableGi(const lut::VulkanWindow& window) {
     if (!mGiLighting.handle) mGiLighting = LightingPipeline(window, mLightLayout.handle, true);
 }
-void DeferredRendering::BeginGeometry(VkCommandBuffer cmd, const ImageAndView& normal, const ImageAndView& depth, FrameGraph* frameGraph) {
-    FrameGraphCapture graph(frameGraph); using Access = FrameGraph::Access;
+void DeferredRendering::BeginGeometry(VkCommandBuffer cmd, const ImageAndView& normal, const ImageAndView& depth, FrameGraphCapture& graph) {
+    using Access = FrameGraph::Access;
     graph.Image(mImages[0].image, "G-buffer albedo / alpha", mExtent);
     graph.Image(mImages[1].image, "G-buffer emissive / metallic", mExtent);
     graph.Image(mImages[2].image, "G-buffer material AO", mExtent);

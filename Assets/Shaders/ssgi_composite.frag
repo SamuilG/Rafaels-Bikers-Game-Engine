@@ -49,9 +49,12 @@ void main() {
         vec3 incident = upsample(pixel, center).rgb;
         vec4 material = texelFetch(albedo, pixel, 0);
         float metal = texelFetch(emissiveMetallic, pixel, 0).a;
-        vec4 dielectric = pbrUnpackDielectric(texelFetch(gMaterial, pixel, 0).gba);
-        vec3 f0 = pbrFresnelTerms(material.rgb, metal, dielectric).rgb;
-        vec3 diffuseResponse = material.rgb * (1.0 - metal) * clamp(1.0 - f0, 0.0, 1.0);
+        vec4 surface = texelFetch(gMaterial, pixel, 0);
+        vec3 diffuseResponse = material.rgb;
+        if (surface.r >= 0.0) {
+            vec3 f0 = pbrFresnelTerms(material.rgb, metal, pbrUnpackDielectric(surface.gba)).rgb;
+            diffuseResponse *= (1.0 - metal) * clamp(1.0 - f0, 0.0, 1.0);
+        }
         bounced = diffuseResponse * incident * ssgi.strength * material.a;
     }
     if (indirectOnly) {

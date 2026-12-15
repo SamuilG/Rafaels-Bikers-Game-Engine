@@ -40,6 +40,7 @@ public:
             mat.emissiveFactor = glm::vec4(value.emissiveFactor, mat.emissiveFactor.a);
             mat.metallicFactor = value.metallicFactor;
             mat.roughnessFactor = value.roughnessFactor;
+            mat.refractive = value.properties.transmissionFactor > 0.0f;
             batch.materialIndex = static_cast<uint32_t>(mResolved.size());
             mResolved.push_back(mat);
         }

@@ -21,6 +21,7 @@
 #include "../Project/SceneSnapshotValidation.hpp"
 #include "../Project/SceneDocument.hpp"
 #include "../Project/ProjectDescriptor.hpp"
+#include "../Project/AssetImport.hpp"
 #include "../UserState/CameraController.hpp"
 #include "../UserState/EditorState.hpp"
 #include "../UserState/RenderSettings.hpp"
@@ -34,6 +35,7 @@
 #include <iostream>
 #include <fstream>
 #include <string>
+#include <string_view>
 #include <filesystem>
 #include <unordered_set>
 #include <format>
@@ -136,6 +138,69 @@ namespace engine {
 #endif
         }
 
+#if defined(_WIN32)
+        std::vector<fs::path> ChooseAssetFiles(const fs::path& destination) {
+            std::vector<wchar_t> filenames(65536);
+            const auto initialDirectory = fs::absolute(destination).wstring();
+            OPENFILENAMEW dialog{};
+            dialog.lStructSize = sizeof(dialog);
+            dialog.hwndOwner = GetActiveWindow();
+            dialog.lpstrTitle = L"Import files into Assets";
+            dialog.lpstrFilter = L"All Files\0*.*\0GLB Models\0*.glb\0Images\0*.png;*.jpg;*.jpeg;*.bmp;*.tga\0\0";
+            dialog.lpstrFile = filenames.data();
+            dialog.nMaxFile = static_cast<DWORD>(filenames.size());
+            dialog.lpstrInitialDir = initialDirectory.c_str();
+            dialog.Flags = OFN_EXPLORER | OFN_ALLOWMULTISELECT | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+            if (!GetOpenFileNameW(&dialog)) {
+                const auto error = CommDlgExtendedError();
+                if (error != 0)
+                    throw std::runtime_error("The asset file dialog failed (code " + std::to_string(error) + ").");
+                return {};
+            }
+
+            const std::wstring_view first(filenames.data());
+            const fs::path base(first);
+            const wchar_t* next = filenames.data() + first.size() + 1;
+            if (*next == L'\0') return {base};
+            std::vector<fs::path> files;
+            while (*next != L'\0') {
+                const std::wstring_view name(next);
+                files.push_back(base / fs::path(name));
+                next += name.size() + 1;
+            }
+            return files;
+        }
+
+        void ImportAssetFiles(const fs::path& assetsRoot, const fs::path& destination, EditorState& editor) {
+            try {
+                const auto files = ChooseAssetFiles(destination);
+                if (files.empty()) return;
+                std::size_t imported = 0;
+                for (const auto& file : files) {
+                    try {
+                        const auto result = asset_import::ImportFile(file, assetsRoot, destination);
+                        EngineUi::LogPrintf("[Assets] Imported %s\n", ProjectPathText(result).c_str());
+                        ++imported;
+                    } catch (const std::exception& error) {
+                        EngineUi::LogPrintf("[Assets] Could not import %s: %s\n", ProjectPathText(file.filename()).c_str(), error.what());
+                    }
+                }
+                const auto failed = files.size() - imported;
+                if (imported) UIEditorWindow::InvalidateAssetPathCaches();
+                if (failed) {
+                    editor.showConsole = true;
+                    EngineUi::ShowToast(std::vformat(_SL("Imported {} file(s), {} failed. See Console."), std::make_format_args(imported, failed)));
+                } else {
+                    EngineUi::ShowToast(std::vformat(_SL("Imported {} file(s)."), std::make_format_args(imported)));
+                }
+            } catch (const std::exception& error) {
+                editor.showConsole = true;
+                EngineUi::LogPrintf("[Assets] %s\n", error.what());
+                EngineUi::ShowToast(_SL("Asset import failed. See Console."));
+            }
+        }
+#endif
+
         std::string PanelTitle(const char* label, const char* id) {
             return std::string(_SL(label)) + "###" + id;
         }
@@ -175,16 +240,16 @@ namespace engine {
 		}
 
 		std::string NormalizeAssetBrowserPath(const fs::path& path) { //Keep browser paths in stable Assets/... form.
-			return path.lexically_normal().generic_string();
+			return ProjectPathText(path.lexically_normal());
 		}
 
 		bool IsModelAssetPath(const fs::path& path) { //Preserve drag-and-drop for model assets.
-			const std::string ext = ToLowerCopy(path.extension().string());
+			const std::string ext = ToLowerCopy(ProjectPathText(path.extension()));
 			return ext == ".glb";
 		}
 
 		bool IsTextureAssetPath(const fs::path& path) { //Detect texture assets for thumbnail previews.
-			const std::string ext = ToLowerCopy(path.extension().string());
+			const std::string ext = ToLowerCopy(ProjectPathText(path.extension()));
 			return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp" || ext == ".tga";
 		}
 
@@ -263,12 +328,13 @@ namespace engine {
 				return flecs::entity::null();
 			}
 
-            const auto first = sceneManager->LoadModel(
-				renderSys,
-				assetPath,
-				ModelPhysicsType::Static,
-				0.0f,
-				transform);
+            flecs::entity first;
+            try {
+                first = sceneManager->LoadModel(renderSys, assetPath, ModelPhysicsType::Static, 0.0f, transform);
+            } catch (const std::exception& error) {
+                EngineUi::LogPrintf("[Assets] Could not place %s: %s\n", assetPath, error.what());
+                return flecs::entity::null();
+            }
             if (!IsEntityAlive(first)) return first;
             EditorSceneAdapter importer(sceneManager);
             const auto root = importer.GroupImportedModel(first.id(), &transform);
@@ -276,7 +342,7 @@ namespace engine {
 		}
 
 		bool IsFontAssetPath(const fs::path& path) { //Detect font assets so Assets/Fonts is represented clearly.
-			const std::string ext = ToLowerCopy(path.extension().string());
+			const std::string ext = ToLowerCopy(ProjectPathText(path.extension()));
 			return ext == ".ttf" || ext == ".otf" || ext == ".ttc";
 		}
 
@@ -302,7 +368,7 @@ namespace engine {
 				}
 			}
 			std::sort(childDirectories.begin(), childDirectories.end(), [](const fs::path& lhs, const fs::path& rhs) {
-				return ToLowerCopy(lhs.filename().string()) < ToLowerCopy(rhs.filename().string());
+				return ToLowerCopy(ProjectPathText(lhs.filename())) < ToLowerCopy(ProjectPathText(rhs.filename()));
 				});
 			return childDirectories;
 		}
@@ -324,7 +390,7 @@ namespace engine {
 				return "FONT";
 			}
 
-			std::string ext = path.extension().string();
+			std::string ext = ProjectPathText(path.extension());
 			if (ext.empty()) {
 				return "FILE";
 			}
@@ -359,7 +425,7 @@ namespace engine {
 				return false;
 			}
 
-			const fs::path targetDirectory = parentDirectory / newFolderName;
+			const fs::path targetDirectory = parentDirectory / fs::u8path(newFolderName);
 			if (fs::exists(targetDirectory)) {
 				errorMessage = "Folder already exists.";
 				return false;
@@ -390,7 +456,7 @@ namespace engine {
 				flags |= ImGuiTreeNodeFlags_DefaultOpen;
 			}
 
-			const std::string displayName = directory.filename().empty() ? directoryPath : directory.filename().string();
+			const std::string displayName = directory.filename().empty() ? directoryPath : ProjectPathText(directory.filename());
 			const bool opened = ImGui::TreeNodeEx(directoryPath.c_str(), flags, "%s", displayName.c_str());
 			if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
 				currentDirectory = directoryPath;
@@ -1257,7 +1323,7 @@ namespace engine {
 				ImGui::TextColored(editor_theme::Color(editor_theme::kError), "Folder Assets not found!");
 			}
 			else {
-				if (!fs::exists(fs::path(s_CurrentDirectory)) || !fs::is_directory(fs::path(s_CurrentDirectory))) { //Reset to Assets if the current folder was removed.
+				if (!fs::is_directory(fs::u8path(s_CurrentDirectory))) { //Reset to Assets if the current folder was removed.
 					s_CurrentDirectory = NormalizeAssetBrowserPath(assetsRoot);
 				}
 
@@ -1275,26 +1341,27 @@ namespace engine {
 					ImGui::TableNextColumn();
 					ImGui::BeginChild("ContentBrowserGrid");
 
-					const fs::path currentDirectoryPath(s_CurrentDirectory);
+					const fs::path currentDirectoryPath = fs::u8path(s_CurrentDirectory);
 					const std::string currentDirectoryLabel = NormalizeAssetBrowserPath(currentDirectoryPath);
 
-					ImGui::Text("Current: %s", currentDirectoryLabel.c_str()); //Display the current folder path at the top.
-					if (currentDirectoryLabel != "Assets") {
-						ImGui::SameLine();
-						if (ImGui::Button("Up")) //返回上一级目录//Jump to the parent directory.
-						{
-							s_CurrentDirectory = NormalizeAssetBrowserPath(currentDirectoryPath.parent_path()); //Jump back to the parent directory quickly.
-						}
-					}
+#if defined(_WIN32)
+                    if (ImGui::Button(_SL("Import Files..."))) ImportAssetFiles(assetsRoot, currentDirectoryPath, editor);
+                    ImGui::SetItemTooltip("%s", _SL("Copy files into the current Assets folder."));
+                    ImGui::SameLine();
+#endif
+                    if (currentDirectoryLabel != "Assets") {
+                        if (ImGui::Button("Up")) s_CurrentDirectory = NormalizeAssetBrowserPath(currentDirectoryPath.parent_path());
+                        ImGui::SameLine();
+                    }
 
 					//创建文件夹部分========// Create folder section ========
-					ImGui::SameLine();
 					if (ImGui::Button("New Folder")) //创建新文件夹// Create a new folder in the current directory.
 					{
 						std::snprintf(s_NewFolderName, IM_ARRAYSIZE(s_NewFolderName), "%s", "NewFolder");
 						s_CreateFolderError.clear();
 						ImGui::OpenPopup("CreateAssetFolderPopup"); //Create folders directly from the browser//创建文件夹直接从浏览器
 					}
+                    ImGui::TextWrapped("Current: %s", currentDirectoryLabel.c_str());
 
 					if (ImGui::BeginPopupModal("CreateAssetFolderPopup", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
 						ImGui::Text("Create folder in %s", currentDirectoryLabel.c_str());
@@ -1341,7 +1408,7 @@ namespace engine {
 
 					//按名字排序 Keep folders and files sorted by name for easier browsing.
 					auto sortByName = [](const fs::directory_entry& lhs, const fs::directory_entry& rhs) {
-						return ToLowerCopy(lhs.path().filename().string()) < ToLowerCopy(rhs.path().filename().string());
+						return ToLowerCopy(ProjectPathText(lhs.path().filename())) < ToLowerCopy(ProjectPathText(rhs.path().filename()));
 						};
 					std::sort(directoryEntries.begin(), directoryEntries.end(), sortByName); //Keep folders sorted before files.
 					std::sort(fileEntries.begin(), fileEntries.end(), sortByName); //Keep files sorted for stable browsing.
@@ -1357,7 +1424,7 @@ namespace engine {
 							ImGui::TableNextColumn();
 
 							const std::string normalizedPath = NormalizeAssetBrowserPath(entryPath);
-							const std::string filename = entryPath.filename().string();
+							const std::string filename = ProjectPathText(entryPath.filename());
 							const std::string tileLabel = GetAssetTileLabel(entryPath);
 							const ImVec2 thumbnailSize(100.0f, 100.0f);
 							VkDescriptorSet previewDescriptor = VK_NULL_HANDLE;
@@ -1368,7 +1435,7 @@ namespace engine {
 							else if (!isDirectoryEntry && renderSys) {
 								const ImVec2 padding = ImGui::GetStyle().FramePadding;
 								const ImVec2 buttonSize(thumbnailSize.x + 2.0f * padding.x, thumbnailSize.y + 2.0f * padding.y);
-								const bool clippedModel = ToLowerCopy(entryPath.extension().string()) == ".glb" &&
+								const bool clippedModel = IsModelAssetPath(entryPath) &&
 									!ImGui::IsRectVisible(buttonSize);
 								// Preserve the tile's footprint and ID until the model scrolls into view.
 								previewDescriptor = clippedModel ? renderSys->GetImGuiTextureDescriptor(cfg::ParticleTextures[0])
@@ -1926,6 +1993,14 @@ namespace engine {
             ImGui::Checkbox("GPU Instancing + Indirect Draw", &render.gpuInstancingEnabled);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Groups rigid meshes by material. Disable to preserve the original draw order for overlapping surfaces.");
+            ImGui::Checkbox("Spatial HLOD", &render.hlodEnabled);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Substitute distant cells of large static models. Disable to draw the original geometry.");
+            ImGui::BeginDisabled(!render.hlodEnabled);
+            ImGui::SliderFloat("HLOD pixel error", &render.hlodPixelError, 0.5f, 6.0f, "%.1f px", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Estimated screen-space error. Higher values use simplified geometry closer to the camera.");
+            ImGui::EndDisabled();
             ImGui::Checkbox("Frustum Culling", &render.frustumCullingEnabled);
             ImGui::BeginDisabled(!render.frustumCullingEnabled);
             ImGui::SliderFloat("Frustum Padding", &render.frustumCullingPadding, 0.0f, 10.0f, "%.2f",
@@ -2338,6 +2413,11 @@ namespace engine {
         ImGui::Text("Commands: %u", statistics.indirectCommands);
         ImGui::Text("Instances: %u", statistics.indirectInstances);
         const auto& resources = statistics.modelResources;
+        if (resources.hlodMeshes) {
+            ImGui::Text("HLOD cells: %u", statistics.hlodActiveCells);
+            ImGui::Text("Parts: %u -> %u proxies (before culling)", statistics.hlodSourceParts, statistics.hlodProxyDraws);
+            ImGui::Text("HLOD meshes: %u / %.1f MiB", resources.hlodMeshes, double(resources.hlodBytes) / (1024.0 * 1024.0));
+        }
         ImGui::SeparatorText("Model resources");
         ImGui::Text("Assets: %u / meshes: %u / textures: %u", resources.assets, resources.meshes, resources.textures);
         ImGui::Text("GPU allocations: %.1f MiB", double(resources.residentBytes) / (1024.0 * 1024.0));

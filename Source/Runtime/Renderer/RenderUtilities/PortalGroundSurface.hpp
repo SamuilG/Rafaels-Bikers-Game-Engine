@@ -58,7 +58,7 @@ struct PortalGroundSurface {
         for (const auto& batch : batches) {
             if (batch.isSkinned || batch.isPortalClone || batch.meshIndex >= model.meshes.size() ||
                 (riderBody != UINT32_MAX && batch.compoundBodyID == riderBody)) continue;
-            if (batch.materialIndex < model.materials.size() && model.materials[batch.materialIndex].alphaBlend) continue;
+            if (batch.materialIndex < model.materials.size() && model.materials[batch.materialIndex].RequiresBlending()) continue;
             const auto& mesh = model.meshes[batch.meshIndex];
             const glm::vec3 localCenter = (mesh.localAabbMin + mesh.localAabbMax) * 0.5f;
             const glm::vec3 localRadius = mesh.localAabbMax - localCenter;

@@ -33,6 +33,19 @@ struct EngineMaterial {
     int alphaMaskTexture = -1;
     int specularTexture = -1;      // KHR_materials_specular, linear alpha
     int specularColorTexture = -1; // KHR_materials_specular, sRGB color
+    int clearcoatTexture = -1;
+    int clearcoatRoughnessTexture = -1;
+    int clearcoatNormalTexture = -1;
+    int sheenColorTexture = -1;
+    int sheenRoughnessTexture = -1;
+    int anisotropyTexture = -1;
+    int diffuseTransmissionTexture = -1;
+    int diffuseTransmissionColorTexture = -1;
+    int heightTexture = -1;
+    int transmissionTexture = -1;
+    int thicknessTexture = -1;
+    int iridescenceTexture = -1;
+    int iridescenceThicknessTexture = -1;
 
     // Material factors, ordered to match PushConstants.
     glm::vec4 baseColorFactor = glm::vec4(1.0f);
@@ -44,8 +57,21 @@ struct EngineMaterial {
     float _pad2;
 
     bool  alphaBlend = false;
-    // Authored glTF values are kept separate from the legacy rendering defaults.
     MaterialProperties imported{};
+    bool refractive = false;
+    bool fromGltf = false; // Procedural meshes retain the engine's legacy defaults.
+
+    bool RequiresBlending() const { return alphaBlend || refractive; }
+
+    bool HasHeightSource(const MaterialProperties& p) const {
+        switch (p.heightSource) {
+        case 0: return p.useExtensionTextures && heightTexture >= 0;
+        case 1: case 4: return baseColorTexture >= 0;
+        case 2: return occlusionTexture >= 0;
+        case 3: return normalTexture >= 0;
+        default: return false;
+        }
+    }
 };
 
 struct EngineMesh {

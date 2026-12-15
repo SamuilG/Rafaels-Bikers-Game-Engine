@@ -4,6 +4,17 @@
 const float PBR_PI = 3.14159265359;
 const float PBR_DEFAULT_F0 = 0.04;
 
+// Extended pixels use a signed integer exactly representable by FP16 for
+// their secondary RGB weights. Primary HDR quantities remain floating point.
+float pbrPackRgb4(vec3 data) {
+    vec3 code = round(clamp(data, 0.0, 1.0) * 15.0);
+    return dot(code, vec3(1.0,16.0,256.0)) - 2048.0;
+}
+vec3 pbrUnpackRgb4(float packed) {
+    uint bits = uint(packed + 2048.0);
+    return vec3(uvec3(bits, bits >> 4u, bits >> 8u) & 15u) / 15.0;
+}
+
 // Dielectric RGB is the unweighted normal-incidence reflectance. The weight
 // also scales the grazing term. Conductors keep the base color and F90 = 1.
 vec4 pbrFresnelTerms(vec3 baseColor, float metalness, vec4 dielectric) {

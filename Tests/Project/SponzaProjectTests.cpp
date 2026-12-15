@@ -1,4 +1,6 @@
 #include "Runtime/Project/ProjectDescriptor.hpp"
+#include "Runtime/Renderer/RenderUtilities/MaterialTable.hpp"
+#include "Runtime/Renderer/RenderUtilities/Transparency.hpp"
 #include "Runtime/Scene/model_loader/engine_model.hpp"
 
 #include <array>
@@ -8,6 +10,7 @@
 #include <fstream>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace fs = std::filesystem;
 using Json = nlohmann::json;
@@ -53,6 +56,35 @@ struct Fixture {
             fs::remove_all(resolved, ignored);
     }
 };
+
+void CheckSharedMaterialDraws(const std::vector<EngineMaterial>& materials) {
+    engine::MaterialTable table(materials);
+    std::vector<RenderBatch> draws(2);
+    draws[0].materialIndex = draws[1].materialIndex = 0;
+    draws[0].entityId = 1;
+    draws[1].entityId = 2;
+    table.Resolve(draws);
+    Require(table.Slots().empty() && &table.Materials() == &materials &&
+        draws[0].materialIndex == 0 && draws[1].materialIndex == 0 &&
+        !draws[0].materialInstance && !draws[1].materialInstance,
+        "Shared glTF draws must retain their source index without creating per-entity overrides");
+    Require(engine::IsBlendMaterial(0, table.Materials()),
+        "Shared transmission must reach the transparent pass even when alphaMode is MASK");
+
+    draws[0].materialInstance = MakeMaterialInstance(materials[0]);
+    draws[0].materialInstance->properties.transmissionFactor = 0;
+    auto secondView = draws;
+    table.Resolve(draws);
+    table.Resolve(secondView);
+    const auto edited = draws[0].materialIndex;
+    Require(table.Slots().size() == 1 && table.Slots()[0].source == 0 &&
+        table.Materials().size() == materials.size() + 1 && edited == materials.size() &&
+        secondView[0].materialIndex == edited && draws[1].materialIndex == 0 && secondView[1].materialIndex == 0,
+        "An edited entity needs one override across views and must leave its sibling shared");
+    Require(!table.Materials().at(edited).refractive && !engine::IsBlendMaterial(edited, table.Materials()) &&
+        table.Materials()[0].refractive && materials[0].refractive && !materials[0].alphaBlend,
+        "Disabling transmission must restore the original alpha mode only for the edited entity");
+}
 
 void CheckMaterialTextureSelection(const fs::path& directory) {
     // A one-pixel RGBA PNG with known content.
@@ -152,12 +184,24 @@ void CheckMaterialTextureSelection(const fs::path& directory) {
         p.specularColorFactor == glm::vec3(2, 1, 0.25f) && masked.emissiveFactor == glm::vec4(1, 0.5f, 0, 1),
         "glTF parameters must be imported separately from the unscaled emissive color");
     const auto& defaults = model.materials[1].imported;
-    const auto legacy = MakeMaterialInstance(masked).properties;
+    const auto legacy = MakeMaterialInstance(masked, false).properties;
     Require(defaults.normalScale == 1 && defaults.emissiveStrength == 1 && defaults.occlusionStrength == 1 &&
         defaults.ior == 1.5f && defaults.specularFactor == 1 && defaults.specularColorFactor == glm::vec3(1) &&
-        legacy.normalScale == 2.5f && legacy.emissiveStrength == 5 && !legacy.useSpecularTextures &&
-        MakeMaterialInstance(masked, true).properties == p,
-        "Legacy draws must retain their appearance until imported values are explicitly selected");
+        model.materials[1].fromGltf && MakeMaterialInstance(model.materials[1]).properties == defaults &&
+        MakeMaterialInstance(model.materials[1]).emissiveFactor == glm::vec3(0),
+        "Missing glTF factors must retain their defaults, including zero emission with an emissive map");
+    Require(masked.fromGltf && MakeMaterialInstance(masked).properties == p &&
+        MakeMaterialInstance(masked) == MakeMaterialInstance(masked, true) &&
+        MakeMaterialInstance(masked).emissiveFactor == glm::vec3(1, 0.5f, 0),
+        "The default glTF edit must preserve imported strengths and unscaled emissive color");
+    Require(legacy == MaterialProperties::Legacy() && legacy.normalScale == 2.5f &&
+        legacy.emissiveStrength == 5 && !legacy.useSpecularTextures,
+        "An explicit legacy edit must preserve the old rendering defaults");
+    EngineMaterial procedural{};
+    procedural.emissiveFactor = glm::vec4(1);
+    Require(!procedural.fromGltf && MakeMaterialInstance(procedural).properties == legacy &&
+        MakeMaterialInstance(procedural).emissiveFactor == glm::vec3(0),
+        "Procedural materials must keep legacy defaults and stay dark without an emission map");
 
     const std::vector<uint8_t> originalPixels{0x11, 0x55, 0xBB, 0x80};
     for (const size_t index : {0u, 1u, 3u, 4u, 5u}) {
@@ -208,6 +252,103 @@ void CheckMaterialTextureSelection(const fs::path& directory) {
         safe.imported.normalScale == 1 && safe.imported.occlusionStrength == 0 &&
         safe.specularTexture == -1 && safe.specularColorTexture == -1,
         "Invalid values must stay finite and unsupported specular UVs must skip decoding");
+
+    // No base texture references image 0. This image must be decoded solely
+    // for the advanced materials. It needs one RGB color and one data view.
+    document["images"][0]["uri"] = "external%20image.png";
+    first["extensions"] = Json::parse(R"({
+        "KHR_materials_clearcoat":{"clearcoatFactor":0.85,"clearcoatRoughnessFactor":0.2,
+            "clearcoatTexture":{"index":0},"clearcoatRoughnessTexture":{"index":0},
+            "clearcoatNormalTexture":{"index":2,"scale":-0.75}},
+        "KHR_materials_sheen":{"sheenColorFactor":[1,0.25,0.5],"sheenRoughnessFactor":0.4,
+            "sheenColorTexture":{"index":0},"sheenRoughnessTexture":{"index":0}},
+        "KHR_materials_anisotropy":{"anisotropyStrength":0.75,"anisotropyRotation":-1.25,
+            "anisotropyTexture":{"index":0}},
+        "KHR_materials_diffuse_transmission":{"diffuseTransmissionFactor":0.6,
+            "diffuseTransmissionColorFactor":[0.4,0.8,0.1],
+            "diffuseTransmissionTexture":{"index":0},"diffuseTransmissionColorTexture":{"index":0}},
+        "KHR_materials_transmission":{"transmissionFactor":0.9,"transmissionTexture":{"index":0}},
+        "KHR_materials_volume":{"thicknessFactor":0.3,"attenuationColor":[0.95,0.2,0.1],
+            "attenuationDistance":2.5,"thicknessTexture":{"index":0}},
+        "KHR_materials_iridescence":{"iridescenceFactor":0.8,"iridescenceIor":1.55,
+            "iridescenceThicknessMinimum":50,"iridescenceThicknessMaximum":650,
+            "iridescenceTexture":{"index":0},"iridescenceThicknessTexture":{"index":0}}
+    })");
+    auto& steer = first["extras"]["steer"];
+    steer = Json::parse(R"({"parallaxScale":0.04,"parallaxSteps":36,"heightSource":0,"heightTexture":{"index":0},
+        "subsurfaceFactor":0.7,"subsurfaceRadius":0.04,"subsurfaceColor":[1,0.4,0.3]})");
+    const auto layered = reload();
+    const auto& layers = layered.materials.at(0);
+    const auto& a = layers.imported;
+    Require(a.Valid() && a.clearcoatFactor == .85f && a.clearcoatRoughness == .2f && a.clearcoatNormalScale == -.75f &&
+        a.sheenColor == glm::vec3(1,.25f,.5f) && a.sheenRoughness == .4f,
+        "Clear coat or sheen factors were ignored");
+    Require(a.anisotropyStrength == .75f && a.anisotropyRotation == -1.25f &&
+        a.diffuseTransmissionFactor == .6f && a.diffuseTransmissionColor == glm::vec3(.4f,.8f,.1f) &&
+        a.parallaxScale == .04f && a.parallaxSteps == 36 && a.heightSource == 0,
+        "Anisotropy, diffuse transmission or parallax factors were ignored");
+    Require(a.transmissionFactor == .9f && a.thickness == .3f && a.attenuationDistance == 2.5f &&
+        a.attenuationColor == glm::vec3(.95f,.2f,.1f) && a.subsurfaceFactor == .7f &&
+        a.subsurfaceRadius == .04f && a.subsurfaceColor == glm::vec3(1,.4f,.3f) &&
+        a.iridescenceFactor == .8f && a.iridescenceIor == 1.55f &&
+        a.iridescenceThicknessMin == 50 && a.iridescenceThicknessMax == 650,
+        "Glass, volume, scattering or thin-film properties were ignored");
+    Require(layers.fromGltf && MakeMaterialInstance(layers).properties == a &&
+        MakeMaterialInstance(layers, false).properties == legacy && layers.refractive && !layers.alphaBlend,
+        "Imported transmission must enable refraction while preserving the authored alpha mode");
+    CheckSharedMaterialDraws(layered.materials);
+    const auto dataMap = layers.heightTexture;
+    const auto colorMap = layers.sheenColorTexture;
+    Require(dataMap >= 0 && colorMap >= 0 && dataMap != colorMap &&
+        layered.textures.at(dataMap).space == ETextureSpace::unorm &&
+        layered.textures.at(colorMap).space == ETextureSpace::srgb &&
+        layered.textures.at(dataMap).pixels == layered.textures.at(colorMap).pixels &&
+        layers.clearcoatNormalTexture != layers.baseColorTexture &&
+        layered.textures.at(layers.clearcoatNormalTexture).space == ETextureSpace::unorm &&
+        layered.textures.at(layers.baseColorTexture).space == ETextureSpace::srgb,
+        "Extension RGB and data maps sharing images require independent color spaces");
+    Require(layers.sheenRoughnessTexture == colorMap && layers.diffuseTransmissionTexture == colorMap &&
+        layers.diffuseTransmissionColorTexture == colorMap && layers.clearcoatTexture == dataMap &&
+        layers.clearcoatRoughnessTexture == dataMap && layers.anisotropyTexture == dataMap &&
+        layers.transmissionTexture == dataMap && layers.thicknessTexture == dataMap &&
+        layers.iridescenceTexture == dataMap && layers.iridescenceThicknessTexture == dataMap,
+        "Extension texture remap lost a channel or duplicated a compatible image");
+
+    auto& surface = first["extensions"];
+    surface["KHR_materials_volume"].erase("attenuationDistance");
+    surface["KHR_materials_iridescence"]["iridescenceThicknessMaximum"] = -1;
+    surface["KHR_materials_transmission"]["transmissionTexture"]["texCoord"] = 1;
+    surface["KHR_materials_sheen"]["sheenColorTexture"]["extensions"]["KHR_texture_transform"]["rotation"] = .5;
+    steer["parallaxSteps"] = 500;
+    const auto guarded = reload();
+    const auto& rejected = guarded.materials.at(0);
+    Require(rejected.imported.Valid() && rejected.imported.attenuationDistance == 0 &&
+        rejected.imported.iridescenceThicknessMax == 50 && rejected.transmissionTexture == -1 &&
+        rejected.sheenColorTexture == -1 && rejected.imported.parallaxScale == 0 && rejected.heightTexture == -1 &&
+        rejected.imported.clearcoatFactor == .85f,
+        "Invalid extras, transformed UVs or unordered film bounds compromised the glTF material");
+    std::puts("PASS PBR 2-4: seven KHR extensions, extras.steer, all 13 maps, mixed color spaces and fallbacks");
+
+    document["materials"] = Json::parse(R"([
+        {"emissiveFactor":[0.5,0.25,0.125],"extensions":{"KHR_materials_emissive_strength":{"emissiveStrength":3.5}}},
+        {"emissiveFactor":[1,0,0],"alphaMode":"BLEND","extensions":{"KHR_materials_emissive_strength":{"emissiveStrength":0},
+            "KHR_materials_transmission":{"transmissionFactor":0}}},
+        {"emissiveFactor":[0,0.25,0]}
+    ])");
+    document["meshes"][1]["primitives"][0]["mode"] = 4;
+    const auto untextured = reload();
+    const auto& lamp = untextured.materials.at(0);
+    const auto& off = untextured.materials.at(1);
+    const auto& plain = untextured.materials.at(2);
+    Require(lamp.emissiveTexture == -1 && MakeMaterialInstance(lamp).emissiveFactor == glm::vec3(.5f,.25f,.125f) &&
+        MakeMaterialInstance(lamp).properties.emissiveStrength == 3.5f &&
+        MakeMaterialInstance(lamp, false).emissiveFactor == glm::vec3(0),
+        "Factor-only glTF emission must retain its color and multiplier separately from legacy black");
+    Require(MakeMaterialInstance(off).emissiveFactor == glm::vec3(1,0,0) &&
+        MakeMaterialInstance(off).properties.emissiveStrength == 0 && off.alphaBlend && !off.refractive &&
+        MakeMaterialInstance(plain).emissiveFactor == glm::vec3(0,.25f,0) &&
+        MakeMaterialInstance(plain).properties.emissiveStrength == 1,
+        "Explicit zero strengths must remain zero and omitted emissive strength must default to one");
 }
 
 void CheckPackageFiles(const fs::path& directory) {
@@ -271,7 +412,7 @@ int wmain(int argc, wchar_t** argv) try {
     Fixture fixture(diagnostics);
 
     CheckMaterialTextureSelection(fixture.root);
-    std::puts("PASS glTF PBR properties, legacy defaults, compact image slots, color spaces and fallbacks");
+    std::puts("PASS shared glTF defaults, overrides, factor-only emission, legacy materials and texture selection");
 
     CheckPackageFiles(projectDirectory);
     std::puts("PASS portable package contains its ownership marker and no oversized unrelated model");

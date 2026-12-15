@@ -152,10 +152,10 @@ inline void Particle(const Json& value, const std::string& path) {
 }
 
 // A GLB can refer to image/buffer files despite having a binary container.
-// Inspect only its bounded JSON chunk; packaging the full Assets directory is
-// sufficient exactly when every non-data URI stays within that directory.
-inline void ModelDependencies(const std::filesystem::path& file,
-    const std::filesystem::path& assetRoot, const std::string& assetName) {
+// Inspect only its bounded JSON chunk and share the URI checks with import.
+template<class Visitor>
+inline void VisitModelDependencies(const std::filesystem::path& file,
+    const std::filesystem::path& assetRoot, const std::string& assetName, Visitor&& visit) {
     namespace fs = std::filesystem;
     std::ifstream stream(file, std::ios::binary);
     unsigned char header[20]{};
@@ -211,8 +211,14 @@ inline void ModelDependencies(const std::filesystem::path& file,
                 Invalid("model.uri", "external resource escapes Assets: " + assetName + " -> " + uri);
             if (!fs::is_regular_file(resolved) || fs::file_size(resolved) == 0)
                 Invalid("model.uri", "external resource is missing or empty: " + assetName + " -> " + uri);
+            visit(dependency, resolved);
         }
     }
+}
+
+inline void ModelDependencies(const std::filesystem::path& file,
+    const std::filesystem::path& assetRoot, const std::string& assetName) {
+    VisitModelDependencies(file, assetRoot, assetName, [](const auto&, const auto&) {});
 }
 } // namespace scene_document_detail
 
@@ -231,7 +237,7 @@ inline void ValidateSceneDocument(const nlohmann::json& document) {
         const auto id = Id(model["id"], "model.id");
         if (!modelIds.insert(id).second) Invalid("models", "duplicate import ID " + id);
         const auto asset = Asset(model["asset"], "model.asset");
-        std::string extension = std::filesystem::path(asset).extension().string();
+        std::string extension = std::filesystem::u8path(asset).extension().string();
         std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         if (extension != ".glb") Invalid("model.asset", "only GLB model resources are supported");
         Integer(model["physicsType"], "model.physicsType", 0, 1); // Static / Dynamic; compound belongs to native modules.

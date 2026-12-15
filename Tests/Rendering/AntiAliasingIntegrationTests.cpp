@@ -125,6 +125,43 @@ void RunEditorRegression() {
             "Restoring source materials retained an instance");
         std::cout << "PASS opaque and transparent instance updates and restore across in-flight frames\n";
 
+        // A refractive override on an otherwise opaque mesh must move only
+        // that entity to transparency and never sample its writable color.
+        const auto readsGlass = [&](const char* passName, const char* textureName) {
+            const auto& graph = renderer.GetFrameGraph();
+            return std::any_of(graph.passes.begin(), graph.passes.end(), [&](const auto& pass) {
+                return pass.name == passName && std::any_of(pass.uses.begin(), pass.uses.end(), [&](const auto& use) {
+                    return use.access == FrameGraph::Access::Sample && graph.textures[use.texture].name == textureName;
+                });
+            });
+        };
+        const auto glassCopies = [&](const char* name) {
+            const auto& graph = renderer.GetFrameGraph();
+            return std::count_if(graph.passes.begin(), graph.passes.end(), [&](const auto& pass) { return pass.name == name; });
+        };
+        Require(!readsGlass("Forward transparency (HDR)", "HDR screen-space composition") &&
+            !glassCopies("Copy glass background"), "Ordinary transparency enabled the refraction snapshot");
+        auto clearGlass = MakeMaterialInstance(*renderer.GetSourceMaterial(original.materialIndex));
+        clearGlass.metallicFactor = 0.0f;
+        clearGlass.properties.transmissionFactor = 1.0f;
+        clearGlass.properties.thickness = 0.12f;
+        // With an unchanged pass list the editor exposes the last completed
+        // GPU timing snapshot. Adding/removing a sampled image alone does not
+        // change the profile layout. Allow in-flight frames to retire.
+        const auto waitForDeferredGlass = [&](bool expected) {
+            for (int i = 0; i < 8; ++i) {
+                frame();
+                Require(hasDeferred() && !glassCopies("Copy glass background"),
+                    "Deferred glass must reuse the composed opaque HDR image");
+                if (readsGlass("Forward transparency (HDR)", "HDR screen-space composition") == expected) return;
+            }
+            throw std::runtime_error(expected ? "Deferred glass background missing" : "Stale glass background after restore");
+        };
+        object.set<MaterialComponent>({original.materialIndex, clearGlass});
+        waitForDeferredGlass(true);
+        object.set<MaterialComponent>(original);
+        waitForDeferredGlass(false);
+
         {
             std::vector<flecs::entity> repeated;
             for (int i = 0; i < 48; ++i) {
@@ -210,12 +247,24 @@ void RunEditorRegression() {
             Require(pass->viewportWidth == expectedWidth && pass->viewportHeight == expectedHeight &&
                 color->desc.width == expectedWidth && color->desc.height == expectedHeight,
                 "Portal viewport and color allocation must both match the aperture size");
+            Require(glassCopies("Copy glass background") == 1 && glassCopies("Portal A / Copy glass background") == 1,
+                "Forward glass must capture each visible view's resolved color exactly once");
+            Require(readsGlass("Forward transparency (HDR)", "HDR screen-space composition") &&
+                readsGlass("Portal A / Forward transparency (HDR)",
+                    reduced ? "Glass background (half portal)" : "HDR screen-space composition"),
+                "Refractive main or portal view sampled the wrong resolution");
             return color->image;
         };
+        object.set<MaterialComponent>({original.materialIndex, clearGlass});
         const auto reducedPortalColor = checkPortalExtent(-16.0f, true);
         Require(checkPortalExtent(3.55f, false) != reducedPortalColor &&
             checkPortalExtent(-16.0f, true) == reducedPortalColor,
             "Portal resolution switches must reuse the previous matching target allocation");
+        object.set<MaterialComponent>(original);
+        frame();
+        Require(!glassCopies("Copy glass background") && !glassCopies("Portal A / Copy glass background"),
+            "Removing glass left unnecessary background transfers");
+        std::cout << "PASS glass snapshot isolation, Deferred reuse, Forward MSAA and full/half portal targets\n";
         const auto nestedPortal = glm::translate(glm::mat4(1), glm::vec3(0, 0, 1)) *
             glm::rotate(glm::mat4(1), glm::pi<float>(), glm::vec3(0, 1, 0));
         const auto visiblePortal = glm::translate(glm::mat4(1), glm::vec3(0, 0, -1));

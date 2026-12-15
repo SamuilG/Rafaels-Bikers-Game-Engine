@@ -378,8 +378,10 @@ Pixel TestParity(Gpu& gpu) {
     };
     auto geometryLayout=pipelineLayout(materialLayout.handle,128,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT);
     auto lightingLayout=pipelineLayout(gbufferLayout.handle,80,VK_SHADER_STAGE_FRAGMENT_BIT);
-    VkDescriptorPoolSize sizes[]{{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,2},{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,20}};
-    VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};poolInfo.maxSets=3;poolInfo.poolSizeCount=2;poolInfo.pPoolSizes=sizes;
+    // Four scene maps, five G-buffer inputs and the transparent background.
+    VkDescriptorPoolSize sizes[]{{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,2},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,engine::kMaterialTextureCount + 10}};
+    VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};poolInfo.maxSets=4;poolInfo.poolSizeCount=2;poolInfo.pPoolSizes=sizes;
     VkDescriptorPool rawPool{};VK_CHECK(vkCreateDescriptorPool(device,&poolInfo,nullptr,&rawPool));labut2::DescriptorPool pool(device,rawPool);
     auto allocate=[&](VkDescriptorSetLayout layout){VkDescriptorSetAllocateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};info.descriptorPool=rawPool;info.descriptorSetCount=1;info.pSetLayouts=&layout;VkDescriptorSet set{};VK_CHECK(vkAllocateDescriptorSets(device,&info,&set));return set;};
     const auto sceneSet=allocate(sceneLayout.handle),materialSet=allocate(materialLayout.handle),gbufferSet=allocate(gbufferLayout.handle);
@@ -393,8 +395,8 @@ Pixel TestParity(Gpu& gpu) {
     bind(sceneSet,1,shadow.view,comparison);bind(sceneSet,2,ibl.prefilteredEnvMap.view,ibl.sampler.handle);bind(sceneSet,3,ibl.irradianceMap.view,ibl.sampler.handle);bind(sceneSet,4,ibl.brdfLut.view,ibl.sampler.handle);
     bind(materialSet,0,base,sampler);bind(materialSet,1,orm,sampler);bind(materialSet,2,orm,sampler);bind(materialSet,3,emission,sampler);bind(materialSet,4,normal,sampler);bind(materialSet,5,ao,sampler);
     const auto white = texture({1,1,1,1});
-    bind(materialSet,6,white,sampler);
-    bind(materialSet,7,white,sampler);
+    for (uint32_t i = 6; i < engine::kMaterialTextureCount; ++i)
+        bind(materialSet,i,white,sampler);
     gpu.BindMaterialProperties(materialSet);
     const float vertices[]{-1,-1,.5f,0,0,0,0,1, -1,3,.5f,0,2,0,0,1, 3,-1,.5f,2,0,0,0,1};
     const auto vbo=gpu.Buffer(sizeof(vertices),VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,vertices).buffer;
@@ -443,7 +445,8 @@ Pixel TestParity(Gpu& gpu) {
     constexpr int partialCutout = 18;
     constexpr int weightedMaterial = 19;
     constexpr int tintedWall = 20;
-    for(int test=0;test<=tintedWall;++test){
+    constexpr int layeredPaint = 21, brushed = 22, thinFilm = 23, wax = 24;
+    for(int test=0;test<=wax;++test){
         Scene scene;Object object;scene.cameraPos={.1f,-.15f,3,1};scene.camera=glm::lookAt(glm::vec3(scene.cameraPos),glm::vec3(.2f,.1f,0),glm::vec3(0,1,0));
         const bool occlusionTest = test == localizedCutout || (test >= disabledCutout && test <= partialCutout);
         if (occlusionTest) {
@@ -500,6 +503,40 @@ Pixel TestParity(Gpu& gpu) {
             bind(materialSet,6,white,sampler);
             bind(materialSet,7,white,sampler);
         }
+        if (test >= layeredPaint) {
+            MaterialProperties p;
+            scene.lights[3].w = 0;
+            if (test == layeredPaint) {
+                p.clearcoatFactor = .85f;
+                p.clearcoatRoughness = .28f;
+                p.sheenColor = {.7f,.2f,.9f};
+                p.sheenRoughness = .5f;
+            } else if (test == brushed) {
+                p.anisotropyStrength = .92f;
+                p.anisotropyRotation = .7f;
+                p.diffuseTransmissionFactor = .7f;
+                scene.lights[0].z = -1;
+            } else if (test == thinFilm) {
+                p.iridescenceFactor = 1;
+                p.iridescenceThicknessMax = 340;
+            } else {
+                // A localized light on flat wax. The deferred diffusion pass
+                // should lower the peak and spread light to darker neighbors.
+                scene.lightCount = 1;
+                scene.iblEnabled = 0;
+                scene.lights[0] = {0,0,.35f,1};
+                scene.lights[1] = {1,1,1,1};
+                scene.lights[2] = {0,0,-1,1.5f};
+                object.metallic = 0;
+                object.base = {1,1,1,1};
+                object.emissive = {0,0,0,1};
+                bind(materialSet,0,white,sampler);
+                p.specularFactor = 0;
+                p.subsurfaceFactor = 1;
+                p.subsurfaceRadius = 1;
+            }
+            gpu.BindMaterialProperties(materialSet,p);
+        }
         auto buffer=std::find_if(gpu.buffers.begin(),gpu.buffers.end(),[&](const auto& value){return value.buffer==ubo;});void* mapped{};VK_CHECK(vmaMapMemory(gpu.allocator.allocator,buffer->allocation,&mapped));std::memcpy(mapped,&scene,sizeof(scene));vmaFlushAllocation(gpu.allocator.allocator,buffer->allocation,0,sizeof(scene));vmaUnmapMemory(gpu.allocator.allocator,buffer->allocation);
         const VkClearColorValue clear=test==13?VkClearColorValue{.12f,.22f,.32f,0}:VkClearColorValue{};
         gpu.Begin();begin(forward,&forwardDepth,clear,{0,0,0,1});drawGeometry(forwardPipeline.handle,object,test!=13);
@@ -522,7 +559,19 @@ Pixel TestParity(Gpu& gpu) {
             Require(ab[i] == expectedMask && bb[i] == expectedMask,
                 "Forward / Deferred scene masks must classify the same visible geometry and background");
         }
+        if (test >= layeredPaint) {
+            const auto data = gpu.Read(gbuffer[3].image,size);
+            const float tag = data[size / 2 * size + size / 2][0];
+            Require(test == wax ? tag < 0 && tag > -1 : tag <= -1, "Lost layered material G-buffer tag");
+        }
+        float gained = 0, lost = 0;
         for(size_t i=0;i<a.size();++i)for(int c=0;c<4;++c){
+            if (test == wax && c < 3) {
+                Require(std::isfinite(b[i][c]) && b[i][c] >= 0, "Invalid diffused HDR");
+                gained = std::max(gained,b[i][c]-a[i][c]);
+                lost = std::max(lost,a[i][c]-b[i][c]);
+                continue;
+            }
             const float error=std::abs(a[i][c]-b[i][c]);maximumError=std::max(maximumError,error);
             if(!std::isfinite(b[i][c])||error>.02f*std::max(1.f,std::abs(a[i][c]))){std::cerr<<"Case "<<test<<", pixel "<<i<<", channel "<<c<<": "<<a[i][c]<<" vs "<<b[i][c]<<'\n';throw std::runtime_error("Forward / Deferred HDR mismatch");}
             if (!(std::abs(an[i][c]-bn[i][c])<.002f)) {
@@ -620,23 +669,45 @@ Pixel TestParity(Gpu& gpu) {
                 Require(sample[0] == 0.f && sample[1] == 0.f && sample[2] == 0.f, "Unlit wall supplied false bounce radiance");
             }
         }
-        std::cout<<"PASS Forward / Deferred pixel parity case "<<test<<'\n';
+        if (test == wax) {
+            Require(gained > .001f && lost > .001f, "SSS did not redistribute local diffuse radiance");
+            std::cout << "PASS spatial diffusion, largest gain " << gained << ", loss " << lost << '\n';
+        } else std::cout<<"PASS Forward / Deferred pixel parity case "<<test<<'\n';
     }
     std::cout<<"PASS G-buffer material/normal packing and depth, PBR/IBL/CSM/spot lighting, alpha and camera cutouts, clipping, HDR and classification; max absolute HDR error="<<maximumError<<'\n';
+    gpu.BindMaterialProperties(materialSet);
     Scene transparentScene;
     auto buffer=std::find_if(gpu.buffers.begin(),gpu.buffers.end(),[&](const auto& value){return value.buffer==ubo;});
     void* mapped{};VK_CHECK(vmaMapMemory(gpu.allocator.allocator,buffer->allocation,&mapped));std::memcpy(mapped,&transparentScene,sizeof(transparentScene));
     vmaFlushAllocation(gpu.allocator.allocator,buffer->allocation,0,sizeof(transparentScene));vmaUnmapMemory(gpu.allocator.allocator,buffer->allocation);
-    bind(materialSet,0,base,sampler);bind(materialSet,4,normal,sampler);
+    bind(materialSet,0,base,sampler);bind(materialSet,1,orm,sampler);bind(materialSet,2,orm,sampler);
+    bind(materialSet,3,emission,sampler);bind(materialSet,4,normal,sampler);bind(materialSet,5,ao,sampler);
+    for (uint32_t i = 6; i < engine::kMaterialTextureCount; ++i)
+        bind(materialSet,i,white,sampler);
     const TransparencyAttachments alphaContract;
-    auto alphaPipe=gpu.Pipeline(geometryLayout.handle,true,false,false,false,false,false,true,"transparent.frag.spv",&alphaContract);
+    auto skinLayout = TestSetLayout(device, {});
+    auto backgroundLayout = TestSetLayout(device, {0});
+    const VkDescriptorSetLayout transparentSets[]{sceneLayout.handle, materialLayout.handle, skinLayout.handle, backgroundLayout.handle};
+    const VkPushConstantRange transparentPush{VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Object)};
+    VkPipelineLayoutCreateInfo transparentInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    transparentInfo.setLayoutCount = uint32_t(std::size(transparentSets));
+    transparentInfo.pSetLayouts = transparentSets;
+    transparentInfo.pushConstantRangeCount = 1;
+    transparentInfo.pPushConstantRanges = &transparentPush;
+    VkPipelineLayout alphaLayout{};
+    VK_CHECK(vkCreatePipelineLayout(device, &transparentInfo, nullptr, &alphaLayout));
+    labut2::PipelineLayout alphaLayoutOwner(device, alphaLayout);
+    const auto backgroundSet = allocate(backgroundLayout.handle);
+    bind(backgroundSet, 0, white, sampler);
+    auto alphaPipe=gpu.Pipeline(alphaLayout,true,false,false,false,false,false,true,"transparent.frag.spv",&alphaContract);
     const std::array<Image,3> alphaTargets{image(VK_FORMAT_R16G16B16A16_SFLOAT),image(VK_FORMAT_R16G16B16A16_SFLOAT),image(VK_FORMAT_R8_UNORM)};
     auto targets=alphaTargets;
     auto drawAlpha=[&](const Object& object){
         vkCmdBindPipeline(gpu.command,VK_PIPELINE_BIND_POINT_GRAPHICS,alphaPipe.handle);
-        const VkDescriptorSet sets[]{sceneSet,materialSet};vkCmdBindDescriptorSets(gpu.command,VK_PIPELINE_BIND_POINT_GRAPHICS,geometryLayout.handle,0,2,sets,0,nullptr);
+        const VkDescriptorSet sets[]{sceneSet,materialSet};vkCmdBindDescriptorSets(gpu.command,VK_PIPELINE_BIND_POINT_GRAPHICS,alphaLayout,0,2,sets,0,nullptr);
+        vkCmdBindDescriptorSets(gpu.command,VK_PIPELINE_BIND_POINT_GRAPHICS,alphaLayout,3,1,&backgroundSet,0,nullptr);
         const VkDeviceSize zero=0;vkCmdBindVertexBuffers(gpu.command,0,1,&vbo,&zero);
-        vkCmdPushConstants(gpu.command,geometryLayout.handle,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(object),&object);
+        vkCmdPushConstants(gpu.command,alphaLayout,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(object),&object);
         vkCmdDraw(gpu.command,3,1,0,0);
     };
     const size_t center=8*size+8;
@@ -669,6 +740,63 @@ Pixel TestParity(Gpu& gpu) {
         VK_CHECK(vmaMapMemory(gpu.allocator.allocator,readback.allocation,&mapped));vmaInvalidateAllocation(gpu.allocator.allocator,readback.allocation,0,VK_WHOLE_SIZE);
         Require(static_cast<uint8_t*>(mapped)[center]==(coverage > 0 ? 255 : 0),"Transparent reactivity does not match visible depth coverage");
         vmaUnmapMemory(gpu.allocator.allocator,readback.allocation);
+    }
+    {
+        // No lights or IBL. An opaque white dielectric with full transmission
+        // should return only the through-ray after Fresnel and Beer absorption.
+        Object glass;
+        glass.base = glm::vec4(1);
+        glass.emissive = {0, 0, 0, 1};
+        glass.metallic = glass.cutoff = 0;
+        glass.roughness = .02f;
+        bind(materialSet, 0, white, sampler);
+        bind(materialSet, 5, white, sampler);
+        MaterialProperties volume;
+        volume.transmissionFactor = 1.0f;
+        const auto drawGlass = [&]() {
+            gpu.BindMaterialProperties(materialSet, volume);
+            gpu.Begin();
+            begin(targets, &forwardDepth, {0,0,0,1});
+            drawAlpha(glass);
+            vkCmdEndRendering(gpu.command);
+            gpu.Submit();
+            return gpu.Read(targets[0].image, size, 0, 1, 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)[center];
+        };
+        const auto clear = drawGlass();
+        for (int channel = 0; channel < 3; ++channel)
+            Require(std::abs(clear[channel] - .96f) < .006f,
+                "Unlit glass should transmit 96 percent at IOR 1.5 and normal incidence");
+        volume.attenuationColor = {.25f,.5f,1.f};
+        volume.attenuationDistance = 1.f;
+        volume.thickness = 1.f;
+        const auto filtered = drawGlass();
+        volume.thickness = 2.f;
+        const auto twice = drawGlass();
+        for (int channel = 0; channel < 3; ++channel) {
+            const float absorption = volume.attenuationColor[channel];
+            Require(std::abs(filtered[channel] - absorption * clear[channel]) < .006f &&
+                std::abs(twice[channel] - absorption * absorption * clear[channel]) < .006f,
+                "Colored glass did not apply the expected per-channel Beer attenuation");
+        }
+
+        // A tilted normal directs a finite-thickness slab to the red half.
+        // A thin sheet, even with the same tint, reads the blue center pixel.
+        std::array<Pixel,size*size> stripes{};
+        for (size_t i = 0; i < stripes.size(); ++i)
+            stripes[i] = i % size < size / 2 ? Pixel{1,0,0,1} : Pixel{0,0,1,1};
+        const auto background = image(VK_FORMAT_R32G32B32A32_SFLOAT);
+        gpu.Upload(background.image, size, 1, stripes.data(), sizeof(stripes));
+        bind(backgroundSet, 0, background.view, sampler);
+        bind(materialSet, 4, texture({.9f,.5f,.8f,1}), sampler);
+        volume.thickness = 0;
+        const auto sheet = drawGlass();
+        volume.thickness = 1;
+        volume.attenuationDistance = 0;
+        const auto slab = drawGlass();
+        Require(sheet[2] > .85f && sheet[0] < .02f && slab[0] > .85f && slab[2] < .02f,
+            "Thin sheet should preserve background UV while the tilted slab refracts");
+        std::cout << "PASS glass Fresnel transmission " << clear[0] << ", red through 1x and 2x medium "
+            << filtered[0] << " and " << twice[0] << ", thin sheet and volume refraction\n";
     }
     std::vector<EngineMaterial> materials(2);materials[0].alphaBlend=true;
     std::vector<EngineMesh> meshes(1);meshes[0].localAabbMin={-1,-1,1};meshes[0].localAabbMax={1,1,3};
@@ -1163,6 +1291,19 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
     const auto metalResult = gpu.Read(output.image, size);
     Require(std::all_of(metalResult.begin(), metalResult.end(), [](const auto& pixel) { return pixel[0] == 0.f; }),
         "SSGI added a diffuse bounce to a fully metallic receiver");
+
+    // In both extended formats albedo already includes the diffuse energy
+    // budget. Emissive.a is a packed response/profile, not metalness.
+    for (const float tag : {-1.25f, -.05f}) {
+        bind(14, texture({tag,.2f,.3f,.1f}));
+        draw(compose.handle, size, {output});
+        const auto layered = gpu.Read(output.image, size);
+        for (size_t i = 0; i < result.size(); ++i)
+            Require(std::abs(layered[i][0] * .96f - result[i][0]) < .002f,
+                "Layered GI receiver lost its precomputed diffuse response");
+    }
+    bind(14, material);
+    std::cout << "PASS layered and subsurface receivers use the precomputed GI response\n";
 
     gpu.Upload(bright.image, size, 1, portal.data(), portal.size() * sizeof(Pixel));
     parameters.flags = 0;
@@ -1845,7 +1986,18 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
     const auto suppressed = renderReflections(true);
     Require(suppressed[hitPixel] == Pixel{0,0,0,confidence},
         "Zero dielectric weight must remove the entire DFG response but keep hit confidence");
+    // Signed RGB4 code for a red-only 10/15 amplitude. The response already
+    // includes material AO, so the correction is confidence * (10/15)^2 * 6.
+    bindImage(reflectionSets[1], 2, texture({0,0,0,-2038}));
+    bindImage(reflectionSets[1], 3, texture({-1.1f,0,0,0}));
+    const auto layerHit = renderReflections(false)[hitPixel];
+    Require(layerHit[3] > .1f && std::abs(layerHit[0] - layerHit[3] * (4.f/9.f) * 6.f) < .003f &&
+            layerHit[1] == 0 && layerHit[2] == 0, "Layered SSR lost packed response or applied AO twice");
+    bindImage(reflectionSets[1], 3, texture({-.05f,0,0,0}));
+    Require(renderReflections(true)[hitPixel] == Pixel{0,0,0,0}, "SSR treated a diffusion profile as reflectance");
+    bindImage(reflectionSets[1], 2, metal);
     bindImage(reflectionSets[1], 3, material);
+    std::cout << "PASS layered SSR response and diffusion-profile isolation\n";
 
     std::cout << "PASS actual Deferred SSR hit, Fresnel/DFG response, IBL replacement, no-hit fallback and metallic reflection; dielectric red correction="
               << withEnvironment[hitPixel][0] << ", metal=" << metallic[hitPixel][0] << '\n';

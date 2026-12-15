@@ -24,7 +24,7 @@ namespace engine {
         constexpr uint32_t kThumbnailSize = 512;
         constexpr VkFormat kThumbnailFormat = VK_FORMAT_R8G8B8A8_UNORM;
         // 缓存版本号参与哈希命名，用来强制旧缓存失效
-        constexpr std::string_view kThumbnailCacheVersion = "thumb_v3_512_ggx";
+        constexpr std::string_view kThumbnailCacheVersion = "thumb_v4_512_gltf";
 
         // 用于判断磁盘缓存是否仍然对应当前源模型文件
         struct ThumbnailSourceStamp {
@@ -41,21 +41,20 @@ namespace engine {
             return value;
         }
 
-        // 规范化路径，确保同一资源在哈希和 meta 里使用统一表示
-        std::string NormalizePathString(const std::string& value) {
-            fs::path normalized = fs::path(value).lexically_normal();
-            return normalized.generic_string();
+        std::string PathText(const fs::path& path) {
+            const auto utf8 = path.generic_u8string();
+            return {utf8.begin(), utf8.end()};
         }
 
         // 常见贴图格式
         bool IsTexturePreviewExtension(const fs::path& path) {
-            const std::string ext = ToLowerCopy(path.extension().string());
+            const std::string ext = ToLowerCopy(PathText(path.extension()));
             return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp" || ext == ".tga";
         }
 
         // 模型缩略图目前只处理 .glb
         bool IsModelPreviewExtension(const fs::path& path) {
-            return ToLowerCopy(path.extension().string()) == ".glb";
+            return ToLowerCopy(PathText(path.extension())) == ".glb";
         }
 
         // 根据所有 batch 的顶点包围盒估算缩略图相机位置
@@ -117,10 +116,10 @@ namespace engine {
 
         // 采集当前源模型文件的“指纹”，用于缓存失效判断
         bool TryBuildSourceStamp(const std::string& modelPath, ThumbnailSourceStamp& outStamp) {
-            const fs::path path(modelPath);
+            const auto path = fs::u8path(modelPath);
             if (!fs::exists(path) || !fs::is_regular_file(path)) return false;
 
-            outStamp.normalizedPath = NormalizePathString(modelPath);
+            outStamp.normalizedPath = PathText(path.lexically_normal());
             outStamp.fileSize = fs::file_size(path);
             outStamp.writeTime = static_cast<std::int64_t>(fs::last_write_time(path).time_since_epoch().count());
             return true;
@@ -296,8 +295,7 @@ namespace engine {
         for (const auto& entry : fs::directory_iterator(modelFolder)) {
             if (!entry.is_regular_file() || !IsModelPreviewExtension(entry.path())) continue;
 
-            const std::string modelPath = entry.path().generic_string();
-            TryLoadModelThumbnailFromCache(modelPath);
+            TryLoadModelThumbnailFromCache(PathText(entry.path()));
         }
     }
 
@@ -360,9 +358,11 @@ namespace engine {
         }
 
         // 为预览模型单独创建材质描述符，和主场景材质池分离
+        auto previewUniforms = UploadMaterialUniforms(previewModel.materials);
         for (const auto& material : previewModel.materials) {
             auto set = lut::alloc_desc_set(mWindow, previewDescPool.handle, mObjectLayout.handle);
-            WriteMaterialDescriptor(set, mDefaultSampler.handle, material, previewTextureViews);
+            WriteMaterialDescriptor(set, mDefaultSampler.handle, material, previewTextureViews,
+                previewUniforms.buffer, previewMaterialDescriptors.size() * mMaterialStride);
             previewMaterialDescriptors.push_back(set);
         }
 
@@ -626,9 +626,17 @@ namespace engine {
 
     // 设置模型预览
     void RenderSystem::SetModelPreview(const std::string& path, const glm::mat4& transform) {
-        if (path != m_previewModelPath) ClearModelPreview();
-        PreloadModelForPreview(path);
-        m_previewModelPath = path;
+        if (path != m_previewModelPath) {
+            ClearModelPreview();
+            try {
+                PreloadModelForPreview(path);
+            } catch (const std::exception& error) {
+                ClearModelPreview();
+                EngineUi::LogPrintf("[Assets] Could not preview model %s: %s\n", path.c_str(), error.what());
+            }
+            // Remember a failed preview until the drag ends, too.
+            m_previewModelPath = path;
+        }
         m_previewTransform = transform;
     }
 
@@ -669,7 +677,7 @@ namespace engine {
     // 1. 模型走离屏渲染/磁盘缓存路径
     // 2. 普通图片直接加载成小纹理并做内存缓存
     VkDescriptorSet RenderSystem::GetContentBrowserThumbnail(const std::string& assetPath) {
-        const fs::path normalizedPath(assetPath);
+        const auto normalizedPath = fs::u8path(assetPath);
 
         if (IsModelPreviewExtension(normalizedPath)) {
             return GetModelThumbnail(assetPath);
@@ -688,19 +696,21 @@ namespace engine {
             return existingPreview->second.guiSet;
         }
 
-        if (!fs::exists(normalizedPath) || !fs::is_regular_file(normalizedPath)) {
+        std::error_code fileError;
+        if (!fs::is_regular_file(normalizedPath, fileError)) {
             return VK_NULL_HANDLE;
         }
 
-        stbi_set_flip_vertically_on_load(0);
-        lut::Image image = lut::load_image_texture2d(assetPath.c_str(), mWindow, mCmdPool.handle, mAllocator, VK_FORMAT_R8G8B8A8_UNORM);
-        stbi_set_flip_vertically_on_load(0);
-
-        // 保存图片资源和 ImGui 句柄，避免每帧重复加载
         ThumbnailAsset previewAsset{};
-        previewAsset.image = std::move(image);
-        previewAsset.view = lut::create_image_view_texture2d(mWindow, previewAsset.image.image, VK_FORMAT_R8G8B8A8_UNORM);
-        previewAsset.guiSet = ImGui_ImplVulkan_AddTexture(mDefaultSampler.handle, previewAsset.view.handle, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        try {
+            previewAsset.image = lut::load_image_texture2d(normalizedPath, mWindow, mCmdPool.handle, mAllocator, VK_FORMAT_R8G8B8A8_UNORM);
+            previewAsset.view = lut::create_image_view_texture2d(mWindow, previewAsset.image.image, VK_FORMAT_R8G8B8A8_UNORM);
+            previewAsset.guiSet = ImGui_ImplVulkan_AddTexture(mDefaultSampler.handle, previewAsset.view.handle, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        } catch (const std::exception& error) {
+            EngineUi::LogPrintf("[Assets] Cannot preview %s: %s\n", assetPath.c_str(), error.what());
+            previewAsset = {}; // Cache failure as a generic tile for this session.
+        }
+        stbi_set_flip_vertically_on_load(0);
 
         auto [insertedIt, inserted] = mContentBrowserImageAssets.emplace(assetPath, std::move(previewAsset));
         (void)inserted;

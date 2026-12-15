@@ -1,5 +1,5 @@
-// Included inside RenderSystem. Shared draws and thumbnails use one immutable
-// legacy uniform. Mutable descriptor sets and buffers belong to a fence slot.
+// Included inside RenderSystem. Each model owns one immutable material buffer.
+// Only edited instances need per-frame slots.
 struct MaterialFrame {
     lut::Buffer uniforms;
     lut::DescriptorPool pool;
@@ -7,7 +7,6 @@ struct MaterialFrame {
     std::vector<VkDescriptorSet> draws;
 };
 std::vector<MaterialFrame> mMaterialFrames;
-lut::Buffer mLegacyMaterialUniform;
 VkDeviceSize mMaterialStride = sizeof(MaterialUniform);
 
 lut::Buffer CreateMaterialBuffer(VkDeviceSize size) {
@@ -20,16 +19,45 @@ void InitMaterialUniforms() {
     vkGetPhysicalDeviceProperties(mWindow.physicalDevice, &device);
     const auto alignment = device.limits.minUniformBufferOffsetAlignment;
     mMaterialStride = (sizeof(MaterialUniform) + alignment - 1) & ~(alignment - 1);
-    mLegacyMaterialUniform = CreateMaterialBuffer(sizeof(MaterialUniform));
-    const MaterialUniform defaults;
-    if (vmaCopyMemoryToAllocation(mAllocator.allocator, &defaults, mLegacyMaterialUniform.allocation,
-            0, sizeof(defaults)) != VK_SUCCESS)
-        throw lut::Error("Failed to upload default material parameters");
+}
+
+// No normal texture means use the geometric normal, including on meshes without UVs.
+static MaterialUniform MaterialData(const EngineMaterial& mat, const MaterialProperties& p) {
+    MaterialUniform data(p);
+    if (p.useExtensionTextures) {
+        data.coat.w = mat.clearcoatNormalTexture >= 0 ? 1.0f : 0.0f;
+        data.fibers.z = mat.anisotropyTexture >= 0 ? 1.0f : 0.0f;
+    }
+    if (!mat.HasHeightSource(p))
+        data.parallax.x = 0;
+    if (mat.normalTexture < 0)
+        data.strengths.x = mat.fromGltf ? 0.0f : MaterialProperties::Legacy().normalScale;
+    return data;
+}
+
+lut::Buffer UploadMaterialUniforms(const std::vector<EngineMaterial>& materials) {
+    if (materials.empty()) return {};
+    const auto size = mMaterialStride * materials.size();
+    auto buffer = CreateMaterialBuffer(size);
+    VmaAllocationInfo mapping{};
+    vmaGetAllocationInfo(mAllocator.allocator, buffer.allocation, &mapping);
+    if (!mapping.pMappedData) throw lut::Error("Failed to map shared material parameters");
+    auto* dst = static_cast<char*>(mapping.pMappedData);
+    for (const auto& mat : materials) {
+        const auto data = mat.fromGltf ? MaterialData(mat, mat.imported) : MaterialUniform{};
+        std::memcpy(dst, &data, sizeof(data));
+        dst += mMaterialStride;
+    }
+    if (vmaFlushAllocation(mAllocator.allocator, buffer.allocation, 0, size) != VK_SUCCESS)
+        throw lut::Error("Failed to flush shared material parameters");
+    return buffer;
 }
 
 void WriteMaterialDescriptor(VkDescriptorSet set, VkSampler sampler, const EngineMaterial& mat,
-    const std::vector<lut::ImageView>& views, const MaterialProperties* properties = nullptr,
-    VkBuffer uniforms = VK_NULL_HANDLE, VkDeviceSize offset = 0) {
+    const std::vector<lut::ImageView>& views, VkBuffer uniforms, VkDeviceSize offset,
+    const MaterialProperties* instance = nullptr) {
+    // Only a procedural material without an override uses the old black fallback.
+    const auto* properties = instance ? instance : (mat.fromGltf ? &mat.imported : nullptr);
     const auto white = mDefaultGrayView.handle; // 255,255,255,255
     const auto texture = [&](int index, VkImageView fallback) {
         return index >= 0 && static_cast<std::size_t>(index) < views.size() && views[index].handle
@@ -37,12 +65,20 @@ void WriteMaterialDescriptor(VkDescriptorSet set, VkSampler sampler, const Engin
     };
     const auto mr = texture(mat.metalRoughTexture, white);
     const bool useMaps = properties && properties->useSpecularTextures;
+    const bool extensions = properties && properties->useExtensionTextures;
+    const auto map = [&](int index) { return extensions ? texture(index, white) : white; };
     const VkImageView images[kMaterialTextureCount]{
         texture(mat.baseColorTexture, white), mr, mr,
         texture(mat.emissiveTexture, properties ? white : mDefaultBlackView.handle),
         texture(mat.normalTexture, mDefaultNormalView.handle), texture(mat.occlusionTexture, white),
         useMaps ? texture(mat.specularTexture, white) : white,
-        useMaps ? texture(mat.specularColorTexture, white) : white
+        useMaps ? texture(mat.specularColorTexture, white) : white,
+        map(mat.clearcoatTexture), map(mat.clearcoatRoughnessTexture),
+        extensions ? texture(mat.clearcoatNormalTexture, mDefaultNormalView.handle) : mDefaultNormalView.handle,
+        map(mat.sheenColorTexture), map(mat.sheenRoughnessTexture), map(mat.anisotropyTexture),
+        map(mat.diffuseTransmissionTexture), map(mat.diffuseTransmissionColorTexture),
+        map(mat.heightTexture), map(mat.transmissionTexture), map(mat.thicknessTexture),
+        map(mat.iridescenceTexture), map(mat.iridescenceThicknessTexture)
     };
     VkDescriptorImageInfo infos[kMaterialTextureCount]{};
     VkWriteDescriptorSet writes[kMaterialTextureCount + 1]{};
@@ -51,16 +87,16 @@ void WriteMaterialDescriptor(VkDescriptorSet set, VkSampler sampler, const Engin
         writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, i, 0, 1,
             VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &infos[i], nullptr, nullptr};
     }
-    VkDescriptorBufferInfo info{uniforms ? uniforms : mLegacyMaterialUniform.buffer, offset, sizeof(MaterialUniform)};
+    VkDescriptorBufferInfo info{uniforms, offset, sizeof(MaterialUniform)};
     writes[kMaterialTextureCount] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set,
         kMaterialTextureCount, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &info, nullptr};
     vkUpdateDescriptorSets(mWindow.device, kMaterialTextureCount + 1, writes, 0, nullptr);
 }
 
 void AddOneMaterialDescriptor(VkSampler sampler, std::vector<VkDescriptorSet>& out, const EngineMaterial& mat,
-    VkDescriptorPool pool, uint32_t slot) {
+    VkDescriptorPool pool, uint32_t slot, VkBuffer uniforms, VkDeviceSize offset) {
     auto set = lut::alloc_desc_set(mWindow, pool, mObjectLayout.handle);
-    WriteMaterialDescriptor(set, sampler, mat, mModelTextureViews);
+    WriteMaterialDescriptor(set, sampler, mat, mModelTextureViews, uniforms, offset);
     out.at(slot) = set;
 }
 
@@ -88,12 +124,10 @@ const std::vector<VkDescriptorSet>& PrepareMaterialInstances(const MaterialTable
         const auto& slot = slots[i];
         const auto& mat = mModel.materials[slot.source];
         const auto offset = i * mMaterialStride;
-        MaterialUniform data(slot.value.properties);
-        // Keep the original normal fallback when no normal map exists.
-        if (mat.normalTexture < 0) data.strengths.x = MaterialProperties::Legacy().normalScale;
+        const auto data = MaterialData(mat, slot.value.properties);
         std::memcpy(static_cast<char*>(mapping.pMappedData) + offset, &data, sizeof(data));
         WriteMaterialDescriptor(frame.sets[i], sampler, mat, mModelTextureViews,
-            &slot.value.properties, frame.uniforms.buffer, offset);
+            frame.uniforms.buffer, offset, &slot.value.properties);
         frame.draws.push_back(frame.sets[i]);
     }
     if (vmaFlushAllocation(mAllocator.allocator, frame.uniforms.allocation, 0, slots.size() * mMaterialStride) != VK_SUCCESS)

@@ -128,6 +128,8 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
     root.Boolean("particlesEnabled", settings.particlesEnabled);
     root.Boolean("frustumCullingEnabled", settings.frustumCullingEnabled);
     root.Boolean("gpuInstancingEnabled", settings.gpuInstancingEnabled);
+    root.Boolean("hlodEnabled", settings.hlodEnabled);
+    root.Number("hlodPixelError", settings.hlodPixelError, 0.5f, 6.0f);
     root.Number("frustumCullingPadding", settings.frustumCullingPadding);
     root.Boolean("mosaicEnabled", settings.mosaicEnabled);
     root.Number("bloomExposure", settings.bloomExposure, 0.01f, 8.0f);
@@ -240,6 +242,8 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
         {"particlesEnabled", settings.particlesEnabled},
         {"frustumCullingEnabled", settings.frustumCullingEnabled}, {"frustumCullingPadding", settings.frustumCullingPadding},
         {"gpuInstancingEnabled", settings.gpuInstancingEnabled},
+        {"hlodEnabled", settings.hlodEnabled},
+        {"hlodPixelError", settings.hlodPixelError},
         {"mosaicEnabled", settings.mosaicEnabled},
         {"bloomExposure", settings.bloomExposure}, {"bloomStrength", settings.bloomStrength},
         {"environment", {{"intensity", env.intensity}, {"diffuseIntensity", env.diffuseIntensity},

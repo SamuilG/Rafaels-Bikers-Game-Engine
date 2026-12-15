@@ -4,18 +4,24 @@ The default material combines Disney diffuse, isotropic GGX specular,
 height-correlated Smith visibility and Schlick Fresnel. Static meshes, skinned
 meshes, portal views and model thumbnails share the material sampler in
 `pbr_fragment.glsl`. See [Phase 1 material instances and visual changes](PBR-MaterialInstances.md)
-for the Inspector workflow, glTF import policy and regression cases.
+for the Inspector workflow, glTF import policy and regression cases. The
+[material guide and GPU comparisons](PBR-Stages.md) cover all four stages,
+the layered G-buffer format and the transparent refraction pass.
 
-The original material keeps a 2.5 normal scale, full texture AO, 5× mapped
-emission, white dielectric specular of unit weight, and IOR 1.5. The Inspector
-can apply glTF factors explicitly to individual entities. Material set 1 uses
-bindings 0–5 for the original maps, 6 for linear specular weight in alpha,
-7 for sRGB specular color, and 8 for the 32-byte material uniform.
+Imported glTF materials use their authored factors by default. An absent
+emissive map samples white so that the emissive factor and strength still
+work. An omitted emissive factor is black. An authored entity override takes
+precedence until it is cleared in the Inspector. Procedural meshes retain
+the legacy defaults. Shared draws use an aligned range of the model's
+immutable uniform buffer. See MaterialUniform.hpp for the binding layout.
 The RGB dielectric reflectance is `clamp(((ior-1)/(ior+1))² * tint, 0, 1)`.
 Scale both that reflectance and the grazing endpoint by specular weight before
 mixing with the conductor endpoints (base color and 1) using metallic.
 
 ## Rigid draw submission
+
+Large static imports can replace distant geometry with [spatial HLOD](SpatialHlod.md)
+before frustum culling and draw submission. The HLOD and instancing switches are independent.
 
 `Render Settings → Visibility & detail → GPU Instancing + Indirect Draw`
 is enabled by default and saved with the scene. The CPU builds indexed indirect
@@ -130,8 +136,9 @@ The current source remains the project's sRGB PNG skybox, decoded to linear
 when sampled. Baking cannot recover HDR radiance absent from that source.
 Source samples use LOD 0 because that cubemap currently has one mip level;
 convolution noise for very small bright features can be reduced with higher
-sample counts. HDR source loading, offline bake caching, anisotropy and clearcoat
-are separate extensions.
+sample counts. Clear coat reuses the GGX prefilter with its own normal and
+roughness. Anisotropic materials approximate the elongated environment lobe
+with three taps. HDR source loading and offline bake caching remain separate.
 
 ## 3. HDR and display output
 

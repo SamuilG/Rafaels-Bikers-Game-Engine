@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Steer Engine · PBR 材质对比</title>
+<style>
+:root{color-scheme:dark;--mint:#98efce;--line:#323b43;--dim:#a9b6c1}
+*{box-sizing:border-box}
+body{margin:0;background:#101418;color:#f6f7fa;font:15px/1.6 "Segoe UI","Microsoft YaHei",sans-serif}
+main{max-width:1600px;width:94%;margin:3vh auto}
+a{color:inherit;text-underline-offset:4px}
+header,nav,.tools,footer{display:flex;align-items:center;justify-content:space-between;gap:16px}
+header{margin:0 0 16px}
+h1{margin:0;font-size:clamp(24px,2.2vw,34px);font-weight:600;letter-spacing:.04em}
+small,.meta,nav span{font:600 12px/1.5 Consolas,monospace;letter-spacing:.11em}
+small,nav span,footer a{color:var(--mint)}
+.meta{color:var(--dim);text-align:right}
+nav{border-bottom:1px solid var(--line);gap:0;justify-content:flex-start}
+nav a{text-decoration:none;color:var(--dim);padding:10px 3% 12px 0;margin:0 3% 0 0;border-bottom:2px solid transparent;font-weight:600}
+nav a[aria-current]{color:white;border-color:var(--mint)}
+nav span{margin-right:10px}
+.tools{margin:15px 0;font-size:13px;color:var(--dim);flex-wrap:wrap;gap:10px}
+button{background:#1c232a;color:inherit;border:1px solid var(--line);font:inherit;padding:5px 14px;border-radius:6px;cursor:pointer}
+button[aria-pressed=true]{background:var(--mint);border-color:var(--mint);color:#101418}
+button:hover,button:focus-visible{border-color:var(--mint)}
+figure{position:relative;aspect-ratio:8/3;margin:0;isolation:isolate;overflow:hidden;background:#171e26;border-radius:10px;--cut:50%}
+figure img{width:100%;height:100%;display:block;object-fit:contain;position:absolute;pointer-events:none}
+#before{clip-path:inset(0 calc(100% - var(--cut)) 0 0)}
+input{position:absolute;opacity:0;inset:0;width:100%;height:100%;margin:0;cursor:ew-resize;touch-action:pan-y}
+figure:focus-within{outline:2px solid var(--mint);outline-offset:4px}
+#seam{position:absolute;top:0;bottom:0;left:var(--cut);width:2px;transform:translateX(-1px);background:#fff;box-shadow:0 0 5px #0006;pointer-events:none}
+#seam:after{position:absolute;content:'‹  ›';white-space:pre;top:50%;transform:translate(-50%,-50%);background:white;color:#142019;border-radius:50%;font:600 20px/38px Arial;width:38px;text-align:center;box-shadow:0 2px 14px #0004}
+#panels{display:grid;grid-template-columns:repeat(3,1fr);padding:12px 0 22px;gap:20px}
+article{text-align:center;color:var(--dim);font-size:14px}
+b{font-size:16px;font-weight:600;color:white;display:block;margin:3px 0}
+footer{border-top:1px solid var(--line);padding:14px 0;color:var(--dim);font-size:13px;flex-wrap:wrap}
+footer a{white-space:nowrap}
+@media(max-width:720px){
+header,footer{align-items:flex-start;gap:6px;flex-direction:column}.meta{text-align:left}nav{display:grid;grid-template-columns:1fr 1fr}
+nav a{font-size:14px;padding:7px 0}#panels{grid-template-columns:1fr;gap:4px}article{text-align:left;font-size:13px}
+b{display:inline-block;font-size:14px;margin-right:8px}.tools{font-size:12px}button{padding:5px 10px}
+#seam:after{font-size:16px;width:28px;line-height:28px}
+}
+</style>
+<main>
+<header>
+<div><small>STEER ENGINE &nbsp; / &nbsp; PBR</small><h1>材质前后对比</h1></div>
+<div class="meta" id="path"></div>
+</header>
+<nav aria-label="选择技术阶段">
+<a href="#1"><span>01</span>基础材质</a>
+<a href="#2"><span>02</span>多层表面</a>
+<a href="#3"><span>03</span>特殊表面</a>
+<a href="#4"><span>04</span>高级光学</a>
+</nav>
+<div class="tools">
+<div role="group" aria-label="显示方式">
+<button data-cut="100">调整前</button>
+<button data-cut="50">左右对比</button>
+<button data-cut="0">调整后</button>
+</div>
+<span id="hint">左侧为调整前，右侧为调整后。拖动画面或用方向键移动分界线。</span>
+</div>
+<figure>
+<img id="after" alt="调整后">
+<img id="before" alt="调整前">
+<div id="seam"></div>
+<input id="slider" type="range" min="0" max="100" step="0.5" value="50" aria-label="调整前画面所占百分比" aria-describedby="hint">
+</figure>
+<div id="panels" aria-live="polite"></div>
+<footer>
+<span>Vulkan 离屏渲染　·　固定机位与灯光　·　曝光 1.0　·　ACES　·　1536 × 576</span>
+<div><a id="rawA">调整前原图</a>　<a id="rawB">调整后原图</a>　<a id="doc">本阶段技术文档</a></div>
+</footer>
+<noscript>请启用 JavaScript 或打开 <a href="PBR-Stages.md">四阶段图片索引</a>。</noscript>
+</main>
+<script>
+const stages = [
+  [['瓷釉 · 镜面色','IOR 由 1.5 调至 2.32，高光偏暖'],['浮雕 · 法线与 AO','光照起伏变缓，凹槽提亮'],['灯罩 · 自发光','倍率由 5 调至 33，观察发光条纹']],
+  [['红漆 · Clear Coat','宽高光上出现更清晰的亮斑'],['褶布 · Sheen','在布料边缘和褶皱观察紫色光泽'],['深蓝底漆 · 复合层','观察绒毛与清漆叠加后的明暗']],
+  [['铜 · Anisotropy','沿切线拉宽高光，旋转约 20.6°'],['叶片 · Diffuse Transmission','背光透过叶肉，叶脉仍保留暗纹'],['砖墙 · POM','斜看砖缝两侧的遮挡和纹理偏移']],
+  [['玻璃 · Volume','看球内外条纹的弯曲和青绿色吸收'],['蜡 · Subsurface Scattering','凹槽间的暗部变暖，明暗边界更柔和'],['薄膜 · Iridescence','沿球面观察高光和边缘的干涉色']]
+];
+const el = id => document.getElementById(id);
+const slider = el('slider');
+const modes = document.querySelectorAll('[data-cut]');
+function reveal(x) {
+  slider.value = x;
+  document.querySelector('figure').style.setProperty('--cut',x+'%');
+  el('seam').hidden = x===0 || x===100;
+  modes.forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.cut===x || (+b.dataset.cut===50 && x>0 && x<100))));
+}
+slider.oninput = () => reveal(+slider.value);
+modes.forEach(b=>b.onclick=()=>reveal(+b.dataset.cut));
+function select() {
+  const n = /^#[1-4]$/.test(location.hash) ? Number(location.hash[1]) : 1;
+  const name='Images/PBR/phase'+n;
+  el('rawA').href = el('before').src = name+'-before.png';
+  el('rawB').href = el('after').src = name+'-after.png';
+  el('doc').href = n===1 ? 'PBR-MaterialInstances.md' : 'PBR-Stage'+n+'.md';
+  el('path').textContent = n===4 ? 'DEFERRED + TRANSPARENT' : 'FORWARD';
+  document.querySelectorAll('nav a').forEach((a,i)=>{
+    if(i===n-1) a.setAttribute('aria-current','page');
+    else a.removeAttribute('aria-current');
+  });
+  el('panels').replaceChildren(...stages[n-1].map(([title,note])=>{
+    const panel = document.createElement('article');
+    const label = document.createElement('b');
+    label.textContent = title;
+    panel.append(label,note);
+    return panel;
+  }));
+}
+window.addEventListener('hashchange',select);
+select();
+reveal(50);
+</script>
+</html>

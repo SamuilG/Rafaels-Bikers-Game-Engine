@@ -435,11 +435,13 @@ namespace engine {
             if (!errorCode && !assetsRoot.empty() && !filePath.empty()) {
                 const std::filesystem::path relativePath = std::filesystem::relative(filePath, assetsRoot, errorCode);
                 if (!errorCode) {
-                    return (std::filesystem::path("Assets") / relativePath).generic_string();
+                    const auto utf8 = (std::filesystem::path("Assets") / relativePath).generic_u8string();
+                    return {utf8.begin(), utf8.end()};
                 }
             }
 
-            return absolutePath.generic_string();
+            const auto utf8 = absolutePath.generic_u8string();
+            return {utf8.begin(), utf8.end()};
         }
 
         std::vector<std::string> CollectAssetPaths(
@@ -4945,6 +4947,10 @@ namespace engine {
         // 帧末提交一次：用户松手 / 失焦后才会真正入栈，
         // 把一次拖拽 / 一段输入折叠成一个 undo step。
         CommitHistoryIfChanged(session);
+    }
+
+    void UIEditorWindow::InvalidateAssetPathCaches() {
+        AreAssetPathCachesInitialized() = false;
     }
 
     void UIEditorWindow::ResetForNewProject() {
