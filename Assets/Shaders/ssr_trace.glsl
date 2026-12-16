@@ -64,12 +64,21 @@ bool CanSkipRaySamples(vec4 firstClip, vec2 firstUV, vec4 lastClip, vec2 clipThi
     // Include both bilinear neighbors at either end of the projected segment.
     ivec2 firstPixel = max(ivec2(floor(min(firstUV, lastUV) * vec2(depthSize) - 0.501)), ivec2(0));
     ivec2 lastPixel = min(ivec2(floor(max(firstUV, lastUV) * vec2(depthSize) + 0.501)), depthSize - 1);
-    ivec2 differentBits = firstPixel ^ lastPixel;
-    int shift = max(2, findMSB(differentBits.x | differentBits.y) + 1);
-    int mip = shift - 2;
+    // Choose a tile at least as wide as the interval between extreme taps.
+    // This covers the whole rectangle with at most two tiles on each axis,
+    // even when a short ray crosses a coarse mip boundary.
+    ivec2 spanMinusOne = max(lastPixel - firstPixel - 1, ivec2(0));
+    int shift = max(2, findMSB(spanMinusOne.x | spanMinusOne.y) + 1);
+    int mip = shift - 2; // Level zero covers 4x4 native pixels.
     if (mip >= levels) return false;
 
-    vec2 bounds = texelFetch(uDepthHierarchy, firstPixel >> shift, mip).rg;
+    ivec2 lo = firstPixel >> shift;
+    ivec2 hi = lastPixel >> shift;
+    vec2 a = texelFetch(uDepthHierarchy, lo, mip).rg;
+    vec2 b = texelFetch(uDepthHierarchy, ivec2(hi.x, lo.y), mip).rg;
+    vec2 c = texelFetch(uDepthHierarchy, ivec2(lo.x, hi.y), mip).rg;
+    vec2 d = texelFetch(uDepthHierarchy, hi, mip).rg;
+    vec2 bounds = vec2(min(min(a.x, b.x), min(c.x, d.x)), max(max(a.y, b.y), max(c.y, d.y)));
     if (bounds.x >= 1.0) return true;
     const float depthGuard = 0.00000024;
     float minDepth = bounds.x - depthGuard;
@@ -91,48 +100,60 @@ vec2 TraceRay(vec3 rayStart, vec3 rayStep, int maxSteps) {
     const ivec2 depthSize = textureSize(uDepthMap, 0);
     const int levels = textureQueryLevels(uDepthHierarchy);
 
-    int first = 1;
-    if (levels > 1 && maxSteps >= 8) {
-        vec4 firstClip = clipStart + clipStep;
-        float firstZ = rayStart.z + rayStep.z;
-        if (firstClip.w <= 0.0 || firstZ > 0.0) return vec2(-1.0);
-        vec2 firstUV = (firstClip.xy / firstClip.w) * 0.5 + 0.5;
-        if (!InsideViewport(firstUV)) return vec2(-1.0);
+    const int groupSize = 4;
+    int hitStep = 0;
+    for (int first = 1; first <= maxSteps; first += groupSize) {
+        int last = first + groupSize - 1;
+        if (levels > 1 && last <= maxSteps) {
+            vec4 firstClip = clipStart + clipStep * float(first);
+            if (firstClip.w <= 0.0 || rayStart.z + rayStep.z * float(first) > 0.0) return vec2(-1.0);
+            vec2 firstUV = (firstClip.xy / firstClip.w) * 0.5 + 0.5;
+            if (!InsideViewport(firstUV)) return vec2(-1.0);
 
-        const float end = float(min(16, maxSteps));
-        vec4 lastClip = clipStart + clipStep * end;
-        if (rayStart.z + rayStep.z * end <= 0.0 &&
+            vec4 lastClip = clipStart + clipStep * float(last);
+            if (rayStart.z + rayStep.z * float(last) <= 0.0 &&
                 CanSkipRaySamples(firstClip, firstUV, lastClip, clipThickness, depthSize, levels))
-            first = int(end) + 1;
-    }
-
-    for (int step = first; step <= maxSteps; ++step) {
-        vec4 clip = clipStart + clipStep * float(step);
-        float viewZ = rayStart.z + rayStep.z * float(step);
-        if (clip.w <= 0.0 || viewZ > 0.0) break;
-        vec2 uv = (clip.xy / clip.w) * 0.5 + 0.5;
-        if (!InsideViewport(uv)) break;
-
-        float sampleDepth = textureLod(uDepthMap, uv, 0.0).r;
-        if (sampleDepth >= 1.0) continue;
-        float depthDiff = viewZ - GetViewZ(sampleDepth);
-        if (depthDiff >= 0.0 || depthDiff <= -pc.thickness) continue;
-        vec3 p1 = rayStart + rayStep * float(step - 1);
-        vec3 p2 = rayStart + rayStep * float(step);
-        vec2 hitUV;
-        for (int j = 0; j < 5; ++j) {
-            vec3 midPoint = mix(p1, p2, 0.5);
-            vec4 midClip = uScene.projection * vec4(midPoint, 1.0);
-            hitUV = (midClip.xy / midClip.w) * 0.5 + 0.5;
-            float midDepth = textureLod(uDepthMap, hitUV, 0.0).r;
-            if (midPoint.z < GetViewZ(midDepth))
-                p2 = midPoint;
-            else
-                p1 = midPoint;
+                continue;
         }
-        return hitUV;
+
+        // Issue independent depth reads together. The earliest hit or viewport
+        // exit wins, in the same order as a scalar march. Clamp the final group
+        // to the last legal step so that a partial group cannot extend the ray.
+        uint hits = 0u, exits = 0u;
+        for (int j = 0; j < groupSize; ++j) {
+            float k = float(min(first + j, maxSteps));
+            vec4 clip = clipStart + clipStep * k;
+            float viewZ = rayStart.z + rayStep.z * k;
+            vec2 uv = clip.w > 0.0 ? (clip.xy / clip.w) * 0.5 + 0.5 : vec2(-1.0);
+            float depth = textureLod(uDepthMap, uv, 0.0).r;
+            float delta = viewZ - GetViewZ(depth);
+            hits |= uint(depth < 1.0 && delta < 0.0 && delta > -pc.thickness) << j;
+            exits |= uint(viewZ > 0.0 || !InsideViewport(uv)) << j;
+        }
+        if ((hits | exits) != 0u) {
+            int index = findLSB(hits | exits);
+            if ((exits & (1u << index)) != 0u) return vec2(-1.0);
+            hitStep = first + index;
+            break;
+        }
     }
-    return vec2(-1.0);
+    if (hitStep == 0) return vec2(-1.0);
+
+    // Refine once after the march so neighboring rays can search together.
+    vec3 p1 = rayStart + rayStep * float(hitStep - 1);
+    vec3 p2 = rayStart + rayStep * float(hitStep);
+    vec2 hitUV;
+    for (int j = 0; j < 5; ++j) {
+        vec3 midPoint = mix(p1, p2, 0.5);
+        vec4 midClip = uScene.projection * vec4(midPoint, 1.0);
+        hitUV = (midClip.xy / midClip.w) * 0.5 + 0.5;
+        float midDepth = textureLod(uDepthMap, hitUV, 0.0).r;
+        if (midPoint.z < GetViewZ(midDepth))
+            p2 = midPoint;
+        else
+            p1 = midPoint;
+    }
+    return hitUV;
 }
 
 void main() {

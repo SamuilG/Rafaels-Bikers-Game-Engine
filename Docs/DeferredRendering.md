@@ -69,6 +69,16 @@ retains the environment term. Both paths of the Deferred HDR composition use
 the same signed specular correction, then the SSGI path adds the diffuse bounce.
 The Forward renderer and the SSR buffer view use the existing trace output.
 
+Forward and Deferred SSR trace four consecutive samples at a time. For each
+complete group, the tracer bounds the projected segment and its bilinear
+depth taps. It selects a mip where at most two tiles per axis cover that
+rectangle and combines their minimum and maximum depths. A group can be
+skipped only when the entire segment misses the surface depth range,
+including the configured thickness. A missing or insufficient hierarchy
+falls back to native depth samples. The first hit or viewport exit in sample
+order ends the march. The final group stays within the distance-dependent
+step budget, and a hit keeps the same five binary refinement steps.
+
 glTF **BLEND** materials use **Forward transparency (HDR)** with the same PBR,
 shadow and IBL code. Rigid and skeletal draws are sorted together by view-space
 bounds center, blended with premultiplied alpha, and depth-tested without writing

@@ -2018,7 +2018,7 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
     bindImage(reflectionSets[2], 2, normal);
     auto reflections = gpu.Pipeline(reflectionLayout, false, false, false, false, false, false, false,
         "ssr_deferred.frag.spv");
-    const std::array<float, 4> traceParameters{.05f, 128.f, .3f, 100.f};
+    std::array<float, 4> traceParameters{.05f, 128.f, .3f, 100.f};
     const auto renderReflectionsAt = [&](bool useIbl, const Image& hierarchy, uint32_t extent, const Image& output) {
         bindImage(reflectionSets[2], 4, hierarchy);
         Scene uniform;
@@ -2105,10 +2105,13 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
 
     constexpr uint32_t oddSize = size - 1;
     std::vector<float> oddDepths(oddSize * oddSize);
-    std::vector<Pixel> oddNormals(oddSize * oddSize), oddColor(oddSize * oddSize, Pixel{6,4,2,1});
+    std::vector<Pixel> oddNormals(oddSize * oddSize), oddColor(oddSize * oddSize);
     for (uint32_t y = 0; y < oddSize; ++y) {
         std::copy_n(depths.data() + y * size, oddSize, oddDepths.data() + y * oddSize);
         std::copy_n(normals.data() + y * size, oddSize, oddNormals.data() + y * oddSize);
+        // Encode the hit coordinates so a later hit on the same wall is detectable.
+        for (uint32_t x = 0; x < oddSize; ++x)
+            oddColor[y * oddSize + x] = {x * .125f, y * .125f, float((x ^ y) & 1), 1.f};
     }
     const auto oddDepth = image(oddSize, VK_FORMAT_R32_SFLOAT);
     const auto oddNormal = image(oddSize, VK_FORMAT_R32G32B32A32_SFLOAT);
@@ -2141,6 +2144,22 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
     const auto oddHierarchy = makeHierarchy(oddDepths, oddSize);
     Require(oddFine == renderReflectionsAt(false, {oddHierarchy.image, oddHierarchy.view}, oddSize, oddOutput),
         "Hierarchical SSR changed a hit or miss on an odd, jittered depth extent");
+    // Exercise all three partial group lengths. Extending a ray may add
+    // reflections, but it must preserve every earlier first hit exactly.
+    std::vector<Pixel> previous(oddFine.size());
+    for (int steps : {1, 13, 30, 47, 65, 94, 127}) {
+        traceParameters[1] = float(steps);
+        auto fine = renderReflectionsAt(false, oddDepth, oddSize, oddOutput);
+        Require(fine == renderReflectionsAt(false, {oddHierarchy.image, oddHierarchy.view}, oddSize, oddOutput),
+            "SSR hierarchy changed the first hit for a partial step group");
+        for (size_t i = 0; i < fine.size(); ++i) {
+            if (previous[i][3] > 0.f) Require(fine[i] == previous[i], "SSR lost an earlier hit");
+            if (fine[i][3] > 0.f) Require(fine[i] == oddFine[i], "SSR did not choose the first hit");
+        }
+        previous = std::move(fine);
+    }
+    Require(std::any_of(previous.begin(), previous.end(), [](const auto& pixel) { return pixel[3] > .25f; }),
+        "SSR partial groups did not exercise a visible hit");
     std::cout << "PASS Deferred SSR min/max hierarchy matches all fine hits on even and odd jittered extents\n";
 }
 int main(int argc,char** argv)try{
