@@ -3145,17 +3145,17 @@ namespace engine {
             mRestrictedViewAo = {};
             mSsaoHalfImage = {};
             const ImageAndView sceneHdr{mOffscreenImage.image, mOffscreenImage.view};
-            const auto resolvedHdr = mState->capabilities.dlssActive ? mDlss.Color() : sceneHdr;
-            // Threshold scene samples directly so narrow highlights can seed
-            // Bloom even when DLSS reduces their peak in the resolved image.
-            const bool temporalBloom = mState->capabilities.dlssActive && mDlss.NativeAa();
+            const bool dlssActive = mState->capabilities.dlssActive;
+            const auto resolvedHdr = dlssActive ? mDlss.Color() : sceneHdr;
+            // Preserve narrow peaks before NGX, then stabilize Bloom with depth
+            // and pixel motion from that same input grid for both Quality and DLAA.
             mBloom.Configure(mWindow, mAllocator, mSceneExtent, sceneHdr, {mBrightImage.image, mBrightImage.view},
                 {mSsrOutputImage.image, mSsrOutputImage.view}, {mSsaoRawImage.image, mSsaoRawImage.view},
-                temporalBloom ? ImageAndView{mDepthBuffer.image, mDepthBuffer.view} : ImageAndView{},
-                temporalBloom ? mDlss.Motion() : ImageAndView{});
+                dlssActive ? ImageAndView{mDepthBuffer.image, mDepthBuffer.view} : ImageAndView{},
+                dlssActive ? mDlss.Motion() : ImageAndView{});
             mEyeMeter.Configure(mWindow, mAllocator, mCmdBuffers.size(), resolvedHdr, {mBrightImage.image, mBrightImage.view},
                 {mSsrOutputImage.image, mSsrOutputImage.view}, {mSsaoRawImage.image, mSsaoRawImage.view});
-            if (mState->capabilities.dlssActive)
+            if (dlssActive)
                 mPortalViewSceneCopy = create_offscreen_buffer(mWindow, mAllocator, mSceneExtent);
             else mPortalViewSceneCopy = {};
         }

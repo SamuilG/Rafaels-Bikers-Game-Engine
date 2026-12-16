@@ -319,7 +319,7 @@ const Bloom::History& Bloom::RecordTemporal(VkCommandBuffer cmd, const BloomTemp
     graph.Image(current.target.image, historyNames[mNextHistory], first.extent, kFormat);
     if (historyValid)
         graph.Image(previous.target.image, historyNames[1 - mNextHistory], first.extent, kFormat, 1, true);
-    graph.Pass("DLAA Bloom temporal resolve", "Post process");
+    graph.Pass("Bloom temporal resolve", "Post process");
     graph.Viewport(first.extent);
     graph.Use(first.down.image, Access::Sample);
     graph.Use(mTemporalDepth.image, Access::Sample);

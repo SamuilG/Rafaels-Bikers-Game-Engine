@@ -322,8 +322,9 @@ target's output size. DLAA uses that output size directly. The G-buffer, motion,
 Portal views and screen-space effects share the scene resolution. NGX
 reconstructs HDR after Portal composition and transparent materials. Bloom
 thresholds the scene HDR at the original render resolution so
-fine specular peaks can seed the glow. Its first level uses half the scene
-extent, rounded up, and the final composite adds the halo to the DLSS HDR.
+fine specular peaks can seed the glow. Both modes stabilize the first Bloom
+level at half the scene extent, rounded up, using scene depth, jitter and
+input-pixel motion. The final composite adds the halo to the reconstructed HDR.
 Exposure metering uses the reconstructed HDR. Tone mapping, depth-tested
 overlays, refraction and camera effects run at the output resolution. The Frame
 Graph shows both sizes and a separate GPU duration for **DLSS Super Resolution**

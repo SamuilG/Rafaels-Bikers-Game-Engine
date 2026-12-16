@@ -252,14 +252,16 @@ in [Next Generation Post Processing](https://www.iryoku.com/next-generation-post
 Forward uses the SSAO and SSR inputs that reach its composite. Deferred
 prefilters scene HDR after screen-space lighting, transparency and built-in
 TAA. DLSS Quality and DLAA prefilter the scene HDR that feeds NGX to retain
-narrow highlights. DLAA then reprojects the half-resolution Bloom seed before
-building the pyramid. It uses the same camera jitter and pixel motion as NGX
-and rejects history across depth discontinuities and Portal surfaces. A camera
+narrow highlights. Both modes reproject the Bloom seed at half the input
+resolution before building the pyramid. A 3×3 search around the jittered
+sample tracks the nearest surface as thin lights cross prefilter block edges.
+Each history tap must agree with that surface's depth. Portal coverage or
+conflicting foreground and center motion prevents history reuse. A camera
 cut, viewport resize, or render settings change resets the history.
 
 The scene mask controls which foreground and Portal samples seed Bloom. The
 resulting halo can extend past a foreground silhouette. Frame Graph shows the
-source, `DLAA Bloom temporal resolve`, and the filter passes. Turning off Bloom
+source, `Bloom temporal resolve`, and the filter passes. Turning off Bloom
 or setting its strength to zero skips the chain, as do buffer diagnostics and
 SSGI's **Show SSGI only** view.
 
