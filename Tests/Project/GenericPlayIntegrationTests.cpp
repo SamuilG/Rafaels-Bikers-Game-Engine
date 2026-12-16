@@ -786,8 +786,51 @@ void TestSceneMenu(Context& context, const ProjectDescriptor& project) {
         next.project->ReadScene(next.editingScene)["entities"].size() == 2 &&
         next.project->ReadScene(copyId)["entities"].size() == 1, "New Scene did not create a separate default world");
     project_storage::SetStartupScene(*next.project, project.startupScene);
+
+    // A recent entry from another package must go through the project switch
+    // and keep the selected scene through the existing save/discard dialog.
+    auto secondDocument = NewSceneDocument();
+    secondDocument[kSceneRenderSettings]["bloomExposure"] = 2.25f;
+    const auto recent = project_storage::Save(project.filePath.parent_path() / "RecentWorld.steerproj",
+        project.assetRoot, NewSceneDocument());
+    const auto recentWithLevels = project_storage::AddScene(recent, recent.assetRoot, "夜间关卡", secondDocument);
+    const auto recentPath = ProjectPathText(recentWithLevels.filePath);
+    const auto& selected = recentWithLevels.scenes.back();
+    // A different broken level must not block the requested healthy scene.
+    std::ofstream(recentWithLevels.Scene(recentWithLevels.startupScene).path) << "{";
+    actions.listRecentProjects = [&] {
+        EditorRecentProject entry{recentPath, recentWithLevels.name, recentWithLevels.startupScene};
+        for (const auto& scene : recentWithLevels.scenes) entry.scenes.push_back({scene.id, scene.name});
+        return std::vector{std::move(entry)};
+    };
+    int recentOpens = 0;
+    actions.openProject = [&](const std::string& path, const std::string& sceneId) -> std::string {
+        ++recentOpens;
+        next = apps::SceneWorkspace::PrepareOpen(ProjectDescriptor::LoadMetadata(fs::u8path(path)), sceneId);
+        return {};
+    };
+    const auto chooseRecentScene = [&] {
+        file("Recent Open");
+        activate(ImHashStr(recentWithLevels.name.c_str(), 0, window("###Menu_01")->GetID(recentPath.c_str())));
+        activate(ImHashStr(selected.name.c_str(), 0, window("###Menu_02")->GetID(selected.id.c_str())));
+    };
+    next = {};
+    running = true;
+    frame();
+    chooseRecentScene();
+    Require(running && recentOpens == 0, "Recent Open bypassed the save/discard guard");
+    button("Cancel");
+    Require(running && recentOpens == 0 && !next.project, "Cancel switched to a recent project");
+    chooseRecentScene();
+    button("Discard");
+    Require(!running && recentOpens == 1 && next.project && next.project->filePath == recentWithLevels.filePath &&
+        next.editingScene == selected.id && next.project->startupScene == recent.startupScene,
+        "Recent Open lost the selected non-startup scene or changed the startup scene");
+    Require(next.project->ReadScene(next.editingScene)[kSceneRenderSettings]["bloomExposure"] == 2.25f,
+        "Recent Open queued the wrong level document");
     renderer.SetEditorProjectActions({});
     std::cout << "[PASS] File menu duplicate retry, Unicode copy, Ctrl+S, Cancel, startup, Open Scene and New Scene\n";
+    std::cout << "[PASS] Recent Open selects a non-startup level through the actual menu and save/discard guard\n";
 }
 
 void TestMultipleProjectScenes(const fs::path& outputDirectory) {

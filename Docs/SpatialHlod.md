@@ -103,7 +103,7 @@ persistence and the entity hierarchy always operate on the original parts.
 
 ## BackToLeeds disk cache benchmark, 2026-12-15
 
-The second Bikers scene (`level2`, `Scenes/BackToLeeds.scene.json`) loads
+At the time of this benchmark, the second Bikers scene (`level2`, `Scenes/BackToLeeds.scene.json`) used
 `Leeds-Detail-TreeLOD-PBR-Repaired.glb` (839,922,800 bytes). The x64 Release
 harness used the editor's scene-selection validation, Bikers scene, Vulkan
 renderer and first presentation. It kept the same scene, model, shaders and

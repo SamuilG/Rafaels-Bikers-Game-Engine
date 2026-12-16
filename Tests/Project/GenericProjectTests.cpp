@@ -1,5 +1,6 @@
 #include "Runtime/Project/ProjectStorage.hpp"
 #include "Runtime/Project/AssetImport.hpp"
+#include "Applications/Editor/RecentProjects.hpp"
 #include <chrono>
 #include <cstdio>
 #include <limits>
@@ -569,10 +570,70 @@ static void ImportExternalAssets() {
     std::puts("PASS external imports: Unicode, no overwrite, GLB sidecars, portable reopen and failure cleanup");
 }
 
+static void RecentProjectHistory() {
+    Fixture fixture;
+    const auto settings = fixture.root / "editor/RecentProjects.json";
+    apps::RecentProjects history(settings);
+    Require(history.Projects().empty(), "missing recent-history file must start with an empty list");
+
+    const auto singleFile = fixture.root / "source/Single.steerproj";
+    const auto multiFile = fixture.root / fs::u8path("source/多关卡.steerproj");
+    const Json single{{"schemaVersion", 1}, {"name", "Single"}, {"contentModule", "scene"}, {"assetRoot", "Assets"},
+        {"startupScene", "main"}, {"sceneSnapshot", "Scenes/Main.scene.json"}};
+    Json multi{{"schemaVersion", 2}, {"name", "Multi"}, {"contentModule", "scene"}, {"assetRoot", "Assets"},
+        {"startupScene", "main"}, {"scenes", Json::array({
+            {{"id", "main"}, {"name", "First"}, {"path", "Scenes/Main.scene.json"}},
+            {{"id", "alt"}, {"name", "Second"}, {"path", "Scenes/Alt.scene.json"}}})}};
+    Write(singleFile, single.dump());
+    Write(multiFile, multi.dump());
+    history.Record(singleFile);
+    history.Record(multiFile);
+    history.Record(singleFile.parent_path() / ".." / "source" / singleFile.filename());
+
+    auto list = apps::RecentProjects(settings).Projects();
+    Require(list.size() == 2 && list[0].name == "Single" && list[1].path == ProjectPathText(fs::canonical(multiFile)),
+        "MRU should persist newest first without duplicate paths and keep Unicode filenames");
+    Require(list[0].error.empty() && list[0].scenes.size() == 1 && list[1].error.empty() && list[1].scenes.size() == 2 &&
+        list[1].startupScene == "main" && list[1].scenes[1].id == "alt", "history must list scenes without reading missing scene files");
+
+    multi["scenes"][1]["name"] = "Renamed";
+    Write(multiFile, multi.dump());
+    list = history.Projects();
+    Require(list[1].scenes[1].name == "Renamed", "history still showed cached scene metadata after a manifest change");
+    fs::remove(singleFile);
+    list = history.Projects();
+    Require(!list[0].error.empty() && list[1].error.empty(), "missing manifest must flag only its own entry");
+
+    for (std::size_t i = 0; i <= apps::RecentProjects::Capacity; ++i) {
+        const auto file = fixture.root / "source" / ("Recent-" + std::to_string(i) + ".steerproj");
+        Write(file, single.dump());
+        history.Record(file);
+    }
+    list = apps::RecentProjects(settings).Projects();
+    Require(list.size() == apps::RecentProjects::Capacity &&
+        list.front().path.ends_with("Recent-" + std::to_string(apps::RecentProjects::Capacity) + ".steerproj") &&
+        list.back().path.ends_with("Recent-1.steerproj"), "MRU cap should discard the oldest history entries");
+
+    Write(settings, "incomplete JSON");
+    apps::RecentProjects recovered(settings);
+    Require(recovered.Projects().empty(), "corrupted history must be ignored");
+    recovered.Record(multiFile);
+    Require(apps::RecentProjects(settings).Projects().size() == 1, "history did not recover after recording a project");
+
+    const auto readOnlyParent = fixture.root / "blocked";
+    Write(readOnlyParent, "A file blocks creating the settings directory");
+    apps::RecentProjects inMemory(readOnlyParent / "RecentProjects.json");
+    inMemory.Record(multiFile);
+    Require(inMemory.Projects().size() == 1 && Read(readOnlyParent) == "A file blocks creating the settings directory",
+        "a history write failure must preserve the in-memory list and unrelated files");
+    std::puts("PASS recent projects: persisted MRU, Unicode paths, live scene catalog, missing files and recovery");
+}
+
 int main() try {
     ValidateDocuments(); SaveRoundTrip(); ResourcePreflight(); FailurePreservesFiles();
     MultipleScenesRoundTrip(); MultipleSceneFailures();
     ImportExternalAssets();
+    RecentProjectHistory();
     std::puts("All generic project storage and schema tests passed.");
     return 0;
 } catch (const std::exception& error) {

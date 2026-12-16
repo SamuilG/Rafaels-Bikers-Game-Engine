@@ -1,4 +1,5 @@
 #include "../ApplicationPaths.hpp"
+#include "RecentProjects.hpp"
 #include "SceneWorkspace.hpp"
 #include "Runtime/Core/Application.hpp"
 #include "Runtime/Project/ProjectDescriptor.hpp"
@@ -7,6 +8,7 @@
 #include "Runtime/Renderer/RenderSystem.hpp"
 #include "Runtime/Scene/blank.hpp"
 #include "Projects/Bikers/BikersProject.hpp"
+#include <cstdlib>
 #include <optional>
 #include <print>
 #ifdef _WIN32
@@ -15,6 +17,26 @@
 
 namespace {
 namespace fs = std::filesystem;
+
+fs::path RecentProjectsPath(const fs::path& engineDirectory) {
+#ifdef _WIN32
+    const DWORD size = GetEnvironmentVariableW(L"LOCALAPPDATA", nullptr, 0);
+    if (size) {
+        std::wstring directory(size, L'\0');
+        const DWORD written = GetEnvironmentVariableW(L"LOCALAPPDATA", directory.data(), size);
+        if (written && written < size) {
+            directory.resize(written);
+            return fs::path(directory) / "Steer Engine" / "RecentProjects.json";
+        }
+    }
+#else
+    if (const char* directory = std::getenv("XDG_CONFIG_HOME"); directory && *directory)
+        return fs::path(directory) / "Steer Engine" / "RecentProjects.json";
+    if (const char* home = std::getenv("HOME"); home && *home)
+        return fs::path(home) / ".config" / "Steer Engine" / "RecentProjects.json";
+#endif
+    return engineDirectory / "Intermediate/Layouts/RecentProjects.json";
+}
 
 engine::ApplicationOptions ProjectOptions(const engine::ProjectDescriptor& project, const std::string& editingScene = {}) {
     // Executable-owned registry: Engine has no dependency on native game modules.
@@ -56,6 +78,7 @@ int main(int argc, char** argv) try {
     else if (arguments.size() != 1) throw std::runtime_error("Usage: Editor [--project] <file.steerproj>");
     engine::apps::UseRepositoryAssets(arguments.front());
     const auto engineDirectory = fs::current_path();
+    engine::apps::RecentProjects history(RecentProjectsPath(engineDirectory));
     const auto exampleProject = engineDirectory / "Projects/Bikers/Bikers.steerproj";
 #ifdef _WIN32
     const auto demoExecutable = executable.parent_path() / "Demo.exe";
@@ -94,19 +117,25 @@ int main(int argc, char** argv) try {
             engine::EditorProjectActions actions;
             workspace.Configure(actions, renderer, next, fs::current_path() / "Assets", ProjectOptions);
             if (fs::is_regular_file(exampleProject)) actions.exampleProjectFile = engine::ProjectPathText(exampleProject);
-            actions.openProject = [&](const std::string& path) -> std::string {
+            actions.listRecentProjects = [&] { return history.Projects(); };
+            actions.openProject = [&](const std::string& path, const std::string& sceneId) -> std::string {
                 try {
-                    auto candidate = engine::ProjectDescriptor::Load(fs::u8path(path));
-                    ProjectOptions(candidate);
-                    if (!candidate.scenes.empty() && !candidate.Scene(candidate.startupScene).nativeSnapshot) {
-                        engine::PreflightSceneDocumentResources(candidate.ReadScene(candidate.startupScene), candidate.assetRoot);
-                    }
-                    next = {std::move(candidate), {}};
+                    next = engine::apps::SceneWorkspace::PrepareOpen(
+                        engine::ProjectDescriptor::LoadMetadata(fs::u8path(path)), sceneId, ProjectOptions);
                     return {};
                 } catch (const std::exception& error) {
                     return error.what();
                 }
             };
+            if (actions.genericScene && actions.saveProject) {
+                actions.saveProject = [&, save = std::move(actions.saveProject)](const std::string& path, const nlohmann::json& scene) {
+                    const auto previous = currentProject ? currentProject->filePath : fs::path{};
+                    const auto error = save(path, scene);
+                    if (error.empty() && currentProject && currentProject->filePath != previous)
+                        history.Record(currentProject->filePath);
+                    return error;
+                };
+            }
             actions.closeProject = [&] { closeProject = true; };
             actions.runProject = [&] {
                 return currentProject ? RunProject(demoExecutable, *currentProject, workspace.editingScene) :
@@ -117,6 +146,7 @@ int main(int argc, char** argv) try {
         {
             // Destroy device/world resources before switching asset directories.
             engine::Application app(std::move(options));
+            if (currentProject) history.Record(currentProject->filePath);
             app.ShowMainWindow();
             app.Run();
         }
