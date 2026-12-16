@@ -43,7 +43,9 @@ materials, opaque occlusion without depth writes, mixed rigid/skinned sorting,
 Portal exclusion from SSR/SSAO and reactive-mask seeding. The integration suite
 checks Forward/Deferred Bloom order, half-resolution extents, disabled-pass
 skipping, transparent depth/normal preservation and two independent Portal
-histories across resize. The AA GPU suite checks HDR history and reactive rejection.
+histories across resize. On NGX hardware it also checks Bloom history reuse
+and reset under DLSS Quality and DLAA with built-in TAA disabled.
+The AA GPU suite checks HDR history and reactive rejection.
 
 `run-frame-graph-tests.ps1` checks the CPU runtime graph model: content versions,
 RAW/WAR/WAW dependencies, array layers, use intervals, imported history,
@@ -95,7 +97,9 @@ sRGB tint, direct and IBL grazing response, and pure metals. The PBR scene UBO
 is 2224 bytes and the composite push constants are 48 bytes.
 Bloom readbacks verify color preservation, the threshold and soft knee, the HDR
 clamp, coverage, Forward screen effects, extreme highlights, odd extents, and
-normalized filtering for both uniform and localized inputs.
+normalized filtering for both uniform and localized inputs. Temporal tests
+measure alternating highlight energy on a flat surface and at a jittered
+silhouette, and check rejection of mismatched depth, motion and Portal history.
 Eye Adaptation readbacks verify HDR luminance, Portal and backdrop masks, and
 Forward screen-space lighting. `run-eye-exposure-controller-tests.ps1` checks
 histogram percentiles, exposure limits, adaptation speeds, frame-step consistency,

@@ -650,7 +650,7 @@ void RunEditorRegression() {
         auto checkBloom = [&](bool enabled, bool temporal = false) {
             const auto& graph = renderer.GetFrameGraph();
             const auto resolve = std::find_if(graph.passes.begin(), graph.passes.end(), [](const auto& pass) {
-                return pass.name == "DLAA Bloom temporal resolve";
+                return pass.name == "Bloom temporal resolve";
             });
             Require((resolve != graph.passes.end()) == temporal, "Bloom temporal pass did not match the active anti-aliasing path");
             if (!enabled) {
@@ -689,23 +689,25 @@ void RunEditorRegression() {
             if (temporal) {
                 const auto resolveIndex = size_t(resolve - graph.passes.begin());
                 Require(prefilter < resolveIndex && resolveIndex < downsample && reads(*resolve, *raw),
-                    "DLAA Bloom must resolve the current prefilter output before reconstructing the pyramid");
-                for (const char* name : {"Scene depth", "DLAA motion vectors (pixels)"}) {
+                    "Bloom must resolve the current prefilter output before reconstructing the pyramid");
+                const auto motionName = state.render.superResolution == SuperResolution::Dlaa
+                    ? "DLAA motion vectors (pixels)" : "DLSS motion vectors (pixels)";
+                for (const char* name : {"Scene depth", motionName}) {
                     const auto sample = std::find_if(resolve->uses.begin(), resolve->uses.end(), [&](const auto& use) {
                         const auto& texture = graph.textures[use.texture];
                         return use.access == FrameGraph::Access::Sample && use.input != FrameGraph::Invalid &&
                             texture.name == name && texture.desc.width == sourceSize.width && texture.desc.height == sourceSize.height;
                     });
-                    Require(sample != resolve->uses.end(), "DLAA Bloom lost full-resolution depth or pixel-space motion");
+                    Require(sample != resolve->uses.end(), "Bloom lost input-resolution depth or pixel-space motion");
                 }
                 const auto filtered = std::find_if(resolve->uses.begin(), resolve->uses.end(), [](const auto& use) {
                     return use.access == FrameGraph::Access::Color;
                 });
                 Require(filtered != resolve->uses.end() && filtered->texture != raw->texture,
-                    "DLAA Bloom did not write a separate history target");
+                    "Bloom did not write a separate history target");
                 const auto& filteredTexture = graph.textures[filtered->texture];
                 Require(filteredTexture.desc.width == rawSize.width && filteredTexture.desc.height == rawSize.height,
-                    "DLAA Bloom history was not half resolution");
+                    "Bloom history was not half the scene resolution");
                 history.writeImage = filteredTexture.image;
                 firstLevel = &*filtered;
                 for (const auto& use : resolve->uses) {
@@ -715,7 +717,7 @@ void RunEditorRegression() {
                     if (version.producer != FrameGraph::Invalid || !prior.desc.importedContents ||
                         prior.desc.width != rawSize.width || prior.desc.height != rawSize.height) continue;
                     Require(history.readImage == 0 && prior.image != history.writeImage,
-                        "DLAA Bloom read multiple histories or sampled the history it was writing");
+                        "Bloom read multiple histories or sampled the history it was writing");
                     history.readImage = prior.image;
                 }
             }
@@ -1258,7 +1260,7 @@ void RunEditorRegression() {
                 Require(passIndex("Forward transparency (HDR)") < resolve &&
                     passIndex("Reconstruct post-process depth") < passIndex("Composite / tone mapping"),
                     "Incorrect HDR resolve or output depth pass order");
-                checkBloom(true, nativeAa);
+                checkBloom(true, true);
                 Require(resolve < passIndex("Bloom prefilter"), "NGX and Bloom pass order changed");
                 Require(resolve < passIndex("Eye adaptation metering") &&
                     state.renderStats.eyeAdaptation.hasMeasurement, "Eye adaptation did not meter the NGX view");
@@ -1319,34 +1321,39 @@ void RunEditorRegression() {
                     << output.height << ", GPU " << *pass.gpu.milliseconds << " ms\n";
                 return VkExtent2D{output.width, output.height};
             };
+            const auto checkBloomHistory = [&](const char* ngxPass) {
+                const auto before = checkBloom(true, true);
+                Require(before.readImage != 0, "Bloom did not reuse history after warmup");
+                frame();
+                const auto next = checkBloom(true, true);
+                Require(next.readImage == before.writeImage && next.writeImage == before.readImage,
+                    "Bloom history did not ping-pong across consecutive frames");
+                state.render.bloomEnabled = false;
+                // Drain delayed GPU snapshots before checking the first frame after re-enabling.
+                for (int i = 0; i < 8; ++i) frame();
+                checkBloom(false);
+                Require(state.capabilities.dlssActive && containsPass(ngxPass), "Disabling Bloom interrupted NGX");
+                state.render.bloomEnabled = true;
+                frame();
+                Require(checkBloom(true, true).readImage == 0, "Re-enabling Bloom reused stale history");
+                for (int i = 0; i < 8; ++i) frame();
+                Require(checkBloom(true, true).readImage != 0, "Bloom did not rebuild history after re-enabling");
+                std::cout << "PASS " << ngxPass << " half-resolution Bloom history, ping-pong and live Bloom toggle\n";
+            };
             checkNgx();
+            // BackToLeeds relies on NGX alone for jitter and motion.
+            state.render.taaEnabled = false;
             glfwSetWindowSize(renderer.GetGLFWWindow(), 1024, 680);
             for (int i = 0; i < 8; ++i) frame();
             const auto qualityExtent = checkNgx();
+            checkBloomHistory("DLSS Super Resolution");
             state.render.superResolution = SuperResolution::Dlaa;
             for (int i = 0; i < 8; ++i) frame();
             const auto dlaaExtent = checkNgx(true);
             Require(dlaaExtent.width == qualityExtent.width && dlaaExtent.height == qualityExtent.height,
                 "Switching to DLAA changed the viewport extent");
-            const auto beforeBloomToggle = checkBloom(true, true);
-            Require(beforeBloomToggle.readImage != 0, "DLAA Bloom did not reuse history after warmup");
-            frame();
-            const auto nextBloom = checkBloom(true, true);
-            Require(nextBloom.readImage == beforeBloomToggle.writeImage && nextBloom.writeImage == beforeBloomToggle.readImage,
-                "DLAA Bloom history did not ping-pong across consecutive frames");
-            state.render.bloomEnabled = false;
-            // Drain the delayed GPU graph snapshots so re-enabling must
-            // publish the new layout, including its first history-free pass.
-            for (int i = 0; i < 8; ++i) frame();
-            checkBloom(false);
-            Require(state.capabilities.dlssActive && containsPass("DLAA"), "Disabling Bloom interrupted DLAA");
-            state.render.bloomEnabled = true;
-            frame();
-            const auto restartedBloom = checkBloom(true, true);
-            Require(restartedBloom.readImage == 0, "Re-enabling Bloom reused stale DLAA history");
-            for (int i = 0; i < 8; ++i) frame();
-            Require(checkBloom(true, true).readImage != 0, "DLAA Bloom did not rebuild history after re-enabling");
-            std::cout << "PASS DLAA half-resolution Bloom history, ping-pong and live Bloom toggle\n";
+            checkBloomHistory("DLAA");
+            state.render.taaEnabled = true;
             state.render.superResolution = SuperResolution::DlssQuality;
             for (int i = 0; i < 8; ++i) frame();
             const auto restoredQualityExtent = checkNgx();

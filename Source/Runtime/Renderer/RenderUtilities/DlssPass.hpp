@@ -19,7 +19,6 @@ public:
 
     bool Available() const { return mNgx.Available(); }
     bool Failed() const { return mFailed; }
-    bool NativeAa() const { return mMode == labut2::DlssMode::Dlaa; }
     const char* Status() const { return mNgx.Status(); }
     VkExtent2D InputExtent() const { return mInput; }
     VkExtent2D OutputExtent() const { return mOutput; }

@@ -2348,7 +2348,7 @@ void record_commands(
 	if (aBloomStrength > 0.0f) {
 		engine::BloomTemporalFrame temporalBloom{};
 		const engine::BloomTemporalFrame* bloomFrame = nullptr;
-		if (aDlss && aDlss->NativeAa() && !aDlss->Failed()) {
+		if (aDlss && !aDlss->Failed()) {
 			const auto& projection = aSceneUniform.projection;
 			const float nearPlane = projection[3][2] / projection[2][2];
 			const float farPlane = projection[3][2] / (projection[2][2] + 1.0f);

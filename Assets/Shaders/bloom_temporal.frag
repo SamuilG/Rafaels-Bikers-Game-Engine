@@ -71,31 +71,34 @@ void main() {
     vec2 currentTexel = bloomTexel(rasterCenter, rasterSize, bloomSize);
     vec3 current = textureLod(currentBloom, (currentTexel + 0.5) / vec2(bloomSize), 0).rgb;
 
-    ivec2 origin = ivec2(floor(rasterCenter - 0.5));
-    ivec2 motionPixel = clamp(origin, ivec2(0), rasterSize - 1);
-    float closest = 1.0;
-    float farthest = 0.0;
-    bool portal = false;
-    for (int y = 0; y < 2; ++y) {
-        for (int x = 0; x < 2; ++x) {
-            ivec2 pixel = clamp(origin + ivec2(x, y), ivec2(0), rasterSize - 1);
+    // Center a 3x3 search on the jittered sample. A thin light can move
+    // just outside the 2x2 prefilter block while still contributing to it.
+    ivec2 centerPixel = clamp(ivec2(rasterCenter), ivec2(0), rasterSize - 1);
+    ivec2 motionPixel = centerPixel;
+    float closest = texelFetch(sceneDepth, centerPixel, 0).r;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            if (x == 0 && y == 0) continue;
+            ivec2 pixel = clamp(centerPixel + ivec2(x, y), ivec2(0), rasterSize - 1);
             float depth = texelFetch(sceneDepth, pixel, 0).r;
             if (depth < closest) {
                 closest = depth;
                 motionPixel = pixel;
             }
-            farthest = max(farthest, depth);
-            portal = portal || texelFetch(sceneMetadata, pixel, 0).a > 1.5;
         }
     }
 
-    float depth = linearDepth(closest);
-    bool depthEdge = closest < 1.0 &&
-        (farthest >= 1.0 || linearDepth(farthest) - depth > max(0.05, 0.15 * depth));
-    resolved = vec4(current, portal || depthEdge ? kUntrackableDepth : depth);
-    if (pc.historyValid == 0u || portal || depthEdge) return;
-
+    // Track the closest surface and let sampleHistory reject mismatched taps.
+    vec2 blockUv = (floor(rasterCenter - 0.5) + 1.0) / vec2(rasterSize);
+    bool portal = any(greaterThan(textureGather(sceneMetadata, blockUv, 3), vec4(1.5)));
     vec2 motion = texelFetch(sceneMotion, motionPixel, 0).xy;
+    vec2 centerMotion = texelFetch(sceneMotion, centerPixel, 0).xy;
+    // A foreground object moving independently cannot carry the background glow.
+    bool trackable = !portal && distance(motion, centerMotion) <= 1.0;
+    float depth = linearDepth(closest);
+    resolved = vec4(current, trackable ? depth : kUntrackableDepth);
+    if (pc.historyValid == 0u || !trackable) return;
+
     motion -= pc.previousJitterPixels - pc.currentJitterPixels;
     vec2 previousCenter = stableCenter + motion;
     if (any(isnan(motion)) || any(isinf(motion)) || any(lessThan(previousCenter, vec2(0.5))) ||

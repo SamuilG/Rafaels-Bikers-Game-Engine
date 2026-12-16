@@ -792,10 +792,12 @@ void TestBloomAndEyeMeter(Gpu& gpu) {
     constexpr float surfaceDepth = 5.f;
     const float nearPlane = temporalParameters.nearPlane, farPlane = temporalParameters.farPlane;
     const float deviceDepth = ((surfaceDepth - nearPlane) * farPlane) / ((farPlane - nearPlane) * surfaceDepth);
-    const std::vector<float> depthPixels(sceneSize * sceneSize, deviceDepth);
-    auto& depthImage = gpu.Image(sceneSize, VK_FORMAT_D32_SFLOAT);
-    gpu.Upload(depthImage.image, sceneSize, 1, depthPixels.data(), depthPixels.size() * sizeof(float), VK_IMAGE_ASPECT_DEPTH_BIT);
-    const auto depthView = depthImage.view;
+    const auto makeDepth = [&](const std::vector<float>& pixels) {
+        auto& image = gpu.Image(sceneSize, VK_FORMAT_D32_SFLOAT);
+        gpu.Upload(image.image, sceneSize, 1, pixels.data(), pixels.size() * sizeof(float), VK_IMAGE_ASPECT_DEPTH_BIT);
+        return image.view;
+    };
+    const auto depthView = makeDepth(std::vector<float>(sceneSize * sceneSize, deviceDepth));
     const auto motion = texture(sceneSize, std::vector<Pixel>(sceneSize * sceneSize, Pixel{}));
     const auto metadata = texture(sceneSize, std::vector<Pixel>(sceneSize * sceneSize, Pixel{1, 0, 0, 1}));
     const auto portalMetadata = texture(sceneSize, std::vector<Pixel>(sceneSize * sceneSize, Pixel{1, 0, 0, 2}));
@@ -810,8 +812,9 @@ void TestBloomAndEyeMeter(Gpu& gpu) {
     const auto makeHistory = [&](float depth) {
         return texture(bloomSize, std::vector<Pixel>(bloomSize * bloomSize, Pixel{.065f, .0325f, .008125f, depth}));
     };
-    const auto resolveBloom = [&](VkImageView current, VkImageView history, VkImageView coverage, VkImageView velocity = {}) {
-        return draw(temporal.handle, bloomSize, {current, history, depthView, velocity ? velocity : motion, coverage},
+    const auto resolveBloom = [&](VkImageView current, VkImageView history, VkImageView coverage,
+                                  VkImageView velocity = {}, VkImageView depth = {}) {
+        return draw(temporal.handle, bloomSize, {current, history, depth ? depth : depthView, velocity ? velocity : motion, coverage},
             &temporalParameters, sizeof(temporalParameters));
     };
     const auto previous = makeHistory(surfaceDepth);
@@ -840,24 +843,52 @@ void TestBloomAndEyeMeter(Gpu& gpu) {
     Require(reprojected[0] > .03f, "Bloom follows previous-minus-current pixel motion after removing jitter");
     temporalParameters.previousJitter.x = 0.f;
 
-    VkImageView historyView = previous;
+    // A one-pixel emitter against the sky moves across the prefilter block
+    // boundary with projection jitter. Its surface remains visible in both frames.
+    std::vector<float> edgeDepth(sceneSize * sceneSize, 1.f);
+    constexpr size_t inside = 2 * sceneSize + 2, outside = inside - 1;
+    edgeDepth[inside] = deviceDepth;
+    const auto insideDepth = makeDepth(edgeDepth);
+    std::swap(edgeDepth[inside], edgeDepth[outside]);
+    const auto outsideDepth = makeDepth(edgeDepth);
+    const auto sceneMotion = [&](float x) {
+        return texture(sceneSize, std::vector<Pixel>(sceneSize * sceneSize, Pixel{x, 0, 0, 0}));
+    };
+    const auto right = sceneMotion(.5f), left = sceneMotion(-.5f);
     constexpr int warmup = 16, measured = 8;
-    float resolvedMin = 1.f, resolvedMax = 0.f, resolvedSum = 0.f;
-    for (int index = 0; index < warmup + measured; ++index) {
-        const auto [image, view] = resolveBloom(index % 2 == 0 ? dimBloom : brightBloom, historyView, metadata);
-        historyView = view;
-        if (index < warmup) continue;
-        const float peak = gpu.Read(image, bloomSize)[center][0];
-        resolvedMin = std::min(resolvedMin, peak);
-        resolvedMax = std::max(resolvedMax, peak);
-        resolvedSum += peak;
+    for (bool edge : {false, true}) {
+        VkImageView historyView = previous;
+        float resolvedMin = 1.f, resolvedMax = 0.f, resolvedSum = 0.f;
+        const float jitter = edge ? .25f : 0.f;
+        for (int i = 0; i < warmup + measured; ++i) {
+            const bool lit = i % 2 == 0;
+            temporalParameters.currentJitter.x = lit ? jitter : -jitter;
+            temporalParameters.previousJitter.x = -temporalParameters.currentJitter.x;
+            const auto [image, view] = resolveBloom(lit ? brightBloom : dimBloom, historyView, metadata,
+                edge ? (lit ? left : right) : motion, edge ? (lit ? insideDepth : outsideDepth) : depthView);
+            historyView = view;
+            if (i < warmup) continue;
+            const auto pixel = gpu.Read(image, bloomSize)[center];
+            Near(pixel[3], surfaceDepth, .02f, "Bloom lost the emitter's depth across jitter phases");
+            resolvedMin = std::min(resolvedMin, pixel[0]);
+            resolvedMax = std::max(resolvedMax, pixel[0]);
+            resolvedSum += pixel[0];
+        }
+        // One input pixel is half a Bloom texel. Account for the bilinear shift of the isolated seed.
+        const float expectedMean = (lowPeak + highPeak) * .5f * (1.f - jitter * .5f);
+        std::cout << "Temporal Bloom " << (edge ? "edge" : "flat") << " peak: " << resolvedMin << " to " << resolvedMax
+            << ", mean " << resolvedSum / measured << " (expected " << expectedMean << ").\n";
+        Require(resolvedMax - resolvedMin < .25f * (highPeak - lowPeak), "Temporal Bloom did not suppress flicker");
+        Near(resolvedSum / measured, expectedMean, .1f * expectedMean, "Temporal Bloom lost highlight energy");
     }
-    const float resolvedMean = resolvedSum / measured, rawMean = (lowPeak + highPeak) * .5f;
-    std::cout << "Temporal Bloom peak across alternating frames: " << resolvedMin << " to " << resolvedMax
-        << ", mean " << resolvedMean << " (raw " << rawMean << ").\n";
-    Require(resolvedMax - resolvedMin < .65f * (highPeak - lowPeak), "Temporal Bloom reduces alternating flicker");
-    Near(resolvedMean, rawMean, .1f * rawMean, "Temporal Bloom retains dim highlight energy");
-    std::cout << "[PASS] DLAA Bloom temporal stabilization, first frame, disocclusion and Portal rejection.\n";
+    temporalParameters.currentJitter = temporalParameters.previousJitter = {};
+    std::vector<Pixel> crossingMotion(sceneSize * sceneSize, Pixel{});
+    crossingMotion[inside] = {2.f, 0, 0, 0};
+    const auto crossing = resolveBloom(dimBloom, previous, metadata, texture(sceneSize, crossingMotion), insideDepth);
+    const auto movingEdge = gpu.Read(crossing.first, bloomSize)[center];
+    Near(movingEdge[0], 0.f, .001f, "A moving foreground dragged the background glow");
+    Require(movingEdge[3] < -1.f, "Conflicting motion seeded future Bloom history");
+    std::cout << "[PASS] DLSS and DLAA Bloom stabilization, jittered edges, motion, reset, disocclusion and Portal rejection.\n";
 
     // Sky, a quarter-covered surface, blank editor paper, and a Portal.
     const auto meteringScene = texture(2, {{4, .5f, 2, 1}, {1, .125f, .5f, .25f}, {8, 8, 8, 0}, {16, 8, 4, 1}});
