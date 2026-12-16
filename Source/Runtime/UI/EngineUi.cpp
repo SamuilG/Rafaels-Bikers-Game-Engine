@@ -34,6 +34,7 @@
 
 #include <iostream>
 #include <fstream>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <filesystem>
@@ -82,6 +83,7 @@ namespace engine {
         std::string s_CurrentDirectory = "Assets";
         char s_NewFolderName[128] = "NewFolder";
         std::string s_CreateFolderError;
+        std::optional<std::vector<EditorRecentProject>> s_RecentProjects;
         enum class WorkspaceChange { None, OpenProject, CloseProject, OpenScene, NewScene, SaveSceneAs };
 
         // Menus close before the modal opens. Hold a copy of the destination,
@@ -89,12 +91,14 @@ namespace engine {
         struct WorkspaceDialog {
             WorkspaceChange action = WorkspaceChange::None;
             std::string target;
+            std::string sceneId;
             char name[512]{};
             bool opening = false;
 
-            void Request(WorkspaceChange change, const std::string& destination = {}) {
+            void Request(WorkspaceChange change, const std::string& destination = {}, const std::string& scene = {}) {
                 action = change;
                 target = destination;
+                sceneId = scene;
                 name[0] = '\0';
                 opening = true;
             }
@@ -2985,7 +2989,7 @@ namespace engine {
             ShowToast(error);
             editor.showConsole = true;
         };
-        const auto openProject = [&](const std::string& path) {
+        const auto openProject = [&](const std::string& path, const std::string& sceneId = {}) {
             if (path.empty()) return;
             if (play && play->IsPlaying()) {
                 ShowToast("Stop Play mode before opening another project");
@@ -2996,11 +3000,11 @@ namespace engine {
                 return;
             }
             if (hasCatalog) {
-                s_WorkspaceDialog.Request(WorkspaceChange::OpenProject, path);
+                s_WorkspaceDialog.Request(WorkspaceChange::OpenProject, path, sceneId);
                 return;
             }
             try {
-                const std::string error = project->openProject(path);
+                const std::string error = project->openProject(path, sceneId);
                 if (!error.empty()) reportError(error);
                 else appRunning = false; // The host rebuilds only after this Application is destroyed.
             }
@@ -3094,6 +3098,38 @@ namespace engine {
                 if (ImGui::MenuItem(_SL("Open Example Project"), nullptr, false, static_cast<bool>(project->openProject) && (!play || !play->IsPlaying())))
                     openProject(project->exampleProjectFile);
             }
+            const bool canOpenRecent = project && project->openProject && project->listRecentProjects &&
+                (!play || (!play->IsPlaying() && play->PendingCommand() == EditorPlayController::Command::None));
+            if (ImGui::BeginMenu(_SL("Recent Open"), canOpenRecent)) {
+                if (!s_RecentProjects) s_RecentProjects = project->listRecentProjects();
+                if (s_RecentProjects->empty()) ImGui::TextDisabled("%s", _SL("No recent projects"));
+                for (const auto& recent : *s_RecentProjects) {
+                    ImGui::PushID(recent.path.c_str());
+                    if (!recent.error.empty()) {
+                        ImGui::MenuItem(recent.name.c_str(), _SL("Unavailable"), false, false);
+                    } else if (recent.scenes.size() > 1) {
+                        if (ImGui::BeginMenu(recent.name.c_str())) {
+                            for (const auto& scene : recent.scenes) {
+                                ImGui::PushID(scene.id.c_str());
+                                if (ImGui::MenuItem(scene.name.c_str(), scene.id == recent.startupScene ? _SL("Startup") : nullptr))
+                                    openProject(recent.path, scene.id);
+                                ImGui::PopID();
+                            }
+                            ImGui::EndMenu();
+                        }
+                    } else if (ImGui::MenuItem(recent.name.c_str())) {
+                        openProject(recent.path);
+                    }
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                        ImGui::BeginTooltip();
+                        ImGui::TextUnformatted(recent.path.c_str());
+                        if (!recent.error.empty()) ImGui::TextUnformatted(recent.error.c_str());
+                        ImGui::EndTooltip();
+                    }
+                    ImGui::PopID();
+                }
+                ImGui::EndMenu();
+            } else s_RecentProjects.reset();
             if (ImGui::MenuItem(_SL("Close Project"), nullptr, false,
                 project && !project->projectFile.empty() && static_cast<bool>(project->closeProject) && (!play || !play->IsPlaying()))) {
                 try {
@@ -3149,7 +3185,7 @@ namespace engine {
             ImGui::Separator();
             if (ImGui::MenuItem(_SL("Exit Engine"), "F4")) appRunning = false;
             ImGui::EndMenu();
-        }
+        } else s_RecentProjects.reset();
         if (ImGui::BeginMenu(_SL("Project"))) {
             ImGui::TextUnformatted(project && !project->projectName.empty() ? project->projectName.c_str() : "Unsaved scene project");
             if (project && !project->projectFile.empty()) ImGui::TextWrapped("%s", project->projectFile.c_str());
@@ -3322,7 +3358,7 @@ namespace engine {
                 try {
                     std::string error;
                     switch (dialog.action) {
-                    case WorkspaceChange::OpenProject: error = project->openProject(dialog.target); break;
+                    case WorkspaceChange::OpenProject: error = project->openProject(dialog.target, dialog.sceneId); break;
                     case WorkspaceChange::CloseProject: project->closeProject(); break;
                     case WorkspaceChange::OpenScene: error = project->openScene(dialog.target); break;
                     case WorkspaceChange::NewScene: error = project->newScene(dialog.name); break;
@@ -3361,6 +3397,7 @@ namespace engine {
     void EngineUi::ResetForNewProject() {
         ResetFrameGraphPanel();
         s_WorkspaceDialog = {};
+        s_RecentProjects.reset();
         s_ResetEditorLayout = false;
         s_CurrentDirectory = "Assets";
         std::snprintf(s_NewFolderName, sizeof(s_NewFolderName), "%s", "NewFolder");

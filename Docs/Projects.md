@@ -56,7 +56,7 @@ GitHub LFS 上限的 2.3 GB `Assets/Sponza.glb`。着色器使用本版引擎的
 工程入口是 `Projects/Bikers/Bikers.steerproj`。版本 2 清单通过 `contentModule: bikers` 选择单车内容模块，默认启动 `level1`。两关共用 Assets，各自保存场景数据。旧版单关 Bikers 工程仍可打开。
 
 - **Level 1** 由原生工厂创建，`kind` 为 `snapshot`，编辑改动存入 `Scenes/Main.snapshot.json`。
-- **Level 2 - BackToLeeds** 的 `kind` 为 `document`，完整场景存入 `Scenes/BackToLeeds.scene.json`，引用 `Assets/Leeds-Detail-TreeLOD-PBR-Repaired.glb`。场景保留原有材质、物理、主光、环境光、相机配置和后处理。进入 Play 后在公路上生成单车与骑手，镜头切到跟随。第二关的玩家尺寸和相同踩踏节奏下的车速均为第一关的 75%。从出生点直行可收集弹簧、喇叭、收音机和六个油罐，报纸在最后一个油罐前方的路侧。车灯和道具灯随玩家和道具生成，停止运行后移除。火箭终点保留在第一关。
+- **Level 2 - BackToLeeds** 的 `kind` 为 `document`，完整场景存入 `Scenes/BackToLeeds.scene.json`，引用 `Assets/Leeds-Streets-TreeLOD-PBR-Repaired.glb`。街区模型包含 57,962 个静态部件，场景保留原有主光、环境光、相机配置和后处理。进入 Play 后在公路上生成单车与骑手，镜头切到跟随。第二关的玩家尺寸和相同踩踏节奏下的车速均为第一关的 75%。从出生点直行可收集弹簧、喇叭、收音机和六个油罐，报纸在最后一个油罐前方的路侧。车灯和道具灯随玩家和道具生成，停止运行后移除。火箭终点保留在第一关。
 
 两关共用操作。用中键在 Game Viewport 捕获鼠标，交替点击鼠标左右键踩踏，A/D 转向，S 刹车或倒车。拾取道具后可用空格跳跃、F 鸣笛，电台开场广播结束后可用 N 切歌、M 静音。↑/↓ 可逐个增加或撤销油罐。
 

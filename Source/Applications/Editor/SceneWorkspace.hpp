@@ -14,6 +14,21 @@ struct SceneWorkspace {
     std::optional<ProjectDescriptor> project;
     std::string editingScene;
 
+    static SceneWorkspace PrepareOpen(ProjectDescriptor candidate, std::string sceneId,
+        const std::function<void(const ProjectDescriptor&, const std::string&)>& validateSelection = {}) {
+        if (sceneId.empty()) sceneId = candidate.startupScene;
+        if (validateSelection) validateSelection(candidate, sceneId);
+        if (candidate.scenes.empty()) {
+            if (sceneId != candidate.startupScene) throw std::runtime_error("Unknown project scene: " + sceneId);
+            ProjectDescriptor::ValidateOptionalSnapshot(candidate.snapshotPath);
+        } else {
+            const auto& entry = candidate.Scene(sceneId);
+            if (entry.nativeSnapshot) ProjectDescriptor::ValidateOptionalSnapshot(entry.path);
+            else PreflightSceneDocumentResources(candidate.ReadScene(sceneId), candidate.assetRoot);
+        }
+        return {std::move(candidate), std::move(sceneId)};
+    }
+
     void Describe(EditorProjectActions& actions) const {
         if (!project) return;
         actions.projectName = project->name;
@@ -47,11 +62,7 @@ struct SceneWorkspace {
             auto candidate = ProjectDescriptor::LoadMetadata(project->filePath);
             if (candidate.contentModule != project->contentModule)
                 return "The project module changed on disk. Reopen the project.";
-            const auto& entry = candidate.Scene(id);
-            if (validateSelection) validateSelection(candidate, id);
-            if (entry.nativeSnapshot) ProjectDescriptor::ValidateOptionalSnapshot(entry.path);
-            else PreflightSceneDocumentResources(candidate.ReadScene(id), candidate.assetRoot);
-            next = {std::move(candidate), id};
+            next = PrepareOpen(std::move(candidate), id, validateSelection);
             return {};
         };
         if (!actions.genericScene) {

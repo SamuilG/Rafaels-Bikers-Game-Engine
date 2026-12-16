@@ -9,7 +9,7 @@ paths. The default scene is **Level 1**. Its optional overrides live in
 Use **File > Open Scene > Level 2 - BackToLeeds** to switch to the Leeds
 streets. Save or discard edits when prompted. **Ctrl+S** saves only the active
 level. Level 2 uses the complete `Scenes/BackToLeeds.scene.json` document and
-`Assets/Leeds-Detail-TreeLOD-PBR-Repaired.glb`. It retains its own lighting,
+`Assets/Leeds-Streets-TreeLOD-PBR-Repaired.glb`. It retains its own lighting,
 materials, physics, camera settings and post-processing. Play adds the bike
 and rider on the road facing +Z. Both are 75% of their Level 1 size. The same
 pedal input gives 75% of the speed, with matching steering and jump timing.

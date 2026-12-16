@@ -12,6 +12,14 @@ struct EditorSceneEntry {
     std::string name;
 };
 
+struct EditorRecentProject {
+    std::string path;
+    std::string name;
+    std::string startupScene;
+    std::vector<EditorSceneEntry> scenes;
+    std::string error;
+};
+
 // The editor submits host actions; it never destroys/reloads an Application
 // from inside a render frame. Empty callback results mean success.
 struct EditorProjectActions {
@@ -21,7 +29,9 @@ struct EditorProjectActions {
     std::string exampleProjectFile;
     std::string error;
     bool genericScene = false;
-    std::function<std::string(const std::string&)> openProject;
+    // An empty scene ID opens the startup scene.
+    std::function<std::string(const std::string&, const std::string&)> openProject;
+    std::function<std::vector<EditorRecentProject>()> listRecentProjects;
     // A successful save binds this session to the chosen descriptor without
     // destroying its authoring world or changing the active asset directory.
     std::function<std::string(const std::string&, const nlohmann::json&)> saveProject;
