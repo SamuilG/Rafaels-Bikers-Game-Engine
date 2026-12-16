@@ -8,6 +8,7 @@
 #include "../Animation/AnimationSystem.hpp"
 #include "../AudioSystem/AudioSystem.hpp"
 #include "../UI/VisualUIEditor/RuntimeUiController.hpp"
+#include "../Project/ProjectDescriptor.hpp"
 #include "../Project/SceneDocument.hpp"
 #include "../Project/SceneDocumentValidation.hpp"
 #include "FrameScheduler.hpp"
@@ -65,6 +66,8 @@ namespace engine {
         renderSystem = AddSystem<RenderSystem>(Running, sceneManager);
         renderSystem->SetState(&mRendererState);
         renderSystem->ConfigureHost(mOptions.editorAvailable, mOptions.showEditorInitially, mOptions.runtimeUiEnabled);
+        if (mOptions.genericScene)
+            renderSystem->SetSkyboxPath(SceneSkyboxPath("Assets", std::filesystem::u8path(mOptions.sceneSnapshotPath)));
         renderSystem->set_animation_system(animationSystem);
 		renderSystem->SetAudioSystem(audioSystem);
         

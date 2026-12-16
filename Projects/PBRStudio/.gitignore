@@ -1,0 +1,3 @@
+# Per-user editor state
+PBRStudio.steer/*.ini
+PBRStudio.steer/Assets/MySceneSave.json

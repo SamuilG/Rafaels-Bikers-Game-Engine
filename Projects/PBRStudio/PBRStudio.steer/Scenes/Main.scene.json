@@ -1,0 +1,4301 @@
+{
+  "schemaVersion": 1,
+  "entities": [
+    {
+      "id": "camera",
+      "name": "PlayerCamera",
+      "parent": null,
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        0.9890158633619168,
+        -0.14780941112961063,
+        0,
+        0,
+        0.14780941112961063,
+        0.9890158633619168,
+        0,
+        0,
+        7.726757622925204,
+        31.582602807752842,
+        1
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "camera": {
+        "settings": {
+          "Mode": "Free",
+          "AutomaticFov": false,
+          "Fov": 13.85,
+          "NearPlane": 0.1,
+          "FarPlane": 180,
+          "MoveSpeed": 3.0,
+          "OcclusionFadeEnabled": false
+        },
+        "freeTransform": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          0.9890158633619168,
+          -0.14780941112961063,
+          0,
+          0,
+          0.14780941112961063,
+          0.9890158633619168,
+          0,
+          0,
+          7.726757622925204,
+          31.582602807752842,
+          1
+        ]
+      }
+    },
+    {
+      "id": "lights",
+      "name": "Studio lighting",
+      "parent": null,
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      }
+    },
+    {
+      "id": "key",
+      "name": "Key - soft white",
+      "parent": "lights",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "light": {
+        "type": 0,
+        "color": [
+          1,
+          0.91,
+          0.82
+        ],
+        "intensity": 2.3,
+        "specularMultiplier": 0.32,
+        "direction": [
+          0.484620537320458,
+          -0.6730840796117472,
+          -0.5586597860777501
+        ],
+        "range": 0,
+        "innerCutOff": 12.5,
+        "outerCutOff": 17.5,
+        "castsShadows": true,
+        "primaryDirectional": true,
+        "shadow": {
+          "firstSplit": 15,
+          "secondSplit": 46,
+          "distance": 70,
+          "filterRadius": 3.0,
+          "strength": 0.9,
+          "casterPadding": 18,
+          "depthPadding": 15
+        }
+      }
+    },
+    {
+      "id": "fill",
+      "name": "Fill - cool",
+      "parent": "lights",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "light": {
+        "type": 0,
+        "color": [
+          0.63,
+          0.81,
+          1
+        ],
+        "intensity": 0.76,
+        "specularMultiplier": 0.12,
+        "direction": [
+          -0.9081532183729996,
+          -0.27244596551189987,
+          -0.3178536264305498
+        ],
+        "range": 0,
+        "innerCutOff": 12.5,
+        "outerCutOff": 17.5,
+        "castsShadows": false,
+        "primaryDirectional": false
+      }
+    },
+    {
+      "id": "rim",
+      "name": "Rim - overhead",
+      "parent": "lights",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "light": {
+        "type": 0,
+        "color": [
+          0.75,
+          0.86,
+          1
+        ],
+        "intensity": 2.45,
+        "specularMultiplier": 0.19,
+        "direction": [
+          -0.19349605874671744,
+          -0.5047723271653498,
+          0.8412872119422498
+        ],
+        "range": 0,
+        "innerCutOff": 12.5,
+        "outerCutOff": 17.5,
+        "castsShadows": false,
+        "primaryDirectional": false
+      }
+    },
+    {
+      "id": "balls",
+      "name": "Materials",
+      "parent": null,
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        -0.95,
+        -6.0,
+        1
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      }
+    },
+    {
+      "id": "stands",
+      "name": "Pedestals",
+      "parent": null,
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        -0.95,
+        -6.0,
+        1
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      }
+    },
+    {
+      "id": "stage",
+      "name": "Stage",
+      "parent": null,
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        -0.95,
+        -6.0,
+        1
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      }
+    },
+    {
+      "id": "part-0",
+      "name": "Ball 01 PORCELAIN",
+      "parent": "balls",
+      "transform": [
+        0.8660253744373789,
+        -7.758916709121877e-08,
+        0.5000000525636281,
+        0.0,
+        -0.4493970652262611,
+        0.4383710435577899,
+        0.7783785153773666,
+        0.0,
+        -0.21918560703125678,
+        -0.8987941006899431,
+        0.37964041178463326,
+        0.0,
+        -5.5,
+        5.960000038146973,
+        -2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 0
+      }
+    },
+    {
+      "id": "part-1",
+      "name": "Ball 02 GOLD",
+      "parent": "balls",
+      "transform": [
+        0.9335804297172124,
+        9.674173462315139e-09,
+        -0.35836794943942163,
+        0.0,
+        0.3220989806662091,
+        0.43837109145505593,
+        0.839096587424282,
+        0.0,
+        0.15709816625029394,
+        -0.8987941012118885,
+        0.40925466715314895,
+        0.0,
+        -2.75,
+        5.960000038146973,
+        -2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 1
+      }
+    },
+    {
+      "id": "part-2",
+      "name": "Ball 03 ROSE GOLD",
+      "parent": "balls",
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.43837114155869017,
+        0.8987941081215212,
+        0.0,
+        0.0,
+        -0.8987941081215212,
+        0.43837114155869017,
+        0.0,
+        0.0,
+        5.960000038146973,
+        -2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 2
+      }
+    },
+    {
+      "id": "part-3",
+      "name": "Ball 04 CHROME",
+      "parent": "balls",
+      "transform": [
+        0.9335804297172124,
+        -9.674173462315139e-09,
+        0.35836794943942163,
+        0.0,
+        -0.3220989806662091,
+        0.43837109145505593,
+        0.839096587424282,
+        0.0,
+        -0.15709816625029394,
+        -0.8987941012118885,
+        0.40925466715314895,
+        0.0,
+        2.75,
+        5.960000038146973,
+        -2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 3
+      }
+    },
+    {
+      "id": "part-4",
+      "name": "Ball 05 GRAPHITE",
+      "parent": "balls",
+      "transform": [
+        0.8660253744373789,
+        7.758916709121877e-08,
+        -0.5000000525636281,
+        0.0,
+        0.4493970652262611,
+        0.4383710435577899,
+        0.7783785153773666,
+        0.0,
+        0.21918560703125678,
+        -0.8987941006899431,
+        0.37964041178463326,
+        0.0,
+        5.5,
+        5.960000038146973,
+        -2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 4
+      }
+    },
+    {
+      "id": "part-5",
+      "name": "Ball 06 CLEAR COAT",
+      "parent": "balls",
+      "transform": [
+        0.8660254014256803,
+        -6.888901449286777e-08,
+        0.5000000147132688,
+        0.0,
+        -0.42858361172922965,
+        0.5150381239321273,
+        0.7423286718995215,
+        0.0,
+        -0.2575191302998725,
+        -0.8571672936871622,
+        0.44603606592611333,
+        0.0,
+        -5.5,
+        3.6500000953674316,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 5
+      }
+    },
+    {
+      "id": "part-6",
+      "name": "Ball 07 VELVET",
+      "parent": "balls",
+      "transform": [
+        0.9335804086833147,
+        1.9270185447339827e-10,
+        -0.3583679941924336,
+        0.0,
+        0.3071813304437372,
+        0.5150380595614575,
+        0.8002346019895921,
+        0.0,
+        0.18457315484198578,
+        -0.8571673045529824,
+        0.48082944237946634,
+        0.0,
+        -2.75,
+        3.6500000953674316,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 6
+      }
+    },
+    {
+      "id": "part-7",
+      "name": "Ball 08 BRUSHED",
+      "parent": "balls",
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.5150380081482737,
+        0.8571673299049465,
+        0.0,
+        0.0,
+        -0.8571673299049465,
+        0.5150380081482737,
+        0.0,
+        0.0,
+        3.6500000953674316,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 7
+      }
+    },
+    {
+      "id": "part-8",
+      "name": "Ball 09 BACKLIGHT",
+      "parent": "balls",
+      "transform": [
+        0.9335804086833147,
+        -1.9270185447339827e-10,
+        0.3583679941924336,
+        0.0,
+        -0.3071813304437372,
+        0.5150380595614575,
+        0.8002346019895921,
+        0.0,
+        -0.18457315484198578,
+        -0.8571673045529824,
+        0.48082944237946634,
+        0.0,
+        2.75,
+        3.6500000953674316,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 8
+      }
+    },
+    {
+      "id": "part-9",
+      "name": "Ball 10 PARALLAX",
+      "parent": "balls",
+      "transform": [
+        0.8660254014256803,
+        6.888901449286777e-08,
+        -0.5000000147132688,
+        0.0,
+        0.42858361172922965,
+        0.5150381239321273,
+        0.7423286718995215,
+        0.0,
+        0.2575191302998725,
+        -0.8571672936871622,
+        0.44603606592611333,
+        0.0,
+        5.5,
+        3.6500000953674316,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 9
+      }
+    },
+    {
+      "id": "part-10",
+      "name": "Ball 11 GLASS",
+      "parent": "balls",
+      "transform": [
+        0.866025366784795,
+        1.9056104250125827e-08,
+        0.5000000826062454,
+        0.0,
+        -0.43301278888671213,
+        0.49999994048449814,
+        0.7500000355315457,
+        0.0,
+        -0.2500000145336081,
+        -0.866025478052908,
+        0.4330126354717514,
+        0.0,
+        -5.5,
+        1.340000033378601,
+        2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 10
+      }
+    },
+    {
+      "id": "part-11",
+      "name": "Ball 12 WAX",
+      "parent": "balls",
+      "transform": [
+        0.93358042376674,
+        5.967679683749338e-08,
+        -0.3583679958033166,
+        0.0,
+        0.3103557614718859,
+        0.4999998892759763,
+        0.8085045598216425,
+        0.0,
+        0.1791840443156012,
+        -0.8660255896514713,
+        0.4667900829784113,
+        0.0,
+        -2.75,
+        1.340000033378601,
+        2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 11
+      }
+    },
+    {
+      "id": "part-12",
+      "name": "Ball 13 THIN FILM",
+      "parent": "balls",
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.5,
+        0.8660253882408142,
+        0.0,
+        0.0,
+        -0.8660253882408142,
+        0.5,
+        0.0,
+        0.0,
+        1.340000033378601,
+        2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 12
+      }
+    },
+    {
+      "id": "part-13",
+      "name": "Ball 14 EMISSION",
+      "parent": "balls",
+      "transform": [
+        0.93358042376674,
+        -5.967679683749338e-08,
+        0.3583679958033166,
+        0.0,
+        -0.3103557614718859,
+        0.4999998892759763,
+        0.8085045598216425,
+        0.0,
+        -0.1791840443156012,
+        -0.8660255896514713,
+        0.4667900829784113,
+        0.0,
+        2.75,
+        1.340000033378601,
+        2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 13
+      }
+    },
+    {
+      "id": "part-14",
+      "name": "Ball 15 CARBON",
+      "parent": "balls",
+      "transform": [
+        0.866025366784795,
+        -1.9056104250125827e-08,
+        -0.5000000826062454,
+        0.0,
+        0.43301278888671213,
+        0.49999994048449814,
+        0.7500000355315457,
+        0.0,
+        0.2500000145336081,
+        -0.866025478052908,
+        0.4330126354717514,
+        0.0,
+        5.5,
+        1.340000033378601,
+        2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 14
+      }
+    },
+    {
+      "id": "part-15",
+      "name": "Stand 01 / Band",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -5.5,
+        4.619999885559082,
+        -2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 15
+      }
+    },
+    {
+      "id": "part-16",
+      "name": "Stand 01 / Cup",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -5.5,
+        4.619999885559082,
+        -2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 16
+      }
+    },
+    {
+      "id": "part-17",
+      "name": "Stand 01 / Foundation",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -5.5,
+        4.6579999923706055,
+        -2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 17
+      }
+    },
+    {
+      "id": "part-18",
+      "name": "Stand 01 / Inlay",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -5.5,
+        4.703999996185303,
+        -2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 18
+      }
+    },
+    {
+      "id": "part-19",
+      "name": "Stand 01 / Plinth",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -5.5,
+        4.823999881744385,
+        -2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 19
+      }
+    },
+    {
+      "id": "part-20",
+      "name": "Stand 02 / Band",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -2.75,
+        4.619999885559082,
+        -2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 20
+      }
+    },
+    {
+      "id": "part-21",
+      "name": "Stand 02 / Cup",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -2.75,
+        4.619999885559082,
+        -2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 21
+      }
+    },
+    {
+      "id": "part-22",
+      "name": "Stand 02 / Foundation",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -2.75,
+        4.6579999923706055,
+        -2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 22
+      }
+    },
+    {
+      "id": "part-23",
+      "name": "Stand 02 / Inlay",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -2.75,
+        4.703999996185303,
+        -2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 23
+      }
+    },
+    {
+      "id": "part-24",
+      "name": "Stand 02 / Plinth",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -2.75,
+        4.823999881744385,
+        -2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 24
+      }
+    },
+    {
+      "id": "part-25",
+      "name": "Stand 03 / Band",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0.0,
+        4.619999885559082,
+        -2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 25
+      }
+    },
+    {
+      "id": "part-26",
+      "name": "Stand 03 / Cup",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0.0,
+        4.619999885559082,
+        -2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 26
+      }
+    },
+    {
+      "id": "part-27",
+      "name": "Stand 03 / Foundation",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0.0,
+        4.6579999923706055,
+        -2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 27
+      }
+    },
+    {
+      "id": "part-28",
+      "name": "Stand 03 / Inlay",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0.0,
+        4.703999996185303,
+        -2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 28
+      }
+    },
+    {
+      "id": "part-29",
+      "name": "Stand 03 / Plinth",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0.0,
+        4.823999881744385,
+        -2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 29
+      }
+    },
+    {
+      "id": "part-30",
+      "name": "Stand 04 / Band",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        2.75,
+        4.619999885559082,
+        -2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 30
+      }
+    },
+    {
+      "id": "part-31",
+      "name": "Stand 04 / Cup",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        2.75,
+        4.619999885559082,
+        -2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 31
+      }
+    },
+    {
+      "id": "part-32",
+      "name": "Stand 04 / Foundation",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        2.75,
+        4.6579999923706055,
+        -2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 32
+      }
+    },
+    {
+      "id": "part-33",
+      "name": "Stand 04 / Inlay",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        2.75,
+        4.703999996185303,
+        -2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 33
+      }
+    },
+    {
+      "id": "part-34",
+      "name": "Stand 04 / Plinth",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        2.75,
+        4.823999881744385,
+        -2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 34
+      }
+    },
+    {
+      "id": "part-35",
+      "name": "Stand 05 / Band",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        5.5,
+        4.619999885559082,
+        -2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 35
+      }
+    },
+    {
+      "id": "part-36",
+      "name": "Stand 05 / Cup",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        5.5,
+        4.619999885559082,
+        -2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 36
+      }
+    },
+    {
+      "id": "part-37",
+      "name": "Stand 05 / Foundation",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        5.5,
+        4.6579999923706055,
+        -2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 37
+      }
+    },
+    {
+      "id": "part-38",
+      "name": "Stand 05 / Inlay",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        5.5,
+        4.703999996185303,
+        -2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 38
+      }
+    },
+    {
+      "id": "part-39",
+      "name": "Stand 05 / Plinth",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        5.5,
+        4.823999881744385,
+        -2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 39
+      }
+    },
+    {
+      "id": "part-40",
+      "name": "Stand 06 / Band",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -5.5,
+        2.309999942779541,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 40
+      }
+    },
+    {
+      "id": "part-41",
+      "name": "Stand 06 / Cup",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -5.5,
+        2.309999942779541,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 41
+      }
+    },
+    {
+      "id": "part-42",
+      "name": "Stand 06 / Foundation",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -5.5,
+        2.3480000495910645,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 42
+      }
+    },
+    {
+      "id": "part-43",
+      "name": "Stand 06 / Inlay",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -5.5,
+        2.3940000534057617,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 43
+      }
+    },
+    {
+      "id": "part-44",
+      "name": "Stand 06 / Plinth",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -5.5,
+        2.5139999389648438,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 44
+      }
+    },
+    {
+      "id": "part-45",
+      "name": "Stand 07 / Band",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -2.75,
+        2.309999942779541,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 45
+      }
+    },
+    {
+      "id": "part-46",
+      "name": "Stand 07 / Cup",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -2.75,
+        2.309999942779541,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 46
+      }
+    },
+    {
+      "id": "part-47",
+      "name": "Stand 07 / Foundation",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -2.75,
+        2.3480000495910645,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 47
+      }
+    },
+    {
+      "id": "part-48",
+      "name": "Stand 07 / Inlay",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -2.75,
+        2.3940000534057617,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 48
+      }
+    },
+    {
+      "id": "part-49",
+      "name": "Stand 07 / Plinth",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -2.75,
+        2.5139999389648438,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 49
+      }
+    },
+    {
+      "id": "part-50",
+      "name": "Stand 08 / Band",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0.0,
+        2.309999942779541,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 50
+      }
+    },
+    {
+      "id": "part-51",
+      "name": "Stand 08 / Cup",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0.0,
+        2.309999942779541,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 51
+      }
+    },
+    {
+      "id": "part-52",
+      "name": "Stand 08 / Foundation",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0.0,
+        2.3480000495910645,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 52
+      }
+    },
+    {
+      "id": "part-53",
+      "name": "Stand 08 / Inlay",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0.0,
+        2.3940000534057617,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 53
+      }
+    },
+    {
+      "id": "part-54",
+      "name": "Stand 08 / Plinth",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0.0,
+        2.5139999389648438,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 54
+      }
+    },
+    {
+      "id": "part-55",
+      "name": "Stand 09 / Band",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        2.75,
+        2.309999942779541,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 55
+      }
+    },
+    {
+      "id": "part-56",
+      "name": "Stand 09 / Cup",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        2.75,
+        2.309999942779541,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 56
+      }
+    },
+    {
+      "id": "part-57",
+      "name": "Stand 09 / Foundation",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        2.75,
+        2.3480000495910645,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 57
+      }
+    },
+    {
+      "id": "part-58",
+      "name": "Stand 09 / Inlay",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        2.75,
+        2.3940000534057617,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 58
+      }
+    },
+    {
+      "id": "part-59",
+      "name": "Stand 09 / Plinth",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        2.75,
+        2.5139999389648438,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 59
+      }
+    },
+    {
+      "id": "part-60",
+      "name": "Stand 10 / Band",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        5.5,
+        2.309999942779541,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 60
+      }
+    },
+    {
+      "id": "part-61",
+      "name": "Stand 10 / Cup",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        5.5,
+        2.309999942779541,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 61
+      }
+    },
+    {
+      "id": "part-62",
+      "name": "Stand 10 / Foundation",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        5.5,
+        2.3480000495910645,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 62
+      }
+    },
+    {
+      "id": "part-63",
+      "name": "Stand 10 / Inlay",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        5.5,
+        2.3940000534057617,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 63
+      }
+    },
+    {
+      "id": "part-64",
+      "name": "Stand 10 / Plinth",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        5.5,
+        2.5139999389648438,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 64
+      }
+    },
+    {
+      "id": "part-65",
+      "name": "Stand 11 / Band",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -5.5,
+        0.0,
+        2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 65
+      }
+    },
+    {
+      "id": "part-66",
+      "name": "Stand 11 / Cup",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -5.5,
+        0.0,
+        2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 66
+      }
+    },
+    {
+      "id": "part-67",
+      "name": "Stand 11 / Foundation",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -5.5,
+        0.03799999877810478,
+        2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 67
+      }
+    },
+    {
+      "id": "part-68",
+      "name": "Stand 11 / Inlay",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -5.5,
+        0.08399999886751175,
+        2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 68
+      }
+    },
+    {
+      "id": "part-69",
+      "name": "Stand 11 / Plinth",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -5.5,
+        0.20399999618530273,
+        2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 69
+      }
+    },
+    {
+      "id": "part-70",
+      "name": "Stand 12 / Band",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -2.75,
+        0.0,
+        2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 70
+      }
+    },
+    {
+      "id": "part-71",
+      "name": "Stand 12 / Cup",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -2.75,
+        0.0,
+        2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 71
+      }
+    },
+    {
+      "id": "part-72",
+      "name": "Stand 12 / Foundation",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -2.75,
+        0.03799999877810478,
+        2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 72
+      }
+    },
+    {
+      "id": "part-73",
+      "name": "Stand 12 / Inlay",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -2.75,
+        0.08399999886751175,
+        2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 73
+      }
+    },
+    {
+      "id": "part-74",
+      "name": "Stand 12 / Plinth",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -2.75,
+        0.20399999618530273,
+        2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 74
+      }
+    },
+    {
+      "id": "part-75",
+      "name": "Stand 13 / Band",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0.0,
+        0.0,
+        2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 75
+      }
+    },
+    {
+      "id": "part-76",
+      "name": "Stand 13 / Cup",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0.0,
+        0.0,
+        2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 76
+      }
+    },
+    {
+      "id": "part-77",
+      "name": "Stand 13 / Foundation",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0.0,
+        0.03799999877810478,
+        2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 77
+      }
+    },
+    {
+      "id": "part-78",
+      "name": "Stand 13 / Inlay",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0.0,
+        0.08399999886751175,
+        2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 78
+      }
+    },
+    {
+      "id": "part-79",
+      "name": "Stand 13 / Plinth",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0.0,
+        0.20399999618530273,
+        2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 79
+      }
+    },
+    {
+      "id": "part-80",
+      "name": "Stand 14 / Band",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        2.75,
+        0.0,
+        2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 80
+      }
+    },
+    {
+      "id": "part-81",
+      "name": "Stand 14 / Cup",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        2.75,
+        0.0,
+        2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 81
+      }
+    },
+    {
+      "id": "part-82",
+      "name": "Stand 14 / Foundation",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        2.75,
+        0.03799999877810478,
+        2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 82
+      }
+    },
+    {
+      "id": "part-83",
+      "name": "Stand 14 / Inlay",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        2.75,
+        0.08399999886751175,
+        2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 83
+      }
+    },
+    {
+      "id": "part-84",
+      "name": "Stand 14 / Plinth",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        2.75,
+        0.20399999618530273,
+        2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 84
+      }
+    },
+    {
+      "id": "part-85",
+      "name": "Stand 15 / Band",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        5.5,
+        0.0,
+        2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 85
+      }
+    },
+    {
+      "id": "part-86",
+      "name": "Stand 15 / Cup",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        5.5,
+        0.0,
+        2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 86
+      }
+    },
+    {
+      "id": "part-87",
+      "name": "Stand 15 / Foundation",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        5.5,
+        0.03799999877810478,
+        2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 87
+      }
+    },
+    {
+      "id": "part-88",
+      "name": "Stand 15 / Inlay",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        5.5,
+        0.08399999886751175,
+        2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 88
+      }
+    },
+    {
+      "id": "part-89",
+      "name": "Stand 15 / Plinth",
+      "parent": "stands",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        5.5,
+        0.20399999618530273,
+        2.9000000953674316,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 89
+      }
+    },
+    {
+      "id": "part-90",
+      "name": "Stand / 01   /   PORCELAIN",
+      "parent": "stands",
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -1.3435885648505064e-07,
+        1.0000001343588565,
+        0.0,
+        0.0,
+        -1.0000001343588565,
+        -1.3435885648505064e-07,
+        0.0,
+        -5.5,
+        4.824999809265137,
+        -1.8229999542236328,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 90
+      }
+    },
+    {
+      "id": "part-91",
+      "name": "Stand / 02   /   GOLD",
+      "parent": "stands",
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -1.3435885648505064e-07,
+        1.0000001343588565,
+        0.0,
+        0.0,
+        -1.0000001343588565,
+        -1.3435885648505064e-07,
+        0.0,
+        -2.75,
+        4.824999809265137,
+        -1.8229999542236328,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 91
+      }
+    },
+    {
+      "id": "part-92",
+      "name": "Stand / 03   /   ROSE GOLD",
+      "parent": "stands",
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -1.3435885648505064e-07,
+        1.0000001343588565,
+        0.0,
+        0.0,
+        -1.0000001343588565,
+        -1.3435885648505064e-07,
+        0.0,
+        0.0,
+        4.824999809265137,
+        -1.8229999542236328,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 92
+      }
+    },
+    {
+      "id": "part-93",
+      "name": "Stand / 04   /   CHROME",
+      "parent": "stands",
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -1.3435885648505064e-07,
+        1.0000001343588565,
+        0.0,
+        0.0,
+        -1.0000001343588565,
+        -1.3435885648505064e-07,
+        0.0,
+        2.75,
+        4.824999809265137,
+        -1.8229999542236328,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 93
+      }
+    },
+    {
+      "id": "part-94",
+      "name": "Stand / 05   /   GRAPHITE",
+      "parent": "stands",
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -1.3435885648505064e-07,
+        1.0000001343588565,
+        0.0,
+        0.0,
+        -1.0000001343588565,
+        -1.3435885648505064e-07,
+        0.0,
+        5.5,
+        4.824999809265137,
+        -1.8229999542236328,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 94
+      }
+    },
+    {
+      "id": "part-95",
+      "name": "Stand / 06   /   CLEAR COAT",
+      "parent": "stands",
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -1.3435885648505064e-07,
+        1.0000001343588565,
+        0.0,
+        0.0,
+        -1.0000001343588565,
+        -1.3435885648505064e-07,
+        0.0,
+        -5.5,
+        2.515000104904175,
+        1.0770000219345093,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 95
+      }
+    },
+    {
+      "id": "part-96",
+      "name": "Stand / 07   /   VELVET",
+      "parent": "stands",
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -1.3435885648505064e-07,
+        1.0000001343588565,
+        0.0,
+        0.0,
+        -1.0000001343588565,
+        -1.3435885648505064e-07,
+        0.0,
+        -2.75,
+        2.515000104904175,
+        1.0770000219345093,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 96
+      }
+    },
+    {
+      "id": "part-97",
+      "name": "Stand / 08   /   BRUSHED",
+      "parent": "stands",
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -1.3435885648505064e-07,
+        1.0000001343588565,
+        0.0,
+        0.0,
+        -1.0000001343588565,
+        -1.3435885648505064e-07,
+        0.0,
+        0.0,
+        2.515000104904175,
+        1.0770000219345093,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 97
+      }
+    },
+    {
+      "id": "part-98",
+      "name": "Stand / 09   /   BACKLIGHT",
+      "parent": "stands",
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -1.3435885648505064e-07,
+        1.0000001343588565,
+        0.0,
+        0.0,
+        -1.0000001343588565,
+        -1.3435885648505064e-07,
+        0.0,
+        2.75,
+        2.515000104904175,
+        1.0770000219345093,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 98
+      }
+    },
+    {
+      "id": "part-99",
+      "name": "Stand / 10   /   PARALLAX",
+      "parent": "stands",
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -1.3435885648505064e-07,
+        1.0000001343588565,
+        0.0,
+        0.0,
+        -1.0000001343588565,
+        -1.3435885648505064e-07,
+        0.0,
+        5.5,
+        2.515000104904175,
+        1.0770000219345093,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 99
+      }
+    },
+    {
+      "id": "part-100",
+      "name": "Stand / 11   /   GLASS",
+      "parent": "stands",
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -1.3435885648505064e-07,
+        1.0000001343588565,
+        0.0,
+        0.0,
+        -1.0000001343588565,
+        -1.3435885648505064e-07,
+        0.0,
+        -5.5,
+        0.20499999821186066,
+        3.9769999980926514,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 100
+      }
+    },
+    {
+      "id": "part-101",
+      "name": "Stand / 12   /   WAX",
+      "parent": "stands",
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -1.3435885648505064e-07,
+        1.0000001343588565,
+        0.0,
+        0.0,
+        -1.0000001343588565,
+        -1.3435885648505064e-07,
+        0.0,
+        -2.75,
+        0.20499999821186066,
+        3.9769999980926514,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 101
+      }
+    },
+    {
+      "id": "part-102",
+      "name": "Stand / 13   /   THIN FILM",
+      "parent": "stands",
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -1.3435885648505064e-07,
+        1.0000001343588565,
+        0.0,
+        0.0,
+        -1.0000001343588565,
+        -1.3435885648505064e-07,
+        0.0,
+        0.0,
+        0.20499999821186066,
+        3.9769999980926514,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 102
+      }
+    },
+    {
+      "id": "part-103",
+      "name": "Stand / 14   /   EMISSION",
+      "parent": "stands",
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -1.3435885648505064e-07,
+        1.0000001343588565,
+        0.0,
+        0.0,
+        -1.0000001343588565,
+        -1.3435885648505064e-07,
+        0.0,
+        2.75,
+        0.20499999821186066,
+        3.9769999980926514,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 103
+      }
+    },
+    {
+      "id": "part-104",
+      "name": "Stand / 15   /   CARBON",
+      "parent": "stands",
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -1.3435885648505064e-07,
+        1.0000001343588565,
+        0.0,
+        0.0,
+        -1.0000001343588565,
+        -1.3435885648505064e-07,
+        0.0,
+        5.5,
+        0.20499999821186066,
+        3.9769999980926514,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 104
+      }
+    },
+    {
+      "id": "part-105",
+      "name": "Studio / Backdrop",
+      "parent": "stage",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0.0,
+        4.599999904632568,
+        -5.329999923706055,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 105
+      }
+    },
+    {
+      "id": "part-106",
+      "name": "Studio / Edge 1",
+      "parent": "stage",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0.0,
+        2.234999895095825,
+        1.4509999752044678,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 106
+      }
+    },
+    {
+      "id": "part-107",
+      "name": "Studio / Edge 2",
+      "parent": "stage",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0.0,
+        4.545000076293945,
+        -1.4490000009536743,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 107
+      }
+    },
+    {
+      "id": "part-108",
+      "name": "Studio / Floor",
+      "parent": "stage",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0.0,
+        -0.11999999731779099,
+        0.0,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 108
+      }
+    },
+    {
+      "id": "part-109",
+      "name": "Studio / Flute 01",
+      "parent": "stage",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -6.489999771118164,
+        1.0449999570846558,
+        1.4759999513626099,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 109
+      }
+    },
+    {
+      "id": "part-110",
+      "name": "Studio / Flute 02",
+      "parent": "stage",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -6.335999965667725,
+        1.0449999570846558,
+        1.4759999513626099,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 110
+      }
+    },
+    {
+      "id": "part-111",
+      "name": "Studio / Flute 03",
+      "parent": "stage",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -6.182000160217285,
+        1.0449999570846558,
+        1.4759999513626099,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 111
+      }
+    },
+    {
+      "id": "part-112",
+      "name": "Studio / Flute 04",
+      "parent": "stage",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -6.0279998779296875,
+        1.0449999570846558,
+        1.4759999513626099,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 112
+      }
+    },
+    {
+      "id": "part-113",
+      "name": "Studio / Flute 05",
+      "parent": "stage",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -5.874000072479248,
+        1.0449999570846558,
+        1.4759999513626099,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 113
+      }
+    },
+    {
+      "id": "part-114",
+      "name": "Studio / Flute 06",
+      "parent": "stage",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -5.71999979019165,
+        1.0449999570846558,
+        1.4759999513626099,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 114
+      }
+    },
+    {
+      "id": "part-115",
+      "name": "Studio / Flute 07",
+      "parent": "stage",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -5.565999984741211,
+        1.0449999570846558,
+        1.4759999513626099,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 115
+      }
+    },
+    {
+      "id": "part-116",
+      "name": "Studio / Flute 08",
+      "parent": "stage",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -5.4120001792907715,
+        1.0449999570846558,
+        1.4759999513626099,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 116
+      }
+    },
+    {
+      "id": "part-117",
+      "name": "Studio / Flute 09",
+      "parent": "stage",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -5.257999897003174,
+        1.0449999570846558,
+        1.4759999513626099,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 117
+      }
+    },
+    {
+      "id": "part-118",
+      "name": "Studio / Flute 10",
+      "parent": "stage",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -5.104000091552734,
+        1.0449999570846558,
+        1.4759999513626099,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 118
+      }
+    },
+    {
+      "id": "part-119",
+      "name": "Studio / Flute 11",
+      "parent": "stage",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        -4.949999809265137,
+        1.0449999570846558,
+        1.4759999513626099,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 119
+      }
+    },
+    {
+      "id": "part-120",
+      "name": "Studio / Tier 1",
+      "parent": "stage",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0.0,
+        1.1549999713897705,
+        -1.8600000143051147,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 120
+      }
+    },
+    {
+      "id": "part-121",
+      "name": "Studio / Tier 2",
+      "parent": "stage",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0.0,
+        3.4649999141693115,
+        -3.309999942779541,
+        1.0
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "studio",
+        "part": 121
+      }
+    }
+  ],
+  "models": [
+    {
+      "id": "studio",
+      "asset": "Assets/Models/PBRStudio.glb",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        -0.95,
+        -6.0,
+        1
+      ],
+      "physicsType": 0,
+      "mass": -1
+    }
+  ],
+  "particles": [],
+  "renderSettings": {
+    "path": 1,
+    "msaaSamples": 1,
+    "taaEnabled": true,
+    "taaHistoryWeight": 0.8,
+    "superResolution": 0,
+    "iblEnabled": true,
+    "environment": {
+      "intensity": 1.2,
+      "diffuseIntensity": 0.85,
+      "specularIntensity": 2.2
+    },
+    "toneMapping": {
+      "acesEnabled": true
+    },
+    "bloomExposure": 1,
+    "bloomEnabled": true,
+    "bloomStrength": 0.055,
+    "bloom": {
+      "threshold": 1.2,
+      "softKnee": 0.4,
+      "spread": 0.6,
+      "clamp": 4
+    },
+    "shadowMapResolution": 2048,
+    "ssaoEnabled": true,
+    "ambientOcclusionMode": 0,
+    "ssaoHalfResolution": false,
+    "ssaoPower": 3,
+    "ssaoRadius": 0.42,
+    "ssaoBias": 0.017,
+    "ssaoStrength": 0.82,
+    "ssrEnabled": false,
+    "ssgi": {
+      "enabled": false
+    },
+    "volumetricLighting": {
+      "enabled": false
+    },
+    "hlodEnabled": false,
+    "particlesEnabled": false,
+    "frustumCullingEnabled": true
+  }
+}

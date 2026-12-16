@@ -1,0 +1,824 @@
+{
+  "entities": [
+    {
+      "camera": {
+        "freeTransform": [
+          0.7952097654342651,
+          0.0,
+          0.6062436699867249,
+          0.0,
+          0.033324796706438065,
+          0.9984519481658936,
+          -0.0437135174870491,
+          0.0,
+          -0.605309009552002,
+          0.05497037619352341,
+          0.7939808964729309,
+          0.0,
+          -3.4663257598876953,
+          5.757196426391602,
+          -5.380494594573975,
+          1.0
+        ],
+        "settings": {
+          "AutomaticFov": false,
+          "Distance": 5.0,
+          "FarPlane": 1000.0,
+          "Fov": 75.0,
+          "Mode": "Free",
+          "MoveSpeed": 2.0,
+          "NearPlane": 0.10000000149011612,
+          "OcclusionFadeCoverage": 0.30000001192092896,
+          "OcclusionFadeEnabled": true,
+          "OcclusionFadeSpeed": 8.0,
+          "OcclusionTargetHeight": 0.800000011920929,
+          "Pitch": 0.0,
+          "Yaw": 0.0
+        }
+      },
+      "id": "8915100809bb05f1-1f",
+      "layer": 0,
+      "name": "PlayerCamera",
+      "parent": null,
+      "status": {
+        "physics": false,
+        "visible": true
+      },
+      "transform": [
+        0.7952097654342651,
+        0.0,
+        0.6062436699867249,
+        0.0,
+        0.033324796706438065,
+        0.9984519481658936,
+        -0.0437135174870491,
+        0.0,
+        -0.605309009552002,
+        0.05497037619352341,
+        0.7939808964729309,
+        0.0,
+        -3.4663257598876953,
+        5.757196426391602,
+        -5.380494594573975,
+        1.0
+      ]
+    },
+    {
+      "id": "8915100809bb05f1-20",
+      "layer": 0,
+      "light": {
+        "castsShadows": true,
+        "color": [
+          1.2000000476837158,
+          0.949999988079071,
+          0.800000011920929
+        ],
+        "direction": [
+          -0.4897679090499878,
+          -0.5026943683624268,
+          -0.7123382091522217
+        ],
+        "innerCutOff": 12.5,
+        "intensity": 2.5,
+        "outerCutOff": 17.5,
+        "primaryDirectional": true,
+        "range": 0.0,
+        "shadow": {
+          "blendFraction": 0.11999999731779099,
+          "casterPadding": 3000.0,
+          "constantBias": 1.5,
+          "depthPadding": 500.0,
+          "distance": 800.0,
+          "filterRadius": 2.5,
+          "firstSplit": 15.0,
+          "receiverBias": 4.999999873689376e-05,
+          "secondSplit": 70.0,
+          "slopeBias": 1.850000023841858,
+          "strength": 1.0
+        },
+        "specularMultiplier": 1.0,
+        "type": 0
+      },
+      "name": "MainSun",
+      "parent": null,
+      "status": {
+        "physics": false,
+        "visible": true
+      },
+      "transform": [
+        0.6691022515296936,
+        -0.6541480422019958,
+        0.3526918590068817,
+        0.0,
+        0.6210200190544128,
+        0.7528276443481445,
+        0.2181364744901657,
+        0.0,
+        -0.4082101285457611,
+        0.0730731338262558,
+        0.9099582433700562,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "id": "ceiling",
+      "layer": 0,
+      "model": {
+        "instance": "color-room",
+        "part": 0
+      },
+      "name": "Ceiling",
+      "parent": "room",
+      "status": {
+        "physics": true,
+        "visible": true
+      },
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -0.46000000834465027,
+        10.210000038146973,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "id": "column-01",
+      "layer": 0,
+      "model": {
+        "instance": "color-room",
+        "part": 1
+      },
+      "name": "Column 01",
+      "parent": "columns",
+      "status": {
+        "physics": true,
+        "visible": true
+      },
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -5.5,
+        5.0,
+        12.600000381469727,
+        1.0
+      ]
+    },
+    {
+      "id": "column-02",
+      "layer": 0,
+      "model": {
+        "instance": "color-room",
+        "part": 2
+      },
+      "name": "Column 02",
+      "parent": "columns",
+      "status": {
+        "physics": true,
+        "visible": true
+      },
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -5.5,
+        5.0,
+        4.199999809265137,
+        1.0
+      ]
+    },
+    {
+      "id": "column-03",
+      "layer": 0,
+      "model": {
+        "instance": "color-room",
+        "part": 3
+      },
+      "name": "Column 03",
+      "parent": "columns",
+      "status": {
+        "physics": true,
+        "visible": true
+      },
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -5.5,
+        5.0,
+        -4.199999809265137,
+        1.0
+      ]
+    },
+    {
+      "id": "column-04",
+      "layer": 0,
+      "model": {
+        "instance": "color-room",
+        "part": 4
+      },
+      "name": "Column 04",
+      "parent": "columns",
+      "status": {
+        "physics": true,
+        "visible": true
+      },
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -5.5,
+        5.0,
+        -12.600000381469727,
+        1.0
+      ]
+    },
+    {
+      "id": "column-05",
+      "layer": 0,
+      "model": {
+        "instance": "color-room",
+        "part": 5
+      },
+      "name": "Column 05",
+      "parent": "columns",
+      "status": {
+        "physics": true,
+        "visible": true
+      },
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        5.5,
+        5.0,
+        12.600000381469727,
+        1.0
+      ]
+    },
+    {
+      "id": "column-06",
+      "layer": 0,
+      "model": {
+        "instance": "color-room",
+        "part": 6
+      },
+      "name": "Column 06",
+      "parent": "columns",
+      "status": {
+        "physics": true,
+        "visible": true
+      },
+      "transform": [
+        0.9993908405303955,
+        0.0,
+        0.03489949554204941,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        -0.03489949554204941,
+        0.0,
+        0.9993908405303955,
+        0.0,
+        5.5,
+        5.0,
+        4.199999809265137,
+        1.0
+      ]
+    },
+    {
+      "id": "column-07",
+      "layer": 0,
+      "model": {
+        "instance": "color-room",
+        "part": 7
+      },
+      "name": "Column 07",
+      "parent": "columns",
+      "status": {
+        "physics": true,
+        "visible": true
+      },
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        5.5,
+        5.0,
+        -4.199999809265137,
+        1.0
+      ]
+    },
+    {
+      "id": "column-08",
+      "layer": 0,
+      "model": {
+        "instance": "color-room",
+        "part": 8
+      },
+      "name": "Column 08",
+      "parent": "columns",
+      "status": {
+        "physics": true,
+        "visible": true
+      },
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        5.5,
+        5.0,
+        -12.600000381469727,
+        1.0
+      ]
+    },
+    {
+      "id": "columns",
+      "layer": 0,
+      "name": "Columns",
+      "parent": "room",
+      "status": {
+        "physics": false,
+        "visible": true
+      },
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "id": "floor",
+      "layer": 0,
+      "model": {
+        "instance": "color-room",
+        "part": 9
+      },
+      "name": "Floor",
+      "parent": "room",
+      "status": {
+        "physics": true,
+        "visible": true
+      },
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -0.46000000834465027,
+        -0.17499999701976776,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "id": "room",
+      "layer": 0,
+      "name": "Color Room",
+      "parent": null,
+      "status": {
+        "physics": false,
+        "visible": true
+      },
+      "transform": [
+        0.7895762324333191,
+        0.0,
+        0.6136525273323059,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        -0.6136525273323059,
+        0.0,
+        0.7895762324333191,
+        0.0,
+        2.9008371829986572,
+        0.4000000059604645,
+        -15.51720142364502,
+        1.0
+      ]
+    },
+    {
+      "id": "wall-blue",
+      "layer": 0,
+      "materialInstance": {
+        "baseColorFactor": [
+          0.05299999937415123,
+          0.06199999898672104,
+          0.5,
+          1.0
+        ],
+        "emissiveFactor": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallicFactor": 0.0,
+        "properties": {
+          "anisotropyRotation": 0.0,
+          "anisotropyStrength": 0.0,
+          "attenuationColor": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "attenuationDistance": 0.0,
+          "clearcoatFactor": 0.0,
+          "clearcoatNormalScale": 1.0,
+          "clearcoatRoughness": 0.0,
+          "diffuseTransmissionColor": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "diffuseTransmissionFactor": 0.0,
+          "emissiveStrength": 0.0,
+          "heightSource": 0,
+          "ior": 1.0,
+          "iridescenceFactor": 0.0,
+          "iridescenceIor": 1.2999999523162842,
+          "iridescenceThicknessMax": 400.0,
+          "iridescenceThicknessMin": 100.0,
+          "normalScale": 1.0,
+          "occlusionStrength": 1.0,
+          "parallaxScale": 0.0,
+          "parallaxSteps": 24,
+          "sheenColor": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "sheenRoughness": 0.0,
+          "specularColorFactor": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "specularFactor": 1.0,
+          "subsurfaceColor": [
+            1.0,
+            0.3499999940395355,
+            0.20000000298023224
+          ],
+          "subsurfaceFactor": 0.0,
+          "subsurfaceRadius": 0.029999999329447746,
+          "thickness": 0.0,
+          "transmissionFactor": 0.0,
+          "useExtensionTextures": true,
+          "useSpecularTextures": true
+        },
+        "roughnessFactor": 1.0
+      },
+      "model": {
+        "instance": "color-room",
+        "part": 10
+      },
+      "name": "Wall Blue",
+      "parent": "room",
+      "status": {
+        "physics": true,
+        "visible": true
+      },
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -14.0,
+        5.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "id": "wall-green",
+      "layer": 0,
+      "model": {
+        "instance": "color-room",
+        "part": 11
+      },
+      "name": "Wall Green",
+      "parent": "room",
+      "status": {
+        "physics": true,
+        "visible": true
+      },
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -0.46000000834465027,
+        5.0,
+        -21.600000381469727,
+        1.0
+      ]
+    },
+    {
+      "id": "wall-red",
+      "layer": 0,
+      "model": {
+        "instance": "color-room",
+        "part": 12
+      },
+      "name": "Wall Red",
+      "parent": "room",
+      "status": {
+        "physics": true,
+        "visible": true
+      },
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -0.46000000834465027,
+        5.0,
+        21.600000381469727,
+        1.0
+      ]
+    },
+    {
+      "id": "wall-white",
+      "layer": 0,
+      "model": {
+        "instance": "color-room",
+        "part": 13
+      },
+      "name": "Wall White",
+      "parent": "room",
+      "status": {
+        "physics": true,
+        "visible": true
+      },
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        13.539999961853027,
+        5.0,
+        0.0,
+        1.0
+      ]
+    }
+  ],
+  "models": [
+    {
+      "asset": "Assets/Models/ColorRoom.glb",
+      "id": "color-room",
+      "mass": 0.0,
+      "physicsType": 0,
+      "transform": [
+        0.7895762324333191,
+        0.0,
+        0.6136525273323059,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        -0.6136525273323059,
+        0.0,
+        0.7895762324333191,
+        0.0,
+        2.9008371829986572,
+        0.4000000059604645,
+        -15.51720142364502,
+        1.0
+      ]
+    }
+  ],
+  "particles": [],
+  "renderSettings": {
+    "ambientOcclusionMode": 0,
+    "bloom": {
+      "clamp": 5.0,
+      "softKnee": 0.8399999737739563,
+      "spread": 0.8700000047683716,
+      "threshold": 0.18000000715255737
+    },
+    "bloomEnabled": true,
+    "bloomExposure": 4.5,
+    "bloomStrength": 1.4600000381469727,
+    "environment": {
+      "diffuseIntensity": 0.18000000715255737,
+      "ignoreSceneOverride": false,
+      "intensity": 0.5699999928474426,
+      "rotationDegrees": 0.0,
+      "saturation": 1.0,
+      "specularIntensity": 0.0,
+      "tint": [
+        1.0,
+        1.0,
+        1.0
+      ]
+    },
+    "frustumCullingEnabled": true,
+    "frustumCullingPadding": 0.5,
+    "gpuInstancingEnabled": true,
+    "gtaoBias": 0.014999999664723873,
+    "gtaoMaxRadiusPixels": 96.0,
+    "gtaoRadius": 1.5,
+    "gtaoStrength": 1.0,
+    "gtaoThickness": 0.3499999940395355,
+    "hlodEnabled": true,
+    "hlodPixelError": 2.0,
+    "iblEnabled": true,
+    "mosaicEnabled": false,
+    "msaaSamples": 1,
+    "particlesEnabled": true,
+    "path": 1,
+    "sceneScanner": {
+      "gaussianCenterDensity": 0.3499999940395355,
+      "gaussianSampleCount": 950000,
+      "gaussianScanTemplate": 0,
+      "restrictedMinRadiusPixels": 3.0
+    },
+    "shadowMapResolution": 4096,
+    "ssaoBias": 0.05000000074505806,
+    "ssaoEnabled": true,
+    "ssaoHalfResolution": true,
+    "ssaoPower": 7.0,
+    "ssaoRadius": 1.5,
+    "ssaoStrength": 1.0,
+    "ssgi": {
+      "enabled": true,
+      "indirectOnly": false,
+      "intensity": 3.1700000762939453,
+      "method": 1,
+      "radius": 4.0,
+      "rayCount": 16,
+      "rc": {
+        "baseDirections": 16,
+        "cascadeCount": 4,
+        "intervalScale": 2.0,
+        "probeSpacing": 4,
+        "steps": 8,
+        "temporalWeight": 0.8500000238418579,
+        "thickness": 0.5
+      },
+      "sliceCount": 2,
+      "sliceSteps": 12,
+      "thickness": 1.0
+    },
+    "ssrEnabled": true,
+    "superResolution": 2,
+    "taaEnabled": false,
+    "taaHistoryWeight": 0.8999999761581421,
+    "toneMapping": {
+      "acesCurve": [
+        2.509999990463257,
+        0.029999999329447746,
+        2.430000066757202,
+        0.5899999737739563,
+        0.14000000059604645
+      ],
+      "acesEnabled": true
+    },
+    "volumetricLighting": {
+      "anisotropy": 0.3499999940395355,
+      "density": 0.008999999612569809,
+      "enabled": true,
+      "maxDistance": 40.0,
+      "scatteringStrength": 0.41999998688697815,
+      "stepCount": 16
+    },
+    "vsyncEnabled": false
+  },
+  "schemaVersion": 1
+}

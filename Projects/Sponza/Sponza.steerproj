@@ -2,7 +2,23 @@
   "assetRoot": "Sponza.steer/Assets",
   "contentModule": "scene",
   "name": "Sponza",
-  "sceneSnapshot": "Sponza.steer/Scenes/Main.scene.json",
-  "schemaVersion": 1,
+  "scenes": [
+    {
+      "id": "main",
+      "name": "Main",
+      "path": "Sponza.steer/Scenes/Main.scene.json"
+    },
+    {
+      "id": "pbr-studio",
+      "name": "PBR Studio",
+      "path": "Sponza.steer/Scenes/PBRStudio.scene.json"
+    },
+    {
+      "id": "color-room",
+      "name": "Color Room",
+      "path": "Sponza.steer/Scenes/ColorRoom.scene.json"
+    }
+  ],
+  "schemaVersion": 2,
   "startupScene": "main"
 }

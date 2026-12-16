@@ -111,6 +111,7 @@ namespace lut = labut2;
 #include <glm/gtx/matrix_decompose.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <filesystem>
+#include <cstdio>
 #include <algorithm>
 #include <flecs.h>
 #include "../UI/RenderSystemUiEditor.hpp"
@@ -275,6 +276,7 @@ namespace engine {
             if (mState) mState->editor.showEngineUi = mShowEditorInitially;
         }
 
+        void SetSkyboxPath(const std::filesystem::path& path) { mSkyboxPath = path; }
         void EnableSceneScanner() { mSceneScannerEnabled = true; }
         void EnableRestrictedPlayerView(std::string headlightPath = {}, std::string playerPath = {}) {
             mRestrictedPlayerViewAvailable = true;
@@ -3880,10 +3882,18 @@ void InitSkybox()
     // 1. 加载单张十字天空盒图片
     stbi_set_flip_vertically_on_load(0);
     int fullWidth, fullHeight, channels;
-    // 换成你的十字图路径
-    //stbi_uc* pixels = stbi_load("Assets/Skybox/skybox.png", &fullWidth, &fullHeight, &channels, STBI_rgb_alpha);
-    stbi_uc* pixels = stbi_load("Assets/Skybox/StandardCubeMap.png", &fullWidth, &fullHeight, &channels, STBI_rgb_alpha);
-    if (!pixels) throw std::runtime_error("Failed to load cross skybox image!");
+#ifdef _WIN32
+    auto* file = _wfopen(mSkyboxPath.c_str(), L"rb");
+#else
+    auto* file = std::fopen(mSkyboxPath.c_str(), "rb");
+#endif
+    if (!file) throw std::runtime_error("Cannot open skybox " + mSkyboxPath.generic_string());
+    stbi_uc* pixels = stbi_load_from_file(file, &fullWidth, &fullHeight, &channels, STBI_rgb_alpha);
+    std::fclose(file);
+    if (!pixels || fullWidth % 4 || fullHeight % 3 || fullWidth / 4 != fullHeight / 3) {
+        stbi_image_free(pixels);
+        throw std::runtime_error("Expected a 4x3 cross skybox with square faces in " + mSkyboxPath.generic_string());
+    }
 
     // 计算单个面的大小 (十字图是 4 列 3 行)
     uint32_t faceW = fullWidth / 4;
@@ -4237,6 +4247,7 @@ void InitSkybox()
         // =========================================================
         // 天空盒资源 (Skybox Resources)
         // =========================================================
+        std::filesystem::path    mSkyboxPath = "Assets/Skybox/StandardCubeMap.png";
         lut::Image               mSkyboxTex;
         lut::ImageView           mSkyboxView;
         IblResources            mIbl;

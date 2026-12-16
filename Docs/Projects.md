@@ -12,6 +12,8 @@
 
 通用工程的各个场景共用一份 `Assets/`。每个场景单独保存实体、层级、模型实例、材质参数、物理配置、灯光、相机、粒子和渲染设置。修改引用的资源文件会影响所有使用该资源的场景。
 
+打开 `Scenes/<文件名>.scene.json` 时，引擎优先用 `Assets/Skybox/<文件名>.png` 生成天空盒和 IBL，找不到时使用 `Assets/Skybox/StandardCubeMap.png`。环境图采用 4 列 3 行的十字布局，每个面为正方形。匹配依据是场景文件名，场景另存为新文件后，如需沿用专用环境图，请将它复制为与新文件对应的名称。
+
 | 文件（File）菜单 | 效果 |
 | --- | --- |
 | 新建场景…（New Scene…） | 输入名称，保存或放弃当前修改后，切换到仅含默认相机和方向光的新场景。首次使用时先选择工程文件，将原场景保存为 Main。 |
@@ -41,7 +43,13 @@
 
 共享入口为 `Projects/Sponza/Sponza.steerproj`。先执行 `git lfs install` 和
 `git lfs pull`，构建 Editor 及 Shaders，再通过 **File → Open Project… / Ctrl+O**
-打开它。项目保留当前场景的模型实例、层级、变换、相机、灯光、传送门与渲染设置。
+打开它。默认启动的 **Main** 保留 Sponza 的模型、层级、相机、灯光、传送门与渲染设置。
+编辑模式下选择 **文件 → 打开场景 → PBR Studio**，可在第二个场景中预览 15 个材质球。
+展开 **Materials** 选择单个球体即可调材质，在 16:9 游戏视口中按 **Play** 查看预设机位。
+停止播放后，可从同一菜单切回 **Main**，或打开第三个场景 **Color Room**。
+第三关沿用 **Main** 的相机、太阳光、天空盒和渲染设置。展开 **Color Room** 和
+**Columns** 可分别选中四面墙、地面、天花板和八根方柱。可编辑的 Blender 源文件
+位于 `Projects/Sponza/Source/ColorRoom.blend`。
 
 工程文件旁的 `Sponza.steer/` 包含场景、资源及保存所需的所有权标记，复制时需要一起保留。
 实际引用的 Sponza 模型是 `Assets/Models/sponza.glb`（约 50 MB），并不依赖此前超出

@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -365,21 +366,68 @@ void CheckPackageFiles(const fs::path& directory) {
         "Save Project ownership marker is missing or belongs to a different project");
 }
 
-Json CheckProject(const fs::path& descriptor) {
-    const auto project = engine::ProjectDescriptor::Load(descriptor);
-    Require(project.contentModule == "scene" && project.startupScene == "main", "Expected a generic scene project");
-    const auto manifest = ReadJson(descriptor);
-    Require(manifest.at("assetRoot") == "Sponza.steer/Assets" &&
-        manifest.at("sceneSnapshot") == "Sponza.steer/Scenes/Main.scene.json",
-        "Project paths must stay relative and inside the companion directory");
-    const auto document = ReadJson(project.snapshotPath);
-    engine::ValidateSceneDocumentAssets(document, project.assetRoot);
+void CheckStudioBalls(const Json& document, const Json& instanceId, const EngineModel& model) {
+    std::unordered_map<std::string, uint32_t> balls;
+    std::set<uint32_t> materials;
+    for (const auto& entity : document.at("entities")) {
+        const auto name = entity.at("name").get<std::string>();
+        if (!name.starts_with("Ball ")) continue;
+        const auto& ref = entity.at("model");
+        const auto& part = model.scenes.at(ref.at("part").get<std::size_t>());
+        Require(ref.at("instance") == instanceId && part.name == name && entity.at("status").at("visible") == true,
+            "Missing or mismatched PBR Studio ball: " + name);
+        const auto index = model.meshes.at(part.meshIndex).materialIndex;
+        Require(balls.emplace(name, index).second && materials.insert(index).second,
+            "PBR Studio balls must have independent materials: " + name);
+    }
+    Require(balls.size() == 15, "Expected 15 visible PBR Studio balls");
+    const auto sample = [&](const char* name) -> const EngineMaterial& {
+        return model.materials.at(balls.at(name));
+    };
+    Require(sample("Ball 06 CLEAR COAT").imported.clearcoatFactor > 0 &&
+        sample("Ball 07 VELVET").imported.sheenColor != glm::vec3(0) &&
+        sample("Ball 08 BRUSHED").imported.anisotropyStrength > 0 &&
+        sample("Ball 09 BACKLIGHT").imported.diffuseTransmissionFactor > 0,
+        "PBR Studio lost a layered or directional material");
+    const auto& relief = sample("Ball 10 PARALLAX");
+    const auto& glass = sample("Ball 11 GLASS");
+    const auto& lamp = sample("Ball 14 EMISSION");
+    Require(relief.imported.parallaxScale > 0 && relief.HasHeightSource(relief.imported) &&
+        glass.refractive && glass.imported.transmissionFactor > 0 && glass.imported.thickness > 0 &&
+        sample("Ball 12 WAX").imported.subsurfaceFactor > 0 &&
+        sample("Ball 13 THIN FILM").imported.iridescenceFactor > 0 &&
+        lamp.emissiveTexture >= 0 && lamp.imported.emissiveStrength > 1,
+        "PBR Studio lost relief, glass volume, subsurface scattering, thin film or emission");
+}
 
+void CheckColorRoom(const Json& document, const Json& instanceId, const EngineModel& model) {
+    std::set<std::string> names;
+    std::set<uint32_t> meshes;
+    std::size_t columns = 0;
+    for (const auto& entity : document.at("entities")) {
+        if (!entity.contains("model")) continue;
+        const auto& ref = entity.at("model");
+        if (ref.at("instance") != instanceId) continue;
+        const auto name = entity.at("name").get<std::string>();
+        const auto& part = model.scenes.at(ref.at("part").get<std::size_t>());
+        Require(part.name == name && entity.at("status").at("visible") == true,
+            "Missing or mismatched Color Room part: " + name);
+        Require(names.insert(name).second && meshes.insert(part.meshIndex).second,
+            "Color Room parts must have independent names and meshes: " + name);
+        if (name.starts_with("Column ")) ++columns;
+    }
+    for (const auto* name : {"Wall Red", "Wall Blue", "Wall Green", "Wall White", "Floor", "Ceiling"})
+        Require(names.contains(name), std::string("Missing Color Room surface: ") + name);
+    Require(columns >= 2 && meshes.size() == model.scenes.size() && meshes.size() == model.meshes.size(),
+        "Expected multiple columns and one visible entity per Color Room mesh");
+}
+
+void CheckModels(const engine::ProjectDescriptor& project, const Json& document, const std::string& expectedAsset) {
     std::unordered_map<std::string, std::size_t> partCounts;
-    bool hasSponza = false;
+    bool found = false;
     for (const auto& source : document.at("models")) {
         const auto asset = source.at("asset").get<std::string>();
-        hasSponza = hasSponza || asset == "Assets/Models/sponza.glb";
+        found = found || asset == expectedAsset;
         const auto path = project.assetRoot / fs::u8path(asset).lexically_relative("Assets");
         // Use the production decoder: a saved part indexes EngineModel::scenes,
         // which is not necessarily the GLB mesh count or node count.
@@ -390,16 +438,58 @@ Json CheckProject(const fs::path& descriptor) {
             Require(model.meshes[part.meshIndex].materialIndex < model.materials.size(),
                 "Invalid decoded material reference: " + asset);
         }
+        if (asset == "Assets/Models/PBRStudio.glb") CheckStudioBalls(document, source.at("id"), model);
+        if (asset == "Assets/Models/ColorRoom.glb") CheckColorRoom(document, source.at("id"), model);
         partCounts.emplace(source.at("id").get<std::string>(), model.scenes.size());
     }
-    Require(hasSponza, "The sample scene must reference its portable Sponza model");
+    Require(found, "Scene must reference its portable model: " + expectedAsset);
     for (const auto& entity : document.at("entities")) {
         if (!entity.contains("model")) continue;
         const auto& part = entity.at("model");
         Require(part.at("part").get<std::size_t>() < partCounts.at(part.at("instance").get<std::string>()),
             "Saved model part no longer exists for entity " + entity.at("name").get<std::string>());
     }
-    return document;
+}
+
+std::array<Json, 3> CheckProject(const fs::path& descriptor) {
+    const auto project = engine::ProjectDescriptor::Load(descriptor);
+    Require(project.contentModule == "scene" && project.startupScene == "main", "Expected a generic scene project");
+    const auto manifest = ReadJson(descriptor);
+    Require(manifest.at("schemaVersion") == 2 && manifest.at("assetRoot") == "Sponza.steer/Assets" &&
+        manifest.at("scenes").at(0).at("path") == "Sponza.steer/Scenes/Main.scene.json" &&
+        manifest.at("scenes").at(1).at("path") == "Sponza.steer/Scenes/PBRStudio.scene.json" &&
+        manifest.at("scenes").at(2).at("path") == "Sponza.steer/Scenes/ColorRoom.scene.json",
+        "Project paths must stay relative and inside the companion directory");
+    Require(project.scenes.size() == 3 && project.scenes[0].id == "main" && project.scenes[0].name == "Main" &&
+        project.snapshotPath == project.scenes[0].path &&
+        project.scenes[1].id == "pbr-studio" && project.scenes[1].name == "PBR Studio" &&
+        project.scenes[2].id == "color-room" && project.scenes[2].name == "Color Room",
+        "Sponza must start in Main, followed by PBR Studio and Color Room");
+    const auto mainSky = engine::SceneSkyboxPath(project.assetRoot, project.Scene("main").path);
+    const auto studioSky = engine::SceneSkyboxPath(project.assetRoot, project.Scene("pbr-studio").path);
+    Require(mainSky == project.assetRoot / "Skybox/StandardCubeMap.png" && fs::is_regular_file(mainSky) &&
+        studioSky == project.assetRoot / "Skybox/PBRStudio.png" && fs::is_regular_file(studioSky),
+        "Main must retain its outdoor environment and PBR Studio must use its own softboxes");
+    Require(engine::SceneSkyboxPath(project.assetRoot, project.Scene("color-room").path) == mainSky,
+        "Color Room must use Main's skybox");
+    std::array<Json, 3> documents{project.ReadScene("main"), project.ReadScene("pbr-studio"), project.ReadScene("color-room")};
+    Require(documents[2].at("renderSettings") == documents[0].at("renderSettings"),
+        "Color Room must retain Main's render settings");
+    for (const auto* component : {"camera", "light"}) {
+        const auto entities = [component](const Json& document) {
+            Json result = Json::object();
+            for (const auto& entity : document.at("entities"))
+                if (entity.contains(component)) result[entity.at("id").get<std::string>()] = entity;
+            return result;
+        };
+        const auto expected = entities(documents[0]);
+        Require(!expected.empty() && entities(documents[2]) == expected,
+            std::string("Color Room must retain Main's entities for component: ") + component);
+    }
+    CheckModels(project, documents[0], "Assets/Models/sponza.glb");
+    CheckModels(project, documents[1], "Assets/Models/PBRStudio.glb");
+    CheckModels(project, documents[2], "Assets/Models/ColorRoom.glb");
+    return documents;
 }
 } // namespace
 
@@ -416,7 +506,7 @@ int wmain(int argc, wchar_t** argv) try {
 
     CheckPackageFiles(projectDirectory);
     std::puts("PASS portable package contains its ownership marker and no oversized unrelated model");
-    Json original;
+    std::array<Json, 3> original;
     {
         CurrentDirectory caller(fixture.root / "unrelated caller");
         original = CheckProject(descriptor);
@@ -424,7 +514,7 @@ int wmain(int argc, wchar_t** argv) try {
         Require(fs::equivalent(engine::ProjectDescriptor::Load(relative).filePath, descriptor),
             "Relative project arguments must resolve from an unrelated caller directory");
     }
-    std::puts("PASS real project, resources and all decoded model parts load from an unrelated working directory");
+    std::puts("PASS Main, PBR Studio and Color Room load all model parts from an unrelated working directory");
 
     const auto relocated = fixture.root / "relocated project";
     fs::copy(projectDirectory, relocated, fs::copy_options::recursive);
@@ -432,12 +522,12 @@ int wmain(int argc, wchar_t** argv) try {
     {
         CurrentDirectory caller(fixture.root / "unrelated caller");
         const auto copied = CheckProject(relocated / "Sponza.steerproj");
-        Require(copied == original, "Moving the project changed its authored scene");
+        Require(copied == original, "Moving the project changed an authored scene");
         const auto loaded = engine::ProjectDescriptor::Load(relocated / "Sponza.steerproj");
         Require(fs::equivalent(loaded.assetRoot, relocated / "Sponza.steer/Assets"),
             "Relocated project still resolves to assets outside its own copy");
     }
-    std::puts("PASS independently copied project preserves the scene and loads its own assets");
+    std::puts("PASS independently copied project preserves all three scenes and loads its own assets");
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "FAIL %s\n", error.what());

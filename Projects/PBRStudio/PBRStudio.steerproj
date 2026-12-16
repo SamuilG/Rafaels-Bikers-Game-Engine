@@ -1,0 +1,8 @@
+{
+  "assetRoot": "PBRStudio.steer/Assets",
+  "contentModule": "scene",
+  "name": "PBR Studio",
+  "sceneSnapshot": "PBRStudio.steer/Scenes/Main.scene.json",
+  "schemaVersion": 1,
+  "startupScene": "main"
+}

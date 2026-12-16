@@ -18,6 +18,19 @@ inline std::string ProjectPathText(const std::filesystem::path& path) {
     return std::string(utf8.begin(), utf8.end());
 }
 
+// The scene filename is stable across display-name edits and project copies.
+// Resolve this before renderer initialization so the sky and IBL use the same map.
+inline std::filesystem::path SceneSkyboxPath(const std::filesystem::path& assets,
+    const std::filesystem::path& scene) {
+    const auto folder = assets / "Skybox";
+    if (ProjectPathText(scene.filename()).ends_with(".scene.json")) {
+        auto candidate = folder / scene.stem().stem();
+        candidate += ".png";
+        if (std::filesystem::is_regular_file(candidate)) return candidate;
+    }
+    return folder / "StandardCubeMap.png";
+}
+
 struct ProjectScene {
     std::string id;
     std::string name;

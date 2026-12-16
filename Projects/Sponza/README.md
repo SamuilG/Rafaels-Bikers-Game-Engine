@@ -1,8 +1,9 @@
 # Sponza scene project
 
-This is the saved Sponza workspace: its model instances, entity hierarchy,
-transforms, light, game camera, portal configuration and rendering settings are
-stored in `Sponza.steer/Scenes/Main.scene.json`.
+The project opens in **Main**, the original Sponza scene. The second scene,
+**PBR Studio**, contains 15 individually editable material balls, a stepped
+display, three lights and a dedicated studio environment. The third scene,
+**Color Room**, uses Main's camera, sun, skybox and render settings.
 
 ## Open the project
 
@@ -23,7 +24,16 @@ stored in `Sponza.steer/Scenes/Main.scene.json`.
    ```
 
    Use `Debug-x64` instead if that is the configuration you built. The project
-   opens in edit mode; **Play** runs the saved scene in the Game viewport.
+   opens in edit mode. **Play** runs the selected scene in the Game viewport.
+
+4. In edit mode, choose **File → Open Scene → PBR Studio**. Use a 16:9 Game
+   viewport for the preset camera. Expand **Materials** in the hierarchy and
+   select a ball to edit its PBR material. Stop Play before switching scenes.
+
+5. Choose **File → Open Scene → Color Room**. Expand **Color Room** to
+   select the four walls, floor and ceiling individually. Expand **Columns**
+   to select any of the eight square columns. The white wall has four square
+   openings and the ceiling has a skylight. Turn around to see the red wall.
 
 Keep `Sponza.steerproj` and the adjacent `Sponza.steer` directory together when
 copying the project. Paths are relative to the project file, so a different
@@ -33,14 +43,23 @@ the same revision of this repository; shaders come from that engine build.
 ## Shared files
 
 - `Sponza.steerproj`: project entry point.
-- `Sponza.steer/Scenes/Main.scene.json`: editable scene and rendering settings.
-- `Sponza.steer/Assets/Models`: the exact Sponza and Beacon models referenced by
-  this scene, tracked through the repository's `*.glb` Git LFS rule.
+- `Sponza.steer/Scenes/Main.scene.json`: the Sponza startup scene.
+- `Sponza.steer/Scenes/PBRStudio.scene.json`: the material preview scene.
+- `Sponza.steer/Scenes/ColorRoom.scene.json`: the third scene, with one
+  selectable entity for each of the 14 meshes in `ColorRoom.glb`.
+- `Source/ColorRoom.blend`: editable Blender source. Its preview camera
+  and sun stay in Blender. Export just the Architecture and Columns meshes
+  as GLB with +Y up. The scene places the room under a single root.
+- `Sponza.steer/Assets/Models`: the Sponza, Beacon, PBR Studio and Color Room models,
+  tracked through the repository's `*.glb` Git LFS rule.
+- `Sponza.steer/Assets/Skybox`: Main and Color Room use `StandardCubeMap.png`. The
+  `PBRStudio.png` cross map matches the second scene's filename and supplies
+  its softbox reflections and ambient lighting.
 - `Sponza.steer/Assets`: the required font, skybox, particle textures and editor
   icons, so opening the project does not depend on a local package directory.
 - `Sponza.steer/.steer-project.json`: ownership marker required by **Ctrl+S**.
 
-The scene references the approximately 50 MB `Assets/Models/sponza.glb`. The
+Main references the approximately 50 MB `Assets/Models/sponza.glb`. The
 separate 2.3 GB `Assets/Sponza.glb` is unused by this scene and is not part of this
 project. Each included asset is below the GitHub LFS per-file upload limit.
 Personal layout files, generated shaders and caches remain ignored.
