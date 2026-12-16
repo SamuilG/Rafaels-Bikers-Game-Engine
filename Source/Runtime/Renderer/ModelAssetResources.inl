@@ -21,6 +21,9 @@ private:
     std::vector<std::shared_ptr<const ModelAsset>> mWorldModelAssets;
     std::shared_ptr<const ModelAsset> mPreviewModelAsset;
     ModelAssetSlots mTextureSlots, mMaterialSlots, mMeshSlots;
+    std::vector<RayQueryGeometry> mRayQueryGeometry;
+    std::vector<DdgiTexture> mDdgiTextures;
+    uint64_t mRayQueryGeneration = 0;
     uint64_t mLastModelSubmission = 0;
     uint64_t mCompletedModelSubmission = 0;
     std::vector<uint64_t> mModelFrameSubmissions;
@@ -57,12 +60,14 @@ private:
             mMeshTexCoords.resize(end);
             mMeshNormals.resize(end);
             mMeshIndices.resize(end);
+            if (mWindow.rayQueryEnabled) mRayQueryGeometry.resize(end);
             mModel.meshes.resize(end);
         } catch (...) {
             mMeshPositions.resize(oldSize);
             mMeshTexCoords.resize(oldSize);
             mMeshNormals.resize(oldSize);
             mMeshIndices.resize(oldSize);
+            if (mWindow.rayQueryEnabled) mRayQueryGeometry.resize(oldSize);
             throw;
         }
         return first;
@@ -77,6 +82,9 @@ private:
         };
         for (std::size_t i = 0; i < count; ++i) {
             const auto slot = first + static_cast<uint32_t>(i);
+            // Future builds must stop using this slot immediately. Previously
+            // submitted queries retain their page owners in RetiredModelAsset.
+            if (mWindow.rayQueryEnabled) mRayQueryGeometry[slot] = {};
             for (auto* buffer : {&mMeshPositions[slot], &mMeshTexCoords[slot], &mMeshNormals[slot], &mMeshIndices[slot]}) {
                 release(*buffer);
             }
@@ -103,6 +111,7 @@ private:
             retired.buffers.push_back(std::move(entry.materialUniforms));
         for (std::size_t i = 0; i < asset.model.textures.size(); ++i) {
             const auto slot = asset.firstTexture + i;
+            if (mWindow.rayQueryEnabled) mDdgiTextures[slot] = DdgiTexture{};
             retired.images.push_back(std::move(mModelTextures[slot]));
             retired.views.push_back(std::move(mModelTextureViews[slot]));
         }
@@ -119,7 +128,34 @@ private:
         mRetiredModelAssets.push_back(std::move(retired));
     }
 
-    void UploadGeometryPage(lut::UploadBatch& uploads, std::span<const uint32_t> slots) {
+    void RegisterRayQueryGeometry(std::span<const uint32_t> slots) {
+        static_assert(sizeof(glm::vec3) == 3 * sizeof(float));
+        static_assert(sizeof(glm::vec2) == 2 * sizeof(float));
+        // Query each backing buffer once, even for large shared pages.
+        const auto address = [&](VkBuffer buffer) {
+            const VkBufferDeviceAddressInfo info{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, nullptr, buffer};
+            return vkGetBufferDeviceAddress(mWindow.device, &info);
+        };
+        const auto positions = address(mMeshPositions[slots.front()].buffer);
+        const auto indices = address(mMeshIndices[slots.front()].buffer);
+        const auto uvBuffer = mMeshTexCoords[slots.front()].buffer;
+        const auto uv = uvBuffer ? address(uvBuffer) : 0;
+        if (!positions || !indices) return;
+        for (const auto slot : slots) {
+            const auto& mesh = mModel.meshes[slot];
+            const auto vertices = mesh.positions.size();
+            if (!vertices || vertices > UINT32_MAX || mesh.indices.empty() ||
+                mesh.indices.size() > UINT32_MAX || mesh.indices.size() % 3 ||
+                std::any_of(mesh.indices.begin(), mesh.indices.end(), [vertices](uint32_t i) { return i >= vertices; }))
+                continue;
+            mRayQueryGeometry[slot] = {++mRayQueryGeneration,
+                positions + mMeshPositions[slot].offset, indices + mMeshIndices[slot].offset,
+                static_cast<uint32_t>(vertices), static_cast<uint32_t>(mesh.indices.size()),
+                uv && mesh.texcoords.size() >= vertices ? uv + mMeshTexCoords[slot].offset : 0};
+        }
+    }
+
+    void UploadGeometryPage(lut::UploadBatch& uploads, std::span<const uint32_t> slots, VkBufferUsageFlags rayUsage) {
         // Keep the original, mesh-local indices. Binding the page at zero
         // lets indirect commands address it with firstIndex and vertexOffset.
         std::vector<lut::UploadBatch::Segment> segments;
@@ -138,14 +174,19 @@ private:
                 offset += segments[i].size();
             }
         };
-        upload(&EngineMesh::positions, mMeshPositions, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
-        upload(&EngineMesh::texcoords, mMeshTexCoords, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+        upload(&EngineMesh::positions, mMeshPositions, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rayUsage);
+        upload(&EngineMesh::texcoords, mMeshTexCoords, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rayUsage);
         upload(&EngineMesh::normals, mMeshNormals, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
-        upload(&EngineMesh::indices, mMeshIndices, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+        upload(&EngineMesh::indices, mMeshIndices, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | rayUsage);
+        if (rayUsage) RegisterRayQueryGeometry(slots);
     }
 
     uint64_t UploadModelGeometry(lut::UploadBatch& uploads, uint32_t firstMesh,
-        std::size_t count, uint32_t firstMaterial) {
+        std::size_t count, uint32_t firstMaterial, bool sourceGeometry) {
+        // Camera-dependent HLOD proxies never enter the world-space scene.
+        const VkBufferUsageFlags rayUsage = sourceGeometry && mWindow.rayQueryEnabled
+            ? VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR |
+              VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT : 0;
         constexpr std::size_t minPageMeshes = 32;
         constexpr VkDeviceSize maxPage = 128ull << 20;
         constexpr VkDeviceSize maxIndices = 64ull << 20;
@@ -163,7 +204,7 @@ private:
                 vertices <= (maxPage - mesh.indices.size() * sizeof(uint32_t)) / vertexStride) {
                 rigid.push_back(slot);
             } else {
-                UploadSingleMesh(uploads, mesh, slot);
+                UploadSingleMesh(uploads, mesh, slot, rayUsage);
             }
             // Even meshes with skin attributes can be used as rigid props.
             // Animated draws bind the shared base slices and their own skin streams.
@@ -186,7 +227,7 @@ private:
                 bytes += mesh.positions.size() * vertexStride;
                 if (bytes + indices > maxPage || indices > maxIndices) break;
             }
-            UploadGeometryPage(uploads, std::span(rigid).subspan(first, end - first));
+            UploadGeometryPage(uploads, std::span(rigid).subspan(first, end - first), rayUsage);
             first = end;
             glfwPollEvents();
         }
@@ -217,6 +258,7 @@ private:
         asset->firstMaterial = mMaterialSlots.Allocate(materials, mModel.materials.size());
         asset->firstMesh = AllocateMeshSlots(meshes);
         mModelTextures.resize(std::max(mModelTextures.size(), asset->firstTexture + textures));
+        if (mWindow.rayQueryEnabled) mDdgiTextures.resize(mModelTextures.size());
         mModelTextureViews.resize(mModelTextures.size());
         mModel.materials.resize(std::max(mModel.materials.size(), asset->firstMaterial + materials));
         mMaterialDescriptors.resize(mModel.materials.size(), VK_NULL_HANDLE);
@@ -229,6 +271,17 @@ private:
             static_cast<uint32_t>(std::max<std::size_t>(2, materials * 2)));
         auto [position, inserted] = mSharedModelAssets.emplace(key, std::move(entry));
         try {
+            // Source pixels are discarded immediately after upload. Cache only the
+            // three maps sampled by probe rays, once per shared texture.
+            if (mWindow.rayQueryEnabled) {
+                for (const auto& mat : asset->model.materials) {
+                    for (int index : {mat.baseColorTexture, mat.metalRoughTexture, mat.emissiveTexture}) {
+                        if (index < 0 || static_cast<std::size_t>(index) >= textures) continue;
+                        auto& reduced = mDdgiTextures[asset->firstTexture + index];
+                        if (reduced.empty()) reduced = DownsampleDdgiTexture(asset->model.textures[index]);
+                    }
+                }
+            }
             lut::UploadBatch uploads(mWindow, mCmdPool.handle, mAllocator);
             for (std::size_t i = 0; i < textures; ++i) {
                 auto& texture = asset->model.textures[i];
@@ -267,7 +320,7 @@ private:
             const auto& source = asset->model.meshes;
             std::copy(source.begin(), source.end(), mModel.meshes.begin() + asset->firstMesh);
             mPortalGroundSurface.PrepareMeshes(asset->firstMesh, source);
-            asset->gpuBytes += UploadModelGeometry(uploads, asset->firstMesh, meshes, asset->firstMaterial);
+            asset->gpuBytes += UploadModelGeometry(uploads, asset->firstMesh, meshes, asset->firstMaterial, true);
             uploads.Finish();
             ++mModelUploads;
             ResetPerformanceHistory();
@@ -332,7 +385,7 @@ public:
             count = static_cast<uint32_t>(proxies.size());
             std::move(proxies.begin(), proxies.end(), mModel.meshes.begin() + first);
             lut::UploadBatch uploads(mWindow, mCmdPool.handle, mAllocator);
-            const auto bytes = UploadModelGeometry(uploads, first, count, asset->firstMaterial);
+            const auto bytes = UploadModelGeometry(uploads, first, count, asset->firstMaterial, false);
             uploads.Finish();
             // Draws still consult indices.size(), but no collision, picking or
             // authoring path needs a CPU copy of the baked vertex streams.

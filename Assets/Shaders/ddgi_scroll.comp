@@ -1,0 +1,20 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#define DDGI_PLACEMENT
+#include "ddgi_common.glsl"
+
+layout(local_size_x = 64) in;
+
+// Unpublish recycled cells before placement, hit feedback or shading can see
+// them. The scheduled placement pass clears their atlas on first reuse.
+void main() {
+    uint slot = gl_GlobalInvocationID.x;
+    if (slot >= gridSize()) return;
+    uint id = gridSize() + slot;
+    ivec3 previous = ivec3(probeCoord(id)) + grid.shift.xyz;
+    if (all(greaterThanEqual(previous, ivec3(0))) && all(lessThan(previous, ivec3(grid.counts.xyz)))) return;
+    ProbePlacement old = ProbePlacement(probeOffset(id), probeGeneration(id));
+    if (old.generation < 0) atomicAdd(stats.y, 0xffffffffu);
+    if (dot(old.offset, old.offset) > 1e-10) atomicAdd(stats.x, 0xffffffffu);
+    placeProbe(id, vec3(0), 0);
+}

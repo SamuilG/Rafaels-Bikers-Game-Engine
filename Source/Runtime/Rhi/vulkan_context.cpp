@@ -15,15 +15,10 @@
 
 namespace
 {
-	VkPhysicalDevice select_device( VkInstance );
-	float score_device( VkPhysicalDevice );
+	VkPhysicalDevice select_device( VkInstance, bool& );
+	float score_device( VkPhysicalDevice, bool& );
 
-	std::optional<std::uint32_t> find_graphics_queue_family( VkPhysicalDevice );
-
-	VkDevice create_device( 
-		VkPhysicalDevice,
-		std::uint32_t aQueueFamily
-	);
+	std::optional<std::uint32_t> find_graphics_queue_family( VkPhysicalDevice, bool compute );
 }
 
 namespace labut2
@@ -51,6 +46,7 @@ namespace labut2
 		, physicalDevice( std::exchange( aOther.physicalDevice, VK_NULL_HANDLE ) )
 		, device( std::exchange( aOther.device, VK_NULL_HANDLE ) )
 		, graphicsFamilyIndex( aOther.graphicsFamilyIndex )
+		, rayQueryEnabled( std::exchange( aOther.rayQueryEnabled, false ) )
 		, graphicsQueue( std::exchange( aOther.graphicsQueue, VK_NULL_HANDLE ) )
 		, debugMessenger( std::exchange( aOther.debugMessenger, VK_NULL_HANDLE ) )
 	{}
@@ -72,6 +68,7 @@ namespace labut2
 		std::swap( physicalDevice, aOther.physicalDevice );
 		std::swap( device, aOther.device );
 		std::swap( graphicsFamilyIndex, aOther.graphicsFamilyIndex );
+		std::swap( rayQueryEnabled, aOther.rayQueryEnabled );
 		std::swap( graphicsQueue, aOther.graphicsQueue );
 		std::swap( debugMessenger, aOther.debugMessenger );
 		return *this;
@@ -130,7 +127,7 @@ namespace labut2
 			ret.debugMessenger = detail::create_debug_messenger( ret.instance );
 
 		// Select appropriate Vulkan device
-		ret.physicalDevice = select_device( ret.instance );
+		ret.physicalDevice = select_device( ret.instance, ret.rayQueryEnabled );
 		if( VK_NULL_HANDLE == ret.physicalDevice )
 			throw Error( "No suitable physical device found!" );
 
@@ -141,7 +138,7 @@ namespace labut2
 		}
 
 		// Create a logical device
-		if( auto const index = find_graphics_queue_family( ret.physicalDevice ) )
+		if( auto const index = find_graphics_queue_family( ret.physicalDevice, ret.rayQueryEnabled ) )
 		{
 			ret.graphicsFamilyIndex = *index;
 		}
@@ -150,7 +147,7 @@ namespace labut2
 			throw Error( "No queue family with GRAPHICS" );
 		}
 
-		ret.device = create_device( ret.physicalDevice, ret.graphicsFamilyIndex );
+		ret.device = detail::create_device(ret.physicalDevice, {ret.graphicsFamilyIndex}, {}, {}, false, ret.rayQueryEnabled);
 
 		// Retrieve VkQueue
 		vkGetDeviceQueue( ret.device, ret.graphicsFamilyIndex, 0, &ret.graphicsQueue );
@@ -164,7 +161,7 @@ namespace labut2
 
 namespace
 {
-	std::optional<std::uint32_t> find_graphics_queue_family( VkPhysicalDevice aPhysicalDev )
+	std::optional<std::uint32_t> find_graphics_queue_family( VkPhysicalDevice aPhysicalDev, bool compute )
 	{
 		std::uint32_t numQueues = 0;
 		vkGetPhysicalDeviceQueueFamilyProperties( aPhysicalDev, &numQueues, nullptr );
@@ -176,61 +173,18 @@ namespace
 		{
 			auto const& family = families[i];
 
-			if( VK_QUEUE_GRAPHICS_BIT & family.queueFlags )
+			if ((family.queueFlags & VK_QUEUE_GRAPHICS_BIT) && (!compute || (family.queueFlags & VK_QUEUE_COMPUTE_BIT)))
 				return i;
 		}
 
 		return {};
 	}
 
-	VkDevice create_device( VkPhysicalDevice aPhysicalDev, std::uint32_t aQueueFamily )
-	{
-		float queuePriorities[1] = { 1.f };
-
-		VkDeviceQueueCreateInfo queueInfo{};
-		queueInfo.sType  = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
-		queueInfo.queueFamilyIndex  = aQueueFamily;
-		queueInfo.queueCount        = 1;
-		queueInfo.pQueuePriorities  = queuePriorities;
-
-		VkPhysicalDeviceFeatures deviceFeatures{};
-		// No extra Vulkan 1.0 features for now.
-
-		VkPhysicalDeviceVulkan13Features vk13{};
-		vk13.sType  = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
-		vk13.synchronization2  = VK_TRUE;
-		vk13.dynamicRendering  = VK_TRUE;
-
-		VkPhysicalDeviceVulkan14Features vk14{};
-		vk14.sType  = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES;
-		vk14.pNext  = &vk13;
-		vk14.maintenance5  = VK_TRUE; // Required in Vulkan 1.4, but we need to say that we want it.
-		
-		VkDeviceCreateInfo deviceInfo{};
-		deviceInfo.sType  = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
-
-		deviceInfo.queueCreateInfoCount  = 1;
-		deviceInfo.pQueueCreateInfos     = &queueInfo;
-
-		deviceInfo.pEnabledFeatures      = &deviceFeatures;
-
-		deviceInfo.pNext                 = &vk14;
-
-		VkDevice device = VK_NULL_HANDLE;
-		if( auto const res = vkCreateDevice( aPhysicalDev, &deviceInfo, nullptr, &device ); VK_SUCCESS != res )
-		{
-			throw labut2::Error( "Can't create logical device\n"
-				"vkCreateDevice() returned {}", labut2::to_string(res)
-			);
-		}
-
-		return device;
-	}
 }
 
 namespace
 {
-	float score_device( VkPhysicalDevice aPhysicalDev )
+	float score_device( VkPhysicalDevice aPhysicalDev, bool& rayQueries )
 	{
 		VkPhysicalDeviceProperties props;
 		vkGetPhysicalDeviceProperties( aPhysicalDev, &props );
@@ -259,10 +213,12 @@ namespace
 		else if( VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU == props.deviceType )
 			score += 100.f;
 
-		return score;
+		rayQueries = find_graphics_queue_family(aPhysicalDev, true).has_value()
+			&& labut2::detail::supports_ray_queries(aPhysicalDev, labut2::detail::get_device_extensions(aPhysicalDev));
+		return score + (rayQueries ? 1.f : 0.f);
 	}
 	
-	VkPhysicalDevice select_device( VkInstance aInstance )
+	VkPhysicalDevice select_device( VkInstance aInstance, bool& rayQueries )
 	{
 		std::uint32_t numDevices = 0;
 		if( auto const res = vkEnumeratePhysicalDevices( aInstance, &numDevices, nullptr ); VK_SUCCESS != res )
@@ -285,11 +241,13 @@ namespace
 
 		for( auto const device : devices )
 		{
-			auto const score = score_device( device );
+			bool supportsQueries = false;
+			auto const score = score_device( device, supportsQueries );
 			if( score > bestScore )
 			{
 				bestScore = score;
 				bestDevice = device;
+				rayQueries = supportsQueries;
 			}
 		}
 

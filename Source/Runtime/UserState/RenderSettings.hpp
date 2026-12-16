@@ -4,6 +4,8 @@
 #include <array>
 #include "FramePerformance.hpp"
 #include "ModelResourceStatistics.hpp"
+#include "RayQuerySettings.hpp"
+#include "DdgiSettings.hpp"
 #include "SceneScannerSettings.hpp"
 #include "ShadowMapResolution.hpp"
 
@@ -164,6 +166,7 @@ struct RenderSettings {
     ToneMappingSettings toneMapping;
     EyeAdaptationSettings eyeAdaptation;
     ScreenSpaceGiSettings ssgi;
+    DdgiSettings ddgi;
     VolumetricLightingSettings volumetricLighting;
     bool bloomEnabled = true;
     BloomSettings bloom;
@@ -192,6 +195,9 @@ inline uint32_t RequestedSceneSamples(const RenderSettings& settings) {
     return settings.path == RenderPath::Deferred ? 1u : settings.msaaSamples;
 }
 struct RenderCapabilities {
+    bool rayQueryEnabled = false;
+    RayQueryStatistics rayQuery;
+    DdgiStatus ddgi;
     uint32_t msaaSampleCounts = 1; // Bit mask of supported sample counts (1, 2, 4, 8).
     uint32_t activeMsaaSamples = 1;
     bool gpuTimestampsSupported = false;

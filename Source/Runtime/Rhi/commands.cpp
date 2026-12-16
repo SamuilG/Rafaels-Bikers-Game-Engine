@@ -134,8 +134,15 @@ namespace labut2
 		const auto command = Commands();
 		const VkBufferCopy region{source.offset, 0, size};
 		vkCmdCopyBuffer(command, source.buffer, buffer.buffer, 1, &region);
+		VkPipelineStageFlags2 stages = VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT;
+		VkAccessFlags2 reads = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT;
+		if (usage & VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR) {
+			// Positions and indices also feed BLAS builds and compute hit shading.
+			stages |= VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+			reads |= VK_ACCESS_2_SHADER_READ_BIT;
+		}
 		buffer_barrier(command, buffer.buffer, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-			VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT, VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT);
+			stages, reads);
 		return buffer;
 	}
 

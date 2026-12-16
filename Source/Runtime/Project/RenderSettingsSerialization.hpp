@@ -51,9 +51,9 @@ public:
             target = static_cast<Enum>(static_cast<std::uint32_t>(number));
     }
 
-    template<std::size_t N>
-    void Array(const char* key, std::array<float, N>& target,
-        const std::array<float, N>& mins, const std::array<float, N>& maxs) const {
+    template<class T, std::size_t N>
+    void Array(const char* key, std::array<T, N>& target,
+        const std::array<T, N>& mins, const std::array<T, N>& maxs) const {
         const auto it = mObject.find(key);
         if (it == mObject.end()) return;
         const auto path = Field(key);
@@ -179,6 +179,42 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
             cascades->Number("temporalWeight", rc.temporalWeight, 0.0f, RC::kMaxTemporalWeight);
         }
     }
+    if (const auto ddgi = root.Object("ddgi")) {
+        using D = DdgiSettings;
+        auto& probes = settings.ddgi;
+        ddgi->Boolean("enabled", probes.enabled);
+        ddgi->Boolean("indirectOnly", probes.indirectOnly);
+        ddgi->Number("intensity", probes.intensity, 0.0f, D::kMaxIntensity);
+        ddgi->Array("counts", probes.counts,
+            {D::kMinCount, D::kMinCount, D::kMinCount}, {D::kMaxCount, D::kMaxCount, D::kMaxCount});
+        ddgi->Number("raysPerProbe", probes.raysPerProbe, D::kMinRays, D::kMaxRays);
+        ddgi->Number("probesPerFrame", probes.probesPerFrame, D::kMinBudget, D::kMaxBudget);
+        ddgi->Number("hysteresis", probes.hysteresis, 0.0f, D::kMaxHysteresis);
+        ddgi->Number("normalBias", probes.normalBias, 0.0f, D::kMaxNormalBias);
+        ddgi->Number("visibilityPower", probes.visibilityPower, D::kMinVisibilityPower, D::kMaxVisibilityPower);
+        ddgi->Number("radianceClamp", probes.radianceClamp, D::kMinRadianceClamp, D::kMaxRadianceClamp);
+        ddgi->Boolean("autoBounds", probes.autoBounds);
+        constexpr float limit = std::numeric_limits<float>::max();
+        ddgi->Array("center", probes.center, {-limit, -limit, -limit}, {limit, limit, limit});
+        ddgi->Array("size", probes.size,
+            {D::kMinSize, D::kMinSize, D::kMinSize}, {D::kMaxSize, D::kMaxSize, D::kMaxSize});
+        ddgi->Boolean("relocation", probes.relocation);
+        ddgi->Boolean("classification", probes.classification);
+        ddgi->Boolean("multiBounce", probes.multiBounce);
+        ddgi->Number("feedback", probes.feedback, 0.0f, D::kMaxFeedback);
+        ddgi->Number("clearance", probes.clearance, D::kMinClearance, D::kMaxClearance);
+        ddgi->Boolean("nearField", probes.nearField);
+        ddgi->Number("nearScale", probes.nearScale, D::kMinNearScale, D::kMaxNearScale);
+        ddgi->Number("nearBudget", probes.nearBudget, D::kMinNearBudget, D::kMaxNearBudget);
+        ddgi->Boolean("fastResponse", probes.fastResponse);
+        ddgi->Boolean("adaptiveUpdates", probes.adaptiveUpdates);
+        ddgi->Number("convergenceThreshold", probes.convergenceThreshold, D::kMinConvergence, D::kMaxConvergence);
+        ddgi->Boolean("rapidRelight", probes.rapidRelight);
+        ddgi->Choice("skyMode", probes.skyMode, DdgiSkyMode::Ddgi);
+        ddgi->Number("skyIntensity", probes.skyIntensity, 0.0f, D::kMaxIntensity);
+        ddgi->Number("skyContribution", probes.skyContribution, 0.0f, 1.0f);
+        ddgi->Number("skyRadianceClamp", probes.skyRadianceClamp, D::kMinRadianceClamp, D::kMaxRadianceClamp);
+    }
     if (const auto volumetricLighting = root.Object("volumetricLighting")) {
         auto& fog = settings.volumetricLighting;
         volumetricLighting->Boolean("enabled", fog.enabled);
@@ -224,6 +260,7 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
     const auto& env = settings.environment;
     const auto& gi = settings.ssgi;
     const auto& rc = gi.rc;
+    const auto& ddgi = settings.ddgi;
     const auto& fog = settings.volumetricLighting;
     const auto& bloom = settings.bloom;
     const auto& scanner = settings.sceneScanner;
@@ -256,6 +293,17 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
             {"rc", {{"cascadeCount", rc.cascadeCount}, {"probeSpacing", rc.probeSpacing},
                 {"baseDirections", rc.baseDirections}, {"steps", rc.steps}, {"intervalScale", rc.intervalScale},
                 {"thickness", rc.thickness}, {"temporalWeight", rc.temporalWeight}}}}},
+        {"ddgi", {{"enabled", ddgi.enabled}, {"indirectOnly", ddgi.indirectOnly}, {"intensity", ddgi.intensity},
+            {"counts", ddgi.counts}, {"raysPerProbe", ddgi.raysPerProbe}, {"probesPerFrame", ddgi.probesPerFrame},
+            {"hysteresis", ddgi.hysteresis}, {"normalBias", ddgi.normalBias}, {"visibilityPower", ddgi.visibilityPower},
+            {"radianceClamp", ddgi.radianceClamp}, {"autoBounds", ddgi.autoBounds}, {"center", ddgi.center}, {"size", ddgi.size},
+            {"relocation", ddgi.relocation}, {"classification", ddgi.classification}, {"multiBounce", ddgi.multiBounce},
+            {"feedback", ddgi.feedback}, {"clearance", ddgi.clearance}, {"nearField", ddgi.nearField},
+            {"nearScale", ddgi.nearScale}, {"nearBudget", ddgi.nearBudget}, {"fastResponse", ddgi.fastResponse},
+            {"adaptiveUpdates", ddgi.adaptiveUpdates}, {"convergenceThreshold", ddgi.convergenceThreshold},
+            {"rapidRelight", ddgi.rapidRelight}, {"skyMode", static_cast<std::uint32_t>(ddgi.skyMode)},
+            {"skyIntensity", ddgi.skyIntensity}, {"skyContribution", ddgi.skyContribution},
+            {"skyRadianceClamp", ddgi.skyRadianceClamp}}},
         {"volumetricLighting", {{"enabled", fog.enabled}, {"density", fog.density}, {"scatteringStrength", fog.scatteringStrength},
             {"anisotropy", fog.anisotropy}, {"maxDistance", fog.maxDistance}, {"stepCount", fog.stepCount}}},
         {"bloom", {{"threshold", bloom.threshold}, {"softKnee", bloom.softKnee}, {"spread", bloom.spread}, {"clamp", bloom.clamp}}},

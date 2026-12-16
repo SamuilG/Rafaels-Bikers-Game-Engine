@@ -22,6 +22,13 @@ vec4 pbrFresnelTerms(vec3 baseColor, float metalness, vec4 dielectric) {
                vec4(baseColor, 1.0), metalness);
 }
 
+// Both the direct IBL lookup and the DDGI sky composite use this response.
+vec3 pbrDiffuseIblWeight(vec4 fresnel, float metalness, float roughness, float NoV) {
+    vec3 F0 = fresnel.rgb;
+    vec3 kS = F0 + (max(vec3(fresnel.a * (1.0 - roughness)), F0) - F0) * pow(1.0 - NoV, 5.0);
+    return (vec3(1.0) - kS) * (1.0 - metalness);
+}
+
 // GMaterial.r is AO. Encode four dielectric values in the remaining three
 // FP16 channels. Unit weight keeps floating-point color and represents the
 // legacy 4% exactly as 1.0. For variable weight each half holds a negative

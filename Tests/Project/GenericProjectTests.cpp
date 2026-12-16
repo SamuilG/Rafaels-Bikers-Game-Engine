@@ -102,6 +102,43 @@ static void ValidateDocuments() {
     bad([](Json& j) { j[kSceneRenderSettings]["ssgi"]["rc"]["intervalScale"] = 1; }, "accepted a non-growing RC interval");
     bad([](Json& j) { j[kSceneRenderSettings]["ssgi"]["rc"]["thickness"] = 0; }, "accepted zero RC thickness");
     bad([](Json& j) { j[kSceneRenderSettings]["ssgi"]["rc"]["temporalWeight"] = 1; }, "accepted excessive RC history weight");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["enabled"] = 1; }, "accepted a non-boolean DDGI flag");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["counts"] = {1, 16, 8}; }, "accepted a flat probe grid");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["counts"] = {8, 33, 8}; }, "accepted too many probes on one axis");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["counts"] = {8, 8, 8.5}; }, "accepted a fractional probe count");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["raysPerProbe"] = 129; }, "accepted too many rays per probe");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["probesPerFrame"] = 0; }, "accepted a zero probe budget");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["hysteresis"] = 1; }, "accepted frozen DDGI history");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["center"] = {0, 1}; }, "accepted a malformed DDGI center");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["size"] = {10, 0, 4}; }, "accepted a zero DDGI volume");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["relocation"] = "false"; }, "accepted string DDGI relocation");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["classification"] = 0; }, "accepted numeric DDGI classification");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["multiBounce"] = 1; }, "accepted numeric DDGI multi-bounce");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["feedback"] = 0.86; }, "accepted excessive DDGI feedback");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["feedback"] = -0.01; }, "accepted negative DDGI feedback");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["clearance"] = 0.01; }, "accepted insufficient DDGI clearance");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["clearance"] = 0.36; }, "accepted excessive DDGI clearance");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["nearField"] = 1; }, "accepted numeric DDGI near field");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["nearScale"] = 0.19; }, "accepted undersized DDGI near spacing");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["nearScale"] = 0.81; }, "accepted oversized DDGI near spacing");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["nearBudget"] = 0.19; }, "accepted insufficient DDGI near budget");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["nearBudget"] = 0.81; }, "accepted excessive DDGI near budget");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["fastResponse"] = "true"; }, "accepted string DDGI fast response");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["adaptiveUpdates"] = 1; }, "accepted numeric DDGI adaptive updates");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["convergenceThreshold"] = "0.025"; }, "accepted string DDGI threshold");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["convergenceThreshold"] = 0.0009; }, "accepted low DDGI threshold");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["convergenceThreshold"] = 0.101; }, "accepted high DDGI threshold");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["rapidRelight"] = "false"; }, "accepted string DDGI rapid relight");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["skyMode"] = -1; }, "accepted negative DDGI sky mode");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["skyMode"] = 2; }, "accepted unknown DDGI sky mode");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["skyMode"] = "1"; }, "accepted string DDGI sky mode");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["skyIntensity"] = -0.01; }, "accepted negative sky intensity");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["skyIntensity"] = 8.01; }, "accepted excessive sky intensity");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["skyContribution"] = false; }, "accepted boolean sky contribution");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["skyContribution"] = -0.01; }, "accepted negative sky contribution");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["skyContribution"] = 1.01; }, "accepted excessive sky contribution");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["skyRadianceClamp"] = 0; }, "accepted zero sky radiance clamp");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["skyRadianceClamp"] = 101; }, "accepted excessive sky radiance clamp");
     bad([](Json& j) { j[kSceneRenderSettings]["environment"]["tint"] = {1, 1}; }, "accepted a malformed IBL tint");
     bad([](Json& j) { j[kSceneRenderSettings]["volumetricLighting"]["anisotropy"] = 1; },
         "accepted out-of-range volumetric scattering anisotropy");
@@ -125,6 +162,40 @@ static void ValidateDocuments() {
     }
     Require(legacySettings && !legacySettings->ssgi.enabled &&
         legacySettings->ssgi.method == ScreenSpaceGiMethod::VisibilitySlices, "changed the default GI mode");
+    Require(legacySettings->ddgi == DdgiSettings{} && !legacySettings->ddgi.enabled, "legacy scene activated DDGI");
+    const auto partialDdgi = DeserializeRenderSettings({{"ddgi", {{"enabled", true}}}});
+    Require(partialDdgi.ddgi == DdgiSettings{.enabled = true} && !partialDdgi.ssgi.enabled,
+        "partial DDGI configuration lost defaults or changed the SSGI switch");
+    Require(partialDdgi.ddgi.relocation && partialDdgi.ddgi.classification && partialDdgi.ddgi.multiBounce &&
+        partialDdgi.ddgi.feedback == 0.5f && partialDdgi.ddgi.clearance == 0.12f && !partialDdgi.ddgi.showProbes,
+        "existing DDGI scenes must use the default placement and feedback settings");
+    Require(!partialDdgi.ddgi.nearField && partialDdgi.ddgi.nearScale == 0.5f &&
+        partialDdgi.ddgi.nearBudget == 0.5f && partialDdgi.ddgi.fastResponse,
+        "existing DDGI scenes must default to one grid with fast response");
+    Require(partialDdgi.ddgi.adaptiveUpdates && partialDdgi.ddgi.convergenceThreshold == 0.025f &&
+        partialDdgi.ddgi.rapidRelight, "existing DDGI scenes must use the adaptive update and relighting defaults");
+    Require(partialDdgi.ddgi.skyMode == DdgiSkyMode::LegacyIbl && partialDdgi.ddgi.skyIntensity == 1.0f &&
+        partialDdgi.ddgi.skyContribution == 1.0f && partialDdgi.ddgi.skyRadianceClamp == 10.0f &&
+        !partialDdgi.ddgi.skyOnly && !partialDdgi.ddgi.skyOcclusion, "existing scenes must preserve legacy diffuse IBL");
+    for (const bool upper : {false, true}) {
+        const auto sky = DeserializeRenderSettings({{"ddgi", {{"skyMode", 1}, {"skyIntensity", upper ? 8 : 0},
+            {"skyContribution", upper ? 1 : 0}, {"skyRadianceClamp", upper ? 100.0 : 0.1}}}});
+        Require(sky.ddgi.skyMode == DdgiSkyMode::Ddgi && sky.ddgi.skyIntensity == (upper ? 8.f : 0.f) &&
+            sky.ddgi.skyContribution == (upper ? 1.f : 0.f) && sky.ddgi.skyRadianceClamp == (upper ? 100.f : 0.1f) &&
+            DeserializeRenderSettings(SerializeRenderSettings(sky)).ddgi == sky.ddgi,
+            "DDGI sky settings must preserve both endpoints");
+    }
+    for (double threshold : {0.001, 0.10}) {
+        const auto boundary = DeserializeRenderSettings({{"ddgi", {{"convergenceThreshold", threshold}}}});
+        Require(boundary.ddgi.convergenceThreshold == static_cast<float>(threshold) &&
+            DeserializeRenderSettings(SerializeRenderSettings(boundary)).ddgi == boundary.ddgi,
+            "DDGI convergence threshold must preserve both endpoints");
+    }
+    const auto limits = DeserializeRenderSettings({{"ddgi", {{"feedback", 0.85}, {"clearance", 0.02},
+        {"nearScale", 0.20}, {"nearBudget", 0.80}}}}).ddgi;
+    Require(limits.feedback == DdgiSettings::kMaxFeedback && limits.clearance == DdgiSettings::kMinClearance &&
+        limits.nearScale == DdgiSettings::kMinNearScale && limits.nearBudget == DdgiSettings::kMaxNearBudget,
+        "DDGI settings must accept the authored decimal endpoints");
     const auto slices = DeserializeRenderSettings({{"ssgi", {{"enabled", true}, {"method", 0}}}}).ssgi;
     const auto march = DeserializeRenderSettings({{"ssgi", {{"enabled", true}, {"method", 1}}}}).ssgi;
     Require(slices.method == ScreenSpaceGiMethod::VisibilitySlices && march.method == ScreenSpaceGiMethod::RayMarch &&
@@ -249,7 +320,29 @@ static void SaveRoundTrip() {
     settings.ssgi.method = ScreenSpaceGiMethod::RadianceCascades;
     settings.ssgi.rc = {.cascadeCount = 5, .probeSpacing = 8, .baseDirections = 16, .steps = 16,
         .intervalScale = 4.0f, .thickness = 0.05f, .temporalWeight = 0.95f};
+    settings.ddgi = {.enabled = true, .indirectOnly = true, .intensity = 1.5f, .counts = {24, 10, 14},
+        .raysPerProbe = 96, .probesPerFrame = 512, .hysteresis = 0.75f, .normalBias = 0.1f,
+        .visibilityPower = 4.0f, .radianceClamp = 16.0f, .autoBounds = false,
+        .center = {-2.25f, 7.5f, 0.75f}, .size = {18.5f, 12.0f, 14.75f},
+        .relocation = false, .classification = false, .multiBounce = false, .feedback = 0.0f, .clearance = 0.35f,
+        .nearField = true, .nearScale = 0.8f, .nearBudget = 0.2f, .fastResponse = false,
+        .adaptiveUpdates = false, .convergenceThreshold = 0.015f, .rapidRelight = false,
+        .skyMode = DdgiSkyMode::Ddgi, .skyIntensity = 1.75f, .skyContribution = 0.65f, .skyRadianceClamp = 5.5f};
     auto diagnostics = settings;
+    diagnostics.ddgi.showProbes = true;
+    Require(diagnostics.ddgi.DebugView() == 1, "DDGI isolation did not select the indirect view");
+    diagnostics.ddgi.skyOnly = true;
+    Require(diagnostics.ddgi.DebugView() == 2, "DDGI sky isolation did not select the sky view");
+    diagnostics.ddgi.skyOcclusion = true;
+    Require(diagnostics.ddgi.DebugView() == 3, "DDGI sky visibility did not select the occlusion view");
+    const auto snapshot = SerializeRenderSettings(diagnostics);
+    Require(!snapshot.at("ddgi").contains("showProbes") && !snapshot.at("ddgi").contains("skyOnly") &&
+        !snapshot.at("ddgi").contains("skyOcclusion") && DeserializeRenderSettings(snapshot).ddgi == settings.ddgi,
+        "DDGI probe markers and sky diagnostics must stay out of saved scenes");
+    diagnostics.ddgi.skyMode = DdgiSkyMode::LegacyIbl;
+    diagnostics.ddgi.indirectOnly = false;
+    Require(diagnostics.ddgi.DebugView() == 0, "legacy IBL retained DDGI sky diagnostics");
+    diagnostics.ddgi = settings.ddgi;
     diagnostics.ssgi.rc.debugView = 3;
     diagnostics.ssgi.rc.debugCascade = 2;
     Require(diagnostics.ssgi.DebugOnly() && SerializeRenderSettings(diagnostics) == SerializeRenderSettings(settings),

@@ -1,0 +1,57 @@
+# DDGI phase 1 · World-space ray queries
+
+For probe lighting built on this geometry, see [DDGI phase 6](DDGI.md).
+
+Use **Render Settings → Ray Query diagnostics → Ray view** with **Default** shading.
+The selection is temporary and starts at **Off**. The controls are disabled when
+the device cannot run the queries. The debug pass runs after the regular scene
+and before the editor UI. Turning it off restores the normal viewport.
+The SSGI, SSR and lighting settings are independent of this diagnostic.
+
+| View | How to read it |
+| --- | --- |
+| Hit distance | Yellow near the camera, blue far away, dark pixels on misses. The logarithmic ramp starts at the near plane and reaches blue at 127 world units. |
+| Geometric normals | RGB encodes world-space triangle normals from −1 to +1, using the original index winding. |
+| Instance IDs | A stable color per entity ID during this session. |
+| Panorama | Equirectangular world normals from the camera position. The center points along −Z and the top points along +Y. Turning in place should leave the image unchanged. |
+
+## Geometry and cost
+
+- The renderer uses the rigid candidates before frustum culling and HLOD selection.
+  A mesh upload generation identifies each bottom-level acceleration structure (BLAS).
+  Reusing a released mesh slot cannot alias the previous upload. A top-level
+  acceleration structure (TLAS) holds one instance per eligible render batch.
+  Camera movement and changing between active views reuse the structures.
+  Rigid transform or visibility changes refresh the instance list and TLAS.
+- Meshes are two-sided, solid triangles, including alpha masks. Skinned geometry,
+  portal clones and procedural surfaces outside the rigid mesh stream are excluded.
+  Rays have a range of 5,000 world units. This phase does not shade hit materials,
+  update irradiance probes or add indirect lighting.
+- Vulkan Ray Query, acceleration structures, buffer device addresses and a graphics
+  queue with compute support are required. Compatible devices register mesh buffer
+  addresses during upload. The first active frame creates the pipelines and builds
+  the acceleration structures. With DDGI and diagnostics off there are no build or trace
+  passes. In-flight frames release their references after the corresponding fences.
+- **AS memory** counts the current TLAS and cached BLAS storage only. Additional
+  allocations include build scratch, instance data, descriptors and a packed
+  four-byte output per viewport pixel per frame slot. The frame graph reports
+  **Ray Query build BLAS**, **Ray Query build TLAS**, **Ray Query trace** and
+  **Ray Query display** separately. Trace measures one primary ray per pixel.
+
+## Sponza integration test
+
+Generate the projects with `premake5.exe vs2026`, build **Editor** in Release x64
+including shaders, and run the following from the repository root on a supported GPU.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File Tests/Rendering/run-ray-query-integration-tests.ps1
+```
+
+The test loads levels 1 and 3 of `Projects/Sponza/Sponza.steerproj` in the same
+renderer. It compares the distance view to independently reconstructed D32 raster
+depth, checks camera rotation against the fixed panorama and toggles the Color Room
+ceiling in memory. It then uploads three copies of the 14 Color Room meshes to
+trigger the shared-page path and compares the last 14 slices with the original
+normal and panorama images. A second process sets `STEER_DISABLE_RAY_QUERY=1` to exercise
+fallback with SSGI enabled. Images and logs go to
+`Intermediate/Diagnostics/ray-query-integration/`. Scene files are left untouched.

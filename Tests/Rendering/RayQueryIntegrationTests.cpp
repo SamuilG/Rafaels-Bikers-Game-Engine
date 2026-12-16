@@ -1,0 +1,1336 @@
+#include "Applications/ApplicationPaths.hpp"
+#include "Runtime/Project/ProjectDescriptor.hpp"
+#include "Runtime/Project/SceneDocument.hpp"
+#include "Runtime/Renderer/RenderSystem.hpp"
+#include "Runtime/Scene/GameCameraEntity.hpp"
+#include "Runtime/Scene/SceneAssetIdentity.hpp"
+#include "Runtime/Scene/model_loader/stb_image_write.h"
+#include "Runtime/UserState/UserState.hpp"
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+using namespace engine;
+namespace fs = std::filesystem;
+
+void Require(bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+void Check(VkResult value, const char* operation) {
+    if (value != VK_SUCCESS) throw std::runtime_error(std::string(operation) + ": " + std::to_string(value));
+}
+
+struct Image {
+    unsigned width, height;
+    std::vector<uint8_t> pixels;
+    bool srgb;
+};
+
+namespace engine {
+// The production viewport only needs color and sampled usage. Opt this test's
+// viewport into transfer source usage once the output resolution is stable.
+struct RayQueryTestAccess {
+    // Color Room normally uploads 14 separate buffers. Triplicate its geometry
+    // to exercise the real shared-page uploader, without adding any entities.
+    static auto UploadSharedPage(RenderSystem& renderer, const ModelAsset& source) {
+        const auto& meshes = source.model.meshes;
+        Require(meshes.size() == 14, "Expected 14 Color Room meshes");
+        EngineModel model;
+        model.materials.resize(source.model.materials.size()); // Original entities retain their materials.
+        for (int i = 0; i < 3; ++i) model.meshes.insert(model.meshes.end(), meshes.begin(), meshes.end());
+        auto page = renderer.UploadModelAsset("@runtime/ray-query-page", std::move(model));
+        const auto first = page->firstMesh;
+        const auto address = [&](VkBuffer buffer) {
+            const VkBufferDeviceAddressInfo info{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, nullptr, buffer};
+            return vkGetBufferDeviceAddress(renderer.mWindow.device, &info);
+        };
+        const auto positions = renderer.mMeshPositions.at(first).buffer;
+        const auto indices = renderer.mMeshIndices.at(first).buffer;
+        const auto texcoords = renderer.mMeshTexCoords.at(first).buffer;
+        for (size_t slot = first + 2 * meshes.size(); slot < first + 3 * meshes.size(); ++slot) {
+            const auto& p = renderer.mMeshPositions.at(slot);
+            const auto& i = renderer.mMeshIndices.at(slot);
+            const auto& uv = renderer.mMeshTexCoords.at(slot);
+            const auto& geometry = renderer.mRayQueryGeometry.at(slot);
+            Require(p.buffer == positions && i.buffer == indices && p.offset && i.offset &&
+                geometry.positions == address(positions) + p.offset && geometry.indices == address(indices) + i.offset,
+                "Expected nonzero offsets into shared vertex and index buffers");
+            Require(uv.buffer == texcoords && uv.offset && geometry.texcoords == address(texcoords) + uv.offset,
+                "DDGI UV lookup ignored a shared-page offset");
+        }
+        return page;
+    }
+
+    static void EnableCapture(RenderSystem& renderer) {
+        renderer.WaitForGpuIdle();
+        renderer.mFinalScene = create_offscreen_buffer(renderer.mWindow, renderer.mAllocator,
+            renderer.mSceneOutputExtent, VK_IMAGE_USAGE_TRANSFER_SRC_BIT, renderer.mWindow.swapchainFormat);
+        const VkDescriptorImageInfo image{renderer.mDefaultSampler.handle, renderer.mFinalScene.view,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        const VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+            renderer.m_sceneViewportTexId, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &image};
+        vkUpdateDescriptorSets(renderer.mWindow.device, 1, &write, 0, nullptr);
+    }
+
+    static std::vector<uint32_t> Read(const RenderSystem& renderer, bool depth) {
+        const auto extent = depth ? renderer.mSceneExtent : renderer.mSceneOutputExtent;
+        const auto& window = renderer.mWindow;
+        const auto& allocator = renderer.mAllocator;
+        const auto image = depth ? renderer.mDepthBuffer.image : renderer.mFinalScene.image;
+        const VkImageAspectFlags aspect = depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+        const auto layout = depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        const auto pixelCount = std::size_t(extent.width) * extent.height;
+        Check(vkDeviceWaitIdle(window.device), "Wait for the viewport");
+        auto readback = lut::create_buffer(allocator, 4 * pixelCount, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT);
+        auto pool = lut::create_command_pool(window);
+        auto command = lut::alloc_command_buffer(window, pool.handle);
+        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        Check(vkBeginCommandBuffer(command, &begin), "Begin the readback");
+        const VkImageSubresourceRange range{aspect, 0, 1, 0, 1};
+        lut::image_barrier(command, image, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_MEMORY_READ_BIT,
+            layout, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, range);
+        VkBufferImageCopy copy{};
+        copy.imageSubresource = {aspect, 0, 0, 1};
+        copy.imageExtent = {extent.width, extent.height, 1};
+        vkCmdCopyImageToBuffer(command, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.buffer, 1, &copy);
+        lut::buffer_barrier(command, readback.buffer, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+        lut::image_barrier(command, image, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT, layout, range);
+        Check(vkEndCommandBuffer(command), "End the readback");
+        VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        submit.commandBufferCount = 1;
+        submit.pCommandBuffers = &command;
+        Check(vkQueueSubmit(window.graphicsQueue, 1, &submit, VK_NULL_HANDLE), "Submit the readback");
+        Check(vkQueueWaitIdle(window.graphicsQueue), "Wait for readback memory");
+        std::vector<uint32_t> words(pixelCount);
+        void* mapped = nullptr;
+        Check(vmaMapMemory(allocator.allocator, readback.allocation, &mapped), "Map the readback");
+        Check(vmaInvalidateAllocation(allocator.allocator, readback.allocation, 0, VK_WHOLE_SIZE), "Invalidate the readback");
+        std::memcpy(words.data(), mapped, 4 * pixelCount);
+        vmaUnmapMemory(allocator.allocator, readback.allocation);
+        return words;
+    }
+
+    static Image ReadViewport(const RenderSystem& renderer) {
+        const auto extent = renderer.mSceneOutputExtent;
+        const auto format = renderer.mWindow.swapchainFormat;
+        const bool bgra = format == VK_FORMAT_B8G8R8A8_SRGB || format == VK_FORMAT_B8G8R8A8_UNORM;
+        Require(bgra || format == VK_FORMAT_R8G8B8A8_SRGB || format == VK_FORMAT_R8G8B8A8_UNORM, "Unsupported capture format");
+        const auto words = Read(renderer, false);
+        Image out{extent.width, extent.height, std::vector<uint8_t>(words.size() * 3),
+            format == VK_FORMAT_B8G8R8A8_SRGB || format == VK_FORMAT_R8G8B8A8_SRGB};
+        const auto* bytes = reinterpret_cast<const uint8_t*>(words.data());
+        for (std::size_t pixel = 0; pixel < words.size(); ++pixel) {
+            out.pixels[3 * pixel] = bytes[4 * pixel + (bgra ? 2 : 0)];
+            out.pixels[3 * pixel + 1] = bytes[4 * pixel + 1];
+            out.pixels[3 * pixel + 2] = bytes[4 * pixel + (bgra ? 0 : 2)];
+        }
+        return out;
+    }
+};
+} // namespace engine
+
+void Save(const Image& image, const fs::path& path) {
+    std::ofstream file(path, std::ios::binary);
+    const auto write = [](void* user, void* data, int size) {
+        static_cast<std::ofstream*>(user)->write(static_cast<const char*>(data), size);
+    };
+    Require(stbi_write_png_to_func(write, &file, image.width, image.height, 3, image.pixels.data(),
+        image.width * 3) && file.good(), "Write viewport capture");
+}
+
+// Compare independent D32 raster depth and query distances from the same frame.
+// Reconstruct distance from the near plane, then use ray_query.comp's palette
+// and its intermediate UNORM8 quantization. Ignore empty sky in the denominator.
+double DepthAgreement(const RenderSystem& renderer, const Image& distance, const fs::path& reference) {
+    static_assert(cfg::kDepthFormat == VK_FORMAT_D32_SFLOAT);
+    const auto depth = RayQueryTestAccess::Read(renderer, true);
+    Require(depth.size() * 3 == distance.pixels.size(), "Raster and trace resolutions differ");
+    const auto& camera = renderer.RenderCameraState();
+    const double n = camera.nearPlane, f = camera.farPlane;
+    const double scale = std::tan(glm::radians(camera.cameraFov) * 0.5) / distance.height;
+    Image raster = distance;
+    size_t covered = 0, matched = 0;
+    for (size_t i = 0; i < depth.size(); ++i) {
+        const double z = std::bit_cast<float>(depth[i]);
+        const double x = (2.0 * (i % distance.width) + 1.0 - distance.width) * scale;
+        const double y = (2.0 * (i / distance.width) + 1.0 - distance.height) * scale;
+        const double t = (n * f / (f - z * (f - n)) - n) * std::sqrt(1 + x*x + y*y);
+        const double d = std::clamp(std::log2(1 + t) / 7, 0.0, 1.0);
+        const glm::dvec3 rgb = z < 1 ? glm::mix(glm::dvec3(1, .82, .25), glm::dvec3(.04, .12, .65), d)
+                                      : glm::dvec3(.005, .009, .015);
+        bool matches = true;
+        for (int c = 0; c < 3; ++c) {
+            double value = std::round(rgb[c] * 255.0) / 255.0;
+            if (distance.srgb) value = 1.055 * std::pow(value, 1.0 / 2.4) - 0.055;
+            const auto expected = static_cast<uint8_t>(std::round(value * 255.0));
+            raster.pixels[i*3 + c] = expected;
+            if (std::abs(distance.pixels[i*3 + c] - expected) > 3) matches = false;
+        }
+        if (z < 1 || !matches) {
+            ++covered;
+            if (matches) ++matched;
+        }
+    }
+    Save(raster, reference);
+    Require(covered > depth.size() / 10, "Insufficient scene coverage");
+    return double(matched) / covered;
+}
+
+// Fraction of pixels with a visible change in at least one channel.
+double Difference(const Image& a, const Image& b) {
+    Require(a.width == b.width && a.height == b.height, "Viewport size changed");
+    size_t changed = 0;
+    for (size_t i = 0; i < a.pixels.size(); i += 3) {
+        if (std::abs(a.pixels[i] - b.pixels[i]) > 8 ||
+            std::abs(a.pixels[i + 1] - b.pixels[i + 1]) > 8 ||
+            std::abs(a.pixels[i + 2] - b.pixels[i + 2]) > 8) ++changed;
+    }
+    return double(changed) / (a.width * a.height);
+}
+
+bool HasPass(const FrameGraph& graph, const char* name) {
+    return std::any_of(graph.passes.begin(), graph.passes.end(), [name](const auto& pass) { return pass.name == name; });
+}
+
+double MeanDelta(const Image& a, const Image& b) {
+    Require(a.width == b.width && a.height == b.height, "Viewport size changed");
+    double sum = 0;
+    for (size_t i = 0; i < a.pixels.size(); ++i)
+        sum += std::abs(a.pixels[i] - b.pixels[i]);
+    return sum / a.pixels.size();
+}
+
+double MeanRgb(const Image& image) {
+    double sum = 0;
+    for (const auto value : image.pixels) sum += value;
+    return sum / image.pixels.size();
+}
+
+void MeasureDdgi(const FrameGraph& graph, const DdgiStatus& status, const fs::path& path, auto& tick,
+    const char* label = nullptr) {
+    auto last = graph.frame;
+    const bool sleeping = status.sleeping;
+    std::ofstream csv(path);
+    csv << "frame,placement_ms,trace_ms,integrate_ms,composite_ms,total_ms\n";
+    std::vector<double> times;
+    for (int i = 0; i < 64 && times.size() < 32; ++i) {
+        tick();
+        Require(!HasPass(graph, "Ray Query build TLAS"), "DDGI rebuilt the static TLAS");
+        Require(status.sleeping == sleeping && (sleeping || status.statsReady) && !status.placementRays,
+            "Static probe updates changed during timing");
+        if (sleeping) {
+            Require(!status.updated && !status.rayCount && !HasPass(graph, "DDGI placement") &&
+                !HasPass(graph, "DDGI trace") && !HasPass(graph, "DDGI integrate") &&
+                HasPass(graph, "DDGI composite") && !HasPass(graph, "SSGI ray trace"),
+                "Sleeping probes reissued rays or lost their cached lighting");
+        }
+        if (graph.frame == last || graph.timingState != FrameGraph::TimingState::Ready) continue;
+        last = graph.frame;
+        double placement = 0, trace = 0, integrate = 0, composite = 0;
+        for (const auto& pass : graph.passes) {
+            if (pass.name == "DDGI placement") placement = pass.gpu.milliseconds.value_or(0);
+            if (pass.name == "DDGI trace") trace = pass.gpu.milliseconds.value_or(0);
+            if (pass.name == "DDGI integrate") integrate = pass.gpu.milliseconds.value_or(0);
+            if (pass.name == "DDGI composite") composite = pass.gpu.milliseconds.value_or(0);
+        }
+        if (composite <= 0 || (!sleeping && (trace <= 0 || integrate <= 0))) continue;
+        times.push_back(placement + trace + integrate + composite);
+        csv << graph.frame << ',' << placement << ',' << trace << ',' << integrate << ',' << composite
+            << ',' << times.back() << '\n';
+    }
+    if (!times.empty()) {
+        std::sort(times.begin(), times.end());
+        std::cout << (label ? label : sleeping ? "DDGI sleep" : status.nearCount ? "DDGI near" : "DDGI") << " passes 1280x720 n="
+            << times.size() << " median_ms="
+            << (times[(times.size() - 1) / 2] + times[times.size() / 2]) * 0.5
+            << " p95_ms=" << times[(times.size() * 95 - 1) / 100] << std::endl;
+    } else std::cout << "DDGI GPU timestamps unavailable" << std::endl;
+}
+
+struct DdgiViews { Image lit, indirect, late; };
+
+DdgiViews CheckBounceModes(UserState& state, auto& capture) {
+    auto& gi = state.render.ddgi;
+    const auto original = gi;
+    const auto& stats = state.capabilities.ddgi;
+    // Equal frame counts after reset give all variants the same sample rotations.
+    auto resetAndCapture = [&](const char* name) {
+        ++state.editor.ddgiResetSequence;
+        return capture(name, 8u);
+    };
+    gi.indirectOnly = false;
+    gi.relocation = gi.classification = gi.multiBounce = false;
+    resetAndCapture("phase2-lit");
+    gi.indirectOnly = true;
+    const auto phase2 = resetAndCapture("phase2");
+    Require(stats.statsReady && !stats.relocated && !stats.inactive &&
+        stats.rayCount == stats.updated * gi.raysPerProbe, "Phase 2 did not restore the full probe budget");
+    gi.relocation = gi.classification = true;
+    const auto single = resetAndCapture("single");
+    gi.multiBounce = true;
+    gi.feedback = 0;
+    const auto zero = resetAndCapture("feedback-zero");
+    Require(MeanDelta(zero, single) < 0.1, "Zero feedback changed the single-bounce result");
+    gi.feedback = original.feedback;
+    auto bounce = resetAndCapture("bounce");
+    const auto settled = capture("converged", 12u);
+    auto late = capture("late", 12u);
+    const auto gain = MeanRgb(bounce) - MeanRgb(single);
+    const auto drift = MeanDelta(settled, late);
+    std::cout << "DDGI mean RGB8 phase2=" << MeanRgb(phase2) << " single=" << MeanRgb(single)
+        << " multi=" << MeanRgb(bounce) << " gain=" << gain << " late drift=" << drift << std::endl;
+    // At native strength a diffuse bounce in a dark room may only add a few
+    // display levels. Require broad positive gain, then test the same pair at
+    // a common higher display strength for high-contrast signal separation.
+    size_t brighter = 0;
+    for (size_t i = 0; i < single.pixels.size(); i += 3)
+        if (bounce.pixels[i] > single.pixels[i] + 1 || bounce.pixels[i+1] > single.pixels[i+1] + 1 ||
+            bounce.pixels[i+2] > single.pixels[i+2] + 1) ++brighter;
+    const double coverage = double(brighter) / (single.width * single.height);
+    std::cout << "DDGI positive RGB8 gain above one level=" << coverage << std::endl;
+    Require(gain > 0.02 && gain > 0.01 * MeanRgb(single) && coverage > 0.05, "No broad multi-bounce contribution");
+    Require(drift < 6 && MeanRgb(late) < 1.2 * MeanRgb(settled), "Indirect feedback failed to settle");
+    gi.intensity = 4;
+    gi.multiBounce = false;
+    const auto highSingle = resetAndCapture("single-x4");
+    gi.multiBounce = true;
+    const auto highBounce = resetAndCapture("bounce-x4");
+    Require(Difference(highBounce, highSingle) > 0.0001, "No high-contrast multi-bounce contribution");
+    gi.intensity = original.intensity;
+
+    gi.indirectOnly = false;
+    auto lit = resetAndCapture("phase3");
+    gi.showProbes = true;
+    const auto overlay = resetAndCapture("probes");
+    gi.showProbes = false;
+    const auto restored = resetAndCapture("probes-off");
+    std::cout << "DDGI probe overlay changed fraction=" << Difference(overlay, lit) << std::endl;
+    Require(Difference(overlay, lit) > 0.0001 && MeanDelta(restored, lit) < 0.1,
+        "Probe visualization is missing or changed the normal rendering");
+    gi = original;
+    return {std::move(lit), std::move(bounce), std::move(late)};
+}
+
+void CheckNearField(UserState& state, glm::mat4& camera, const DdgiViews& single, const FrameGraph& graph,
+    const fs::path& timings, auto& tick, auto& capture) {
+    auto& gi = state.render.ddgi;
+    const auto original = gi;
+    const auto originalCamera = camera;
+    const auto& stats = state.capabilities.ddgi;
+    const auto& as = state.capabilities.rayQuery;
+    const auto tlas = as.tlasBuilds;
+    const auto blas = as.blasBuilds;
+    const uint32_t count = gi.counts[0] * gi.counts[1] * gi.counts[2];
+    const uint32_t budget = gi.probesPerFrame;
+    Require(!gi.nearField && !stats.nearCount && !stats.nearUpdated && !stats.nearValid,
+        "The optional near field changed the default single grid");
+
+    // Both variants receive 48 frames with the same total ray budget. The two
+    // grids get four sweeps each, while the phase 3 reference gets eight.
+    auto matched = [&](const char* name, bool isolated) {
+        gi.indirectOnly = isolated;
+        ++state.editor.ddgiResetSequence;
+        return capture(name, 8u);
+    };
+    gi.nearField = true;
+    const auto nearLit = matched("near-lit", false);
+    Require(stats.nearCount == count && stats.nearValid == count && stats.probeCount == 2 * count &&
+        stats.valid == stats.probeCount && stats.updated == budget && stats.nearUpdated == budget / 2 &&
+        stats.statsReady && stats.rayCount && stats.rayCount <= budget * gi.raysPerProbe &&
+        stats.inactive + stats.relocated <= stats.probeCount, "Incorrect two-grid DDGI budget");
+    std::cout << "DDGI near probes=" << stats.nearValid << " total=" << stats.valid
+        << " near updated=" << stats.nearUpdated << " total updated=" << stats.updated
+        << " rays=" << stats.rayCount << " bytes=" << stats.bytes << std::endl;
+    MeasureDdgi(graph, stats, timings, tick);
+    gi.showProbes = true;
+    const auto markers = matched("near-probes", false);
+    gi.showProbes = false;
+    const auto nearIndirect = matched("near-indirect", true);
+    const auto litDelta = MeanDelta(nearLit, single.lit);
+    const auto indirectDelta = MeanDelta(nearIndirect, single.indirect);
+    std::cout << "DDGI single/near mean absolute RGB8 change lit=" << litDelta << " indirect="
+        << indirectDelta << " markers=" << Difference(markers, nearLit) << std::endl;
+    Require(litDelta > 0.01 && indirectDelta > 0.05 && MeanRgb(nearIndirect) > 1 &&
+        Difference(markers, nearLit) > 0.0001, "Missing near-field lighting or markers");
+    // Compare two fine spacings at the exact same per-grid sample count. A
+    // slower coarse-grid sweep alone must not satisfy the lighting test.
+    gi.nearScale = 0.25f;
+    const auto tight = matched("near-tight", true);
+    Require(MeanDelta(tight, nearIndirect) > 0.05, "Changing fine probe spacing had no effect");
+    gi.nearScale = original.nearScale;
+
+    // Manual bounds put the camera in the middle of an axis-aligned grid with
+    // exactly 1 m fine spacing, independent of the authored scene extents.
+    gi.autoBounds = false;
+    gi.center = {camera[3].x, camera[3].y, camera[3].z};
+    gi.size = {32, 16, 24};
+    const uint32_t slab = gi.counts[1] * gi.counts[2];
+    const auto manual = capture("near-manual", 6u);
+    const auto inactive = stats.inactive;
+    const auto relocated = stats.relocated;
+    camera[0] *= -1;
+    camera[2] *= -1;
+    tick();
+    Require(!stats.scrolled && stats.valid == 2 * count && !stats.placementRays,
+        "A camera rotation invalidated the world-space near grid");
+    camera = originalCamera;
+    auto moveTo = [&](float x, uint32_t minSlabs, uint32_t maxSlabs) {
+        camera[3].x = originalCamera[3].x + x;
+        tick();
+        const auto entering = stats.scrolled;
+        std::cout << "DDGI scroll x=" << x << " entering=" << entering << " near valid="
+            << stats.nearValid << " of " << stats.nearCount << std::endl;
+        Require(entering % slab == 0 && entering >= minSlabs * slab && entering <= maxSlabs * slab,
+            "Near-field scrolling replaced the wrong slabs");
+        // Only newly exposed probes lose history. They must be visited before
+        // any overlapping near probe, without taking the far grid's budget.
+        for (auto pending = entering;;) {
+            pending -= std::min(pending, budget / 2);
+            Require(stats.nearValid == count - pending && stats.valid == 2 * count - pending &&
+                stats.updated == budget && stats.nearUpdated == budget / 2,
+                "The near grid lost overlapping history or failed to prioritize missing probes");
+            if (!pending) break;
+            tick();
+            Require(!stats.scrolled, "A stationary camera triggered a second scroll");
+        }
+    };
+    moveTo(3, 3, 3);
+    moveTo(0, 3, 3);
+    moveTo(160, 7, 8);
+    moveTo(320, 0, 0); // Outside the same clamped edge.
+    moveTo(-320, 14, 16);
+    moveTo(0, 7, 8);
+    const auto returned = capture("near-returned", 6u);
+    std::cout << "DDGI scroll return mean absolute RGB8 change=" << MeanDelta(manual, returned) << std::endl;
+    Require(stats.statsReady && !stats.placementRays && stats.inactive == inactive && stats.relocated == relocated &&
+        MeanDelta(manual, returned) < 8 && as.tlasBuilds == tlas && as.blasBuilds == blas,
+        "Near-field scrolling did not settle or rebuilt scene geometry");
+
+    gi.nearBudget = 0.25f;
+    tick();
+    Require(stats.nearUpdated == budget / 4 && stats.updated == budget, "Near budget split was ignored");
+    // Roll two axes at once before the first slab can finish. The corner
+    // belongs to both slabs and must only be retired once.
+    camera[3].x += 2;
+    camera[3].z -= 2;
+    tick();
+    const uint32_t entering = count - (gi.counts[0] - 2) * gi.counts[1] * (gi.counts[2] - 2);
+    Require(stats.scrolled == entering && stats.nearValid == count - entering + budget / 4,
+        "Diagonal scroll invalidated the wrong cells");
+    camera = originalCamera;
+    tick();
+    Require(stats.scrolled == entering && stats.nearValid == count - entering + budget / 4,
+        "Reversing an incomplete scroll lost overlapping history");
+    gi.counts = {3, 2, 3};
+    gi.nearBudget = 0.8f;
+    capture("near-small");
+    Require(stats.updated == 36 && stats.nearUpdated == 18 && stats.valid == 36 &&
+        stats.statsReady && stats.rayCount <= 36u * gi.raysPerProbe,
+        "Small grids scheduled duplicate probes or failed to share excess budget");
+    gi = original;
+    camera = originalCamera;
+    gi.indirectOnly = true;
+    const auto restored = capture("near-off", 8u);
+    Require(!stats.nearCount && stats.valid == count && MeanDelta(single.indirect, restored) < 0.1,
+        "Disabling the near grid did not restore the single-grid result");
+    gi = original;
+    std::cout << "PASS DDGI near field, scrolling, budget and single-grid restoration" << std::endl;
+}
+
+void CheckProbePlacement(SceneManager& scene, UserState& state, glm::mat4& camera, auto& capture) {
+    auto wall = flecs::entity::null();
+    scene.get_world().each([&](flecs::entity entity, const SceneEntityIdentity& identity) {
+        if (identity.value == "wall-red") wall = entity;
+    });
+    Require(IsEntityAlive(wall) && wall.has<MeshComponent>(), "Missing solid wall for probe placement");
+    const glm::mat4 world = wall.get<WorldTransform>().matrix;
+    const glm::mat4 local = wall.get<LocalTransform>().matrix;
+    const auto& model = *wall.get<ModelAssetReference>().asset;
+    const auto& mesh = model.model.meshes.at(wall.get<MeshComponent>().meshIndex - model.firstMesh);
+    // The central probe column sits 10 cm inside the closed slab. The other
+    // probes straddle its two faces. Use the actual transform of the rotated room.
+    Require(mesh.localAabbMin.z + 0.1f < mesh.localAabbMax.z, "Unexpected wall thickness");
+    const glm::vec3 center(world * glm::vec4(0, 0, mesh.localAabbMin.z + 0.1f, 1));
+    const auto originalCamera = camera;
+    camera = world * glm::inverse(glm::lookAt(glm::vec3(0, 0, -6), glm::vec3(0), glm::vec3(0, 1, 0)));
+    auto& gi = state.render.ddgi;
+    const auto original = gi;
+    const auto& stats = state.capabilities.ddgi;
+    const auto& as = state.capabilities.rayQuery;
+    const auto initialBuilds = as.blasBuilds;
+    gi.autoBounds = gi.relocation = gi.indirectOnly = false;
+    gi.classification = gi.showProbes = true;
+    gi.center = {center.x, center.y, center.z};
+    gi.size = {4.5f, 4.5f, 4.5f};
+    gi.counts = {3, 3, 3};
+    auto measure = [&](const char* name) {
+        capture(name);
+        std::cout << "DDGI " << name << " inactive=" << stats.inactive << " relocated=" << stats.relocated
+            << " primary rays=" << stats.rayCount << std::endl;
+        Require(stats.statsReady && stats.valid == 27 && stats.updated == 27 && stats.inactive <= 27 &&
+            stats.rayCount == (27 - stats.inactive) * gi.raysPerProbe,
+            "Inactive probes did not reduce the actual number of primary rays");
+        return stats;
+    };
+    const auto buried = measure("wall-classified");
+    Require(buried.inactive >= 3 && !buried.relocated, "Probes inside the wall were not classified");
+    gi.relocation = true;
+    const auto moved = measure("wall-relocated");
+    Require(moved.relocated && moved.inactive < buried.inactive, "Relocation did not recover embedded probes");
+    const auto top = as.tlasBuilds;
+    // No editor reset on motion. A TLAS update must invalidate old placements.
+    auto translated = local;
+    translated[3].z += 3.5f;
+    scene.set_local_transform(wall, translated);
+    const auto clear = measure("wall-away");
+    Require(as.tlasBuilds > top && clear.relocated < moved.relocated, "Probes did not react to moving the wall");
+    scene.set_local_transform(wall, local);
+    const auto restored = measure("wall-restored");
+    Require(as.blasBuilds == initialBuilds && restored.inactive == moved.inactive &&
+        restored.relocated == moved.relocated, "Restoring the wall changed the BLAS or failed to restore placement");
+    gi = original;
+    camera = originalCamera;
+}
+
+// All vertices of the chosen source must be behind the eye. Changing its
+// emission cannot change the G-buffer or directly contribute to the viewport.
+void CheckOffscreenBounce(SceneManager& scene, UserState& state, glm::mat4& camera, auto& capture,
+    auto& tick, RenderSystem& renderer, const fs::path& output) {
+    auto wall = flecs::entity::null();
+    scene.get_world().each([&](flecs::entity entity, const SceneEntityIdentity& identity) {
+        if (identity.value == "wall-red") wall = entity;
+    });
+    Require(IsEntityAlive(wall) && wall.has<MaterialComponent>(), "Missing Color Room wall");
+    const auto original = camera;
+    const auto transform = wall.get<WorldTransform>().matrix;
+    camera = transform * glm::inverse(glm::lookAt(glm::vec3(0, -2, -3),
+        glm::vec3(0, -2, -12), glm::vec3(0, 1, 0)));
+    const auto& asset = *wall.get<ModelAssetReference>().asset;
+    const auto& mesh = asset.model.meshes.at(wall.get<MeshComponent>().meshIndex - asset.firstMesh);
+    const glm::mat4 localToEye = glm::inverse(camera) * transform;
+    Require(!mesh.positions.empty() && std::all_of(mesh.positions.begin(), mesh.positions.end(),
+        [&](glm::vec3 p) { return (localToEye * glm::vec4(p, 1)).z > 0.0f; }), "Emitter is in front of the camera");
+
+    const auto previous = wall.get<MaterialComponent>().instance;
+    auto setEmission = [&](glm::vec3 color) {
+        auto& instance = wall.get_mut<MaterialComponent>().instance.emplace();
+        instance.metallicFactor = 0;
+        instance.emissiveFactor = color;
+        instance.properties.emissiveStrength = 4;
+        wall.modified<MaterialComponent>();
+    };
+    auto emit = [&](glm::vec3 color, const char* name, uint32_t sweeps = 2) {
+        setEmission(color);
+        ++state.editor.ddgiResetSequence;
+        return capture(name, sweeps);
+    };
+    const auto red = emit({1, 0, 0}, "offscreen-red");
+    const auto blue = emit({0, 0, 1}, "offscreen-blue");
+    // All three runs warm up with the same red emitter and sample sequence.
+    // Only the transition to blue is timed, and it must preserve the full atlas.
+    auto& gi = state.render.ddgi;
+    const auto& status = state.capabilities.ddgi;
+    const bool previousResponse = gi.fastResponse;
+    const bool previousRelight = gi.rapidRelight;
+    struct Transition { Image start, first, third; };
+    const auto switchToBlue = [&](bool fast, bool rapid = false) {
+        gi.fastResponse = fast;
+        gi.rapidRelight = rapid;
+        auto start = emit({1, 0, 0}, rapid ? "response-red-rapid" : fast ? "response-red" : "response-red-slow", 10);
+        Require(!status.responding && status.updated && status.valid == status.probeCount,
+            "Offscreen emitter did not finish warming up");
+        const auto sweep = (status.probeCount + status.updated - 1) / status.updated;
+        const auto builds = state.capabilities.rayQuery.tlasBuilds;
+        setEmission({0, 0, 1});
+        for (uint32_t i = 0; i < sweep; ++i) {
+            tick();
+            Require(status.active && status.responding == fast && status.valid == status.probeCount &&
+                state.capabilities.rayQuery.tlasBuilds == builds, "Incorrect DDGI response to an emissive edit");
+        }
+        auto result = RayQueryTestAccess::ReadViewport(renderer);
+        const std::string prefix = std::string("color-room-ddgi-response-") + (rapid ? "rapid" : fast ? "fast" : "slow");
+        Save(result, output / (prefix + ".png"));
+        for (uint32_t i = 0; i < sweep * 2; ++i) {
+            tick();
+            Require(status.responding == rapid, "Unexpected DDGI feedback response duration");
+        }
+        auto third = RayQueryTestAccess::ReadViewport(renderer);
+        Save(third, output / (prefix + "3.png"));
+        tick();
+        Require(!status.responding, "Rapid relighting did not finish after three sweeps");
+        return Transition{std::move(start), std::move(result), std::move(third)};
+    };
+    const auto [slowRed, slow, slowThird] = switchToBlue(false);
+    const auto [fastRed, fast, fastThird] = switchToBlue(true);
+    const auto [rapidRed, rapid, rapidThird] = switchToBlue(true, true);
+    gi.fastResponse = previousResponse;
+    gi.rapidRelight = previousRelight;
+    const auto target = emit({0, 0, 1}, "response-blue", 11);
+    const auto slowError = MeanDelta(slow, target), fastError = MeanDelta(fast, target);
+    std::cout << "DDGI red to blue mean absolute RGB8 error after one sweep slow=" << slowError
+        << " fast=" << fastError << std::endl;
+    Require(MeanDelta(slowRed, fastRed) < 0.1, "Fast response changed the static emitter baseline");
+    Require(slowError > 1.0 && fastError < 0.8 * slowError,
+        "Fast response failed to reduce the old emitter's color after one sweep");
+    const auto slowTail = MeanDelta(slowThird, target), fastTail = MeanDelta(fastThird, target);
+    std::cout << "DDGI red to blue mean absolute RGB8 error after three sweeps slow=" << slowTail
+        << " fast=" << fastTail << std::endl;
+    Require(fastTail < fastError && fastTail < 0.7 * slowTail, "Indirect color did not continue to converge");
+    const auto rapidError = MeanDelta(rapid, target), rapidTail = MeanDelta(rapidThird, target);
+    std::cout << "DDGI rapid relight RGB8 error first=" << rapidError << " third=" << rapidTail << std::endl;
+    Require(MeanDelta(rapidRed, fastRed) < 0.1, "Rapid relight affected steady lighting");
+    Require(rapidError < fastError && rapidTail < fastTail && rapidTail < rapidError,
+        "Rapid relight did not reduce old feedback at both checkpoints");
+    wall.get_mut<MaterialComponent>().instance = previous;
+    wall.modified<MaterialComponent>();
+    camera = original;
+    size_t changed = 0;
+    for (size_t i = 0; i < red.pixels.size(); i += 3)
+        if (red.pixels[i] > blue.pixels[i] + 12 && blue.pixels[i + 2] > red.pixels[i + 2] + 12) ++changed;
+    const auto fraction = double(changed) / (red.width * red.height);
+    std::cout << "DDGI offscreen red/blue response=" << fraction << std::endl;
+    Require(fraction > 0.01, "Visible surfaces do not respond to the offscreen emitter");
+}
+
+void CheckAdaptiveUpdates(RenderSystem& renderer, SceneManager& scene, UserState& state, glm::mat4& camera,
+    const std::string& id, const fs::path& output, const Image& continuous, auto& tick) {
+    auto& gi = state.render.ddgi;
+    const auto original = gi;
+    const auto eye = camera;
+    const auto& status = state.capabilities.ddgi;
+    const auto& graph = renderer.GetFrameGraph();
+    const auto builds = state.capabilities.rayQuery.tlasBuilds;
+    const auto save = [&](const char* name) {
+        auto image = RayQueryTestAccess::ReadViewport(renderer);
+        Save(image, output / (id + "-ddgi-" + name + ".png"));
+        return image;
+    };
+    auto waitForSleep = [&] {
+        uint32_t frames = 0;
+        do {
+            tick();
+            ++frames;
+            Require(status.active && HasPass(graph, "DDGI composite") && !HasPass(graph, "SSGI ray trace") &&
+                graph.warnings.empty(), "Adaptive DDGI lost the exclusive diffuse lighting path");
+            if (!status.nearCount && frames == 24) save("adaptive-running");
+        } while (!status.sleeping && frames < 300);
+        std::cout << "DDGI " << (gi.nearField ? "dual" : "single") << " sleep frames=" << frames
+            << " drift=" << status.drift << " threshold=" << gi.convergenceThreshold << std::endl;
+        Require(status.sleeping && status.driftReady && std::isfinite(status.drift) &&
+            status.drift >= 0 && status.drift <= gi.convergenceThreshold &&
+            status.valid == status.probeCount && !status.updated && !status.nearUpdated && !status.rayCount &&
+            !status.placementRays, "DDGI did not stop tracing after convergence");
+    };
+    gi = DdgiSettings{};
+    gi.enabled = gi.indirectOnly = true;
+    Require(gi.adaptiveUpdates, "Adaptive DDGI should default to enabled");
+    ++state.editor.ddgiResetSequence;
+    waitForSleep();
+    const auto frozen = save("sleep");
+    std::cout << "DDGI sleep vs continuous 32 sweeps mean absolute RGB8 change="
+        << MeanDelta(frozen, continuous) << std::endl;
+    Require(MeanDelta(frozen, continuous) < 8, "Sleeping discarded the converged indirect illumination");
+    // Time the normal composite, matching the continuously updated benchmark.
+    gi.indirectOnly = false;
+    for (int i = 0; i < 8; ++i) tick();
+    Require(status.sleeping, "Switching DDGI debug views woke the probe grid");
+    save("sleep-lit");
+    MeasureDdgi(graph, status, output / (id + "-ddgi-sleep-timings.csv"), tick);
+    gi.indirectOnly = true;
+    tick();
+    const auto stable = save("sleep-stable");
+    camera[0] *= -1;
+    camera[2] *= -1;
+    tick();
+    Require(status.sleeping && MeanDelta(frozen, RayQueryTestAccess::ReadViewport(renderer)) > 1.0,
+        "Sleeping must still shade new surfaces without retracing probes");
+    camera = eye;
+    tick();
+    const auto returned = save("sleep-returned");
+    std::cout << "DDGI sleep mean absolute RGB8 change static=" << MeanDelta(frozen, stable)
+        << " turn/return=" << MeanDelta(frozen, returned) << std::endl;
+    Require(status.sleeping && MeanRgb(frozen) > 1 && MeanDelta(frozen, stable) < 0.1 &&
+        MeanDelta(frozen, returned) < 0.1, "Cached indirect light was lost or changed while sleeping");
+
+    // The edited source is the actual directional light in the loaded scene.
+    auto sun = flecs::entity::null();
+    scene.get_world().each([&](flecs::entity e, const LightComponent& light) {
+        if (light.type == LightType::Directional && light.primaryDirectional) sun = e;
+    });
+    Require(IsEntityAlive(sun), "Missing primary sunlight for DDGI wake test");
+    const auto source = sun.get<LightComponent>();
+    auto changed = source;
+    changed.color = {0.05f, 0.1f, 3.0f};
+    sun.set<LightComponent>(changed);
+    tick();
+    Require(!status.sleeping && status.updated && status.valid == status.probeCount && status.responding &&
+        HasPass(graph, "DDGI trace"), "Editing sunlight did not resume DDGI with its history intact");
+    const auto sweep = (status.probeCount + status.updated - 1) / status.updated;
+    for (uint32_t i = 1; i < sweep; ++i) tick();
+    const auto awake = save("sleep-wake");
+    sun.set<LightComponent>(source);
+    Require(MeanDelta(frozen, awake) > 0.1 && state.capabilities.rayQuery.tlasBuilds == builds,
+        "New sunlight did not reach receivers or rebuilt static geometry");
+
+    if (id == "color-room") {
+        // The manual grid has 1 m near spacing and room to scroll in either direction.
+        gi.nearField = true;
+        gi.autoBounds = false;
+        gi.counts = {8, 4, 6};
+        gi.center = {eye[3].x, eye[3].y, eye[3].z};
+        gi.size = {16, 8, 12};
+        waitForSleep();
+        camera[3].x += 1;
+        tick();
+        Require(!status.sleeping && status.scrolled == 24 && status.nearUpdated && status.updated &&
+            HasPass(graph, "DDGI trace"), "Exposing a near-grid slab did not wake DDGI");
+        waitForSleep();
+        ++state.editor.ddgiResetSequence;
+        tick();
+        Require(!status.sleeping && status.valid == status.updated && status.valid < status.probeCount &&
+            HasPass(graph, "DDGI placement"), "Manual reset did not wake and clear sleeping probes");
+    }
+    camera = eye;
+    gi = original;
+    std::cout << "PASS DDGI convergence, cached shading and wake" << std::endl;
+}
+
+void CheckSkyRoof(SceneManager& scene, UserState& state, auto& capture) {
+    auto ceiling = flecs::entity::null();
+    scene.get_world().each([&](flecs::entity entity, const SceneEntityIdentity& identity) {
+        if (identity.value == "ceiling") ceiling = entity;
+    });
+    Require(IsEntityAlive(ceiling) && ceiling.has<EntityStatus>() && ceiling.get<EntityStatus>().should_render,
+        "Missing visible ceiling in Color Room");
+    auto& gi = state.render.ddgi;
+    gi.skyOnly = false;
+    gi.skyOcclusion = true;
+    // The room is about 10 m high and rotated around Y. Keep both the
+    // floor and the roof inside the same grid throughout the geometry edits.
+    const auto& roof = ceiling.get<WorldTransform>().matrix[3];
+    gi.autoBounds = false;
+    gi.center = {roof.x, roof.y - 5.f, roof.z};
+    gi.size = {52.f, 12.f, 52.f};
+    gi.hysteresis = 0.6f;
+    ++state.editor.ddgiResetSequence;
+    const auto closed = capture("sky-roof-closed", 12u);
+    const auto& stats = state.capabilities.rayQuery;
+    const auto count = stats.instanceCount;
+    const auto builds = stats.tlasBuilds;
+    // No history resets or grid refits between the three captures. Measure
+    // the same floor pixels, excluding the ceiling and the newly exposed sky.
+    ceiling.get_mut<EntityStatus>().should_render = false;
+    ceiling.modified<EntityStatus>();
+    const auto open = capture("sky-roof-open", 12u);
+    const auto openCount = stats.instanceCount;
+    ceiling.get_mut<EntityStatus>().should_render = true;
+    ceiling.modified<EntityStatus>();
+    const auto restored = capture("sky-roof-restored", 12u);
+    Require(openCount < count && stats.instanceCount == count && stats.tlasBuilds >= builds + 2,
+        "The edited ceiling did not reach the ray scene");
+    auto floorMean = [](const Image& image) {
+        const auto begin = image.pixels.size() * 3 / 4;
+        double sum = 0;
+        for (size_t i = begin; i < image.pixels.size(); ++i) sum += image.pixels[i];
+        return sum / (image.pixels.size() - begin);
+    };
+    const auto a = floorMean(closed), b = floorMean(open), c = floorMean(restored);
+    std::cout << "DDGI floor sky visibility RGB8 closed=" << a << " open=" << b
+        << " restored=" << c << std::endl;
+    Require(b > a + 2 && std::abs(c - a) < 0.5 * (b - a),
+        "Removing and restoring the ceiling did not change sky visibility on the floor");
+}
+
+void CheckSkyLighting(RenderSystem& renderer, SceneManager& scene, UserState& state, const std::string& id,
+    const fs::path& output, auto& tick, auto& capture) {
+    auto& render = state.render;
+    const auto original = render;
+    const auto& graph = renderer.GetFrameGraph();
+    const auto& status = state.capabilities.ddgi;
+    // Use fixed exposure and only opaque lighting for the controlled comparison.
+    // Authored settings get a separate comparison at the end of the scene.
+    render.environment = EnvironmentLightingSettings{};
+    render.environment.ignoreSceneOverride = render.iblEnabled = true;
+    render.environment.diffuseIntensity = id == "main" ? 0.24f : 0.18f;
+    render.bloomEnabled = render.volumetricLighting.enabled = render.ssrEnabled = false;
+    render.bloomExposure = 4.5f;
+    render.toneMapping = ToneMappingSettings{};
+    auto& gi = render.ddgi;
+    gi = DdgiSettings{};
+    gi.enabled = true;
+    gi.adaptiveUpdates = false;
+    auto matched = [&](const char* name) {
+        ++state.editor.ddgiResetSequence;
+        return capture(name, 12u);
+    };
+    Require(gi.skyMode == DdgiSkyMode::LegacyIbl, "Old scenes must keep legacy diffuse IBL");
+    const auto legacy = matched("sky-legacy");
+    const auto rayCount = status.rayCount;
+    MeasureDdgi(graph, status, output / (id + "-ddgi-sky-legacy-timings.csv"), tick, "DDGI sky legacy");
+    // Isolate the hand-off from the ordinary bounce cache which must refill.
+    gi.intensity = 0;
+    tick();
+    const auto coldReference = RayQueryTestAccess::ReadViewport(renderer);
+    gi.skyMode = DdgiSkyMode::Ddgi;
+    tick();
+    const auto first = RayQueryTestAccess::ReadViewport(renderer);
+    Save(first, output / (id + "-ddgi-sky-initial.png"));
+    std::cout << "DDGI sky cold switch RGB8 delta=" << MeanDelta(coldReference, first) << std::endl;
+    Require(status.active && status.valid && status.valid < status.probeCount && MeanDelta(coldReference, first) < 0.5,
+        "The partial probe grid left dark patches on a cold switch");
+    gi.intensity = 1;
+    const auto lit = matched("sky-ddgi");
+    std::cout << "DDGI sky lit RGB8 legacy=" << MeanRgb(legacy) << " ddgi=" << MeanRgb(lit)
+        << " delta=" << MeanDelta(legacy, lit) << " rays=" << status.rayCount << " bytes=" << status.bytes << std::endl;
+    Require(status.statsReady && status.rayCount == rayCount && rayCount > 0 &&
+        MeanRgb(lit) > 1 && MeanDelta(legacy, lit) > 0.1,
+        "Missing diffuse sky takeover or a changed DDGI ray budget");
+    // Compare background samples only. Bloom, volumetric lighting and
+    // temporal antialiasing are off so foreground changes cannot bleed in.
+    const auto depth = RayQueryTestAccess::Read(renderer, true);
+    Require(depth.size() * 3 == lit.pixels.size(), "Depth and sky capture resolutions differ");
+    size_t background = 0;
+    double skyDelta = 0;
+    for (size_t i = 0; i < depth.size(); ++i) {
+        if (std::bit_cast<float>(depth[i]) < 1.f) continue;
+        ++background;
+        for (int c = 0; c < 3; ++c) skyDelta += std::abs(legacy.pixels[i * 3 + c] - lit.pixels[i * 3 + c]);
+    }
+    skyDelta /= 3 * std::max<size_t>(1, background);
+    std::cout << "DDGI skybox pixels=" << background << " RGB8 delta=" << skyDelta << std::endl;
+    Require((id != "color-room" || background > 1000) && skyDelta < 1, "Sky takeover affected the visible skybox");
+    MeasureDdgi(graph, status, output / (id + "-ddgi-sky-timings.csv"), tick, "DDGI sky enabled");
+    const float specular = render.environment.specularIntensity;
+    render.environment.specularIntensity = 0;
+    const auto noSpecular = matched("sky-no-specular");
+    std::cout << "DDGI sky specular IBL RGB8 delta=" << MeanDelta(lit, noSpecular) << std::endl;
+    Require(MeanDelta(lit, noSpecular) > 0.01, "Diffuse takeover suppressed specular IBL");
+    render.environment.specularIntensity = specular;
+    gi.skyContribution = 0;
+    const auto zeroContribution = matched("sky-zero-contribution");
+    std::cout << "DDGI sky legacy / zero contribution RGB8 delta=" << MeanDelta(legacy, zeroContribution) << std::endl;
+    Require(MeanDelta(legacy, zeroContribution) < 0.5, "Zero takeover failed to restore legacy IBL");
+    gi.skyContribution = 1;
+    gi.skyOnly = true;
+    const auto only = matched("sky-only");
+    gi.intensity = DdgiSettings::kMaxIntensity;
+    const auto maxGain = matched("sky-only-max-gain");
+    Require(MeanRgb(only) > 0.1 && MeanDelta(only, maxGain) < 0.1, "Sky irradiance depends on DDGI strength");
+    gi.intensity = 1;
+    gi.skyRadianceClamp = DdgiSettings::kMinRadianceClamp;
+    const auto clamped = matched("sky-clamped");
+    Require(MeanRgb(clamped) <= MeanRgb(only) + 0.1, "Lower sky clamp increased irradiance");
+    gi.skyRadianceClamp = DdgiSettings{}.skyRadianceClamp;
+    gi.skyIntensity = 0;
+    const auto black = matched("sky-zero-intensity");
+    std::cout << "DDGI sky isolated mean RGB8 unit=" << MeanRgb(only) << " clamped=" << MeanRgb(clamped) << " zero=" << MeanRgb(black)
+        << " gain delta=" << MeanDelta(only, maxGain) << std::endl;
+    Require(MeanRgb(black) < 0.5, "Disabled sky injection left stale irradiance in the sky-only view");
+    gi.skyIntensity = 1;
+    render.iblEnabled = false;
+    const auto noIbl = matched("sky-ibl-off");
+    std::cout << "DDGI sky IBL disabled RGB8 mean=" << MeanRgb(noIbl) << std::endl;
+    Require(MeanRgb(noIbl) < 0.5, "IBL master switch did not disable DDGI sky injection");
+    render.iblEnabled = true;
+    gi.skyOnly = false;
+    gi.skyOcclusion = true;
+    const auto visibility = matched("sky-visibility");
+    const auto [low, high] = std::minmax_element(visibility.pixels.begin(), visibility.pixels.end());
+    Require(*high - *low > 8, "Missing directional sky visibility");
+    render.bloomExposure = 0.5f;
+    render.toneMapping.acesEnabled = false;
+    const auto unchanged = matched("sky-visibility-low-exposure");
+    Require(MeanDelta(visibility, unchanged) < 0.1, "Scene exposure changed the sky visibility display");
+    render.bloomExposure = 4.5f;
+    render.toneMapping = ToneMappingSettings{};
+    // A settled atlas must keep responding to receiver-only controls without
+    // retracing. Changes to the source environment must wake both levels.
+    gi.nearField = gi.adaptiveUpdates = true;
+    gi.skyOcclusion = false;
+    gi.skyOnly = true;
+    unsigned frames = 0;
+    do {
+        tick();
+        ++frames;
+    } while (!status.sleeping && frames < 360);
+    std::cout << "DDGI sky dual sleep frames=" << frames << " drift=" << status.drift << std::endl;
+    Require(status.sleeping && status.nearValid && !status.rayCount && !status.updated && graph.warnings.empty(),
+        "The two sky layers failed to settle");
+    const auto settled = RayQueryTestAccess::ReadViewport(renderer);
+    gi.skyIntensity = 4;
+    tick();
+    const auto boosted = RayQueryTestAccess::ReadViewport(renderer);
+    Require(status.sleeping && MeanRgb(boosted) > MeanRgb(settled) + 0.1,
+        "Sky intensity failed to update from the sleeping atlas");
+    render.environment.rotationDegrees = 90;
+    tick();
+    Require(!status.sleeping && status.updated && status.nearUpdated && status.responding && graph.warnings.empty(),
+        "Rotating the sky did not wake both grids");
+    render.environment.rotationDegrees = 0;
+    gi.skyIntensity = 1;
+    gi.nearField = gi.adaptiveUpdates = gi.skyOnly = false;
+    if (id == "color-room") CheckSkyRoof(scene, state, capture);
+
+    // Outside a manual volume, even a full takeover must match ordinary IBL.
+    gi.skyOcclusion = false;
+    gi.autoBounds = false;
+    gi.center = {1000.f, 1000.f, 1000.f};
+    gi.skyMode = DdgiSkyMode::LegacyIbl;
+    const auto outsideLegacy = capture("sky-legacy-outside");
+    gi.skyMode = DdgiSkyMode::Ddgi;
+    const auto outside = capture("sky-ddgi-outside");
+    std::cout << "DDGI sky outside RGB8 delta=" << MeanDelta(outsideLegacy, outside) << std::endl;
+    Require(MeanDelta(outsideLegacy, outside) < 0.5 && status.inactive == status.probeCount && !status.rayCount,
+        "Outside receivers lost legacy diffuse lighting");
+    render = original;
+    std::cout << "PASS DDGI sky takeover, visibility and fallback" << std::endl;
+}
+
+void CheckDdgi(RenderSystem& renderer, SceneManager& scene, UserState& state, glm::mat4& camera,
+    const std::string& id, const fs::path& output, const Image& baseline, bool hardware, auto& tick) {
+    auto& settings = state.render.ddgi;
+    const auto original = settings;
+    const auto& status = state.capabilities.ddgi;
+    const auto& as = state.capabilities.rayQuery;
+    const auto& graph = renderer.GetFrameGraph();
+    Require(!status.active && !HasPass(graph, "DDGI trace"), "DDGI ran before activation");
+    settings = DdgiSettings{};
+    settings.enabled = true;
+    // Keep the continuous-update reference and earlier sweep tests deterministic.
+    settings.adaptiveUpdates = false;
+    const uint32_t count = settings.counts[0] * settings.counts[1] * settings.counts[2];
+    const auto sweep = (count + settings.probesPerFrame - 1) / settings.probesPerFrame;
+    auto capture = [&](const std::string& name, uint32_t sweeps = 2) {
+        // Allow both the probe sweeps and frame-slot counter readbacks to finish.
+        for (uint32_t i = 0; i < std::max(8u, sweeps * sweep); ++i) tick();
+        const bool active = hardware && settings.enabled;
+        if (status.active != active) std::cerr << name << ": " << status.message << std::endl;
+        Require(status.active == active && HasPass(graph, "DDGI placement") == active &&
+            HasPass(graph, "DDGI trace") == active &&
+            HasPass(graph, "DDGI integrate") == active && HasPass(graph, "DDGI composite") == active,
+            "Wrong DDGI pass selection");
+        Require(!HasPass(graph, "Ray Query trace"), "DDGI triggered the full-screen ray diagnostic");
+        Require(state.render.ssgi.enabled && HasPass(graph, "SSGI ray trace") != active, "Incorrect SSGI fallback");
+        for (const auto& warning : graph.warnings) std::cerr << warning << std::endl;
+        Require(graph.warnings.empty(), "DDGI frame graph warning");
+        auto image = RayQueryTestAccess::ReadViewport(renderer);
+        Save(image, output / (id + "-ddgi-" + name + ".png"));
+        return image;
+    };
+    const auto lit = capture("lit");
+    if (hardware) {
+        std::cout << "DDGI probes=" << status.probeCount << " valid=" << status.valid
+            << " updated=" << status.updated << " rays=" << status.rayCount << " bytes=" << status.bytes
+            << " inactive=" << status.inactive << " relocated=" << status.relocated << std::endl;
+        Require(status.probeCount == count && status.valid == count && status.bytes &&
+            status.updated == uint32_t(settings.probesPerFrame) &&
+            status.statsReady && status.rayCount && status.rayCount <= status.updated * settings.raysPerProbe &&
+            status.rayCount % settings.raysPerProbe == 0 && status.inactive + status.relocated <= count,
+            "Incorrect DDGI probe budget");
+        const auto builds = as.tlasBuilds;
+        const auto bottomBuilds = as.blasBuilds;
+        MeasureDdgi(graph, status, output / (id + "-ddgi-timings.csv"), tick);
+
+        // Keep SSGI requested throughout. Zero intensity isolates the exact
+        // same Deferred base lighting without accidentally adding SSGI.
+        settings.intensity = 0;
+        const auto direct = capture("base");
+        settings.indirectOnly = true;
+        const auto black = capture("zero");
+        settings.intensity = 1;
+        const auto indirect = capture("indirect");
+        const auto stable = capture("stable");
+        camera[0] *= -1;
+        camera[2] *= -1;
+        const auto back = capture("back");
+        camera[0] *= -1;
+        camera[2] *= -1;
+        const auto returned = capture("returned");
+        std::cout << "DDGI mean absolute RGB8 change lit/base=" << MeanDelta(lit, direct)
+            << " indirect/zero=" << MeanDelta(indirect, black) << " static=" << MeanDelta(stable, indirect)
+            << " turn/return=" << MeanDelta(stable, returned) << std::endl;
+        Require(MeanDelta(lit, direct) > 0.3 && MeanDelta(indirect, black) > 1.0, "No diffuse bounce in the viewport");
+        Require(MeanDelta(back, stable) > 1, "Camera rotation did not change visible receivers");
+        Require(MeanDelta(stable, indirect) < 6 && MeanDelta(stable, returned) < 8, "Unstable DDGI with static lighting");
+        Require(as.tlasBuilds == builds && as.blasBuilds == bottomBuilds, "Camera motion rebuilt DDGI geometry");
+        ++state.editor.ddgiResetSequence;
+        tick();
+        Require(status.valid == status.updated && status.valid < count, "Probe history reset was ignored");
+        uint32_t peakPlacement = 0;
+        for (uint32_t i = 0; i < 2 * sweep; ++i) {
+            tick();
+            if (status.statsReady) peakPlacement = std::max(peakPlacement, status.placementRays);
+        }
+        std::cout << "DDGI peak placement rays after reset=" << peakPlacement << std::endl;
+        Require(peakPlacement && peakPlacement <= 52 * status.updated, "Placement was skipped or exceeded its budget");
+        const auto defaults = settings;
+        bool surveyed = false;
+        for (uint32_t i = 0; i < 2 * sweep; ++i) {
+            settings.feedback += 0.01f;
+            settings.clearance += 0.005f;
+            tick();
+            Require(status.valid == count, "Live tuning restarted the probe sweep");
+            surveyed |= status.statsReady && status.placementRays > 0;
+        }
+        Require(surveyed, "Clearance edits did not refresh cached probe placements");
+        settings = defaults;
+        const auto singleGrid = CheckBounceModes(state, capture);
+        CheckNearField(state, camera, singleGrid, graph, output / (id + "-ddgi-near-timings.csv"), tick, capture);
+        CheckAdaptiveUpdates(renderer, scene, state, camera, id, output, singleGrid.late, tick);
+        CheckSkyLighting(renderer, scene, state, id, output, tick, capture);
+        if (id == "color-room") {
+            CheckOffscreenBounce(scene, state, camera, capture, tick, renderer, output);
+            CheckProbePlacement(scene, state, camera, capture);
+        }
+
+        settings.counts = {8, 4, 6};
+        settings.raysPerProbe = 32;
+        settings.probesPerFrame = 64;
+        capture("low-budget");
+        Require(status.probeCount == 192 && status.updated == 64 && status.statsReady &&
+            status.rayCount && status.rayCount <= 2048 && status.rayCount % 32 == 0, "DDGI budget change ignored");
+        settings.autoBounds = false;
+        settings.center = {1000, 1000, 1000};
+        const auto outside = capture("outside");
+        Require(MeanDelta(outside, black) < 0.5, "Indirect light leaked outside the manual volume");
+        Require(status.statsReady && status.inactive == status.probeCount && !status.rayCount,
+            "Distant empty cells still traced lighting rays");
+
+        // The regular editor can start with SSGI disabled. No motion-vector
+        // or screen-space GI resources should be required for probe shading.
+        settings.autoBounds = true;
+        state.render.ssgi.enabled = false;
+        for (bool taa : {false, true}) {
+            state.render.taaEnabled = taa;
+            for (int i = 0; i < 12; ++i) tick();
+            Require(status.active && status.valid == status.probeCount && HasPass(graph, "DDGI composite") &&
+                !HasPass(graph, "SSGI ray trace") && graph.warnings.empty(), "DDGI depends on SSGI");
+            const auto standalone = RayQueryTestAccess::ReadViewport(renderer);
+            Require(MeanDelta(standalone, black) > 1, "Missing standalone probe lighting");
+        }
+        state.render.taaEnabled = false;
+        state.render.ssgi.enabled = true;
+        std::cout << "PASS standalone DDGI with and without TAA" << std::endl;
+    } else {
+        Require(!status.bytes && !as.bytes && Difference(lit, baseline) < 0.02, "Unavailable DDGI did not fall back to SSGI");
+        settings.showProbes = settings.nearField = true;
+        const auto fallback = capture("fallback-stable", 4);
+        Require(!status.statsReady && !status.rayCount && !status.placementRays && !status.nearCount &&
+            MeanDelta(lit, fallback) < 1, "Probe visualization changed fallback lighting");
+        settings.skyMode = DdgiSkyMode::Ddgi;
+        settings.skyOnly = true;
+        const auto skyFallback = capture("sky-fallback");
+        Require(!status.active && !status.bytes && MeanDelta(fallback, skyFallback) < 1,
+            "An unavailable probe sky mode modified the fallback viewport");
+    }
+    settings = original;
+    const auto off = capture("off");
+    Require(!status.bytes && !status.statsReady && Difference(off, baseline) < 0.02,
+        "Disabling DDGI did not restore the SSGI viewport");
+    std::cout << "PASS DDGI " << id << (hardware ? " hardware" : " fallback") << std::endl;
+}
+
+int main(int argc, char** argv) try {
+    const auto args = apps::CommandLinePaths(argc, argv);
+    const auto output = fs::absolute(args.at(1));
+    const bool hardware = args.at(2) == "hardware";
+    apps::UseRepositoryAssets(args.front());
+    const auto project = ProjectDescriptor::Load("Projects/Sponza/Sponza.steerproj");
+    Require(project.scenes.at(0).id == "main" && project.scenes.at(2).id == "color-room",
+        "Expected Sponza levels 1 and 3 to be Main and Color Room");
+    fs::current_path(project.assetRoot.parent_path());
+
+    UserState state;
+    auto rendererState = state.Renderer();
+    auto sceneState = state.Scene();
+    SceneManager scene;
+    scene.SetState(&sceneState);
+    scene.Init();
+    bool running = true;
+    RenderSystem renderer(running, &scene);
+    renderer.SetState(&rendererState);
+    renderer.ConfigureHost(false, false, false);
+    renderer.SetSkyboxPath(SceneSkyboxPath(project.assetRoot, project.Scene("main").path));
+    renderer.Init();
+    ImGui::GetIO().IniFilename = nullptr;
+    auto window = renderer.GetGLFWWindow();
+    glfwSetWindowAttrib(window, GLFW_DECORATED, GLFW_FALSE);
+    glfwSetWindowSize(window, 1280, 720);
+    renderer.SetFrameGraphProfiling(true);
+    Require(state.editor.rayQueryView == RayQueryView::Off, "Debug view must default to off");
+    Require(!state.render.ddgi.enabled, "DDGI must default to off");
+
+    uint64_t mainTriangles = 0;
+    for (const std::string id : {"main", "color-room"}) {
+        std::cout << "Loading Sponza / " << id << std::endl;
+        if (id == "color-room") {
+            // Reuse the device and renderer so a stale TLAS from Main will be observable.
+            renderer.ClearSceneTransientResources();
+            scene.Shutdown();
+            scene.Init();
+            renderer.SetActiveScene(&scene, nullptr);
+        }
+        InstantiateSceneDocument(project.ReadScene(id), scene, renderer);
+        const auto authoredGi = state.render.ddgi;
+        const auto authoredEnvironment = state.render.environment;
+        const auto authoredFog = state.render.volumetricLighting;
+        // Keep the original benchmark lighting stable across editor saves.
+        // The live scene's lighting gets its own comparison below.
+        if (id == "main") {
+            state.render.environment.diffuseIntensity = 0.24f;
+            state.render.volumetricLighting.density = 0.007f;
+            state.render.volumetricLighting.scatteringStrength = 0.42f;
+        }
+        // The authored scene can opt into DDGI. Capture a known SSGI baseline first.
+        state.render.ddgi = DdgiSettings{};
+        state.render.path = RenderPath::Deferred;
+        state.render.particlesEnabled = false;
+        state.render.vsyncEnabled = false;
+        state.render.superResolution = SuperResolution::Off;
+        state.render.taaEnabled = false;
+        state.render.eyeAdaptation.enabled = false;
+        state.render.ssgi.enabled = true;
+        state.render.ssgi.method = ScreenSpaceGiMethod::VisibilitySlices;
+        state.render.ssgi.indirectOnly = false;
+        state.editor.editorViewportGrid = false;
+        state.editor.editorViewportSkybox = true;
+        state.editor.editorViewportBackdrop = false;
+        auto camera = FindGameCameraEntity(scene.get_world()).get<GameCameraComponent>().freeTransform;
+        if (id == "main") {
+            // Look down the atrium rather than at the floor.
+            camera = glm::inverse(glm::lookAt(glm::vec3(-25.17f, 5, -2.57f),
+                glm::vec3(9.83f, 3, -3.07f), glm::vec3(0, 1, 0)));
+        }
+        const auto& stats = state.capabilities.rayQuery;
+        const auto& graph = renderer.GetFrameGraph();
+        auto tick = [&] {
+            glfwPollEvents();
+            scene.Update(0);
+            state.camera.RequestFree();
+            Require(state.camera.SetFreeTransform(camera), "Set test camera");
+            renderer.Update(0);
+            Require(running, "Renderer stopped");
+        };
+        if (id == "color-room" && hardware) {
+            // Main was still tracing when this scene was loaded.
+            for (int i = 0; i < 4; ++i) tick();
+            Require(stats.active && stats.triangleCount != mainTriangles, "Stale TLAS after scene switch");
+            state.editor.rayQueryView = RayQueryView::Off;
+        }
+        for (int i = 0; i < 12; ++i) tick();
+        std::cout << "Device " << graph.profileContext.device << " / " << stats.message << std::endl;
+        Require(state.capabilities.rayQueryEnabled == hardware, "Unexpected ray query capability");
+        Require(!stats.active && !HasPass(graph, "Ray Query trace"), "Trace pass present before activation");
+        Require(graph.profileContext.width == 1280 && graph.profileContext.height == 720, "Unexpected resolution");
+        RayQueryTestAccess::EnableCapture(renderer);
+        auto capture = [&](RayQueryView mode, const std::string& name) {
+            state.editor.rayQueryView = mode;
+            for (int i = 0; i < 8; ++i) tick();
+            const bool active = hardware && mode != RayQueryView::Off;
+            if (stats.active != active) std::cerr << name << ": " << stats.message << std::endl;
+            Require(stats.active == active && HasPass(graph, "Ray Query trace") == active, "Wrong trace state");
+            for (const auto& warning : graph.warnings) std::cerr << warning << std::endl;
+            Require(graph.warnings.empty(), "Frame graph reported a warning");
+            if (!active) Require(HasPass(graph, "SSGI ray trace"), "Lost the configured SSGI path");
+            auto image = RayQueryTestAccess::ReadViewport(renderer);
+            Save(image, output / (id + "-" + name + ".png"));
+            const auto [low, high] = std::minmax_element(image.pixels.begin(), image.pixels.end());
+            Require(*high - *low > 20, "Viewport has no contrast");
+            return image;
+        };
+
+        const auto baseline = capture(RayQueryView::Off, "raster");
+        const auto distance = capture(RayQueryView::Distance, "distance");
+        if (hardware) {
+            const auto stable = stats;
+            std::cout << "BLAS=" << stable.blasCount << " instances=" << stable.instanceCount
+                << " triangles=" << stable.triangleCount << " skipped=" << stable.skippedCount
+                << " bytes=" << stable.bytes << " BLAS builds=" << stable.blasBuilds
+                << " TLAS builds=" << stable.tlasBuilds << std::endl;
+            Require(stable.blasCount && stable.instanceCount && stable.triangleCount && stable.bytes &&
+                stable.blasBuilds && stable.tlasBuilds, "Empty acceleration structures");
+            if (id == "main") mainTriangles = stable.triangleCount;
+            else Require(stable.triangleCount != mainTriangles, "Reused Main geometry in Color Room");
+            Require(Difference(baseline, distance) > 0.10, "Distance view still shows raster lighting");
+            const auto agreement = DepthAgreement(renderer, distance, output / (id + "-raster-distance.png"));
+            std::cout << "Raster / trace distance agreement=" << agreement << std::endl;
+            // Main has foliage and alpha masks. Phase 1 only traces opaque triangles.
+            Require(agreement > (id == "main" ? 0.98 : 0.999), "Traced geometry disagrees with raster depth");
+
+            // Only the steady-state diagnostic trace is timed. Readbacks and AS builds are excluded.
+            std::vector<double> timings;
+            std::ofstream csv(output / (id + "-timings.csv"));
+            csv << "frame,trace_ms,display_ms\n";
+            auto last = graph.frame;
+            for (int i = 0; i < 64 && timings.size() < 32; ++i) {
+                tick();
+                Require(!HasPass(graph, "Ray Query build TLAS"), "Static geometry triggered a TLAS rebuild");
+                if (graph.frame == last || graph.timingState != FrameGraph::TimingState::Ready) continue;
+                last = graph.frame;
+                double trace = 0, display = 0;
+                for (const auto& pass : graph.passes) {
+                    if (pass.name == "Ray Query trace") trace = pass.gpu.milliseconds.value_or(0);
+                    if (pass.name == "Ray Query display") display = pass.gpu.milliseconds.value_or(0);
+                }
+                if (trace > 0) {
+                    timings.push_back(trace);
+                    csv << graph.frame << ',' << trace << ',' << display << '\n';
+                }
+            }
+            if (!timings.empty()) {
+                std::sort(timings.begin(), timings.end());
+                const auto median = (timings[(timings.size() - 1) / 2] + timings[timings.size() / 2]) * 0.5;
+                std::cout << "1280x720 distance trace n=" << timings.size() << " median_ms="
+                    << median << " p95_ms=" << timings[(timings.size() * 95 - 1) / 100] << std::endl;
+            } else std::cout << "GPU timestamps unavailable" << std::endl;
+
+            const auto instances = capture(RayQueryView::Instances, "instances");
+            const auto normals = capture(RayQueryView::Normals, "normals");
+            Require(Difference(instances, normals) > 0.10 && Difference(normals, distance) > 0.10,
+                "Diagnostic views do not distinguish the same geometry");
+            const auto panorama = capture(RayQueryView::Panorama, "panorama");
+            const auto original = camera;
+            camera[0] *= -1.0f;
+            camera[2] *= -1.0f;
+            const auto opposite = capture(RayQueryView::Normals, "normals-back");
+            const auto rotated = capture(RayQueryView::Panorama, "panorama-back");
+            camera = original;
+            const auto viewDelta = Difference(normals, opposite);
+            const auto panoDelta = Difference(panorama, rotated);
+            std::cout << "180 deg rotation changed normals=" << viewDelta << " panorama=" << panoDelta << std::endl;
+            Require(viewDelta > 0.01 && panoDelta < 0.0001, "Panorama depends on camera-facing geometry");
+            Require(stats.instanceCount == stable.instanceCount && stats.blasBuilds == stable.blasBuilds &&
+                stats.tlasBuilds == stable.tlasBuilds, "Camera rotation or debug selection changed the AS");
+
+            if (id == "color-room") {
+                // Hide and restore a real mesh in memory. The BLAS cache should be reusable.
+                auto ceiling = flecs::entity::null();
+                scene.get_world().each([&](flecs::entity entity, const SceneEntityIdentity& identity) {
+                    if (identity.value == "ceiling") ceiling = entity;
+                });
+                Require(IsEntityAlive(ceiling) && ceiling.has<EntityStatus>(), "Missing Color Room ceiling");
+                ceiling.get_mut<EntityStatus>().should_render = false;
+                ceiling.modified<EntityStatus>();
+                const auto hidden = capture(RayQueryView::Panorama, "panorama-open");
+                Require(stats.instanceCount < stable.instanceCount && stats.tlasBuilds > stable.tlasBuilds &&
+                    Difference(panorama, hidden) > 0.01, "Hiding the ceiling did not update geometry");
+                ceiling.get_mut<EntityStatus>().should_render = true;
+                ceiling.modified<EntityStatus>();
+                const auto restored = capture(RayQueryView::Panorama, "panorama-closed");
+                Require(stats.instanceCount == stable.instanceCount && stats.blasBuilds == stable.blasBuilds &&
+                    Difference(panorama, restored) < 0.0001, "Restoring the ceiling did not restore the TLAS");
+
+                const auto source = ceiling.get<ModelAssetReference>().asset;
+                const auto page = RayQueryTestAccess::UploadSharedPage(renderer, *source);
+                // Register bounds for the new slots. The page contains no scene instances.
+                scene.load_static_model(page->model, page->firstMesh, page->firstMaterial, RenderLayer::Default);
+                const auto count = static_cast<uint32_t>(source->model.meshes.size());
+                const auto slices = page->firstMesh + 2 * count;
+                auto remap = [&](uint32_t from, uint32_t to) {
+                    scene.get_world().each([&](MeshComponent& mesh) {
+                        Require(mesh.meshIndex - from < count, "Unexpected Color Room mesh slot");
+                        mesh.meshIndex = to + (mesh.meshIndex - from);
+                    });
+                };
+                remap(source->firstMesh, slices);
+                const auto paged = capture(RayQueryView::Panorama, "page-panorama");
+                const auto pagedNormals = capture(RayQueryView::Normals, "page-normals");
+                Require(stats.instanceCount == stable.instanceCount && stats.blasBuilds == stable.blasBuilds + count &&
+                    paged.pixels == panorama.pixels && pagedNormals.pixels == normals.pixels,
+                    "Shared-page geometry changed the Color Room trace");
+                remap(slices, source->firstMesh);
+                Require(capture(RayQueryView::Normals, "page-restored").pixels == normals.pixels,
+                    "Restoring the original mesh slots changed the trace");
+                std::cout << "PASS shared page (42 meshes, 14 offset slices)" << std::endl;
+            }
+        } else {
+            Require(!stats.blasBuilds && !stats.tlasBuilds && !stats.bytes, "Fallback built acceleration structures");
+            Require(Difference(baseline, distance) < 0.02, "Fallback changed the raster image");
+        }
+        const auto off = capture(RayQueryView::Off, "off");
+        Require(Difference(baseline, off) < 0.02, "Disabling the debug view changed the raster image");
+        Require(!stats.instanceCount && !stats.bytes, "AS still reported after disabling the diagnostic");
+        CheckDdgi(renderer, scene, state, camera, id, output, baseline, hardware, tick);
+        if (hardware && authoredGi.enabled) {
+            const auto previous = state.render;
+            state.render.environment = authoredEnvironment;
+            state.render.volumetricLighting = authoredFog;
+            auto& authored = state.render.ddgi;
+            authored = authoredGi;
+            authored.showProbes = authored.indirectOnly = false;
+            ++state.editor.ddgiResetSequence;
+            const auto& status = state.capabilities.ddgi;
+            for (int f = 0; f < 150; ++f) {
+                tick();
+                Require(status.active && !HasPass(graph, "SSGI ray trace") && graph.warnings.empty(),
+                    "Authored DDGI lighting failed");
+                if (status.sleeping) break;
+            }
+            const auto result = RayQueryTestAccess::ReadViewport(renderer);
+            Save(result, output / (id + "-ddgi-authored.png"));
+            authored.intensity = 0;
+            tick();
+            const auto reference = RayQueryTestAccess::ReadViewport(renderer);
+            Save(reference, output / (id + "-ddgi-authored-base.png"));
+            std::cout << "DDGI authored diffuse IBL=" << authoredEnvironment.diffuseIntensity
+                << " strength=" << authoredGi.intensity << " feedback=" << authoredGi.feedback
+                << " lit/zero RGB8 delta=" << MeanDelta(result, reference) << std::endl;
+            // Re-run both sky modes with the saved lighting gains and matching
+            // exposure. Include high-strength setups to detect blown highlights.
+            authored.intensity = authoredGi.intensity;
+            authored.skyContribution = 1;
+            authored.adaptiveUpdates = false;
+            auto skyCapture = [&](DdgiSkyMode mode, const char* name) {
+                authored.skyMode = mode;
+                ++state.editor.ddgiResetSequence;
+                for (unsigned i = 0; i < 72; ++i) tick();
+                Require(status.active && !HasPass(graph, "SSGI ray trace") && graph.warnings.empty(),
+                    "Authored sky comparison lost DDGI");
+                auto image = RayQueryTestAccess::ReadViewport(renderer);
+                Save(image, output / (id + "-ddgi-sky-authored-" + name + ".png"));
+                return image;
+            };
+            const auto oldSky = skyCapture(DdgiSkyMode::LegacyIbl, "legacy");
+            const auto newSky = skyCapture(DdgiSkyMode::Ddgi, "ddgi");
+            authored.skyContribution = 0.8f;
+            const auto blended = skyCapture(DdgiSkyMode::Ddgi, "blend");
+            authored.skyContribution = 1;
+            authored.skyIntensity = 4;
+            const auto boosted = skyCapture(DdgiSkyMode::Ddgi, "boost");
+            std::cout << "DDGI sky authored RGB8 takeover 80%=" << MeanRgb(blended)
+                << " intensity 4=" << MeanRgb(boosted) << std::endl;
+            auto clipped = [](const Image& image) {
+                return double(std::count(image.pixels.begin(), image.pixels.end(), 255)) / image.pixels.size();
+            };
+            std::cout << "DDGI sky authored RGB8 legacy=" << MeanRgb(oldSky) << " ddgi=" << MeanRgb(newSky)
+                << " clipped channel fraction legacy=" << clipped(oldSky) << " ddgi=" << clipped(newSky) << std::endl;
+            state.render = previous;
+        }
+        if (id == "main" && hardware) {
+            state.editor.rayQueryView = RayQueryView::Normals;
+            for (int i = 0; i < 4; ++i) tick();
+            Require(stats.active && stats.triangleCount == mainTriangles, "Could not re-enable the trace");
+        }
+        std::cout << "PASS " << id << std::endl;
+    }
+    renderer.Shutdown();
+    scene.Shutdown();
+    return 0;
+}
+catch (const std::exception& error) {
+    std::cerr << "FAIL " << error.what() << std::endl;
+    return 1;
+}

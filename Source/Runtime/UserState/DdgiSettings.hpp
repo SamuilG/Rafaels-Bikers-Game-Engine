@@ -1,0 +1,86 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <string>
+
+namespace engine {
+
+enum class DdgiSkyMode : std::uint32_t { LegacyIbl, Ddgi };
+
+struct DdgiSettings {
+    static constexpr int kMinCount = 2, kMaxCount = 32;
+    static constexpr int kMinRays = 32, kMaxRays = 128;
+    static constexpr int kMinBudget = 16, kMaxBudget = 1024;
+    static constexpr float kMaxIntensity = 8.0f;
+    static constexpr float kMaxHysteresis = 0.99f;
+    static constexpr float kMaxNormalBias = 0.5f;
+    static constexpr float kMinVisibilityPower = 1.0f, kMaxVisibilityPower = 6.0f;
+    static constexpr float kMinRadianceClamp = 0.1f, kMaxRadianceClamp = 100.0f;
+    static constexpr float kMinSize = 0.1f, kMaxSize = 10000.0f;
+    static constexpr float kMaxFeedback = 0.85f;
+    static constexpr float kMinClearance = 0.02f, kMaxClearance = 0.35f;
+    static constexpr float kMinNearScale = 0.20f, kMaxNearScale = 0.80f;
+    static constexpr float kMinNearBudget = 0.20f, kMaxNearBudget = 0.80f;
+    static constexpr float kMinConvergence = 0.001f, kMaxConvergence = 0.10f;
+
+    bool enabled = false;
+    bool indirectOnly = false;
+    float intensity = 1.0f;
+    std::array<int, 3> counts{16, 8, 12};
+    int raysPerProbe = 64;
+    int probesPerFrame = 256;
+    float hysteresis = 0.90f;
+    float normalBias = 0.20f; // Fraction of probe spacing.
+    float visibilityPower = 3.0f;
+    float radianceClamp = 12.0f;
+    bool autoBounds = true;
+    std::array<float, 3> center{0.0f, 4.0f, 0.0f};
+    std::array<float, 3> size{24.0f, 10.0f, 20.0f};
+    bool relocation = true;
+    bool classification = true;
+    bool multiBounce = true;
+    float feedback = 0.50f;
+    float clearance = 0.12f; // Fraction of the smallest spacing along any grid axis.
+    bool nearField = false;
+    float nearScale = 0.50f; // Near-grid spacing relative to the fixed grid.
+    float nearBudget = 0.50f; // Share of probesPerFrame assigned to the near grid.
+    bool fastResponse = true;
+    bool adaptiveUpdates = true;
+    float convergenceThreshold = 0.025f; // Mean relative change, displayed as a percentage.
+    bool rapidRelight = true;
+    DdgiSkyMode skyMode = DdgiSkyMode::LegacyIbl;
+    float skyIntensity = 1.0f; // Multiplier on global and diffuse environment strength.
+    float skyContribution = 1.0f; // Diffuse sky blend from legacy IBL to probes.
+    float skyRadianceClamp = 10.0f;
+    // Transient viewport diagnostics.
+    bool skyOnly = false;
+    bool skyOcclusion = false;
+    bool showProbes = false;
+
+    // Matches the DDGI composite shader's view selector.
+    std::uint32_t DebugView() const {
+        if (skyMode == DdgiSkyMode::Ddgi) {
+            if (skyOcclusion) return 3u;
+            if (skyOnly) return 2u;
+        }
+        return indirectOnly ? 1u : 0u;
+    }
+
+    bool operator==(const DdgiSettings&) const = default;
+};
+
+struct DdgiStatus {
+    bool active{};
+    std::uint32_t probeCount{}, updated{}, valid{}, rayCount{};
+    std::uint32_t nearCount{}, nearValid{}, nearUpdated{}, scrolled{}; // Subset of the totals above.
+    bool responding{};
+    bool sleeping{}, driftReady{};
+    float drift{};
+    std::uint32_t relocated{}, inactive{}, placementRays{};
+    bool statsReady{}; // GPU counters are available after the frame fence signals.
+    std::uint64_t bytes{};
+    std::string message;
+};
+
+} // namespace engine

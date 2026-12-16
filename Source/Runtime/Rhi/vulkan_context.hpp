@@ -28,6 +28,8 @@ namespace labut2
 			VkDevice device = VK_NULL_HANDLE;
 
 			std::uint32_t graphicsFamilyIndex = 0;
+			// True only when the graphics queue can build AS and run compute queries.
+			bool rayQueryEnabled = false;
 			VkQueue graphicsQueue = VK_NULL_HANDLE;
 
 			

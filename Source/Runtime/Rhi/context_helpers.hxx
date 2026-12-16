@@ -9,6 +9,7 @@
 
 #include <volk/volk.h>
 
+#include <cstdint>
 #include <string>
 #include <vector>
 #include <unordered_set>
@@ -34,6 +35,10 @@ namespace labut2
 		std::unordered_set<std::string> get_device_extensions( VkPhysicalDevice );
 
 		std::vector<char const*> check_required_device_features( VkPhysicalDevice );
+		bool supports_ray_queries(VkPhysicalDevice, std::unordered_set<std::string> const& extensions);
+		VkDevice create_device(VkPhysicalDevice, std::vector<std::uint32_t> const& queueFamilies,
+			std::vector<char const*> extensions, VkPhysicalDeviceFeatures const& features,
+			bool dlss, bool& rayQueries);
 	}
 }
 

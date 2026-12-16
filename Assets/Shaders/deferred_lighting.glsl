@@ -3,6 +3,7 @@
 #include "pbr_scene.glsl"
 const float PI = 3.14159265359;
 vec3 v2fPos;
+#define PBR_DEFERRED_LIGHTING
 #include "pbr_lighting.glsl"
 layout(location = 0) out vec4 oColor;
 layout(location = 1) out vec4 oSceneMask;
