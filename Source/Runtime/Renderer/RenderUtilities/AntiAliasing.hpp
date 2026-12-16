@@ -1,14 +1,17 @@
 #pragma once
+#ifndef GLM_ENABLE_EXPERIMENTAL
+#define GLM_ENABLE_EXPERIMENTAL
+#endif
 #include "../../Rhi/vkimage.hpp"
 #include "../../Rhi/vkbuffer.hpp"
 #include "../../Rhi/vkobject.hpp"
 #include "../../Scene/RenderBatch.hpp"
+#include "../../Scene/model_loader/engine_model.hpp"
 #include "../../UserState/RenderSettings.hpp"
 #include "RenderParameters.hpp"
 #include <glm/glm.hpp>
 #include <array>
-#include <map>
-#include <tuple>
+#include <span>
 #include <unordered_map>
 #include <vector>
 
@@ -40,9 +43,12 @@ struct MsaaTargets {
 struct TemporalGeometry {
     const std::vector<labut2::Buffer>& positions;
     const std::vector<labut2::Buffer>& indices;
-    const std::vector<uint32_t>& indexCounts;
+    std::span<const EngineMesh> meshes;
     const std::unordered_map<uint32_t, labut2::Buffer>& joints;
     const std::unordered_map<uint32_t, labut2::Buffer>& weights;
+    // Only set when multiDrawIndirect and drawIndirectFirstInstance are enabled.
+    const labut2::Allocator* allocator = nullptr;
+    uint32_t maxDrawIndirectCount = 0;
 };
 
 // A separate visibility-tested motion pass keeps the existing material/shadow
@@ -61,7 +67,8 @@ public:
         const glm::mat4& jitteredViewProjection, const glm::mat4& jitteredProjection,
         const std::vector<RenderBatch>& opaque, const std::vector<RenderBatch>& skinned,
         const std::vector<glm::mat4>& bones, VkImageView currentColor, VkImageView depth,
-        const glsl::CheckpointWaveParameters& checkpointWave = {}, VkImageView reactive = VK_NULL_HANDLE);
+        const glsl::CheckpointWaveParameters& checkpointWave = {}, VkImageView reactive = VK_NULL_HANDLE,
+        std::span<const EngineMaterial> materials = {}, bool portal = false);
     // Input color is COLOR_ATTACHMENT_OPTIMAL and supports transfer destination.
     // Depth is DEPTH_STENCIL_READ_ONLY_OPTIMAL. Restores the input color layout.
     // History is saved before particles, debug overlays and camera effects.
@@ -91,16 +98,31 @@ private:
         glm::mat4 currentModel, previousModel;
         glm::uvec4 bones; // current base, previous base, vertex displacement, valid previous geometry
     };
-    using Key = std::tuple<uint64_t, uint32_t, bool>;
-    struct PreviousObject { glm::mat4 model; uint32_t boneBase; };
+    // A dense table per submitted/pending view. Chains index the upload array
+    // directly, so a visible object never needs a separate map allocation.
+    struct ObjectHistory {
+        struct Entry { uint64_t entity; uint32_t mesh, next; bool clone; };
+        std::vector<uint32_t> heads;
+        std::vector<Entry> entries;
+        std::vector<Object> objects;
+        void Begin(size_t count);
+        size_t Bucket(const RenderBatch&) const;
+        const Object* Find(const RenderBatch&) const;
+        void Append(const RenderBatch&, const Object&);
+    };
     struct Draw { uint32_t mesh, object; bool skinned; };
     struct Frame {
-        labut2::Buffer uniform, objects, bones;
-        size_t objectCapacity = 0, boneCapacity = 0;
+        labut2::Buffer uniform, objects, bones, indirect;
+        size_t objectCapacity = 0, boneCapacity = 0, indirectCapacity = 0;
         VkDescriptorSet motionSet{}, resolveSets[2]{};
         VkImageView colorView{};
         std::vector<Draw> draws;
+        size_t rigidCount = 0;
     };
+    struct Run { VkBuffer positions, indices; uint32_t first, count; };
+    std::vector<Run> mRuns;
+    std::vector<VkDrawIndexedIndirectCommand> mCommands;
+    bool PrepareIndirect(Frame&, const TemporalGeometry&);
     labut2::DescriptorSetLayout mMotionSetLayout, mResolveSetLayout;
     labut2::PipelineLayout mMotionLayout, mResolveLayout;
     labut2::Pipeline mMotionPipe, mSkinnedMotionPipe, mResolvePipe, mCopyPipe;
@@ -113,8 +135,8 @@ private:
     VkExtent2D mExtent{};
     VkExtent2D mActiveExtent{};
     VkExtent2D ActiveExtent() const { return mActiveExtent.width && mActiveExtent.height ? mActiveExtent : mExtent; }
-    std::map<Key, PreviousObject> mPreviousObjects, mPendingObjects;
-    std::vector<glm::mat4> mPreviousBones, mPendingBones;
+    ObjectHistory mPreviousObjects, mPendingObjects;
+    std::vector<glm::mat4> mPreviousBones, mPendingBones, mPackedBones;
     glm::mat4 mPreviousViewProjection{1}, mPendingViewProjection{1};
     glm::vec4 mPreviousCameraPosition{};
     glm::mat4 mLastView{1}, mLastProjection{1};

@@ -1064,6 +1064,7 @@
   ],
   "particles": [],
   "renderSettings": {
+    "ambientOcclusionMode": 0,
     "bloom": {
       "clamp": 5.0,
       "softKnee": 0.8399999737739563,
@@ -1074,12 +1075,12 @@
     "bloomExposure": 4.5,
     "bloomStrength": 3.630000114440918,
     "environment": {
-      "diffuseIntensity": 0.41999998688697815,
+      "diffuseIntensity": 0.23999999463558197,
       "ignoreSceneOverride": false,
       "intensity": 1.0,
       "rotationDegrees": 0.0,
       "saturation": 1.0,
-      "specularIntensity": 0.11999999731779099,
+      "specularIntensity": 0.05999999865889549,
       "tint": [
         1.0,
         1.0,
@@ -1088,13 +1089,30 @@
     },
     "frustumCullingEnabled": true,
     "frustumCullingPadding": 0.5,
+    "gtaoBias": 0.014999999664723873,
+    "gtaoMaxRadiusPixels": 96.0,
+    "gtaoRadius": 1.5,
+    "gtaoStrength": 1.0,
+    "gtaoThickness": 0.3499999940395355,
     "iblEnabled": true,
     "lodEnabled": true,
     "mosaicEnabled": false,
     "msaaSamples": 1,
     "particlesEnabled": true,
     "path": 1,
+    "sceneScanner": {
+      "gaussianCenterDensity": 0.3499999940395355,
+      "gaussianSampleCount": 950000,
+      "gaussianScanTemplate": 0,
+      "restrictedMinRadiusPixels": 3.0
+    },
+    "shadowMapResolution": 1024,
+    "ssaoBias": 0.05000000074505806,
     "ssaoEnabled": true,
+    "ssaoHalfResolution": true,
+    "ssaoPower": 7.0,
+    "ssaoRadius": 1.5,
+    "ssaoStrength": 1.0,
     "ssgi": {
       "enabled": true,
       "indirectOnly": false,
@@ -1102,6 +1120,15 @@
       "method": 0,
       "radius": 4.0,
       "rayCount": 4,
+      "rc": {
+        "baseDirections": 8,
+        "cascadeCount": 4,
+        "intervalScale": 2.0,
+        "probeSpacing": 4,
+        "steps": 8,
+        "temporalWeight": 0.8500000238418579,
+        "thickness": 0.5
+      },
       "sliceCount": 2,
       "sliceSteps": 12,
       "thickness": 1.0

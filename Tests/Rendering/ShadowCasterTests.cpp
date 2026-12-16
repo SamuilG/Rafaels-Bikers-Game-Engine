@@ -104,6 +104,15 @@ static void TestHlod(SceneManager& scene) {
     Require(mid && mid->parts == 2 && mid->cells == 2 && mid->proxies.size() == 2 &&
         !mid->replaced[0], "Midrange must preserve glass and draw each leaf once");
     Require(!select(130, 2000), "Zoom or higher resolution should restore detail");
+    const auto cached = [&](uint64_t revision, float z) {
+        return lod.Select(batches, {0,0,z}, 700.f, 2.f, {}, revision);
+    };
+    Require(cached(1, 990) && cached(1, 990)->cells == 1, "Cached HLOD lost a stable parent");
+    Require(!cached(1, -9), "Static HLOD cache must still respond to camera movement");
+    batches[2].materialInstance.emplace();
+    Require(cached(2, 990) && cached(2, 990)->parts == 1, "An override must invalidate a cached HLOD cell");
+    batches[2].materialInstance.reset();
+    Require(cached(3, 990) && cached(3, 990)->parts == 2, "Restoring source material did not restore the proxy");
     const glm::vec3 portalEyes[]{{0, 0, 800}, {0, 0, -9}};
     Require(!lod.Select(batches, {0, 0, 990}, 700.f, 2.f, portalEyes),
         "A near exit or nested camera must retain source detail even for a distant viewer");
@@ -173,6 +182,75 @@ static void TestHlod(SceneManager& scene) {
         "Only the visible island should render while both remain shadow casters");
     asset.reset();
     Require(!select(1000), "HLOD history must not keep an unused asset resident");
+}
+
+static void TestIndexedSnapshot() {
+    SceneManager scene;
+    scene.Init();
+    EngineModel city;
+    auto& mesh = city.meshes.emplace_back();
+    mesh.localAabbMin = glm::vec3(-0.2f);
+    mesh.localAabbMax = glm::vec3(0.2f);
+    for (int i = 0; i < 513; ++i) {
+        const glm::vec3 p(float(i % 27 - 13), 0, -float(i / 27 + 1));
+        city.scenes.push_back({0, glm::translate(glm::mat4(1), p), "part" + std::to_string(i)});
+    }
+    auto first = scene.load_static_model(city, 0, 0, RenderLayer::Default);
+    const auto dynamic = scene.create_dynamic_entity("moving", 0, 0, glm::mat4(1), 12);
+    const auto unknown = scene.create_dynamic_entity("unknown", 100, 0, glm::mat4(1));
+    const auto projection = glm::perspectiveRH_ZO(glm::radians(60.0f), 1.0f, 0.1f, 100.0f);
+    const auto spot = BuildFrustum(compute_spotlight_matrix({15,0,-5}, {-1,0,0}, 30, 20));
+    std::vector<RenderBatch> actual, shadows, reference, unfiltered;
+    auto compare = [](const auto& indexed, const auto& expected) {
+        Require(indexed.size() == expected.size(), "Spatial query and linear scan returned different counts");
+        for (size_t i = 0; i < indexed.size(); ++i) {
+            const auto& a = indexed[i]; const auto& b = expected[i];
+            Require(a.entityId == b.entityId && a.meshIndex == b.meshIndex && a.transform == b.transform &&
+                a.materialIndex == b.materialIndex && a.materialInstance == b.materialInstance &&
+                a.castShadow == b.castShadow && a.compoundBodyID == b.compoundBodyID &&
+                a.ditherFade == b.ditherFade && a.bounds.center == b.bounds.center &&
+                a.bounds.halfExtent == b.bounds.halfExtent, "Stale or reordered render batch");
+        }
+    };
+    auto check = [&] {
+        const auto& snapshot = scene.PrepareRigidRenderCandidates();
+        scene.CollectRigidRenderCandidates(reference, true);
+        compare(snapshot, reference);
+        HlodFrame simulated;
+        simulated.replaced.assign(snapshot.size(), 0);
+        simulated.replaced[1] = 1;
+        simulated.parts = 1;
+        simulated.proxies.push_back(snapshot[2]);
+        for (const HlodFrame* lod : std::array<const HlodFrame*, 2>{nullptr, &simulated}) {
+            for (const float x : {-12.f, 0.f, 14.f}) {
+                auto view = BuildFrustum(projection * glm::translate(glm::mat4(1), glm::vec3(-x,0,0)),
+                    glm::vec2(0.001f), x > 0 ? glm::vec4(1,0,0,-2) : glm::vec4(0));
+                scene.FillRigidRenderBatches(snapshot, {&view, 0.1f}, actual, &shadows, lod, &spot);
+                auto expected = scene.SelectRigidRenderBatches(reference, {&view, 0.1f, false}, &unfiltered, lod);
+                compare(actual, expected);
+                Require(Contains(actual, unknown), "Missing bounds must be conservative");
+                std::erase_if(unfiltered, [&](const auto& b) { return !IntersectsBounds(spot, b.bounds, 0.05f); });
+                compare(shadows, unfiltered);
+            }
+        }
+        scene.FillRigidRenderBatches(snapshot, {}, actual, &shadows, nullptr, nullptr);
+        compare(actual, reference);
+        std::erase_if(reference, [](const auto& batch) { return !batch.castShadow; });
+        compare(shadows, reference);
+    };
+    check(); check();
+    first.get_mut<WorldTransform>().matrix[3] = {0,0,-6,1};
+    first.get_mut<MaterialComponent>().instance.emplace();
+    dynamic.get_mut<WorldTransform>().matrix[3] = {-12,0,-9,1};
+    check();
+    first.set<OpacityComponent>({0.4f, 1.f}).set<LayerComponent>({RenderLayer::Emissive});
+    dynamic.remove<PhysicsBody>();
+    check();
+    first.get_mut<EntityStatus>().should_render = false;
+    check();
+    first.destruct();
+    scene.create_dynamic_entity("replacement", 0, 0, glm::mat4(1));
+    check();
 }
 
 static void TestFrustumPlanes() {
@@ -269,6 +347,8 @@ int main() {
         std::puts("PASS dense and sparse instance groups, overrides and stable source ordering");
         TestFrustumPlanes();
         std::puts("PASS Vulkan near/far planes, padding, jitter, portal clip, and conservative bounds");
+        TestIndexedSnapshot();
+        std::puts("PASS indexed camera and spotlight sets match ordered linear scans through edits and ID reuse");
         TestPortalShadowCache();
         std::puts("PASS portal shadow coverage hysteresis and far cascade cache invalidation");
         UserState state;

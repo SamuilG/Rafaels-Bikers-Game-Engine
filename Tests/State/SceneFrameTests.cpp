@@ -1,5 +1,6 @@
 #include "Runtime/Scene/SceneFrameUpdate.hpp"
 #include "Runtime/Scene/EntityValidity.hpp"
+#include "Runtime/Scene/TransformPropagation.hpp"
 #include "Runtime/Core/FrameScheduler.hpp"
 
 #if !defined(FLECS_DEBUG) || defined(NDEBUG) || defined(FLECS_NDEBUG)
@@ -154,6 +155,68 @@ namespace {
         std::puts("PASS successful reload's Playing state cannot bypass its stopped ECS frame gate");
     }
 
+    void TestTransformCache() {
+        TransformPropagation cache;
+        flecs::world world;
+        const auto system = cache.Install(world);
+        auto changes = world.query_builder<const WorldTransform>().detect_changes().build();
+        auto pose = [](float x) {
+            glm::mat4 m(1.0f);
+            m[3].x = x;
+            return m;
+        };
+        const auto root = world.entity();
+        const auto empty = world.entity().child_of(root);
+        const auto parent = world.entity().child_of(empty);
+        auto child = [&](float x) {
+            return world.entity().child_of(parent)
+                .set<LocalTransform>({pose(x)}).set<WorldTransform>({pose(-1)});
+        };
+        auto a = child(2), b = child(5);
+        // Match the children's archetype first and give the parent no cached world pose.
+        parent.set<LocalTransform>({pose(10)});
+        auto scale = pose(3);
+        scale[0].x = 2;
+        root.set<LocalTransform>({scale}).set<WorldTransform>({pose(-1)});
+        GameFlowController flow;
+        const auto stopped = BeginWithoutReload(flow);
+        auto update = [&] { UpdateSceneWorld(world, system, stopped, 0.05f); };
+        auto check = [&](flecs::entity e, float x) {
+            Near(e.get<WorldTransform>().matrix[3].x, x, "cached hierarchy world position");
+        };
+        update();
+        check(a, 27); check(b, 33);
+        Require(changes.changed(), "initial transforms are visible to readers");
+        changes.run([](flecs::iter& it) { while (it.next()) {} });
+        Require(!changes.changed(), "world reader acknowledges current table versions");
+        update();
+        Require(!changes.changed(), "unchanged transform tables stay clean");
+
+        a.get_mut<LocalTransform>().matrix = pose(4);
+        b.get_mut<WorldTransform>().matrix = pose(-2);
+        update();
+        check(a, 31); check(b, 33);
+        Require(changes.changed(), "direct unnotified local edits dirty derived world poses");
+        b.get_mut<WorldTransform>().matrix = pose(-5);
+        update();
+        check(b, 33);
+
+        root.get_mut<LocalTransform>().matrix = pose(100);
+        world.progress(0.01f);
+        check(root, 100); check(a, 114); check(b, 115);
+        a.child_of(root);
+        update();
+        check(a, 104); check(b, 115);
+        b.destruct();
+        auto replacement = child(7);
+        update();
+        check(replacement, 117);
+        parent.remove<LocalTransform>();
+        update();
+        check(replacement, 107);
+        std::puts("PASS transform cache skips clean tables and handles direct edits, ancestors, reparenting and recycled rows");
+    }
+
     void TestEmptyEntityHandles() {
         flecs::world world;
         const flecs::entity nullHandle;
@@ -203,8 +266,9 @@ int main() {
     TestPauseFreezesWorldAndResumesTimers();
     TestMenuAndSettingsKeepOnlyTransformsAlive();
     TestReloadCompletionKeepsWorldStopped();
+    TestTransformCache();
     TestEmptyEntityHandles();
     TestAliveAndDeletedEntityHandles();
     TestRecycledEntityDoesNotReviveSelection();
-    std::puts("PASS all 6 production scene frame/entity validity regression groups (real Flecs Debug, no GPU/window)");
+    std::puts("PASS all 7 production scene frame/entity validity regression groups (real Flecs Debug, no GPU/window)");
 }

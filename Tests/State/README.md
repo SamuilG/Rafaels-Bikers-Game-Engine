@@ -25,12 +25,14 @@ and respecting Free/Cinematic/Portal ownership. Results are written to
 `Intermediate/Diagnostics/camera-preview`.
 
 Run `powershell -NoProfile -ExecutionPolicy Bypass -File Tests/State/run-scene-frame-tests.ps1`
-for six additional groups using the real Flecs library and production
+for seven additional groups using the real Flecs library and production
 `UpdateSceneWorld` helper. They register ordinary simulation, interval-timer and
 transform systems, verify that paused/menu/settings/reload frames run only
 transform propagation without advancing either world clock, and verify that
 simulation and interval timers resume together. This specifically guards against
 `world.progress(0)` measuring wall time and `time_scale=0` advancing raw-time timers.
+The transform cache group checks clean tables, direct edits, reparenting and
+recycled rows in a hierarchy with a transformless ancestor.
 Logs are written to `Intermediate/Diagnostics/scene-frame`.
 
 The three entity-validity groups call the production `IsEntityAlive` helper with

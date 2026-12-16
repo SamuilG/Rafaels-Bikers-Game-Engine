@@ -1,3 +1,8 @@
+#if defined(_MSC_VER) && !defined(_ENABLE_EXTENDED_ALIGNED_STORAGE)
+// MSVC's stable_sort needs an aligned temporary buffer for CheckpointSurfaceParticle.
+#define _ENABLE_EXTENDED_ALIGNED_STORAGE
+#endif
+
 #include "CheckpointSurface.hpp"
 
 #include <algorithm>

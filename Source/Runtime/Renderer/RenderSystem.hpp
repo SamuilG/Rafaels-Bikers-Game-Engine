@@ -163,7 +163,7 @@ namespace engine {
         bool& mAppRunning;
         SceneManager* mSceneManager;
         SceneRenderer mSceneRenderer;
-        std::vector<RenderBatch> mRigidRenderCandidates;
+        std::vector<RenderBatch> mVisibleBatches, mShadowBatches;
         engine::AnimationSystem* mAnimationSystem = nullptr;
         engine::AudioSystem* mAudioSystem = nullptr;
         InitProgressCallback mInitProgressCallback;
@@ -466,7 +466,8 @@ namespace engine {
             mPortalGradeHandoff = {};
             ClearCheckpointReplica();
             mSceneManager = scene;
-            mRigidRenderCandidates.clear();
+            mVisibleBatches.clear();
+            mShadowBatches.clear();
             mPortalGroundScene = nullptr;
             mAnimationSystem = animation;
             mSceneRenderer.SetSource(scene);
@@ -1786,6 +1787,7 @@ namespace engine {
             sceneUniforms.lightCount = static_cast<uint32_t>(std::min(lighting.lights.size(), std::size(sceneUniforms.lights)));
             std::copy_n(lighting.lights.begin(), sceneUniforms.lightCount, sceneUniforms.lights);
             // --- 【新增】：为车头灯计算独有的 Shadow 矩阵，并塞进第 4 个槽位 (索引 3) ---
+            std::optional<Frustum> spotlightFrustum;
             for (size_t i = 0; i < sceneUniforms.lightCount; ++i) {
                 if (sceneUniforms.lights[i].params.w == 2.0f) {
                     // 我们之前把 outerCutOff 的 cos 值存在了 params.y，现在反算回角度
@@ -1797,6 +1799,7 @@ namespace engine {
                         outerCutOff,                                 // 外锥角
                         sceneUniforms.lights[i].direction.w          // 范围 (Range)
                     );
+                    spotlightFrustum = BuildFrustum(sceneUniforms.lightVP[3]);
                     break; // 假设场景目前只有一个车灯投射阴影
                 }
             }
@@ -1956,10 +1959,13 @@ namespace engine {
             auto portal2NestedViews = buildNestedViews(portal2Aperture, portal2SceneUniform);
 
             const HlodFrame* hlod = nullptr;
-            std::vector<RenderBatch> finalBatches;
-            std::vector<RenderBatch> shadowBatches;
+            auto& finalBatches = mVisibleBatches;
+            auto& shadowBatches = mShadowBatches;
+            finalBatches.clear();
+            shadowBatches.clear();
+            const std::vector<RenderBatch> emptyCandidates;
+            const auto& rigidCandidates = mSceneManager ? mSceneManager->PrepareRigidRenderCandidates() : emptyCandidates;
             if (mSceneManager) {
-                mSceneManager->CollectRigidRenderCandidates(mRigidRenderCandidates, true);
                 if (mState->render.hlodEnabled) {
                     // One shared selection keeps geometry and shadows consistent
                     // while the camera moves from the entrance to the exit.
@@ -1975,14 +1981,21 @@ namespace engine {
                     for (const auto* views : {&portalNestedViews, &portal2NestedViews})
                         for (const auto& view : *views)
                             if (view) includeView(view->camera);
-                    hlod = mSceneManager->SelectHlod(mRigidRenderCandidates, camPosWorld,
+                    hlod = mSceneManager->SelectHlod(rigidCandidates, camPosWorld,
                         0.5f * float(mSceneExtent.height) * focalScale, mState->render.hlodPixelError,
                         {portalEyes.data(), eyeCount});
                 }
                 const auto cameraFrustum = cullingEnabled
                     ? BuildFrustum(sceneUniforms.projCam, cullingMargin) : Frustum{};
-                finalBatches = mSceneManager->SelectRigidRenderBatches(mRigidRenderCandidates,
-                    {cullingEnabled ? &cameraFrustum : nullptr, cullingPadding}, &shadowBatches, hlod);
+                // The spotlight is shared by every view. A sun cascade, including
+                // those at portal exits, needs its own independent caster set.
+                const bool sun = sceneUniforms.directionalShadow.raster.z >= 0.5f ||
+                    (portalVisibleForFrame && portalSceneUniform.directionalShadow.raster.z >= 0.5f) ||
+                    (portal2VisibleForFrame && portal2SceneUniform.directionalShadow.raster.z >= 0.5f);
+                mSceneManager->FillRigidRenderBatches(rigidCandidates,
+                    {cullingEnabled ? &cameraFrustum : nullptr, cullingPadding}, finalBatches,
+                    sun || spotlightFrustum ? &shadowBatches : nullptr, hlod,
+                    !sun && spotlightFrustum ? &*spotlightFrustum : nullptr);
                 mState->renderStats.frustumCullingTotalCandidates = mSceneRenderer.LastFrustumCandidates();
                 mState->renderStats.frustumCullingVisibleCandidates = mSceneRenderer.LastFrustumVisible();
             }
@@ -2006,7 +2019,7 @@ namespace engine {
             appendPreviewBatches(shadowBatches);
             // =========================================================
             auto applyPortalTransitionVisual = [&](std::vector<RenderBatch>& batches) {
-                SceneRenderer::ApplyOpaquePortalTransition(batches, portalTransition, mRigidRenderCandidates);
+                SceneRenderer::ApplyOpaquePortalTransition(batches, portalTransition, rigidCandidates);
             };
             applyPortalTransitionVisual(finalBatches);
             SceneRenderer::ApplySkinnedPortalTransition(skinnedBatches, portalTransition);
@@ -2017,7 +2030,7 @@ namespace engine {
                 const glm::vec2 margin = cullingMargin + glm::vec2(2.0f * kPortalGuardUV);
                 const auto frustum = cullingEnabled
                     ? BuildFrustum(camera.projCam, margin, camera.portalClipPlane, aperture) : Frustum{};
-                auto batches = mSceneManager->SelectRigidRenderBatches(mRigidRenderCandidates, {
+                auto batches = mSceneManager->SelectRigidRenderBatches(rigidCandidates, {
                     cullingEnabled ? &frustum : nullptr, cullingPadding, false }, nullptr, hlod);
                 appendPreviewBatches(batches);
                 if (portalTransition.active) applyPortalTransitionVisual(batches);
@@ -2189,7 +2202,6 @@ namespace engine {
                     mPortalTemporalAllocated[i] = true;
                 }
             }
-            std::vector<uint32_t> temporalIndexCounts;
             if (motionEnabled) {
                 glm::mat4 jitter(1.0f);
                 jitter[3][0] = 2.0f * mTemporalAa.Jitter().x / float(mSceneExtent.width);
@@ -2203,29 +2215,23 @@ namespace engine {
                 applyJitter(portalSceneUniform); applyJitter(portal2SceneUniform);
                 for (auto& view : portalNestedViews) if (view) applyJitter(view->camera);
                 for (auto& view : portal2NestedViews) if (view) applyJitter(view->camera);
-                auto temporalBatches = [&](const std::vector<RenderBatch>& batches, bool portal) {
-                    std::vector<RenderBatch> result;
-                    for (const auto& batch : batches)
-                        if (!IsBlendMaterial(batch.materialIndex, drawMaterials) && !(portal && batch.mainViewOnly)) result.push_back(batch);
-                    return result;
-                };
                 const bool deferred = mState->render.path == RenderPath::Deferred;
                 mTemporalAa.Prepare(mWindow, mAllocator, mFrameIndex, sceneUniforms.projCam, sceneUniforms.projection,
-                    temporalBatches(finalBatches, false), temporalBatches(skinnedBatches, false), temporalBones,
+                    finalBatches, skinnedBatches, temporalBones,
                     deferred ? mOffscreenImage.view : mCompositeOutputImage.view, mDepthBuffer.view,
-                    sceneUniforms.checkpointWave, mComposition.Reactive(0).view);
+                    sceneUniforms.checkpointWave, mComposition.Reactive(0).view, drawMaterials);
                 const std::vector<RenderBatch>* portalDraws[]{&portalBatches, &portal2Batches};
                 for (size_t i = 0; i < mPortalTemporal.size(); ++i) if (portalTemporalEnabled[i]) {
                     const auto& camera = *portalCameras[i];
                     const auto& portal = mPortalTargets[i * 2];
                     mPortalTemporal[i].Prepare(mWindow, mAllocator, mFrameIndex, camera.projCam, camera.projection,
-                        temporalBatches(*portalDraws[i], true), temporalBatches(skinnedBatches, true), temporalBones,
-                        portal.color.view, portal.depth.view, {}, mComposition.Reactive(uint32_t(i * 2 + 1)).view);
+                        *portalDraws[i], skinnedBatches, temporalBones,
+                        portal.color.view, portal.depth.view, {}, mComposition.Reactive(uint32_t(i * 2 + 1)).view,
+                        drawMaterials, true);
                 }
-                temporalIndexCounts.reserve(mModel.meshes.size());
-                for (const auto& mesh : mModel.meshes) temporalIndexCounts.push_back(uint32_t(mesh.indices.size()));
             }
-            const TemporalGeometry temporalGeometry{mMeshPositions, mMeshIndices, temporalIndexCounts, mMeshJointIndices, mMeshJointWeights};
+            const TemporalGeometry temporalGeometry{mMeshPositions, mMeshIndices, mModel.meshes, mMeshJointIndices, mMeshJointWeights,
+                &mAllocator, mState->render.gpuInstancingEnabled ? mMaxDrawIndirectCount : 0u};
             const AntiAliasingFrame antiAliasing{&mMsaa, temporalEnabled ? &mTemporalAa : nullptr, mFrameIndex, &temporalGeometry,
                 {portalTemporalEnabled[0] ? &mPortalTemporal[0] : nullptr, portalTemporalEnabled[1] ? &mPortalTemporal[1] : nullptr}};
             const ScreenSpaceGiFrame giFrame{mScreenSpaceGi, mTemporalAa, sceneUniforms, mState->render.ssgi,
@@ -2363,7 +2369,7 @@ namespace engine {
                 capture.Image(finalSceneTarget.image, "Viewport output", mSceneOutputExtent, mWindow.swapchainFormat);
             }
             const auto portalEffects = CollectPortalEffects(dt, frameRenderMode, portalShardClipFromWorld);
-            auto portalWavePass = PreparePortalWavePass(portalEffects.wave);
+            auto portalWavePass = PreparePortalWavePass(portalEffects.wave, rigidCandidates);
             PortalGradeHandoff::Blend grade{portalEffects.filter.amount};
             if (renderingGameCamera && defaultMode && !restrictedPlayerView && mPortalPreviewPairLinked) {
                 grade = mPortalGradeHandoff.Update(portalEffects.filter, mState->effects.portalOpeningSequence,
@@ -3334,7 +3340,7 @@ namespace engine {
             vkUpdateDescriptorSets(mWindow.device, uint32_t(std::size(writes)), writes, 0, nullptr);
         }
 
-        PortalWavePass PreparePortalWavePass(const PortalWaveVisual& wave) {
+        PortalWavePass PreparePortalWavePass(const PortalWaveVisual& wave, std::span<const RenderBatch> candidates) {
             PortalWavePass pass{wave, mPortalWaveDesc, mPortalWaveMask.image, mPortalShardSceneCopy.image,
                 mPortalGroundPipe.handle, mPortalGroundLayout.handle, mPortalGroundBuffer.buffer,
                 mPortalGroundMaterialBuffer.buffer,
@@ -3355,7 +3361,7 @@ namespace engine {
                 mPortalGroundScene = source;
                 mPortalGroundDraws.clear();
                 mPortalGroundMaterialMappings.clear();
-                if (mPortalGroundSurface.Build(wave, mRigidRenderCandidates, mModel, mState->effects.portalTransition.bodyId,
+                if (mPortalGroundSurface.Build(wave, candidates, mModel, mState->effects.portalTransition.bodyId,
                     mPortalGroundMaterialPoints)) {
                     const auto& samples = mPortalGroundSurface.materials;
                     std::vector<uint32_t> order;

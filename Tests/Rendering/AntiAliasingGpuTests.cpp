@@ -41,6 +41,7 @@ public:
     labut2::Allocator allocator;
     VkCommandPool pool{};
     VkCommandBuffer command{};
+    bool multiDraw = false;
     std::string shaders;
     std::vector<labut2::Buffer> buffers;
     std::vector<labut2::ImageWithView> images;
@@ -90,6 +91,8 @@ public:
         VkPhysicalDeviceFeatures supported{}; vkGetPhysicalDeviceFeatures(context.physicalDevice, &supported);
         Require(supported.independentBlend, "Per-attachment skybox write masks are supported");
         VkPhysicalDeviceFeatures enabled{}; enabled.independentBlend = VK_TRUE; device.pEnabledFeatures = &enabled;
+        multiDraw = supported.multiDrawIndirect && supported.drawIndirectFirstInstance && props.limits.maxDrawIndirectCount >= 2;
+        enabled.multiDrawIndirect = enabled.drawIndirectFirstInstance = multiDraw;
         device.queueCreateInfoCount = 1; device.pQueueCreateInfos = &queue;
         VK_CHECK(vkCreateDevice(context.physicalDevice, &device, nullptr, &context.device)); volkLoadDevice(context.device);
         vkGetDeviceQueue(context.device, context.graphicsFamilyIndex, 0, &context.graphicsQueue);
@@ -277,19 +280,24 @@ void Tests(Gpu& gpu) {
     const glm::uvec4 jointData[4]{}; const glm::vec4 weightData[4]{{1,0,0,0},{1,0,0,0},{1,0,0,0},{1,0,0,0}};
     joints.emplace(0,std::move(gpu.Buffer(sizeof(jointData),VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,jointData)));
     weights.emplace(0,std::move(gpu.Buffer(sizeof(weightData),VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,weightData)));
-    const std::vector<uint32_t> counts{6}; const TemporalGeometry geometry{positions,indices,counts,joints,weights};
+    std::vector<EngineMesh> meshes(3);
+    for (auto& mesh : meshes) mesh.indices.assign(std::begin(quadIndices), std::end(quadIndices));
+    TemporalGeometry geometry{positions,indices,meshes,joints,weights,&gpu.allocator};
     TemporalAntiAliasing taa; taa.Initialize(gpu.context,gpu.shaders.c_str()); taa.Resize(gpu.context,gpu.allocator,{size,size},2);
     RenderSettings settings; settings.taaEnabled=true;
     const glm::mat4 projection=glm::perspectiveRH_ZO(glm::radians(60.f),1.f,.1f,10.f);
     uint32_t frame=0;
     bool hdrMode = false;
+    bool portal = false;
+    std::vector<EngineMaterial> materials(2);
     float reactiveLevel = 0.f;
     auto render=[&](std::vector<RenderBatch> batches,const std::vector<glm::mat4>& bones=std::vector<glm::mat4>{}) {
         taa.BeginFrame(settings,glm::mat4(1),projection,glm::vec2(size),&gpu,true);
         glm::mat4 jitter(1); jitter[3][0]=2*taa.Jitter().x/size; jitter[3][1]=2*taa.Jitter().y/size;
         const glm::mat4 p=jitter*projection; std::vector<RenderBatch> opaque,skin;
         for(auto b:batches) (b.isSkinned?skin:opaque).push_back(b);
-        taa.Prepare(gpu.context,gpu.allocator,frame%2,p,p,opaque,skin,bones,colors[0].view,depth.view,{},hdrMode ? reactive.view : VK_NULL_HANDLE);
+        taa.Prepare(gpu.context,gpu.allocator,frame%2,p,p,opaque,skin,bones,colors[0].view,depth.view,{},
+            hdrMode ? reactive.view : VK_NULL_HANDLE,materials,portal);
         auto pipe=GeometryPipeline(gpu,layout.handle,msaa.samples);
         gpu.Begin(); RenderGeometry(gpu,size,colors,depth,msaa,pipe.handle,layout.handle,positions[0].buffer,indices[0].buffer,6,batches,p,true,bones,hdrMode ? 10.f : 1.f,hdrMode ? .25f : 1.f);
         if (hdrMode) {
@@ -323,6 +331,79 @@ void Tests(Gpu& gpu) {
         std::cout<<"PASS TAA + "<<samples<<"x MSAA: first frame, accumulation, reset, object/bone motion, disocclusion\n";
     }
     msaa.Configure(gpu.context,gpu.allocator,{size,size},1,support.depthResolve);
+    // Keep the resolved color/depth fixture constant so that an unfiltered
+    // motion draw would incorrectly accumulate the previous checker phase.
+    auto checkRejected = [&](RenderBatch batch,const char* message) {
+        taa.ResetHistory();
+        render({triangleBatch});
+        batch.materialIndex=1;
+        auto result=render({batch});
+        Require(std::abs(result[center][0]-.8f)<.01f,message);
+    };
+    materials[1].alphaBlend=true;
+    checkRejected(triangleBatch,"Blended materials must be excluded from motion");
+    materials[1].alphaBlend=false; materials[1].refractive=true;
+    checkRejected(triangleBatch,"Refractive overrides must be excluded from motion");
+    materials[1].refractive=false;
+    auto held=triangleBatch; held.mainViewOnly=true;
+    portal=true;
+    checkRejected(held,"Portal motion must omit main-view-only objects");
+    portal=false;
+    auto clone=triangleBatch; clone.isPortalClone=true;
+    checkRejected(clone,"Portal clones cannot reuse source history");
+    // Exercise a shared page with nonzero firstIndex and vertexOffset as well
+    // as a page switch. The main pass draws the equivalent original quad.
+    const glm::vec3 vertices[10]{{},quad[0],quad[1],quad[2],quad[3],{},quad[0],quad[1],quad[2],quad[3]};
+    const uint32_t elements[]{0,0,0, 0,1,2,0,2,3, 0,1,2,0,2,3};
+    auto& vertexPage=gpu.Buffer(sizeof(vertices),VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,vertices);
+    positions.push_back(vertexPage.BorrowSlice(sizeof(glm::vec3)));
+    positions.push_back(vertexPage.BorrowSlice(6*sizeof(glm::vec3)));
+    auto& indexPage=gpu.Buffer(sizeof(elements),VK_BUFFER_USAGE_INDEX_BUFFER_BIT,elements);
+    indices.push_back(indexPage.BorrowSlice(3*sizeof(uint32_t)));
+    indices.push_back(indexPage.BorrowSlice(9*sizeof(uint32_t)));
+    auto motionSequence = [&](uint32_t limit) {
+        geometry.maxDrawIndirectCount = limit;
+        taa.ResetHistory();
+        std::vector<RenderBatch> draws(24, triangleBatch);
+        for (uint32_t i=0;i<draws.size();++i) {
+            draws[i].entityId = 100 + i;
+            draws[i].meshIndex = i < 16 ? 0 : 1 + (i % 2);
+            if (i+1 != draws.size()) draws[i].transform[3][0]=10;
+        }
+        render(draws);
+        draws.back().materialIndex=1; draws.back().transform[3][0]=.15f;
+        auto result=render(draws);
+        Require(result[center][0]<.75f,"Nonzero firstInstance selects the visible motion record");
+        draws.back().entityId += uint64_t{1} << 32;
+        draws.back().materialIndex=0;
+        auto recycled=render(draws);
+        Require(std::abs(recycled[center][0]-.2f)<.01f,"Recycled entity slots cannot inherit old motion");
+        return result;
+    };
+    const auto directMotion=motionSequence(0);
+    if (gpu.multiDraw) {
+        static auto original=vkCmdDrawIndexedIndirect;
+        static uint32_t calls=0, commands=0;
+        vkCmdDrawIndexedIndirect=[](VkCommandBuffer cmd,VkBuffer b,VkDeviceSize offset,uint32_t count,uint32_t stride) {
+            ++calls; commands+=count;
+            original(cmd,b,offset,count,stride);
+        };
+        const auto groupedMotion=motionSequence(2);
+        vkCmdDrawIndexedIndirect=original;
+        Require(calls==15 && commands==27,"Motion commands coalesce consecutive instances and split at page and draw limits");
+        Require(groupedMotion==directMotion,"Batched motion must match the direct fallback pixel-for-pixel");
+        taa.ResetHistory();
+        std::vector<RenderBatch> mixed(17,triangleBatch);
+        for (uint32_t i=0;i<16;++i) { mixed[i].entityId=100+i; mixed[i].transform[3][0]=10; }
+        mixed.back().isSkinned=true;
+        render(mixed,{glm::mat4(1)});
+        mixed.back().materialIndex=1;
+        glm::mat4 bone(1); bone[3][0]=.15f;
+        auto animated=render(mixed,{bone});
+        Require(animated[center][0]<.75f,"Skinned motion must still render after batched rigid geometry");
+        std::cout<<"PASS batched motion, page offsets, draw limits, direct parity, entity recycling and skinned tail\n";
+    }
+    geometry.maxDrawIndirectCount=0;
     hdrMode = true; settings.path = RenderPath::Deferred; taa.ResetHistory();
     auto hdrBatch = triangleBatch;
     auto hdrFirst = render({hdrBatch});

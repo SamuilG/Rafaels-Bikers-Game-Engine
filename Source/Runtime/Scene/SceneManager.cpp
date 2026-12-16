@@ -121,20 +121,19 @@ namespace engine {
             const EntityStatus, const OpacityComponent*, const LayerComponent*,
             const CompoundParent*, const PhysicsBody*>().without<SkinComponent>().cached().build();
 
-        // Robust hierarchical transform system
-        mTransformSystem = m_world->system<WorldTransform, const LocalTransform>("UpdateWorldTransform")
-            .kind(flecs::OnUpdate)
-            .each([](flecs::entity e, WorldTransform& wt, const LocalTransform& lt) {
-            // Resolve from authored local transforms, independent of Flecs table
-            // iteration order when a parent and child occupy different archetypes.
-            wt.matrix = AuthoredWorldTransform(e);
-                });
+        // Static colliders participate in Jolt queries but never produce a simulated pose.
+        mSimulatedBodies = m_world->query_builder<const LocalTransform, const PhysicsBody, const EntityStatus>()
+            .without<StaticObject>().cached().build();
+        mTransformSystem = mTransformPropagation.Install(*m_world);
         speed = 0.0f;
     }
 
     void SceneManager::Shutdown() {
         mHlod = {};
+        mRigidSnapshot = {};
         mRigidRenderQuery = {};
+        mSimulatedBodies = {};
+        mTransformPropagation = {};
         mTransformSystem = flecs::system{};
         if (m_world) {
             delete m_world;
@@ -146,6 +145,7 @@ namespace engine {
     }
 
     void SceneManager::cache_model_for_culling(const EngineModel& model, uint32_t baseMeshIdx, uint32_t baseMatIdx) {
+        mRigidSnapshot.meshesChanged = true;
         mModel.materials.resize(std::max(mModel.materials.size(), std::size_t(baseMatIdx) + model.materials.size()));
         mModel.meshes.resize(std::max(mModel.meshes.size(), std::size_t(baseMeshIdx) + model.meshes.size()));
         for (std::size_t i = 0; i < model.materials.size(); ++i) mModel.materials[baseMatIdx + i] = model.materials[i];
@@ -301,6 +301,9 @@ namespace engine {
             }
         }
         if (track) mHlod.Add(mLoadingAsset, mLoadingImport->transform, std::move(parts));
+        // Rebalance once after inserting the static meshes, before editor raycasts.
+        if (m_physics_system && model.scenes.size() > 1)
+            m_physics_system->optimize_broad_phase();
         return firstEntity;
     }
 
@@ -783,65 +786,107 @@ namespace engine {
     void SceneManager::CollectRigidRenderCandidates(std::vector<RenderBatch>& candidates,
         bool prepareBounds) const {
         candidates.clear();
-        // Consecutive parts of an imported Flecs table usually share one
-        // parent. Its ancestor visibility cannot change during extraction.
-        uint64_t previousParent = 0;
-        bool parentVisible = true;
-        mRigidRenderQuery.each([&](flecs::entity entity, const WorldTransform& transform,
+        ExtractRigid(candidates, prepareBounds, nullptr);
+    }
+
+    const std::vector<RenderBatch>& SceneManager::PrepareRigidRenderCandidates() {
+        ExtractRigid(mRigidSnapshot.batches, true, &mRigidSnapshot);
+        return mRigidSnapshot.batches;
+    }
+
+    void SceneManager::ExtractRigid(std::vector<RenderBatch>& candidates, bool prepareBounds, RigidSnapshot* cache) const {
+        size_t count = 0;
+        bool reordered = false, hlodChanged = false;
+        bool parentVisible = true, staticTable = false;
+        mRigidRenderQuery.each([&](flecs::iter& it, size_t row, const WorldTransform& transform,
             const MeshComponent& mesh, const MaterialComponent& material, const EntityStatus& status,
             const OpacityComponent* opacity, const LayerComponent* layer,
             const CompoundParent* compound, const PhysicsBody* body) {
-            if (!status.should_render) return;
-            const auto parent = entity.parent();
-            if (parent.id() != previousParent) {
-                previousParent = parent.id();
-                parentVisible = scene_hierarchy::Visible(parent);
+            if (!row) {
+                // Flecs ChildOf targets are shared by the entire table.
+                parentVisible = scene_hierarchy::Visible(it.entity(0).parent());
+                staticTable = it.table().has<StaticObject>();
             }
-            if (!parentVisible) return;
+            if (!parentVisible || !status.should_render) return;
 
-            auto& batch = candidates.emplace_back();
+            const auto id = it.entity(row).id();
+            const float fade = opacity ? opacity->currentFade : 1.0f;
+            const bool casts = !layer || layer->layer != RenderLayer::Emissive;
+            const auto bodyId = compound ? compound->bodyID : body ? body->bodyID : UINT32_MAX;
+            const auto slot = count++;
+            if (slot == candidates.size()) candidates.emplace_back();
+            auto& batch = candidates[slot];
+            // Inspect live values, not just Flecs change notifications. The editor
+            // can modify transforms and overrides directly between Update and draw.
+            const bool moved = !cache || cache->meshesChanged || batch.entityId != id ||
+                batch.meshIndex != mesh.meshIndex || batch.transform != transform.matrix;
+            if (!moved && batch.materialIndex == material.materialIndex && batch.ditherFade == fade &&
+                batch.castShadow == casts && batch.compoundBodyID == bodyId &&
+                batch.materialInstance == material.instance) return;
+
+            reordered |= batch.entityId != id;
+            hlodChanged |= staticTable;
             batch.meshIndex = mesh.meshIndex;
             batch.materialIndex = material.materialIndex;
             batch.materialInstance = material.instance;
             batch.transform = transform.matrix;
-            batch.ditherFade = opacity ? opacity->currentFade : 1.0f;
-            batch.entityId = entity.id();
-            batch.castShadow = !layer || layer->layer != RenderLayer::Emissive;
-            if (compound) batch.compoundBodyID = compound->bodyID;
-            else if (body) batch.compoundBodyID = body->bodyID;
-            if (prepareBounds) batch.bounds = RigidBounds(batch.meshIndex, batch.transform);
+            batch.ditherFade = fade;
+            batch.entityId = id;
+            batch.castShadow = casts;
+            batch.compoundBodyID = bodyId;
+            if (prepareBounds && moved) {
+                batch.bounds = RigidBounds(batch.meshIndex, batch.transform);
+                if (cache) cache->index.Invalidate(slot);
+            }
         });
+        reordered |= candidates.size() != count;
+        candidates.resize(count);
+        if (cache) {
+            if (reordered || hlodChanged || cache->meshesChanged) ++cache->revision;
+            cache->meshesChanged = false;
+            cache->index.Update(candidates, reordered);
+        }
     }
 
     std::vector<RenderBatch> SceneManager::SelectRigidRenderBatches(
         std::span<const RenderBatch> candidates, const SceneRenderRequest& request,
         std::vector<RenderBatch>* shadowCasters, const HlodFrame* hlod) {
-        const auto count = hlod ? candidates.size() - hlod->parts + hlod->proxies.size() : candidates.size();
         std::vector<RenderBatch> visible;
-        visible.reserve(count);
-        if (shadowCasters) {
-            shadowCasters->clear();
-            shadowCasters->reserve(count);
-        }
+        FillRigidRenderBatches(candidates, request, visible, shadowCasters, hlod, nullptr);
+        return visible;
+    }
 
-        auto append = [&](const RenderBatch& batch) {
-            // Light-space visibility is independent of the viewer's frustum.
-            if (shadowCasters && batch.castShadow) shadowCasters->push_back(batch);
-            if (!request.frustum || IntersectsBounds(*request.frustum, batch.bounds, request.frustumPadding))
-                visible.push_back(batch);
+    void SceneManager::FillRigidRenderBatches(std::span<const RenderBatch> candidates,
+        const SceneRenderRequest& request, std::vector<RenderBatch>& visible,
+        std::vector<RenderBatch>* shadowCasters, const HlodFrame* hlod, const Frustum* shadowFrustum) {
+        const auto count = hlod ? candidates.size() - hlod->parts + hlod->proxies.size() : candidates.size();
+        const bool indexed = IsPrepared(candidates) && candidates.size() >= 128;
+        const std::span<const uint8_t> replaced = hlod ? std::span<const uint8_t>(hlod->replaced) : std::span<const uint8_t>{};
+        const auto gather = [&](std::vector<RenderBatch>& out, const Frustum* frustum, float padding, bool shadow) {
+            out.clear();
+            if (!frustum || !out.capacity()) out.reserve(count);
+            const auto append = [&](const RenderBatch& batch) {
+                if (!shadow || batch.castShadow) out.push_back(batch);
+            };
+            const auto test = [&](const RenderBatch& batch) {
+                if (!frustum || IntersectsBounds(*frustum, batch.bounds, padding)) append(batch);
+            };
+            if (indexed && frustum) {
+                mRigidSnapshot.index.Visit(candidates, replaced, *frustum, padding, append);
+            } else {
+                for (size_t i = 0; i < candidates.size(); ++i)
+                    if (replaced.empty() || !replaced[i]) test(candidates[i]);
+            }
+            if (hlod) for (const auto& proxy : hlod->proxies) test(proxy);
         };
-        if (hlod) {
-            for (size_t i = 0; i < candidates.size(); ++i) if (!hlod->replaced[i]) append(candidates[i]);
-            for (const auto& proxy : hlod->proxies) append(proxy);
-        } else {
-            for (const auto& batch : candidates) append(batch);
-        }
-
+        gather(visible, request.frustum, request.frustumPadding, false);
+        // A camera-culled object can still shadow a receiver. The spotlight
+        // has its own frustum and the same padding as the final raster pass.
+        if (shadowCasters) gather(*shadowCasters, shadowFrustum, 0.05f, true);
         if (request.updateFrustumStats) {
             mLastFrustumCullingCandidates = static_cast<uint32_t>(count);
             mLastFrustumCullingVisible = static_cast<uint32_t>(visible.size());
         }
-        return visible;
     }
 
     std::vector<RenderBatch> SceneManager::get_render_batches(const Frustum* frustum, float frustumPadding,
@@ -867,8 +912,7 @@ namespace engine {
 
             // 1. 同步普通刚体位置
             std::unordered_map<flecs::entity_t, glm::mat4> simulatedWorld;
-            m_world->query<LocalTransform, const PhysicsBody, const EntityStatus>()
-                .each([&](flecs::entity e, LocalTransform& lt, const PhysicsBody& pb, const EntityStatus& status) {
+            mSimulatedBodies.each([&](flecs::entity e, const LocalTransform&, const PhysicsBody& pb, const EntityStatus& status) {
                 if (!status.has_physics) return;
                 JPH::BodyID bodyID(pb.bodyID);
 
@@ -882,7 +926,7 @@ namespace engine {
                     if (const auto pose = DecomposePhysicsTransform(AuthoredWorldTransform(e)))
                         simulatedWorld.emplace(e.id(), translation * rotation * glm::scale(glm::mat4(1.0f), pose->scale));
                 }
-                    });
+            });
             // Jolt supplies world poses. Convert them back to parent-local poses
             // only after all simulated parents have been sampled this frame.
             std::function<glm::mat4(flecs::entity)> resolvedPhysicsWorld = [&](flecs::entity entity) {

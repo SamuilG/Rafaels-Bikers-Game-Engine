@@ -22,13 +22,16 @@ public:
     void Add(const std::shared_ptr<const ModelAsset>& asset, const glm::mat4& transform,
         std::vector<uint64_t> entities);
     template<class Alive> void Prune(Alive alive) {
-        std::erase_if(mInstances, [&](const auto& instance) {
+        if (std::erase_if(mInstances, [&](const auto& instance) {
             for (const auto id : instance.entities) if (alive(id)) return false;
             return true;
-        });
+        })) mRevision = 0;
     }
+    // A nonzero revision is only supplied for the scene's tracked snapshot.
+    // Caller-owned spans (including editor previews) always revalidate.
     const HlodFrame* Select(std::span<const RenderBatch> candidates, glm::vec3 eye,
-        float focalPixels, float pixelError, std::span<const glm::vec3> portalEyes = {});
+        float focalPixels, float pixelError, std::span<const glm::vec3> portalEyes = {},
+        uint64_t sourceRevision = 0);
 
 private:
     struct Instance {
@@ -36,9 +39,18 @@ private:
         glm::mat4 transform;
         std::vector<uint64_t> entities;
         std::vector<uint8_t> active;
+        std::vector<int8_t> eligible;
+        std::vector<RenderBounds> bounds;
     };
     std::vector<Instance> mInstances;
     std::vector<uint32_t> mLookup;
+    uint64_t mRevision = 0;
+    struct Selection {
+        size_t instance;
+        uint32_t cell;
+        bool operator==(const Selection&) const = default;
+    };
+    std::vector<Selection> mSelected, mPrevious;
     HlodFrame mFrame;
 };
 } // namespace engine

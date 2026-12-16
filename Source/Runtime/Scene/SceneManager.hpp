@@ -26,10 +26,12 @@
 #include "SceneRenderSource.hpp"
 #include "RenderBatch.hpp"
 #include "GameCameraEntity.hpp"
+#include "TransformPropagation.hpp"
 #include "SceneLighting.hpp"
 #include "SceneAssetIdentity.hpp"
 #include "ModelAsset.hpp"
 #include "HlodSelection.hpp"
+#include "RigidSpatialIndex.hpp"
 #include "CheckpointSurface.hpp"
 
 // Forward declare EngineModel to avoid including engine_model.hpp here
@@ -191,13 +193,20 @@ namespace engine {
             bool updateFrustumStats = true);
         std::vector<::RenderBatch> BuildRenderBatches(const SceneRenderRequest& request) override;
         void CollectRigidRenderCandidates(std::vector<RenderBatch>& candidates, bool prepareBounds) const;
+        // Valid until the next Prepare call or scene teardown. Portal and
+        // shadow passes read the same unmodified source snapshot.
+        const std::vector<RenderBatch>& PrepareRigidRenderCandidates();
         const HlodFrame* SelectHlod(std::span<const RenderBatch> candidates, glm::vec3 eye,
             float focalPixels, float pixelError, std::span<const glm::vec3> portalEyes = {}) {
-            return mHlod.Select(candidates, eye, focalPixels, pixelError, portalEyes);
+            return mHlod.Select(candidates, eye, focalPixels, pixelError, portalEyes,
+                IsPrepared(candidates) ? mRigidSnapshot.revision : 0);
         }
         std::vector<RenderBatch> SelectRigidRenderBatches(std::span<const RenderBatch> candidates,
             const SceneRenderRequest& request, std::vector<RenderBatch>* shadowCasters = nullptr,
             const HlodFrame* hlod = nullptr);
+        void FillRigidRenderBatches(std::span<const RenderBatch> candidates, const SceneRenderRequest& request,
+            std::vector<RenderBatch>& visible, std::vector<RenderBatch>* shadowCasters,
+            const HlodFrame* hlod, const Frustum* shadowFrustum);
 
         uint32_t get_last_frustum_culling_candidates() const { return mLastFrustumCullingCandidates; }
         uint32_t get_last_frustum_culling_visible() const { return mLastFrustumCullingVisible; }
@@ -258,6 +267,8 @@ namespace engine {
 
     private:
         flecs::world* m_world = nullptr;
+        flecs::query<const LocalTransform, const PhysicsBody, const EntityStatus> mSimulatedBodies;
+        TransformPropagation mTransformPropagation;
         flecs::system mTransformSystem;
         flecs::query<const WorldTransform, const MeshComponent, const MaterialComponent, const EntityStatus,
             const OpacityComponent*, const LayerComponent*, const CompoundParent*, const PhysicsBody*> mRigidRenderQuery;
@@ -270,6 +281,17 @@ namespace engine {
         uint32_t mAnimatedEntityCounter = 0;
         std::vector<ModelImportSource> mModelImports;
         HlodSelection mHlod;
+        struct RigidSnapshot {
+            std::vector<RenderBatch> batches;
+            RigidSpatialIndex index;
+            uint64_t revision = 1;
+            bool meshesChanged = true;
+        } mRigidSnapshot;
+        bool IsPrepared(std::span<const RenderBatch> candidates) const {
+            return candidates.data() == mRigidSnapshot.batches.data() &&
+                candidates.size() == mRigidSnapshot.batches.size();
+        }
+        void ExtractRigid(std::vector<RenderBatch>& candidates, bool prepareBounds, RigidSnapshot* cache) const;
         const ModelImportSource* mLoadingImport = nullptr;
         uint32_t mLoadingPart = 0;
         std::shared_ptr<const ModelAsset> mLoadingAsset;

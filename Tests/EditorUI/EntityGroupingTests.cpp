@@ -123,6 +123,41 @@ void ImportedPartNames() {
     std::cout << "PASS literal model names, duplicate avoidance and nested group selection\n";
 }
 
+void ImportedNodeNames() {
+    SceneManager scene; scene.Init();
+    auto& world = scene.get_world();
+    const auto existing = world.entity("_#_0");
+    EngineModel model;
+    model.meshes.emplace_back();
+    for (const auto* name : {"#", "#42", "Block::Door", "Wall.001", "Wall.001", ""})
+        model.scenes.push_back({0, glm::mat4(1), name});
+    const auto first = scene.load_static_model(model, 0, 0, RenderLayer::Default);
+    Check(IsEntityAlive(first) && first.name() == "_#_1" && !existing.has<MeshComponent>(),
+        "a leading # must not be parsed as a Flecs ID or reuse an existing entity");
+    Check(!IsEntityAlive(world.lookup("Block")) && IsEntityAlive(world.lookup("Wall.001_4")),
+        "node labels must not introduce scopes or change ordinary mesh names");
+    const auto layer = RenderLayer::Default;
+    scene.load_dynamic_model(model, -1, 0, 0, layer);
+    scene.load_compound_model(model, 1, 0, 0, layer);
+    scene.load_C_model(model, 1, 0, 0, layer);
+    scene.load_animated_model(model, 0, 0, 0, 0);
+    std::vector<flecs::entity_t> ids;
+    world.each([&](flecs::entity entity, const MeshComponent&) {
+        Check(!IsEntityAlive(entity.parent()) && scene.find_entity(entity.name().c_str()) == entity,
+            "each imported part must be individually addressable at the scene root");
+        if (entity.has<StaticObject>()) ids.push_back(entity.id());
+    });
+    Check(world.count<MeshComponent>() == 5 * model.scenes.size() && model.scenes.front().name == "#",
+        "imports must keep distinct parts and preserve the original source labels");
+    EditorSceneAdapter adapter(&scene);
+    const auto group = adapter.CreateGroup(ids, "Buildings");
+    Check(IsEntityAlive(group) && first.parent() == group, "sanitized names must survive grouping");
+    const auto outer = adapter.CreateGroup({first.id(), group.id(), group.id()}, "City");
+    Check(IsEntityAlive(outer) && group.parent() == outer && first.parent() == group,
+        "a nested or repeated selection must only move the selected roots");
+    std::cout << "PASS imported node names, collisions and grouped hierarchy\n";
+}
+
 void SelectionAndRenameRules() {
     SceneManager fixture; fixture.Init();
     EditorSceneAdapter adapter(&fixture);
@@ -385,6 +420,7 @@ int main(int argc, char** argv) {
         Json document;
         ImportedPartNames();
         HierarchyCacheInvalidation();
+        ImportedNodeNames();
         { Context ctx; Application app(Options(ctx, output)); SelectionAndRenameRules(); RealHierarchyInteractions();
           document = ExerciseGroups(ctx, modelPath);
           Check(std::any_of(document["models"].begin(), document["models"].end(), [&](const auto& model) { return model["asset"] == modelPath; }),

@@ -1,8 +1,10 @@
 #include "AntiAliasing.hpp"
+#include "Transparency.hpp"
 #include "../FrameGraphCapture.hpp"
 #include "../../Rhi/load.hpp"
 #include "../../Rhi/error.hpp"
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -222,7 +224,7 @@ void TemporalAntiAliasing::Resize(const lut::VulkanContext& context, const lut::
 }
 void TemporalAntiAliasing::ResetHistory() {
     mHistoryValid = mHaveCamera = false; mFrameNumber = 0; mJitter = {};
-    mPreviousObjects.clear(); mPreviousBones.clear();
+    mPreviousObjects.Begin(0); mPreviousBones.clear();
 }
 void TemporalAntiAliasing::Shutdown() {
     mFrames.clear(); mPool = {}; mMotion = {};
@@ -255,36 +257,68 @@ bool TemporalAntiAliasing::BeginFrame(const RenderSettings& settings, const glm:
     mJitter = enabled && jitterEnabled ? HaltonJitter(mFrameNumber, jitterPhases) : glm::vec2(0);
     return enabled;
 }
+void TemporalAntiAliasing::ObjectHistory::Begin(size_t count) {
+    heads.assign(count ? std::bit_ceil(count) : 0, UINT32_MAX);
+    entries.clear(); objects.clear();
+    entries.reserve(count); objects.reserve(count);
+}
+size_t TemporalAntiAliasing::ObjectHistory::Bucket(const RenderBatch& batch) const {
+    // Imported entity and mesh indices often increase together. Mix their
+    // high bits down before masking, including Flecs' entity generation.
+    const auto key = batch.entityId + uint64_t(batch.meshIndex) * 0x9e3779b97f4a7c15ull;
+    return (key ^ (key >> 32)) & (heads.size() - 1);
+}
+const TemporalAntiAliasing::Object* TemporalAntiAliasing::ObjectHistory::Find(const RenderBatch& batch) const {
+    if (heads.empty() || !batch.entityId) return nullptr;
+    for (auto i = heads[Bucket(batch)]; i != UINT32_MAX; i = entries[i].next) {
+        const auto& entry = entries[i];
+        if (entry.entity == batch.entityId && entry.mesh == batch.meshIndex && entry.clone == batch.isPortalClone)
+            return &objects[i];
+    }
+    return nullptr;
+}
+void TemporalAntiAliasing::ObjectHistory::Append(const RenderBatch& batch, const Object& object) {
+    // Newest first preserves the previous map's last-write-wins semantics.
+    auto& head = heads[Bucket(batch)];
+    entries.push_back({batch.entityId, batch.meshIndex, head, batch.isPortalClone});
+    head = uint32_t(objects.size());
+    objects.push_back(object);
+}
 void TemporalAntiAliasing::Prepare(const lut::VulkanContext& context, const lut::Allocator& allocator, size_t slot,
     const glm::mat4& vp, const glm::mat4& projection, const std::vector<RenderBatch>& opaque,
     const std::vector<RenderBatch>& skinned, const std::vector<glm::mat4>& bones, VkImageView color, VkImageView depth,
-    const glsl::CheckpointWaveParameters& checkpointWave, VkImageView reactive) {
-    auto& frame = mFrames.at(slot); frame.colorView = color; frame.draws.clear(); mPendingObjects.clear();
-    std::vector<Object> objects;
-    std::vector<glm::mat4> packedBones = bones;
+    const glsl::CheckpointWaveParameters& checkpointWave, VkImageView reactive,
+    std::span<const EngineMaterial> materials, bool portal) {
+    auto& frame = mFrames.at(slot); frame.colorView = color; frame.draws.clear();
+    const auto count = opaque.size() + skinned.size();
+    frame.draws.reserve(count);
+    mPendingObjects.Begin(count);
+    auto& objects = mPendingObjects.objects;
+    auto& packedBones = mPackedBones;
+    packedBones.reserve(bones.size() + mPreviousBones.size());
+    packedBones.assign(bones.begin(), bones.end());
     const uint32_t previousBase = uint32_t(packedBones.size());
     packedBones.insert(packedBones.end(), mPreviousBones.begin(), mPreviousBones.end());
     if (packedBones.empty()) packedBones.push_back(glm::mat4(1));
     auto append = [&](const auto& batches, bool skin) {
         for (const auto& batch : batches) {
-            const Key key{batch.entityId, batch.meshIndex, batch.isPortalClone};
-            auto old = mPreviousObjects.find(key);
-            bool valid = mHistoryValid && batch.entityId != 0 && old != mPreviousObjects.end();
+            if ((portal && batch.mainViewOnly) || IsBlendMaterial(batch.materialIndex, materials)) continue;
             if (skin && batch.boneBaseIndex >= bones.size()) continue;
             // Copies created for portal crossings are reactive; the moving clip
             // boundary and dither coverage must not reuse another surface's history.
-            valid &= !batch.isPortalClone && batch.ditherFade >= 1.0f && glm::dot(batch.clipPlane, batch.clipPlane) < 0.0001f;
-            if (skin && valid) valid &= old->second.boneBase < mPreviousBones.size();
             const bool displaced = batch.mainViewOnly && checkpointWave.Active();
             // A held sample can jump between poses. Keep the current depth coverage but reject its old color.
-            valid &= !displaced;
-            Object object{batch.transform, valid ? old->second.model : batch.transform,
-                {batch.boneBaseIndex, valid && skin ? previousBase + old->second.boneBase : batch.boneBaseIndex, displaced ? 1u : 0u, valid ? 1u : 0u}};
-            frame.draws.push_back({batch.meshIndex, uint32_t(objects.size()), skin}); objects.push_back(object);
-            mPendingObjects[key] = {batch.transform, batch.boneBaseIndex};
+            const auto* old = mHistoryValid && !displaced && !batch.isPortalClone && batch.ditherFade >= 1.0f &&
+                glm::dot(batch.clipPlane, batch.clipPlane) < 0.0001f ? mPreviousObjects.Find(batch) : nullptr;
+            const bool valid = old && (!skin || old->bones.x < mPreviousBones.size());
+            frame.draws.push_back({batch.meshIndex, uint32_t(objects.size()), skin});
+            mPendingObjects.Append(batch, {batch.transform, valid ? old->currentModel : batch.transform,
+                {batch.boneBaseIndex, valid && skin ? previousBase + old->bones.x : batch.boneBaseIndex, displaced ? 1u : 0u, valid ? 1u : 0u}});
         }
     };
-    append(opaque, false); append(skinned, true);
+    append(opaque, false);
+    frame.rigidCount = frame.draws.size();
+    append(skinned, true);
     if (objects.empty()) objects.push_back({});
     auto ensure = [&](lut::Buffer& buffer, size_t& capacity, size_t bytes) {
         if (capacity >= bytes) return;
@@ -341,6 +375,48 @@ std::array<glm::mat4, 2> TemporalAntiAliasing::MotionReprojection() const {
         mPreviousViewProjection * shiftToPreviousOrigin * worldFromClip};
 }
 
+bool TemporalAntiAliasing::PrepareIndirect(Frame& frame, const TemporalGeometry& geometry) {
+    if (!geometry.allocator || !geometry.maxDrawIndirectCount || frame.rigidCount < 16 || frame.rigidCount > UINT32_MAX)
+        return false;
+    // Keep submission order for coincident surfaces. Page-relative offsets
+    // let different meshes share a single call; gl_InstanceIndex selects
+    // the source object's record even when consecutive instances coalesce.
+    mRuns.clear(); mCommands.clear(); mCommands.reserve(frame.rigidCount);
+    for (size_t i = 0; i < frame.rigidCount; ++i) {
+        const auto& draw = frame.draws[i];
+        if (i && frame.draws[i - 1].mesh == draw.mesh) {
+            ++mCommands.back().instanceCount;
+            continue;
+        }
+        if (draw.mesh >= geometry.positions.size() || draw.mesh >= geometry.indices.size() ||
+            draw.mesh >= geometry.meshes.size()) return false;
+        const auto& vertex = geometry.positions[draw.mesh];
+        const auto& index = geometry.indices[draw.mesh];
+        if (vertex.offset % sizeof(glm::vec3) || index.offset % sizeof(uint32_t) ||
+            vertex.offset / sizeof(glm::vec3) > INT32_MAX || index.offset / sizeof(uint32_t) > UINT32_MAX)
+            return false;
+        if (mRuns.empty() || mRuns.back().positions != vertex.buffer || mRuns.back().indices != index.buffer ||
+            mRuns.back().count == geometry.maxDrawIndirectCount)
+            mRuns.push_back({vertex.buffer, index.buffer, uint32_t(mCommands.size()), 0});
+        mCommands.push_back({uint32_t(geometry.meshes[draw.mesh].indices.size()), 1,
+            uint32_t(index.offset / sizeof(uint32_t)), int32_t(vertex.offset / sizeof(glm::vec3)), draw.object});
+        ++mRuns.back().count;
+    }
+    const auto bytes = mCommands.size() * sizeof(VkDrawIndexedIndirectCommand);
+    if (frame.indirectCapacity < bytes) {
+        const auto capacity = std::max(bytes, frame.indirectCapacity * 2);
+        try {
+            frame.indirect = lut::create_buffer(*geometry.allocator, capacity, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+                VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
+            frame.indirectCapacity = capacity;
+        } catch (const lut::Error&) {
+            return false; // Optional allocation. The direct path uses the same object buffer.
+        }
+    }
+    upload(*geometry.allocator, frame.indirect, mCommands.data(), bytes);
+    return true;
+}
+
 void TemporalAntiAliasing::RecordMotion(VkCommandBuffer cmd, size_t slot, const TemporalGeometry& geometry,
     VkImage depth, FrameGraph* frameGraph, const char* viewName) {
     if (!mEnabled) return;
@@ -352,6 +428,7 @@ void TemporalAntiAliasing::RecordMotion(VkCommandBuffer cmd, size_t slot, const 
     graph.Use(depth, Access::Sample);
     graph.Use(mMotion.image, Access::Color);
     auto& frame = mFrames.at(slot);
+    const bool indirect = PrepareIndirect(frame, geometry);
     barrier(cmd, mMotion.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     attachment.imageView = mMotion.view; attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -363,10 +440,20 @@ void TemporalAntiAliasing::RecordMotion(VkCommandBuffer cmd, size_t slot, const 
     const VkRect2D scissor{{0, 0}, extent};
     vkCmdBeginRendering(cmd, &pass); vkCmdSetViewport(cmd, 0, 1, &viewport); vkCmdSetScissor(cmd, 0, 1, &scissor);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mMotionLayout.handle, 0, 1, &frame.motionSet, 0, nullptr);
-    for (const auto& draw : frame.draws) {
-        if (draw.mesh >= geometry.positions.size() || draw.mesh >= geometry.indices.size() || draw.mesh >= geometry.indexCounts.size()) continue;
-        const VkDeviceSize zero = 0;
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, draw.skinned ? mSkinnedMotionPipe.handle : mMotionPipe.handle);
+    const VkDeviceSize zero = 0;
+    if (frame.rigidCount) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mMotionPipe.handle);
+    if (indirect) {
+        constexpr auto stride = sizeof(VkDrawIndexedIndirectCommand);
+        for (const auto& run : mRuns) {
+            vkCmdBindVertexBuffers(cmd, 0, 1, &run.positions, &zero);
+            vkCmdBindIndexBuffer(cmd, run.indices, 0, VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexedIndirect(cmd, frame.indirect.buffer, run.first * stride, run.count, stride);
+        }
+    }
+    for (size_t i = indirect ? frame.rigidCount : 0; i < frame.draws.size(); ++i) {
+        const auto& draw = frame.draws[i];
+        if (i == frame.rigidCount) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mSkinnedMotionPipe.handle);
+        if (draw.mesh >= geometry.positions.size() || draw.mesh >= geometry.indices.size() || draw.mesh >= geometry.meshes.size()) continue;
         vkCmdBindVertexBuffers(cmd, 0, 1, &geometry.positions[draw.mesh].buffer, &geometry.positions[draw.mesh].offset);
         if (draw.skinned) {
             const auto j = geometry.joints.find(draw.mesh), w = geometry.weights.find(draw.mesh);
@@ -374,7 +461,7 @@ void TemporalAntiAliasing::RecordMotion(VkCommandBuffer cmd, size_t slot, const 
             vkCmdBindVertexBuffers(cmd, 1, 1, &j->second.buffer, &zero); vkCmdBindVertexBuffers(cmd, 2, 1, &w->second.buffer, &zero);
         }
         vkCmdBindIndexBuffer(cmd, geometry.indices[draw.mesh].buffer, geometry.indices[draw.mesh].offset, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexed(cmd, geometry.indexCounts[draw.mesh], 1, 0, 0, draw.object);
+        vkCmdDrawIndexed(cmd, uint32_t(geometry.meshes[draw.mesh].indices.size()), 1, 0, 0, draw.object);
     }
     vkCmdEndRendering(cmd);
     barrier(cmd, mMotion.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -451,7 +538,7 @@ void TemporalAntiAliasing::Resolve(VkCommandBuffer cmd, size_t slot, VkImage col
 void TemporalAntiAliasing::Submitted() {
     if (!mEnabled) return;
     mReadHistory = 1 - mReadHistory; mHistoryValid = true; ++mFrameNumber;
-    mPreviousObjects = std::move(mPendingObjects); mPreviousBones = std::move(mPendingBones);
+    std::swap(mPreviousObjects, mPendingObjects); mPreviousBones.swap(mPendingBones);
     mPreviousViewProjection = mPendingViewProjection;
     mPreviousCameraPosition = glm::inverse(mLastView)[3];
 }
