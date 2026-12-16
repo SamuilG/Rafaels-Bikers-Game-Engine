@@ -23,6 +23,10 @@ class RigidSpatialIndex {
     };
     std::vector<Cluster> mClusters;
     std::vector<uint32_t> mOrder, mOwner;
+    // Keep the coarse object bounds in traversal order. Collecting the
+    // visibility statistic or testing a light no longer touches the much
+    // larger RenderBatch for every GPU-resident part.
+    std::vector<RenderBounds> mBounds;
     std::vector<uint64_t> mHits;
 
     void Partition(std::span<const RenderBatch> source, uint32_t begin, uint32_t end) {
@@ -57,6 +61,7 @@ public:
             mClusters.clear();
             mOrder.resize(source.size());
             mOwner.resize(source.size());
+            mBounds.resize(source.size());
             std::iota(mOrder.begin(), mOrder.end(), 0u);
             if (!source.empty()) Partition(source, 0, uint32_t(source.size()));
         }
@@ -65,9 +70,11 @@ public:
             cluster.dirty = false;
             cluster.bounds = {};
             glm::vec3 lo(std::numeric_limits<float>::max()), hi(-std::numeric_limits<float>::max());
+            bool known = true;
             for (auto i = cluster.begin; i < cluster.end; ++i) {
-                const auto& b = source[mOrder[i]].bounds;
-                if (!b.Valid()) break; // Unknown bounds must never reject a cluster.
+                const auto& b = mBounds[i] = source[mOrder[i]].bounds;
+                known &= b.Valid();
+                if (!known) continue; // Unknown bounds must never reject a cluster.
                 lo = glm::min(lo, b.center - b.halfExtent);
                 hi = glm::max(hi, b.center + b.halfExtent);
                 if (i + 1 == cluster.end) {
@@ -82,21 +89,21 @@ public:
     }
 
     template<class Emit>
-    void Visit(std::span<const RenderBatch> source, std::span<const uint8_t> replaced,
+    void Visit(std::span<const uint8_t> replaced,
         const Frustum& frustum, float padding, Emit emit) {
-        mHits.assign((source.size() + 63) / 64, 0);
+        mHits.assign((mOrder.size() + 63) / 64, 0);
         for (const auto& cluster : mClusters) {
             if (!IntersectsBounds(frustum, cluster.bounds, padding)) continue;
             for (auto i = cluster.begin; i < cluster.end; ++i) {
                 const auto slot = mOrder[i];
                 if (!replaced.empty() && replaced[slot]) continue;
-                if (IntersectsBounds(frustum, source[slot].bounds, padding))
+                if (IntersectsBounds(frustum, mBounds[i], padding))
                     mHits[slot / 64] |= uint64_t(1) << (slot % 64);
             }
         }
         for (size_t i = 0; i < mHits.size(); ++i)
             for (auto bits = mHits[i]; bits; bits &= bits - 1)
-                emit(source[64 * i + std::countr_zero(bits)]);
+                emit(64 * i + std::countr_zero(bits));
     }
 };
 } // namespace engine

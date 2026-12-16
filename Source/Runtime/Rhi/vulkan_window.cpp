@@ -15,6 +15,7 @@
 #include <unordered_set>
 
 #include <cassert>
+#include <string_view>
 
 #include "error.hpp"
 #include "to_string.hpp"
@@ -681,23 +682,27 @@ namespace
 		deviceFeatures.drawIndirectFirstInstance = supportedFeatures.drawIndirectFirstInstance;
 
 		VkPhysicalDeviceVulkan12Features vk12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
-		if (dlss) {
+		{
 			VkPhysicalDeviceFeatures2 supported{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
 			supported.pNext = &vk12;
 			vkGetPhysicalDeviceFeatures2(aPhysicalDev, &supported);
-			const bool bufferDeviceAddress = vk12.bufferDeviceAddress;
+			const bool bufferDeviceAddress = dlss && vk12.bufferDeviceAddress;
+			const bool indirectCount = vk12.drawIndirectCount;
 			vk12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
 			vk12.bufferDeviceAddress = bufferDeviceAddress;
+			vk12.drawIndirectCount = indirectCount;
 		}
 		VkPhysicalDeviceVulkan13Features vk13{};
 		vk13.sType  = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
 		vk13.synchronization2  = VK_TRUE;
 		vk13.dynamicRendering  = VK_TRUE;
-		vk13.pNext = dlss ? &vk12 : nullptr;
+		vk13.pNext = &vk12;
 
 		VkPhysicalDeviceVulkan14Features vk14{};
 		vk14.sType  = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES;
 		vk14.pNext  = &vk13;
+		vk14.pushDescriptor = std::any_of(aEnabledExtensions.begin(), aEnabledExtensions.end(),
+			[](const char* ext) { return std::string_view(ext) == VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME; });
 		vk14.maintenance5  = VK_TRUE; // Required in Vulkan 1.4, but we need to say that we want it.
 
 		VkDeviceCreateInfo deviceInfo{};

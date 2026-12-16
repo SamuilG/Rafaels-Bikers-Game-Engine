@@ -178,9 +178,11 @@ private:
     std::vector<Command> commands;
 };
 
+class GpuStaticDraw;
 struct RigidInstancing {
     RigidDrawStream& stream;
     VkPipeline forward, shadow;
+    GpuStaticDraw* gpuStatic = nullptr;
 };
 
 } // namespace engine

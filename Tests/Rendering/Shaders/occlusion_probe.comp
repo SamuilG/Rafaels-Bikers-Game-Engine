@@ -1,0 +1,41 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "occlusion_test.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, std430) writeonly buffer Output { float results[]; };
+layout(binding = 1) uniform sampler2D pyramid;
+layout(push_constant) uniform Probe { ivec2 nativeSize; int offset; } pc;
+
+void main() {
+    // Exercise the same multi-mip sampled view that the culling pass sees.
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    int offset = pc.offset;
+    for (int level = 0; level < textureQueryLevels(pyramid); ++level) {
+        ivec2 size = textureSize(pyramid, level);
+        if (all(lessThan(p, size)))
+            results[offset + p.y * size.x + p.x] = texelFetch(pyramid, p, level).r;
+        offset += size.x * size.y;
+    }
+    if (any(notEqual(p, ivec2(0)))) return;
+
+    vec2 size = vec2(pc.nativeSize);
+    mat4 id = mat4(1);
+    vec3 halfSize = vec3(.01);
+    results[offset++] = float(textureQueryLevels(pyramid));
+    // Behind, in front, depth overlap, clipping boundaries, oversized, off-centre.
+    results[offset++] = float(Occluded(pyramid, id, vec3(0, 0, .8), halfSize, size));
+    results[offset++] = float(Occluded(pyramid, id, vec3(0, 0, .1), halfSize, size));
+    results[offset++] = float(Occluded(pyramid, id, vec3(0, 0, .3), vec3(.01, .01, .2), size));
+    results[offset++] = float(Occluded(pyramid, id, vec3(-.999, 0, .8), halfSize, size));
+    results[offset++] = float(Occluded(pyramid, id, vec3(0, 0, .005), halfSize, size));
+    results[offset++] = float(Occluded(pyramid, id, vec3(0, 0, .999), halfSize, size));
+    results[offset++] = float(Occluded(pyramid, id, vec3(0, 0, .8), vec3(.98, .98, .01), size));
+    results[offset++] = float(Occluded(pyramid, id, vec3(.5, -.4, .9), halfSize, size));
+    // Forward Z perspective. Include near-plane and eye-plane intersections.
+    mat4 m = mat4(vec4(1, 0, 0, 0), vec4(0, 1, 0, 0), vec4(0, 0, 1.01, 1), vec4(0, 0, -.101, 0));
+    results[offset++] = float(Occluded(pyramid, m, vec3(0, 0, .8), halfSize, size));
+    results[offset++] = float(Occluded(pyramid, m, vec3(0, 0, .104), halfSize, size));
+    results[offset++] = float(Occluded(pyramid, m, vec3(0, 0, -.8), halfSize, size));
+    results[offset++] = float(Occluded(pyramid, m, vec3(0, 0, .005), halfSize, size));
+}

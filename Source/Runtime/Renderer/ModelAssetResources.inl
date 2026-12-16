@@ -69,6 +69,7 @@ private:
     }
 
     void ReleaseMeshSlots(uint32_t first, std::size_t count, RetiredModelAsset* retired) {
+        mGpuStatic.ReleaseMeshes(first, count);
         const auto release = [&](lut::Buffer& buffer) {
             // Only page owners have allocations. Failed, unpublished uploads
             // have no outstanding draws and need no deferred destruction.

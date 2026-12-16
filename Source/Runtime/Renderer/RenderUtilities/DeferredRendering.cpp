@@ -127,26 +127,36 @@ VkPipelineLayout DeferredRendering::BindReflections(VkCommandBuffer cmd, VkDescr
 void DeferredRendering::EnableGi(const lut::VulkanWindow& window) {
     if (!mGiLighting.handle) mGiLighting = LightingPipeline(window, mLightLayout.handle, true);
 }
-void DeferredRendering::BeginGeometry(VkCommandBuffer cmd, const ImageAndView& normal, const ImageAndView& depth, FrameGraphCapture& graph) {
+void DeferredRendering::BeginGeometry(VkCommandBuffer cmd, const ImageAndView& normal, const ImageAndView& depth, FrameGraphCapture& graph, bool resume) {
     using Access = FrameGraph::Access;
     graph.Image(mImages[0].image, "G-buffer albedo / alpha", mExtent);
     graph.Image(mImages[1].image, "G-buffer emissive / metallic", mExtent);
     graph.Image(mImages[2].image, "G-buffer material AO", mExtent);
-    graph.Pass("G-buffer (opaque / skinned)", "Deferred geometry");
+    graph.Pass(resume ? "G-buffer (GPU culled / skinned)" : "G-buffer (opaque / skinned)", "Deferred geometry");
     graph.Viewport(mExtent);
-    for (const auto& image : mImages) {
-        Barrier(cmd, image.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-        graph.Use(image.image, Access::Color);
+    // Dynamic rendering has no implicit dependency between the two passes.
+    if (resume) {
+        VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            0, 1, &barrier, 0, nullptr, 0, nullptr);
     }
-    graph.Use(normal.image, Access::Color); graph.Use(depth.image, Access::Depth);
+    for (const auto& image : mImages) {
+        if (!resume) Barrier(cmd, image.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        graph.Use(image.image, resume ? Access::LoadColor : Access::Color);
+    }
+    graph.Use(normal.image, resume ? Access::LoadColor : Access::Color);
+    graph.Use(depth.image, resume ? Access::LoadDepth : Access::Depth);
+    const auto load = resume ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
     const VkImageView views[]{mImages[0].view, normal.view, mImages[1].view, mImages[2].view};
     VkRenderingAttachmentInfo colors[4]{};
     for (uint32_t i = 0; i < 4; ++i) {
         colors[i] = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO}; colors[i].imageView = views[i]; colors[i].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        colors[i].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; colors[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        colors[i].loadOp = load; colors[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     }
     VkRenderingAttachmentInfo depthInfo{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO}; depthInfo.imageView = depth.view;
-    depthInfo.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL; depthInfo.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; depthInfo.storeOp = VK_ATTACHMENT_STORE_OP_STORE; depthInfo.clearValue.depthStencil = {1.f, 0};
+    depthInfo.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL; depthInfo.loadOp = load; depthInfo.storeOp = VK_ATTACHMENT_STORE_OP_STORE; depthInfo.clearValue.depthStencil = {1.f, 0};
     VkRenderingInfo pass{VK_STRUCTURE_TYPE_RENDERING_INFO}; pass.renderArea.extent = mExtent; pass.layerCount = 1;
     pass.colorAttachmentCount = 4; pass.pColorAttachments = colors; pass.pDepthAttachment = &depthInfo;
     vkCmdBeginRendering(cmd, &pass);

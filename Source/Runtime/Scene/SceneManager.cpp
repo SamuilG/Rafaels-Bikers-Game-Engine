@@ -130,6 +130,7 @@ namespace engine {
 
     void SceneManager::Shutdown() {
         mHlod = {};
+        ++mStaticDrawRevision;
         mRigidSnapshot = {};
         mRigidRenderQuery = {};
         mSimulatedBodies = {};
@@ -791,12 +792,13 @@ namespace engine {
 
     const std::vector<RenderBatch>& SceneManager::PrepareRigidRenderCandidates() {
         ExtractRigid(mRigidSnapshot.batches, true, &mRigidSnapshot);
+        if (mRigidSnapshot.staticChanged) ++mStaticDrawRevision;
         return mRigidSnapshot.batches;
     }
 
     void SceneManager::ExtractRigid(std::vector<RenderBatch>& candidates, bool prepareBounds, RigidSnapshot* cache) const {
         size_t count = 0;
-        bool reordered = false, hlodChanged = false;
+        bool reordered = false, hlodChanged = false, staticChanged = false;
         bool parentVisible = true, staticTable = false;
         mRigidRenderQuery.each([&](flecs::iter& it, size_t row, const WorldTransform& transform,
             const MeshComponent& mesh, const MaterialComponent& material, const EntityStatus& status,
@@ -820,9 +822,21 @@ namespace engine {
             // can modify transforms and overrides directly between Update and draw.
             const bool moved = !cache || cache->meshesChanged || batch.entityId != id ||
                 batch.meshIndex != mesh.meshIndex || batch.transform != transform.matrix;
-            if (!moved && batch.materialIndex == material.materialIndex && batch.ditherFade == fade &&
-                batch.castShadow == casts && batch.compoundBodyID == bodyId &&
-                batch.materialInstance == material.instance) return;
+            const bool retagged = cache && (slot >= cache->staticSlots.size() || cache->staticSlots[slot] != staticTable);
+            const bool materialChanged = batch.materialIndex != material.materialIndex || batch.materialInstance != material.instance;
+            if (!moved && !materialChanged && !retagged && batch.ditherFade == fade &&
+                batch.castShadow == casts && batch.compoundBodyID == bodyId) return;
+            if (cache) {
+                if (slot == cache->staticSlots.size()) {
+                    cache->staticSlots.emplace_back();
+                    cache->fading.emplace_back();
+                }
+                cache->staticSlots[slot] = staticTable;
+                cache->fading[slot] = fade != 1.f;
+                // Fade and HLOD changes affect only this frame's selection.
+                staticChanged |= retagged || (staticTable && (moved || materialChanged));
+                hlodChanged |= retagged;
+            }
 
             reordered |= batch.entityId != id;
             hlodChanged |= staticTable;
@@ -842,6 +856,9 @@ namespace engine {
         reordered |= candidates.size() != count;
         candidates.resize(count);
         if (cache) {
+            cache->staticSlots.resize(count);
+            cache->fading.resize(count);
+            cache->staticChanged = staticChanged || reordered || cache->meshesChanged;
             if (reordered || hlodChanged || cache->meshesChanged) ++cache->revision;
             cache->meshesChanged = false;
             cache->index.Update(candidates, reordered);
@@ -858,26 +875,33 @@ namespace engine {
 
     void SceneManager::FillRigidRenderBatches(std::span<const RenderBatch> candidates,
         const SceneRenderRequest& request, std::vector<RenderBatch>& visible,
-        std::vector<RenderBatch>* shadowCasters, const HlodFrame* hlod, const Frustum* shadowFrustum) {
+        std::vector<RenderBatch>* shadowCasters, const HlodFrame* hlod, const Frustum* shadowFrustum,
+        std::span<const uint8_t> resident) {
         const auto count = hlod ? candidates.size() - hlod->parts + hlod->proxies.size() : candidates.size();
         const bool indexed = IsPrepared(candidates) && candidates.size() >= 128;
         const std::span<const uint8_t> replaced = hlod ? std::span<const uint8_t>(hlod->replaced) : std::span<const uint8_t>{};
+        if (!IsPrepared(candidates) || resident.size() != candidates.size()) resident = {};
+        uint32_t onGpu = 0;
         const auto gather = [&](std::vector<RenderBatch>& out, const Frustum* frustum, float padding, bool shadow) {
             out.clear();
             if (!frustum || !out.capacity()) out.reserve(count);
             const auto append = [&](const RenderBatch& batch) {
                 if (!shadow || batch.castShadow) out.push_back(batch);
             };
+            const auto selected = [&](size_t slot) {
+                if (!shadow && !resident.empty() && resident[slot] && !mRigidSnapshot.fading[slot]) ++onGpu;
+                else append(candidates[slot]);
+            };
             const auto test = [&](const RenderBatch& batch) {
-                if (!frustum || IntersectsBounds(*frustum, batch.bounds, padding)) append(batch);
+                return !frustum || IntersectsBounds(*frustum, batch.bounds, padding);
             };
             if (indexed && frustum) {
-                mRigidSnapshot.index.Visit(candidates, replaced, *frustum, padding, append);
+                mRigidSnapshot.index.Visit(replaced, *frustum, padding, selected);
             } else {
                 for (size_t i = 0; i < candidates.size(); ++i)
-                    if (replaced.empty() || !replaced[i]) test(candidates[i]);
+                    if ((replaced.empty() || !replaced[i]) && test(candidates[i])) selected(i);
             }
-            if (hlod) for (const auto& proxy : hlod->proxies) test(proxy);
+            if (hlod) for (const auto& proxy : hlod->proxies) if (test(proxy)) append(proxy);
         };
         gather(visible, request.frustum, request.frustumPadding, false);
         // A camera-culled object can still shadow a receiver. The spotlight
@@ -885,7 +909,7 @@ namespace engine {
         if (shadowCasters) gather(*shadowCasters, shadowFrustum, 0.05f, true);
         if (request.updateFrustumStats) {
             mLastFrustumCullingCandidates = static_cast<uint32_t>(count);
-            mLastFrustumCullingVisible = static_cast<uint32_t>(visible.size());
+            mLastFrustumCullingVisible = static_cast<uint32_t>(visible.size()) + onGpu;
         }
     }
 

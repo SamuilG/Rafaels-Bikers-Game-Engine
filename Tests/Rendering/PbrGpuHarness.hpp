@@ -55,7 +55,7 @@ public:
         }
         return VK_FALSE;
     }
-    explicit Gpu(const char* directory) : shaders(directory) {
+    explicit Gpu(const char* directory, bool synchronization2 = false) : shaders(directory) {
         VK_CHECK(volkInitialize());
         VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
         app.pApplicationName = "Steer PBR GPU regression"; app.apiVersion = VK_API_VERSION_1_3;
@@ -84,6 +84,7 @@ public:
         Require(context.graphicsFamilyIndex < count, "Graphics queue is available");
         VkPhysicalDeviceScalarBlockLayoutFeatures scalar{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES}; scalar.scalarBlockLayout = VK_TRUE;
         VkPhysicalDeviceVulkan13Features features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+        features.synchronization2 = synchronization2;
         features.dynamicRendering = VK_TRUE; features.pNext = &scalar;
         float priority = 1;
         VkDeviceQueueCreateInfo queue{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
@@ -158,8 +159,11 @@ public:
         vkUpdateDescriptorSets(context.device, 1, &write, 0, nullptr);
     }
     labut2::ImageWithView& Image(uint32_t size, VkFormat format, uint32_t layers = 1, bool cube = false) {
+        return Image(VkExtent2D{size, size}, format, layers, cube);
+    }
+    labut2::ImageWithView& Image(VkExtent2D size, VkFormat format, uint32_t layers = 1, bool cube = false) {
         VkImageCreateInfo i{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO}; i.flags = cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
-        i.imageType = VK_IMAGE_TYPE_2D; i.format = format; i.extent = {size, size, 1}; i.mipLevels = 1; i.arrayLayers = layers;
+        i.imageType = VK_IMAGE_TYPE_2D; i.format = format; i.extent = {size.width, size.height, 1}; i.mipLevels = 1; i.arrayLayers = layers;
         i.samples = VK_SAMPLE_COUNT_1_BIT; i.tiling = VK_IMAGE_TILING_OPTIMAL;
         i.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
         if (format != VK_FORMAT_D32_SFLOAT) i.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;

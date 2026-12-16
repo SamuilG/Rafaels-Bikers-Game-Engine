@@ -176,6 +176,11 @@ struct RenderSettings {
     bool particlesEnabled = true; // Shared simulation/rendering switch.
     bool frustumCullingEnabled = false; //frustum culling
     bool gpuInstancingEnabled = true;
+    bool gpuDrivenEnabled = true;
+    bool clusterLodEnabled = true;
+    float clusterLodPixelError = 0.25f;
+    bool clusterStreamingEnabled = true;
+    uint32_t clusterStreamBudgetMiB = 40;
     bool hlodEnabled = true;
     float hlodPixelError = 2.0f;
     float frustumCullingPadding = 0.5f; // new frustum culling
@@ -208,7 +213,16 @@ struct EyeAdaptationStatus {
     float targetExposure = 1.0f;
     float sceneLuminance = 0.0f;
 };
+struct ClusterStreamStatistics {
+    // Index bytes include the pinned partition and the bounded page pool.
+    uint64_t indexBytes = 0;
+    uint32_t virtualPages = 0, residentPages = 0, capacityPages = 0;
+    uint32_t requestedPages = 0, missingPages = 0, pageMisses = 0;
+    uint32_t uploads = 0, uploadBytes = 0, evictions = 0, failedPages = 0;
+    bool diskBacked = false;
+};
 struct RenderStatistics {
+    ClusterStreamStatistics clusterStream;
     FramePerformanceStatistics performance;
     ModelResourceStatistics modelResources;
     EyeAdaptationStatus eyeAdaptation;
@@ -216,6 +230,9 @@ struct RenderStatistics {
     float frustumCullingOnFps = 0.0f; // On frustum culling fps
     uint32_t frustumCullingTotalCandidates = 0; // new frustum culling
     uint32_t frustumCullingVisibleCandidates = 0; // new frustum culling
+    // GPU counters are read from the last completed frame slot, never synchronously.
+    uint32_t gpuLodGroups = 0, gpuLodDraws = 0, gpuLodTriangles = 0;
+    uint32_t gpuTasks = 0, gpuCulled = 0, gpuOccluded = 0, gpuDraws = 0, gpuTriangles = 0;
     uint32_t indirectCalls = 0, indirectCommands = 0, indirectInstances = 0;
     uint32_t hlodActiveCells = 0, hlodSourceParts = 0, hlodProxyDraws = 0;
 };

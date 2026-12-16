@@ -296,6 +296,7 @@ workspace "EngineWorkspace"
             "ThirdParty/volk/src/volk.c",
             "ThirdParty/VulkanMemoryAllocator/src/*.cpp",
             "ThirdParty/tgen/src/*.cpp",
+            "ThirdParty/meshoptimizer/src/simplifier.cpp",
             "ThirdParty/zstd/src/common/*.c",
             "ThirdParty/zstd/src/decompress/*.c",
             "ThirdParty/flecs-4.1.4/distr/flecs.c",
@@ -426,6 +427,8 @@ workspace "EngineWorkspace"
                 "Assets/Shaders/pbr_common.glsl", "Assets/Shaders/environment.glsl" }
         filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/composite.frag or files:Assets/Shaders/speed_postprocess.frag or files:Assets/Shaders/portal_ground_wave.frag or files:Assets/Shaders/scan_overlay.frag or files:Assets/Shaders/restricted_player_view.frag or files:Assets/Shaders/scene_scan_capture.comp"
             buildinputs { "Assets/Shaders/tonemap.glsl" }
+        filter "files:Assets/Shaders/static_stream_cull.comp"
+            buildinputs { "Assets/Shaders/occlusion_test.glsl" }
         filter "files:Assets/Shaders/scan_overlay.vert or files:Assets/Shaders/scene_scan_capture.comp"
             buildinputs { "Assets/Shaders/scan_surface.glsl" }
         filter "files:Assets/Shaders/scan_gaussian_resolve.frag"
@@ -443,7 +446,7 @@ workspace "EngineWorkspace"
             buildinputs { "Assets/Shaders/portal_aperture.glsl" }
         filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/skybox.frag"
             buildinputs { "Assets/Shaders/environment.glsl" }
-        filter "files:Assets/Shaders/taa_motion.vert or files:Assets/Shaders/taa_motion_skinned.vert"
+        filter "files:Assets/Shaders/taa_motion.vert or files:Assets/Shaders/taa_motion_skinned.vert or files:Assets/Shaders/taa_motion_static.vert"
             buildinputs { "Assets/Shaders/taa_common.glsl", "Assets/Shaders/checkpoint_wave.glsl" }
         filter "files:Assets/Shaders/default.vert or files:Assets/Shaders/default_instanced.vert"
             buildinputs { "Assets/Shaders/rigid_vertex.glsl", "Assets/Shaders/checkpoint_wave.glsl" }

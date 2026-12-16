@@ -84,6 +84,7 @@ namespace lut = labut2;
 #include "RenderUtilities/light.hpp"
 #include "RenderUtilities/rendering.hpp"
 #include "RenderUtilities/RigidDrawStream.hpp"
+#include "RenderUtilities/GpuStaticDraw.hpp"
 #include "RenderUtilities/MaterialTable.hpp"
 #include "RenderUtilities/MaterialUniform.hpp"
 #include "RenderUtilities/PortalGroundSlabs.hpp"
@@ -467,6 +468,7 @@ namespace engine {
             mPortalShardBursts.clear();
             mPortalGradeHandoff = {};
             ClearCheckpointReplica();
+            mGpuStatic.Invalidate();
             mSceneManager = scene;
             mVisibleBatches.clear();
             mShadowBatches.clear();
@@ -1076,7 +1078,7 @@ namespace engine {
                 particleImages.push_back(std::move(img));
                 particleImageViews.push_back(std::move(view));
 
-                VkDescriptorSet imguiTexId = ImGui_ImplVulkan_AddTexture(mDefaultSampler.handle, view.handle, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                VkDescriptorSet imguiTexId = ImGui_ImplVulkan_AddTexture(mDefaultSampler.handle, particleImageViews.back().handle, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
                 particleImGuiTextureDict[path] = imguiTexId;
             }
 
@@ -1540,6 +1542,7 @@ namespace engine {
                 std::chrono::steady_clock::now() - fenceStart).count();
             if (mModelFrameSubmissions.size() != mCmdBuffers.size())
                 mModelFrameSubmissions.resize(mCmdBuffers.size(), 0);
+            mGpuStatic.Retire(mFrameIndex);
             mCompletedModelSubmission = std::max(mCompletedModelSubmission, mModelFrameSubmissions[mFrameIndex]);
             CollectModelResources();
             if (const auto gpuMs = mGpuTimer.ConsumeCompleted(static_cast<uint32_t>(mFrameIndex)))
@@ -1960,6 +1963,11 @@ namespace engine {
             auto portalNestedViews = buildNestedViews(portalAperture, portalSceneUniform);
             auto portal2NestedViews = buildNestedViews(portal2Aperture, portal2SceneUniform);
 
+            GpuStaticDraw* gpuStatic = nullptr;
+            auto& stats = mState->renderStats;
+            stats.clusterStream = {};
+            stats.gpuLodGroups = stats.gpuLodDraws = stats.gpuLodTriangles = 0;
+            stats.gpuTasks = stats.gpuCulled = stats.gpuOccluded = stats.gpuDraws = stats.gpuTriangles = 0;
             const HlodFrame* hlod = nullptr;
             auto& finalBatches = mVisibleBatches;
             auto& shadowBatches = mShadowBatches;
@@ -1994,10 +2002,32 @@ namespace engine {
                 const bool sun = sceneUniforms.directionalShadow.raster.z >= 0.5f ||
                     (portalVisibleForFrame && portalSceneUniform.directionalShadow.raster.z >= 0.5f) ||
                     (portal2VisibleForFrame && portal2SceneUniform.directionalShadow.raster.z >= 0.5f);
+                // Portal transition clones and scanner probes consume the full
+                // CPU list. Portal views and light frusta keep independent lists.
+                if (defaultMode && mState->render.path == RenderPath::Deferred && cullingEnabled &&
+                    mState->render.gpuInstancingEnabled && mState->render.gpuDrivenEnabled &&
+                    !portalTransition.active && !restrictedPlayerView && mTemporalAa.SupportsStatic() &&
+                    !(mSceneScannerEnabled && mState->camera.FreeFlightOwnsDriveInput())) {
+                    const auto revision = mSceneManager->StaticDrawRevision();
+                    const uint32_t streamBudget = mState->render.clusterStreamingEnabled
+                        ? std::clamp(mState->render.clusterStreamBudgetMiB, 1u, 96u) : 0u;
+                    const bool changed = !mGpuStatic.HasScene() || mGpuStatic.StreamBudget() != streamBudget ||
+                        mGpuStatic.LodEnabled() != mState->render.clusterLodEnabled;
+                    if (mGpuStatic.Prepare(mWindow, mAllocator, mCmdPool.handle, mFrameIndex, mCmdBuffers.size(),
+                        mSceneExtent, mDepthBuffer.view, {mMeshPositions, mMeshTexCoords, mMeshNormals, mMeshIndices, mModel.meshes},
+                        mModel.materials, rigidCandidates, mSceneManager->StaticSlots(), mSceneManager->FadingSlots(),
+                        hlod ? std::span<const uint8_t>(hlod->replaced) : std::span<const uint8_t>{},
+                        revision, cullingPadding, mMaxDrawIndirectCount, stats,
+                        mState->render.clusterLodEnabled ? mState->render.clusterLodPixelError : 0.f, streamBudget)) {
+                        gpuStatic = &mGpuStatic;
+                        if (changed) mTemporalAa.ResetHistory();
+                    }
+                }
                 mSceneManager->FillRigidRenderBatches(rigidCandidates,
                     {cullingEnabled ? &cameraFrustum : nullptr, cullingPadding}, finalBatches,
                     sun || spotlightFrustum ? &shadowBatches : nullptr, hlod,
-                    !sun && spotlightFrustum ? &*spotlightFrustum : nullptr);
+                    !sun && spotlightFrustum ? &*spotlightFrustum : nullptr,
+                    gpuStatic ? gpuStatic->Resident() : std::span<const uint8_t>{});
                 mState->renderStats.frustumCullingTotalCandidates = mSceneRenderer.LastFrustumCandidates();
                 mState->renderStats.frustumCullingVisibleCandidates = mSceneRenderer.LastFrustumVisible();
             }
@@ -2233,7 +2263,11 @@ namespace engine {
                 }
             }
             const TemporalGeometry temporalGeometry{mMeshPositions, mMeshIndices, mModel.meshes, mMeshJointIndices, mMeshJointWeights,
-                &mAllocator, mState->render.gpuInstancingEnabled ? mMaxDrawIndirectCount : 0u};
+                &mAllocator, mState->render.gpuInstancingEnabled ? mMaxDrawIndirectCount : 0u,
+                gpuStatic ? std::function<void(VkCommandBuffer)>([this, gpuStatic](VkCommandBuffer cmd) {
+                    gpuStatic->Draw<true>(cmd, {mMeshPositions, mMeshTexCoords, mMeshNormals, mMeshIndices, mModel.meshes},
+                        [](uint32_t) {});
+                }) : nullptr};
             const AntiAliasingFrame antiAliasing{&mMsaa, temporalEnabled ? &mTemporalAa : nullptr, mFrameIndex, &temporalGeometry,
                 {portalTemporalEnabled[0] ? &mPortalTemporal[0] : nullptr, portalTemporalEnabled[1] ? &mPortalTemporal[1] : nullptr}};
             const ScreenSpaceGiFrame giFrame{mScreenSpaceGi, mTemporalAa, sceneUniforms, mState->render.ssgi,
@@ -2293,6 +2327,11 @@ namespace engine {
                 }
                 configuration.Add(settings.iblEnabled); configuration.Add(settings.particlesEnabled); configuration.Add(settings.frustumCullingEnabled);
                 configuration.Add(settings.gpuInstancingEnabled);
+                configuration.Add(settings.gpuDrivenEnabled);
+                configuration.Add(settings.clusterLodEnabled);
+                configuration.Add(settings.clusterLodPixelError);
+                configuration.Add(settings.clusterStreamingEnabled);
+                configuration.Add(settings.clusterStreamBudgetMiB);
                 configuration.Add(settings.hlodEnabled);
                 configuration.Add(settings.hlodPixelError);
                 configuration.Add(settings.mosaicEnabled); configuration.Add(settings.taaHistoryWeight);
@@ -2350,6 +2389,7 @@ namespace engine {
                         }
                     }
                 };
+                if (gpuStatic) sceneCamera.Add(mSceneManager->StaticDrawRevision());
                 hashBatches(finalBatches); hashBatches(skinnedBatches); hashBatches(shadowBatches);
                 sceneCamera.Add(mState->effects.speedFactor); sceneCamera.Add(mState->effects.deathFactor);
                 for (const auto& matrix : temporalBones) sceneCamera.Add(matrix);
@@ -2511,7 +2551,7 @@ namespace engine {
                         if (view) reserveView(view->camera, view->batches.size());
             }
             stream.Begin(mAllocator, budget, mMaxDrawIndirectCount);
-            const RigidInstancing instancing{stream, mInstancedPipe.handle, mInstancedShadowPipe.handle};
+            const RigidInstancing instancing{stream, mInstancedPipe.handle, mInstancedShadowPipe.handle, gpuStatic};
             record_commands(
                 mCmdBuffers[mFrameIndex],
                 currentOpaque,
@@ -2645,9 +2685,9 @@ namespace engine {
                 &instancing
             );
             stream.Flush(mAllocator);
-            mState->renderStats.indirectCalls = stream.CallCount();
-            mState->renderStats.indirectCommands = stream.CommandCount();
-            mState->renderStats.indirectInstances = stream.InstanceCount();
+            mState->renderStats.indirectCalls = stream.CallCount() + (gpuStatic ? gpuStatic->Calls() : 0);
+            mState->renderStats.indirectCommands = stream.CommandCount() + stats.gpuDraws;
+            mState->renderStats.indirectInstances = stream.InstanceCount() + stats.gpuDraws;
             if (frameGraph) {
                 frameGraph->comparison = mProfileHistory.Summaries();
                 if (!mPassTimer.Supported() || mFrameGraph.passes.empty() || !SameProfileLayout(mFrameGraph, *frameGraph)) mFrameGraph = *frameGraph;
@@ -2706,6 +2746,7 @@ namespace engine {
             mCachedPortalTargets.clear();
             ResetPortalShadowResources();
             mShadowMap = {};
+            mGpuStatic = {};
             mRigidStreams.clear();
             mInstancedPipe = {};
             mInstancedShadowPipe = {};
@@ -3125,6 +3166,7 @@ namespace engine {
         }
 
         void AllocateSceneTargets() {
+            mGpuStatic.ResetDepth();
             mDepthBuffer = create_depth_buffer(mWindow, mAllocator, mSceneExtent, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
             mSsrDepthHierarchy.Configure(mWindow, mAllocator, {mDepthBuffer.image, mDepthBuffer.view}, mSceneExtent);
             mSsaoPortalDepth = create_depth_buffer(mWindow, mAllocator, mSceneExtent, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
@@ -4220,6 +4262,7 @@ void InitSkybox()
 
         lut::Pipeline mPipe;
         lut::Pipeline mInstancedPipe, mInstancedShadowPipe;
+        GpuStaticDraw mGpuStatic;
         std::vector<RigidDrawStream> mRigidStreams;
         uint32_t mMaxDrawIndirectCount = 0;
         lut::Pipeline mPortalSurfacePipe;

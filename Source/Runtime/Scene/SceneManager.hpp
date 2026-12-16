@@ -196,6 +196,9 @@ namespace engine {
         // Valid until the next Prepare call or scene teardown. Portal and
         // shadow passes read the same unmodified source snapshot.
         const std::vector<RenderBatch>& PrepareRigidRenderCandidates();
+        uint64_t StaticDrawRevision() const { return mStaticDrawRevision; }
+        std::span<const uint8_t> StaticSlots() const { return mRigidSnapshot.staticSlots; }
+        std::span<const uint8_t> FadingSlots() const { return mRigidSnapshot.fading; }
         const HlodFrame* SelectHlod(std::span<const RenderBatch> candidates, glm::vec3 eye,
             float focalPixels, float pixelError, std::span<const glm::vec3> portalEyes = {}) {
             return mHlod.Select(candidates, eye, focalPixels, pixelError, portalEyes,
@@ -206,7 +209,8 @@ namespace engine {
             const HlodFrame* hlod = nullptr);
         void FillRigidRenderBatches(std::span<const RenderBatch> candidates, const SceneRenderRequest& request,
             std::vector<RenderBatch>& visible, std::vector<RenderBatch>* shadowCasters,
-            const HlodFrame* hlod, const Frustum* shadowFrustum);
+            const HlodFrame* hlod, const Frustum* shadowFrustum,
+            std::span<const uint8_t> resident = {});
 
         uint32_t get_last_frustum_culling_candidates() const { return mLastFrustumCullingCandidates; }
         uint32_t get_last_frustum_culling_visible() const { return mLastFrustumCullingVisible; }
@@ -281,7 +285,10 @@ namespace engine {
         uint32_t mAnimatedEntityCounter = 0;
         std::vector<ModelImportSource> mModelImports;
         HlodSelection mHlod;
+        uint64_t mStaticDrawRevision = 1;
         struct RigidSnapshot {
+            std::vector<uint8_t> staticSlots, fading;
+            bool staticChanged = false;
             std::vector<RenderBatch> batches;
             RigidSpatialIndex index;
             uint64_t revision = 1;

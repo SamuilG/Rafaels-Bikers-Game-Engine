@@ -109,19 +109,21 @@ namespace labut2
 		return slice;
 	}
 
-	Buffer UploadBatch::UploadBuffer(const void* data, VkDeviceSize size, VkBufferUsageFlags usage) {
+	Buffer UploadBatch::UploadBuffer(const void* data, VkDeviceSize size, VkBufferUsageFlags usage, VkDeviceSize tailBytes) {
 		if (!data || size > std::numeric_limits<std::size_t>::max()) throw Error("Invalid buffer upload");
 		const Segment segment{static_cast<const std::byte*>(data), static_cast<std::size_t>(size)};
-		return UploadBuffer(std::span{&segment, 1}, usage);
+		return UploadBuffer(std::span{&segment, 1}, usage, tailBytes);
 	}
 
-	Buffer UploadBatch::UploadBuffer(std::span<const Segment> segments, VkBufferUsageFlags usage) {
+	Buffer UploadBatch::UploadBuffer(std::span<const Segment> segments, VkBufferUsageFlags usage, VkDeviceSize tailBytes) {
 		VkDeviceSize size = 0;
 		for (auto segment : segments) {
 			if (segment.size() > std::numeric_limits<VkDeviceSize>::max() - size)
 				throw Error("Buffer upload size overflow");
 			size += segment.size();
 		}
+		if (tailBytes > std::numeric_limits<VkDeviceSize>::max() - size)
+			throw Error("Streamed buffer size overflow");
 		const auto source = ReserveStage(size);
 		auto* dst = source.mapped;
 		for (auto segment : segments) {
@@ -129,13 +131,15 @@ namespace labut2
 			std::memcpy(dst, segment.data(), segment.size());
 			dst += segment.size();
 		}
-		auto buffer = create_buffer(mAllocator, size, usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0,
+		auto buffer = create_buffer(mAllocator, size + tailBytes, usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0,
 			VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
 		const auto command = Commands();
 		const VkBufferCopy region{source.offset, 0, size};
 		vkCmdCopyBuffer(command, source.buffer, buffer.buffer, 1, &region);
 		buffer_barrier(command, buffer.buffer, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-			VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT, VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT);
+			VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT | ((usage & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT : 0),
+			VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT |
+			((usage & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) ? VK_ACCESS_2_SHADER_STORAGE_READ_BIT : 0));
 		return buffer;
 	}
 

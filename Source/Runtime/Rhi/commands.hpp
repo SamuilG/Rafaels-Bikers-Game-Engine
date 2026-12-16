@@ -28,11 +28,12 @@ namespace labut2
 		UploadBatch(const UploadBatch&) = delete;
 		UploadBatch& operator=(const UploadBatch&) = delete;
 
-		Buffer UploadBuffer(const void* data, VkDeviceSize size, VkBufferUsageFlags usage);
+		// Optionally reserve a device-only tail for subsequent streamed copies.
+		Buffer UploadBuffer(const void* data, VkDeviceSize size, VkBufferUsageFlags usage, VkDeviceSize tailBytes = 0);
 		// Concatenate disjoint CPU arrays directly into one mapped staging
 		// slice. A geometry stream then needs one copy and one barrier.
 		using Segment = std::span<const std::byte>;
-		Buffer UploadBuffer(std::span<const Segment> segments, VkBufferUsageFlags usage);
+		Buffer UploadBuffer(std::span<const Segment> segments, VkBufferUsageFlags usage, VkDeviceSize tailBytes = 0);
 		Image UploadImageRgba8(const void* pixels, uint32_t width, uint32_t height, VkFormat format);
 		// A later upload can flush this command buffer. Call after all uploads
 		// when appending rendering or readback commands to the final submission.

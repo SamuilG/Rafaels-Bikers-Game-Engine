@@ -231,6 +231,24 @@ static void TestIndexedSnapshot() {
                 Require(Contains(actual, unknown), "Missing bounds must be conservative");
                 std::erase_if(unfiltered, [&](const auto& b) { return !IntersectsBounds(spot, b.bounds, 0.05f); });
                 compare(shadows, unfiltered);
+
+                // Simulate GPU ownership of every static source. HLOD proxies
+                // and fading parts must still be in the CPU list exactly once.
+                const auto slots = scene.StaticSlots();
+                std::vector<RenderBatch> cpu;
+                for (size_t i = 0; i < snapshot.size(); ++i) {
+                    const auto& b = snapshot[i];
+                    Require(scene.FadingSlots()[i] == (b.ditherFade != 1.f), "Stale frame selection mask");
+                    if ((lod && lod->replaced[i]) || (slots[i] && b.ditherFade == 1.f)) continue;
+                    if (IntersectsBounds(view, b.bounds, 0.1f)) cpu.push_back(b);
+                }
+                if (lod) for (const auto& b : lod->proxies)
+                    if (IntersectsBounds(view, b.bounds, 0.1f)) cpu.push_back(b);
+                scene.FillRigidRenderBatches(snapshot, {&view, 0.1f}, actual, &shadows, lod, &spot, slots);
+                compare(actual, cpu);
+                compare(shadows, unfiltered);
+                Require(scene.LastFrustumVisible() == expected.size(), "GPU split changed camera statistics");
+                Require(Contains(actual, unknown), "Dynamic object incorrectly marked static");
             }
         }
         scene.FillRigidRenderBatches(snapshot, {}, actual, &shadows, nullptr, nullptr);
@@ -238,14 +256,23 @@ static void TestIndexedSnapshot() {
         std::erase_if(reference, [](const auto& batch) { return !batch.castShadow; });
         compare(shadows, reference);
     };
-    check(); check();
+    check();
+    const auto originalRevision = scene.StaticDrawRevision();
+    dynamic.get_mut<WorldTransform>().matrix[3] = {2,0,-3,1};
+    check();
+    Require(originalRevision == scene.StaticDrawRevision(), "Moving physics body invalidated static inputs");
     first.get_mut<WorldTransform>().matrix[3] = {0,0,-6,1};
     first.get_mut<MaterialComponent>().instance.emplace();
     dynamic.get_mut<WorldTransform>().matrix[3] = {-12,0,-9,1};
     check();
+    Require(scene.StaticDrawRevision() > originalRevision, "Direct static edit missed by GPU cache");
     first.set<OpacityComponent>({0.4f, 1.f}).set<LayerComponent>({RenderLayer::Emissive});
     dynamic.remove<PhysicsBody>();
     check();
+    const auto fadeRevision = scene.StaticDrawRevision();
+    first.get_mut<OpacityComponent>().currentFade = 0.7f;
+    check();
+    Require(fadeRevision == scene.StaticDrawRevision(), "Animated fade rebuilt static geometry");
     first.get_mut<EntityStatus>().should_render = false;
     check();
     first.destruct();

@@ -11,6 +11,7 @@
 #include "RenderParameters.hpp"
 #include <glm/glm.hpp>
 #include <array>
+#include <functional>
 #include <span>
 #include <unordered_map>
 #include <vector>
@@ -49,6 +50,9 @@ struct TemporalGeometry {
     // Only set when multiDrawIndirect and drawIndirectFirstInstance are enabled.
     const labut2::Allocator* allocator = nullptr;
     uint32_t maxDrawIndirectCount = 0;
+    // Replay the main view's culled commands with positions at binding 0
+    // and the original per-instance model matrices at binding 1.
+    std::function<void(VkCommandBuffer)> drawStatic;
 };
 
 // A separate visibility-tested motion pass keeps the existing material/shadow
@@ -79,6 +83,7 @@ public:
         VkImage reactive = VK_NULL_HANDLE, bool preserveCoverage = false, const char* viewName = "",
         bool motionAlreadyRecorded = false);
     const labut2::ImageWithView& Motion() const { return mMotion; }
+    bool SupportsStatic() const { return mStaticMotionPipe.handle != VK_NULL_HANDLE; }
     std::array<glm::mat4, 2> MotionReprojection() const;
     void Submitted();
     glm::vec2 Jitter() const { return mJitter; }
@@ -118,6 +123,7 @@ private:
         VkImageView colorView{};
         std::vector<Draw> draws;
         size_t rigidCount = 0;
+        bool portal = false;
     };
     struct Run { VkBuffer positions, indices; uint32_t first, count; };
     std::vector<Run> mRuns;
@@ -125,7 +131,7 @@ private:
     bool PrepareIndirect(Frame&, const TemporalGeometry&);
     labut2::DescriptorSetLayout mMotionSetLayout, mResolveSetLayout;
     labut2::PipelineLayout mMotionLayout, mResolveLayout;
-    labut2::Pipeline mMotionPipe, mSkinnedMotionPipe, mResolvePipe, mCopyPipe;
+    labut2::Pipeline mMotionPipe, mSkinnedMotionPipe, mStaticMotionPipe, mResolvePipe, mCopyPipe;
     labut2::DescriptorPool mPool;
     labut2::Sampler mSampler, mDepthSampler;
     std::array<labut2::ImageWithView, 2> mHistory;

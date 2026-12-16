@@ -51,8 +51,9 @@ lut::PipelineLayout pipeLayout(VkDevice device, VkDescriptorSetLayout set) {
     VkPipelineLayout result{}; check(vkCreatePipelineLayout(device, &info, nullptr, &result), "AA pipeline layout");
     return lut::PipelineLayout(device, result);
 }
+enum class VertexInput { Fullscreen, Rigid, Skinned, Static };
 lut::Pipeline pipeline(VkDevice device, VkPipelineLayout layout, const char* directory, const char* vert,
-    const char* frag, bool motion, bool skinned, bool rgbOnly = false) {
+    const char* frag, VertexInput input, bool rgbOnly = false) {
     using Shader = lut::UniqueHandle<VkShaderModule, VkDevice, vkDestroyShaderModule>;
     std::array<Shader, 2> modules;
     VkPipelineShaderStageCreateInfo stages[2]{};
@@ -69,11 +70,18 @@ lut::Pipeline pipeline(VkDevice device, VkPipelineLayout layout, const char* dir
     }
     VkVertexInputBindingDescription bindings[]{{0, sizeof(glm::vec3), VK_VERTEX_INPUT_RATE_VERTEX},
         {1, sizeof(glm::uvec4), VK_VERTEX_INPUT_RATE_VERTEX}, {2, sizeof(glm::vec4), VK_VERTEX_INPUT_RATE_VERTEX}};
-    VkVertexInputAttributeDescription attributes[]{{0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},
+    VkVertexInputAttributeDescription attributes[5]{{0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},
         {1, 1, VK_FORMAT_R32G32B32A32_UINT, 0}, {2, 2, VK_FORMAT_R32G32B32A32_SFLOAT, 0}};
     VkPipelineVertexInputStateCreateInfo vertex{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-    if (motion) {
-        vertex.vertexBindingDescriptionCount = vertex.vertexAttributeDescriptionCount = skinned ? 3 : 1;
+    if (input != VertexInput::Fullscreen) {
+        vertex.vertexBindingDescriptionCount = vertex.vertexAttributeDescriptionCount = input == VertexInput::Skinned ? 3 : 1;
+        if (input == VertexInput::Static) {
+            bindings[1] = {1, sizeof(glm::mat4), VK_VERTEX_INPUT_RATE_INSTANCE};
+            for (uint32_t i = 0; i < 4; ++i)
+                attributes[i + 1] = {i + 1, 1, VK_FORMAT_R32G32B32A32_SFLOAT, i * uint32_t(sizeof(glm::vec4))};
+            vertex.vertexBindingDescriptionCount = 2;
+            vertex.vertexAttributeDescriptionCount = 5;
+        }
         vertex.pVertexBindingDescriptions = bindings; vertex.pVertexAttributeDescriptions = attributes;
     }
     VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
@@ -187,10 +195,16 @@ void TemporalAntiAliasing::Initialize(const lut::VulkanContext& context, const c
     mResolveSetLayout = setLayout(context.device, bindings);
     mMotionLayout = pipeLayout(context.device, mMotionSetLayout.handle);
     mResolveLayout = pipeLayout(context.device, mResolveSetLayout.handle);
-    mMotionPipe = pipeline(context.device, mMotionLayout.handle, directory, "taa_motion.vert.spv", "taa_motion.frag.spv", true, false);
-    mSkinnedMotionPipe = pipeline(context.device, mMotionLayout.handle, directory, "taa_motion_skinned.vert.spv", "taa_motion.frag.spv", true, true);
-    mResolvePipe = pipeline(context.device, mResolveLayout.handle, directory, "fullscreen.vert.spv", "taa.frag.spv", false, false);
-    mCopyPipe = pipeline(context.device, mResolveLayout.handle, directory, "fullscreen.vert.spv", "taa_copy.frag.spv", false, false, true);
+    mMotionPipe = pipeline(context.device, mMotionLayout.handle, directory, "taa_motion.vert.spv", "taa_motion.frag.spv", VertexInput::Rigid);
+    mSkinnedMotionPipe = pipeline(context.device, mMotionLayout.handle, directory, "taa_motion_skinned.vert.spv", "taa_motion.frag.spv", VertexInput::Skinned);
+    try {
+        mStaticMotionPipe = pipeline(context.device, mMotionLayout.handle, directory, "taa_motion_static.vert.spv", "taa_motion.frag.spv", VertexInput::Static);
+    } catch (const lut::Error&) {
+        // Older shader bundles still support the complete CPU-prepared rigid path.
+        mStaticMotionPipe = {};
+    }
+    mResolvePipe = pipeline(context.device, mResolveLayout.handle, directory, "fullscreen.vert.spv", "taa.frag.spv", VertexInput::Fullscreen);
+    mCopyPipe = pipeline(context.device, mResolveLayout.handle, directory, "fullscreen.vert.spv", "taa_copy.frag.spv", VertexInput::Fullscreen, true);
     VkSamplerCreateInfo info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     info.minFilter = info.magFilter = VK_FILTER_LINEAR;
     info.addressModeU = info.addressModeV = info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
@@ -229,7 +243,7 @@ void TemporalAntiAliasing::ResetHistory() {
 void TemporalAntiAliasing::Shutdown() {
     mFrames.clear(); mPool = {}; mMotion = {};
     for (auto& history : mHistory) history = {};
-    mMotionPipe = {}; mSkinnedMotionPipe = {}; mResolvePipe = {}; mCopyPipe = {};
+    mMotionPipe = {}; mSkinnedMotionPipe = {}; mStaticMotionPipe = {}; mResolvePipe = {}; mCopyPipe = {};
     mMotionLayout = {}; mResolveLayout = {}; mMotionSetLayout = {}; mResolveSetLayout = {};
     mSampler = {}; mDepthSampler = {}; ResetHistory();
 }
@@ -290,6 +304,7 @@ void TemporalAntiAliasing::Prepare(const lut::VulkanContext& context, const lut:
     const glsl::CheckpointWaveParameters& checkpointWave, VkImageView reactive,
     std::span<const EngineMaterial> materials, bool portal) {
     auto& frame = mFrames.at(slot); frame.colorView = color; frame.draws.clear();
+    frame.portal = portal;
     const auto count = opaque.size() + skinned.size();
     frame.draws.reserve(count);
     mPendingObjects.Begin(count);
@@ -440,6 +455,11 @@ void TemporalAntiAliasing::RecordMotion(VkCommandBuffer cmd, size_t slot, const 
     const VkRect2D scissor{{0, 0}, extent};
     vkCmdBeginRendering(cmd, &pass); vkCmdSetViewport(cmd, 0, 1, &viewport); vkCmdSetScissor(cmd, 0, 1, &scissor);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mMotionLayout.handle, 0, 1, &frame.motionSet, 0, nullptr);
+    // Portal resolves share TemporalGeometry but use independent visibility.
+    if (!frame.portal && geometry.drawStatic && SupportsStatic()) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mStaticMotionPipe.handle);
+        geometry.drawStatic(cmd);
+    }
     const VkDeviceSize zero = 0;
     if (frame.rigidCount) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mMotionPipe.handle);
     if (indirect) {

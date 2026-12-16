@@ -8,6 +8,158 @@ generated batches before frustum culling. Proxy memory is included in the
 total GPU allocation figure. Disabling drawing keeps the proxies resident
 for an immediate comparison.
 
+## GPU culling in the main Deferred view
+
+**Render Settings → Visibility & detail → GPU static culling + Hi-Z (Deferred)**
+controls the second stage of visibility. It defaults to on and requires frustum
+culling, GPU instancing and support for compute and indexed indirect counts.
+To measure its impact, toggle only this switch and keep the camera, HLOD error
+and temporal settings fixed. The CPU path remains available on older devices,
+in Forward and debug views, and during portal crossings or scanner probes.
+
+The renderer builds the resident buffers at first use for scenes with at least
+2,048 rigid candidates and 1,024 eligible tasks. This first frame includes
+partitioning and uploading a second index stream for large meshes. These
+buffers are separate from the HLOD proxy budget. The original vertex pages,
+mesh IDs, collision data and authored materials stay intact.
+
+1. The main G-buffer receives broad occluders, selected HLOD proxies and
+   CPU-managed opaque draws. The GPU reduces their actual depth into six
+   maximum-depth levels covering 4×4 through 128×128 pixel tiles.
+2. A compute dispatch tests the remaining static opaque instances against
+   the current jittered camera and depth. Meshes spanning at least 80 world
+   units on one axis with 4,096 or more triangles use spatial meshlets of
+   up to 64 vertices and 126 triangles. The shader keeps a box visible if it
+   crosses the near plane or cannot be covered conservatively by the samples.
+3. Consecutive visible meshlets can share a command. The second G-buffer
+   pass loads the first pass's attachments and uses the compacted commands.
+   The main motion-vector pass replays those commands. Portal views and
+   shadow casters use independent frusta.
+
+Per-frame masks select HLOD sources and route fading objects through the CPU.
+A scene edit remaps the immutable slots by full entity ID including generation.
+Added or moved parts use the regular draw stream. Removing a part does not
+repartition its neighbours. Retiring a referenced mesh invalidates the cache.
+A new scene or the first large upload can therefore take more time than a
+steady-state frame.
+
+In the **Visibility** panel, camera statistics count coarse objects. GPU tasks
+count individual meshlets and unsplit instances before masking. Frustum and
+Hi-Z counts exclude masked tasks. The GPU draw and triangle counts cover only
+the resident portion of the main view and arrive after the frame-slot fence.
+The Frame Graph separates **Hi-Z + static culling** and the resumed G-buffer
+from the initial opaque pass.
+
+## Hierarchical meshlet LOD (P3)
+
+In **Visibility & detail**, enable **Hierarchical meshlet LOD** with GPU static
+culling. **Meshlet pixel error** controls the estimated deviation in render
+pixels (0.25 to 4, default 0.25). Lower values keep more detail. Both settings
+are saved per scene. To isolate this stage, keep Spatial HLOD, render scale
+and the camera fixed and toggle only the meshlet switch. Turning it off
+uses the original leaf indices and retains the prepared buffers for reuse.
+
+* Each unique eligible mesh gets up to three coarser levels. The builder
+  groups up to eight neighbouring Morton-ordered meshlets, then up to four
+  children per group. Compact meshes use one full-mesh leaf when they have
+  at least 512 triangles, or 96 triangles and multiple resident instances.
+* The [meshoptimizer simplifier](https://github.com/zeux/meshoptimizer#simplification)
+  targets half the triangles with normal and UV weights and fixed outer
+  boundaries. A replacement must save at least 20% and pass surface area,
+  facing and degeneracy checks. It references the same vertex attributes.
+  Rejected groups keep their existing children.
+* Following the group replacement approach in
+  [Nanite's SIGGRAPH presentation](https://advances.realtimerendering.com/s2021/Karis_Nanite_SIGGRAPH_Advances_2021_final.pdf#page=46),
+  every child tests the same parent bound and cumulative error. The GPU
+  selects a level when its error fits the budget and its parent's does
+  not. Projected error uses focal length, an upper bound on the instance
+  scale and the nearest depth of the group box. A box crossing the camera
+  stays at finer detail. The metric is an estimate, so fine silhouettes
+  and highlights can still change as levels switch.
+* The selected cut goes through the same frustum and Hi-Z tests as the
+  leaves. The G-buffer and motion vectors share the result. Shadows, portals,
+  physics, animated geometry and the earlier spatial HLOD selection remain
+  independent. The original fine indices stay available during streaming.
+
+The first eligible frame builds the hierarchy on CPU workers. Large inputs
+cache partitioning and levels in `Intermediate/ClusterLodCache`. A content
+key includes geometry, material IDs, split decisions and a format version.
+Bump the version in `ClusterLodCache.cpp` when changing partitioning or
+simplification. Missing or invalid entries rebuild at runtime. Cache writes
+are optional. With streaming off, the GPU index budget adds up to 96 MiB
+beyond the leaf partition. Unused space can hold compact original indices to share material
+batches with coarse draws. Task records, indirect commands and counters
+are separate allocations. Trees that exceed device or index limits retain
+their original representation.
+
+**Static leaves / LOD groups** counts resident tasks before selection.
+**Coarse draws / triangles** is a subset of the submitted GPU draws and
+triangles. Compare frame time as well as these counters. Larger group bounds
+can reduce occlusion efficiency, and pixel shading or CPU work can dominate
+even when geometry cost falls.
+
+## Geometry page streaming (P4)
+
+**Render Settings → Visibility & detail → Stream meshlet LOD pages** enables
+on-demand P3 index data. **LOD page pool** sets GPU page capacity in MiB
+(default 40, range 1–96). These options persist per scene. Changing either
+rebuilds the resident scene on its next eligible frame. This can stall that
+frame and briefly overlap old and new allocations. A scene whose simplified
+indices already fit stays on the fully resident path.
+
+### Ownership and memory
+
+P4 streams simplified index ranges for the main Deferred view. Original
+vertices, fine indices, transforms, task metadata, spatial HLOD proxies and
+resources used by shadows and portals remain resident. The budget applies
+only to the page pool. The **Static index buffer** counter includes the
+pinned partition, any copied leaf indices and the allocated pool. Readback,
+staging, material buffers and ordinary model allocations are separate.
+
+The builder packs complete groups into 64 KiB pages once per unique mesh.
+Compact levels are packed separately. Oversized groups stay pinned and
+compact leaf copies use at most 12 MiB when streaming. Trees can fall back
+to fine geometry when the virtual packing limit (512 MiB), pinned allowance
+or storage limits are reached. The normal P3 cache still supplies geometry
+during initial setup. Streaming reduces steady-state GPU memory and does
+not remove the model import or the initial CPU packing work.
+
+A content-keyed `.cpages` file in `Intermediate/ClusterLodCache` backs the
+virtual pages. A worker reads them through a bounded 64-entry queue.
+Checksums are derived from the original packed data and verified on each
+read. If disk caching is unavailable, the page source keeps its CPU copy.
+A failed page is excluded for the current scene, with its finer cut still
+available. A failed checksum marks the file for regeneration when the
+cache is writable. A bad header or length triggers rebuilding on open.
+
+### Selection and synchronization
+
+1. The compute shader votes for the preferred visible pages after frustum
+   and current-frame depth tests. Each visible P3 group contributes its
+   triangle count. The frame-slot fence allows feedback to reach the CPU
+   without waiting for a new GPU submission.
+2. The render thread prioritizes heavier pages with a 25% preference for
+   residents, protects recent hits for up to four frames against jitter
+   and evicts the oldest unprotected slots. A frame can upload at most
+   16 pages (1 MiB). Reads, staging and GPU copies are bounded independently.
+3. The pool shares one device index buffer across frames. Each fence slot
+   owns its own staging buffer, page table and feedback. Graphics-queue
+   barriers order prior index reads before replacement and copies before
+   new index reads. G-buffer and motion passes use the same indirect list.
+4. On a miss the GPU walks past absent levels and draws the best available
+   finer cut, up to the original leaves. A fast turn can temporarily increase
+   triangle count. A small pool may keep some groups at full detail.
+   **Requested / missing pages** counts unique pages. **Fallback groups**
+   counts preferred visible groups with absent indices. Feedback and upload
+   counters are asynchronous and can describe different frames.
+
+The design draws on [geometry streaming feedback](https://dev.epicgames.com/community/learning/tutorials/9m9YE/unreal-engine-how-nanite-streaming-works-cpu-gpu-performance-trade-offs)
+and [Vulkan synchronization examples](https://docs.vulkan.org/guide/latest/synchronization_examples.html).
+For regression checks run the meshlet, cluster LOD, cluster page source,
+occlusion GPU, shadow caster and anti-aliasing integration scripts under
+`Tests/Rendering` after a Release build. The generic project test covers
+setting validation and round trips.
+
 ## Import and ownership
 
 - A static default-layer import with at least 512 parts and 500,000 triangles

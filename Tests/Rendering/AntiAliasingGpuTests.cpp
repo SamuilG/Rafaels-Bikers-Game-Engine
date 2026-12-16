@@ -289,17 +289,19 @@ void Tests(Gpu& gpu) {
     uint32_t frame=0;
     bool hdrMode = false;
     bool portal = false;
+    glm::mat4 camera(1);
     std::vector<EngineMaterial> materials(2);
     float reactiveLevel = 0.f;
     auto render=[&](std::vector<RenderBatch> batches,const std::vector<glm::mat4>& bones=std::vector<glm::mat4>{}) {
-        taa.BeginFrame(settings,glm::mat4(1),projection,glm::vec2(size),&gpu,true);
+        taa.BeginFrame(settings,camera,projection,glm::vec2(size),&gpu,true);
         glm::mat4 jitter(1); jitter[3][0]=2*taa.Jitter().x/size; jitter[3][1]=2*taa.Jitter().y/size;
-        const glm::mat4 p=jitter*projection; std::vector<RenderBatch> opaque,skin;
+        const glm::mat4 p=jitter*projection, vp=p*camera; std::vector<RenderBatch> opaque,skin;
         for(auto b:batches) (b.isSkinned?skin:opaque).push_back(b);
-        taa.Prepare(gpu.context,gpu.allocator,frame%2,p,p,opaque,skin,bones,colors[0].view,depth.view,{},
+        if (geometry.drawStatic && !portal) opaque.clear();
+        taa.Prepare(gpu.context,gpu.allocator,frame%2,vp,p,opaque,skin,bones,colors[0].view,depth.view,{},
             hdrMode ? reactive.view : VK_NULL_HANDLE,materials,portal);
         auto pipe=GeometryPipeline(gpu,layout.handle,msaa.samples);
-        gpu.Begin(); RenderGeometry(gpu,size,colors,depth,msaa,pipe.handle,layout.handle,positions[0].buffer,indices[0].buffer,6,batches,p,true,bones,hdrMode ? 10.f : 1.f,hdrMode ? .25f : 1.f);
+        gpu.Begin(); RenderGeometry(gpu,size,colors,depth,msaa,pipe.handle,layout.handle,positions[0].buffer,indices[0].buffer,6,batches,vp,true,bones,hdrMode ? 10.f : 1.f,hdrMode ? .25f : 1.f);
         if (hdrMode) {
             gpu.Barrier(reactive.image,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
             const VkClearColorValue value{reactiveLevel,0,0,0}; const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
@@ -382,6 +384,39 @@ void Tests(Gpu& gpu) {
     };
     const auto directMotion=motionSequence(0);
     if (gpu.multiDraw) {
+        Require(taa.SupportsStatic(),"Static motion shader is available");
+        glm::mat4 models[]{glm::mat4(1),glm::mat4(1)};
+        models[0][3][0]=10.f; models[1][3][0]=.15f;
+        const VkBuffer transforms=gpu.Buffer(sizeof(models),VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,models).buffer;
+        const VkDrawIndexedIndirectCommand command{6,1,0,0,1};
+        const VkBuffer indirect=gpu.Buffer(sizeof(command),VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,&command).buffer;
+        auto staticSequence=[&] {
+            taa.ResetHistory();
+            auto batch=triangleBatch; batch.transform=models[1];
+            camera=glm::mat4(1);
+            auto first=render({batch});
+            Require(std::abs(first[center][0]-.2f)<.01f,"Static camera cut rejects history");
+            camera[3][0]=-.125f;
+            batch.materialIndex=1;
+            auto moved=render({batch});
+            Require(moved[center][0]<.75f,"Camera motion reprojects static geometry");
+            return moved;
+        };
+        const auto reference=staticSequence();
+        uint32_t staticDraws=0;
+        geometry.drawStatic=[&](VkCommandBuffer cmd) {
+            const VkBuffer buffers[]{positions[0].buffer,transforms};
+            const VkDeviceSize offsets[2]{};
+            vkCmdBindVertexBuffers(cmd,0,2,buffers,offsets);
+            vkCmdBindIndexBuffer(cmd,indices[0].buffer,0,VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexedIndirect(cmd,indirect,0,1,sizeof(command));
+            ++staticDraws;
+        };
+        Require(staticSequence()==reference,"GPU static draw replay matches CPU motion under camera translation");
+        portal=true;
+        Require(staticSequence()==reference && staticDraws==2,"Portal motion never replays main-view commands");
+        portal=false; geometry.drawStatic={}; camera=glm::mat4(1);
+        std::cout<<"PASS static motion replay, firstInstance, camera translation, history reset and portal isolation\n";
         static auto original=vkCmdDrawIndexedIndirect;
         static uint32_t calls=0, commands=0;
         vkCmdDrawIndexedIndirect=[](VkCommandBuffer cmd,VkBuffer b,VkDeviceSize offset,uint32_t count,uint32_t stride) {

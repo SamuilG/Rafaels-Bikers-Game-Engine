@@ -2203,23 +2203,20 @@ lut::Pipeline create_particle_pipeline(lut::VulkanWindow const& aWindow, VkPipel
 	ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
 
 	//加法混合Additive Blending
-	VkPipelineColorBlendAttachmentState cbAtt[2]{};
-	cbAtt[0].blendEnable = VK_TRUE;
-	cbAtt[0].srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-	cbAtt[0].dstColorBlendFactor = VK_BLEND_FACTOR_ONE; //  ON为实现色彩相加
-	cbAtt[0].colorBlendOp = VK_BLEND_OP_ADD;
-	cbAtt[0].srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-	cbAtt[0].dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
-	cbAtt[0].alphaBlendOp = VK_BLEND_OP_ADD;
-	cbAtt[0].colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-
-	// Copy perfectly identical struct for dual attachment compliance
-	cbAtt[1] = cbAtt[0];
+	VkPipelineColorBlendAttachmentState cbAtt{};
+	cbAtt.blendEnable = VK_TRUE;
+	cbAtt.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+	cbAtt.dstColorBlendFactor = VK_BLEND_FACTOR_ONE; //  ON为实现色彩相加
+	cbAtt.colorBlendOp = VK_BLEND_OP_ADD;
+	cbAtt.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+	cbAtt.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+	cbAtt.alphaBlendOp = VK_BLEND_OP_ADD;
+	cbAtt.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
 
 	VkPipelineColorBlendStateCreateInfo cb{};
 	cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-	cb.attachmentCount = 2;
-	cb.pAttachments = cbAtt;
+	cb.attachmentCount = 1;
+	cb.pAttachments = &cbAtt;
 
 	VkPipelineDepthStencilStateCreateInfo ds{};
 	ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
@@ -2233,15 +2230,10 @@ lut::Pipeline create_particle_pipeline(lut::VulkanWindow const& aWindow, VkPipel
 	dyn.dynamicStateCount = 2;
 	dyn.pDynamicStates = dynStates;
 
-	VkFormat colorFormats[] = {
-		aColorFormat,
-		VK_FORMAT_R16G16B16A16_SFLOAT
-	};
-
 	VkPipelineRenderingCreateInfo renderingInfo{};
 	renderingInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
-	renderingInfo.colorAttachmentCount = 2;
-	renderingInfo.pColorAttachmentFormats = colorFormats;
+	renderingInfo.colorAttachmentCount = 1;
+	renderingInfo.pColorAttachmentFormats = &aColorFormat;
 	renderingInfo.depthAttachmentFormat = cfg::kDepthFormat;
 
 	VkGraphicsPipelineCreateInfo pi{};

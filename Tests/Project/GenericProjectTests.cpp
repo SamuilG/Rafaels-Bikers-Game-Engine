@@ -85,6 +85,14 @@ static void ValidateDocuments() {
     bad([](Json& j) { j[kSceneRenderSettings]["shadowMapResolution"] = 2048.5; }, "accepted a fractional shadow map size");
     bad([](Json& j) { j[kSceneRenderSettings]["superResolution"] = 3; }, "accepted an unknown super-resolution mode");
     bad([](Json& j) { j[kSceneRenderSettings]["gpuInstancingEnabled"] = 1; }, "accepted a non-boolean instancing flag");
+    bad([](Json& j) { j[kSceneRenderSettings]["gpuDrivenEnabled"] = 1; }, "accepted a non-boolean GPU culling flag");
+    bad([](Json& j) { j[kSceneRenderSettings]["clusterStreamingEnabled"] = 1; }, "accepted a non-boolean streaming flag");
+    bad([](Json& j) { j[kSceneRenderSettings]["clusterStreamBudgetMiB"] = 0; }, "accepted an empty page pool");
+    bad([](Json& j) { j[kSceneRenderSettings]["clusterStreamBudgetMiB"] = 97; }, "accepted an oversized page pool");
+    bad([](Json& j) { j[kSceneRenderSettings]["clusterStreamBudgetMiB"] = 4.5; }, "accepted a fractional page pool");
+    bad([](Json& j) { j[kSceneRenderSettings]["clusterLodEnabled"] = 1; }, "accepted a non-boolean cluster LOD flag");
+    bad([](Json& j) { j[kSceneRenderSettings]["clusterLodPixelError"] = 0.24; }, "accepted too small a cluster LOD error");
+    bad([](Json& j) { j[kSceneRenderSettings]["clusterLodPixelError"] = 4.01; }, "accepted too large a cluster LOD error");
     bad([](Json& j) { j[kSceneRenderSettings]["hlodEnabled"] = 1; }, "accepted a non-boolean HLOD flag");
     bad([](Json& j) { j[kSceneRenderSettings]["hlodPixelError"] = 0.0; }, "accepted a zero HLOD threshold");
     bad([](Json& j) { j[kSceneRenderSettings]["ambientOcclusionMode"] = 2; }, "accepted an unknown AO mode");
@@ -113,6 +121,14 @@ static void ValidateDocuments() {
     Require(legacySettings && legacySettings->gpuInstancingEnabled, "Existing scenes should enable rigid instancing by default");
     auto direct = *legacySettings;
     Require(direct.hlodEnabled && direct.hlodPixelError == 2.0f, "Existing scenes should use default spatial HLOD");
+    Require(direct.gpuDrivenEnabled && direct.clusterLodEnabled && direct.clusterLodPixelError == 0.25f,
+        "Legacy scenes should use the default GPU hierarchy");
+    direct.gpuDrivenEnabled = false;
+    Require(direct.clusterStreamingEnabled && direct.clusterStreamBudgetMiB == 40, "Invalid streaming defaults");
+    direct.clusterStreamingEnabled = false;
+    direct.clusterStreamBudgetMiB = 8;
+    direct.clusterLodEnabled = false;
+    direct.clusterLodPixelError = 1.5f;
     direct.hlodEnabled = false;
     direct.hlodPixelError = 1.25f;
     direct.gpuInstancingEnabled = false;

@@ -2076,6 +2076,28 @@ namespace engine {
             ImGui::Checkbox("GPU Instancing + Indirect Draw", &render.gpuInstancingEnabled);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Groups rigid meshes by material. Disable to preserve the original draw order for overlapping surfaces.");
+            ImGui::Checkbox("GPU static culling + Hi-Z (Deferred)", &render.gpuDrivenEnabled);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Uses current-frame depth for large static scenes. Requires Deferred, frustum culling and GPU instancing.");
+            ImGui::Checkbox("Hierarchical meshlet LOD", &render.clusterLodEnabled);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Selects simplified geometry on the GPU. Requires GPU static culling.");
+            ImGui::BeginDisabled(!render.clusterLodEnabled);
+            ImGui::SliderFloat("Meshlet pixel error", &render.clusterLodPixelError, 0.25f, 4.0f, "%.2f px", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::EndDisabled();
+            ImGui::Checkbox("Stream meshlet LOD pages", &render.clusterStreamingEnabled);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Loads visible LOD index pages on demand. Missing pages draw finer geometry. Changes rebuild static buffers.");
+            ImGui::BeginDisabled(!render.clusterStreamingEnabled);
+            static constexpr uint32_t budgets[] = {1, 4, 8, 16, 24, 32, 40, 48, 64, 96};
+            const std::string budget = std::to_string(render.clusterStreamBudgetMiB) + " MiB";
+            if (ImGui::BeginCombo("LOD page pool", budget.c_str())) {
+                for (uint32_t value : budgets)
+                    if (ImGui::Selectable((std::to_string(value) + " MiB").c_str(), value == render.clusterStreamBudgetMiB))
+                        render.clusterStreamBudgetMiB = value;
+                ImGui::EndCombo();
+            }
+            ImGui::EndDisabled();
             ImGui::Checkbox("Spatial HLOD", &render.hlodEnabled);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Substitute distant cells of large static models. Disable to draw the original geometry.");
@@ -2495,6 +2517,22 @@ namespace engine {
         ImGui::Text("API calls: %u", statistics.indirectCalls);
         ImGui::Text("Commands: %u", statistics.indirectCommands);
         ImGui::Text("Instances: %u", statistics.indirectInstances);
+        if (statistics.gpuTasks) {
+            const auto& stream = statistics.clusterStream;
+            ImGui::Text("Static index buffer: %.1f MiB", double(stream.indexBytes) / 1048576.);
+            if (stream.virtualPages) {
+                ImGui::Text("LOD pages (%s): %u / %u slots, %u total", stream.diskBacked ? "disk" : "RAM",
+                    stream.residentPages, stream.capacityPages, stream.virtualPages);
+                ImGui::Text("Requested / missing pages: %u / %u", stream.requestedPages, stream.missingPages);
+                ImGui::Text("Uploads / evictions: %u / %u (%.2f MiB)", stream.uploads, stream.evictions,
+                    double(stream.uploadBytes) / 1048576.);
+                ImGui::Text("Fallback groups / failed pages: %u / %u", stream.pageMisses, stream.failedPages);
+            }
+            ImGui::Text("Static leaves / LOD groups: %u / %u", statistics.gpuTasks, statistics.gpuLodGroups);
+            ImGui::Text("Coarse draws / triangles: %u / %u", statistics.gpuLodDraws, statistics.gpuLodTriangles);
+            ImGui::Text("Frustum / Hi-Z rejected: %u / %u", statistics.gpuCulled, statistics.gpuOccluded);
+            ImGui::Text("GPU draws / triangles: %u / %u", statistics.gpuDraws, statistics.gpuTriangles);
+        }
         const auto& resources = statistics.modelResources;
         if (resources.hlodMeshes) {
             ImGui::Text("HLOD cells: %u", statistics.hlodActiveCells);

@@ -1,0 +1,29 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D sourceDepth;
+layout(set = 0, binding = 1, r32f) uniform writeonly image2D destination;
+layout(push_constant) uniform Reduction { uint level; } pc;
+
+// Standard Vulkan Z. A clear pixel (1.0) must keep its entire tile visible.
+float farthest(vec2 uv) {
+    vec4 taps = textureGather(sourceDepth, uv, 0);
+    return max(max(taps.x, taps.y), max(taps.z, taps.w));
+}
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, imageSize(destination)))) return;
+
+    // Each gather is centred on the common corner of four neighbouring texels.
+    // Clamp-to-edge extends the last row/column through the aligned padding.
+    vec2 scale = 1.0 / vec2(textureSize(sourceDepth, 0));
+    vec2 base = vec2(pixel * (pc.level == 0u ? 4 : 2) + 1);
+    float depth = farthest(base * scale);
+    if (pc.level == 0u) {
+        depth = max(depth, farthest((base + vec2(2, 0)) * scale));
+        depth = max(depth, farthest((base + vec2(0, 2)) * scale));
+        depth = max(depth, farthest((base + vec2(2, 2)) * scale));
+    }
+    imageStore(destination, pixel, vec4(depth));
+}

@@ -1,5 +1,6 @@
 #include "rendering.hpp"
 #include "DeferredRendering.hpp"
+#include "GpuStaticDraw.hpp"
 #include "SceneComposition.hpp"
 #include "Bloom.hpp"
 #include "EyeAdaptationMeter.hpp"
@@ -375,7 +376,7 @@ void record_commands(
 
 		// 鍑嗗鐗╃悊灞忓箷 (Swapchain) 鎺ユ敹 UI 娓叉煋
 		lut::image_barrier(aCmdBuff, aSwapchainAttach.image,
-			VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, VK_ACCESS_2_NONE, VK_IMAGE_LAYOUT_UNDEFINED,
+			VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_NONE, VK_IMAGE_LAYOUT_UNDEFINED,
 			VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, range);
 
 		VkRenderingAttachmentInfo uiColorAttach{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
@@ -1315,6 +1316,17 @@ void record_commands(
 			}
 		}
 		flushOpaque(batches.size());
+		if (!portal && deferred && aInstancing && aInstancing->gpuStatic) {
+			auto& gpu = *aInstancing->gpuStatic;
+			vkCmdEndRendering(aCmdBuff);
+			graph.Pass("Hi-Z + static culling", "Compute");
+			graph.Use(aDepthAttach.image, GraphAccess::Sample);
+			gpu.Cull(aCmdBuff, aSceneUniform.projCam, aSceneUniform.projection[1][1], aDepthAttach.image, aDepthAttach.view);
+			aDeferred->BeginGeometry(aCmdBuff, aNormalImage, aDepthAttach, graph, true);
+			if (graph && gpu.Layered()) graphShadows(aSceneUniform);
+			vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, instancePipe);
+			gpu.Draw<false>(aCmdBuff, geometry, [&](uint32_t material) { bindOpaqueMaterial(material, nullptr); });
+		}
 	};
 
 	auto renderPortalView = [&](uint32_t endpoint, glsl::SceneUniform portalSceneUniform,
@@ -2715,8 +2727,8 @@ void submit_commands(lut::VulkanContext const& aContext, VkCommandBuffer aCmdBuf
 	VkSemaphoreSubmitInfo signal[1]{};
 	signal[0].sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
 	signal[0].semaphore = aSignalSemaphore;
-	signal[0].semaphore = aSignalSemaphore;
-	signal[0].stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+	// Include the final layout transition in the presentation dependency.
+	signal[0].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
 
 	VkCommandBufferSubmitInfo submit[1]{};
 	submit[0].sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;

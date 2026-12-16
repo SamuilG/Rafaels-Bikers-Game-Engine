@@ -1,0 +1,150 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "occlusion_test.glsl"
+
+// One input per small rigid instance or spatial meshlet. Adjacent surviving
+// meshlets of the same instance can still use one indexed draw.
+layout(local_size_x = 64) in;
+struct Task {
+    vec3 center; uint firstIndex;
+    vec3 extent; uint indexCount;
+    uvec4 draw; // base vertex, transform / source slot, run, output base
+    uint parent; // absolute task index + 1, or zero at a root
+    float error; // world-space simplification error, zero for a leaf
+    uint page; // one-based virtual page, zero for permanently bound data
+    uint reserved;
+};
+struct Command {
+    uint indexCount, instanceCount, firstIndex, vertexOffset, firstInstance;
+};
+layout(std430, binding = 0) readonly buffer Inputs { Task tasks[]; };
+// Page table (physical base index + 1, zero for missing), then packed slot mask.
+layout(std430, binding = 1) readonly buffer Selection { uint selection[]; };
+layout(std430, binding = 2) writeonly buffer Commands { Command commands[]; };
+layout(std430, binding = 3) buffer Counters {
+    uint outside, occluded, draws, triangles;
+    uint lodDraws, lodTriangles, lodRejected, pageMisses;
+    uint counts[]; // per-page triangle demand, then per-run command counts
+};
+layout(binding = 4) uniform sampler2D pyramid;
+layout(push_constant) uniform Camera {
+    mat4 projCam;
+    vec2 size;
+    float padding;
+    uint count;
+    float focalPixels, pixelError;
+    uint leafCount, pages;
+} camera;
+
+bool rejected(vec4 plane, vec3 center, vec3 extent) {
+    return dot(plane, vec4(center, 1.0)) + dot(abs(plane.xyz), extent)
+        < -(camera.padding + 0.0001) * length(plane.xyz);
+}
+bool outsideFrustum(vec3 center, vec3 extent) {
+    mat4 r = transpose(camera.projCam);
+    // Guard both the current jitter and the unjittered camera edge.
+    vec4 x = (1.0 + 2.0 / camera.size.x) * r[3];
+    vec4 y = (1.0 + 2.0 / camera.size.y) * r[3];
+    return rejected(x + r[0], center, extent) || rejected(x - r[0], center, extent)
+        || rejected(y + r[1], center, extent) || rejected(y - r[1], center, extent)
+        || rejected(r[2], center, extent) || rejected(r[3] - r[2], center, extent);
+}
+// A parent encloses every child, including its error. All children use
+// exactly the same parent test, even across dispatch workgroups. The W
+// row is unaffected by subpixel jitter, and the nearest corner prevents
+// a large group straddling the camera from switching to a coarse level.
+bool fits(Task t) {
+    vec4 w = transpose(camera.projCam)[3];
+    float nearest = dot(w, vec4(t.center, 1.0)) - dot(abs(w.xyz), t.extent);
+    return nearest > 0.0 && t.error * camera.focalPixels <= nearest * camera.pixelError;
+}
+uint address(uint page) {
+    return page == 0u || camera.pages == 0u ? 1u : selection[page - 1u];
+}
+
+// A missing parent can hide a resident grandparent. Walk past missing
+// levels until the first resident ancestor or the projection limit.
+// The preferred cut ignores residency, so a fallback never requests data.
+bool selected(Task t, uint i, out bool preferred) {
+    preferred = true;
+    if (camera.pixelError <= 0.0) return i < camera.leafCount;
+    if (i >= camera.leafCount && !fits(t)) return false;
+    uint p = t.parent;
+    for (int level = 0; level < 3 && p != 0u; ++level) {
+        Task ancestor = tasks[p - 1u];
+        if (!fits(ancestor)) break;
+        if (address(ancestor.page) != 0u) return false;
+        preferred = false;
+        p = ancestor.parent;
+    }
+    return true;
+}
+
+bool visible(inout Task t, uint i) {
+    bool preferred;
+    if (!selected(t, i, preferred)) {
+        atomicAdd(lodRejected, 1u);
+        return false;
+    }
+    uint base = address(t.page);
+    if (base == 0u) {
+        atomicAdd(lodRejected, 1u);
+        if (!preferred) return false;
+    }
+    // Only count frustum and depth rejection for the actual resident cut.
+    // Missing preferred tasks still need both tests to drive page demand.
+    if (outsideFrustum(t.center, t.extent)) {
+        if (base != 0u) atomicAdd(outside, 1u);
+        return false;
+    }
+    if (Occluded(pyramid, camera.projCam, t.center, t.extent, camera.size)) {
+        if (base != 0u) atomicAdd(occluded, 1u);
+        return false;
+    }
+    if (preferred && t.page != 0u && camera.pages != 0u)
+        atomicAdd(counts[t.page - 1u], t.indexCount / 3u);
+    if (base == 0u) {
+        atomicAdd(pageMisses, 1u);
+        return false;
+    }
+    t.firstIndex += base - 1u;
+    return true;
+}
+
+// Only merge physically consecutive index ranges of the same representation.
+shared uvec4 range[64];
+bool follows(uint prev, uint next) {
+    return (prev < camera.leafCount) == (next < camera.leafCount)
+        && range[prev & 63u].xy == range[next & 63u].xy
+        && range[prev & 63u].w + range[prev & 63u].z == range[next & 63u].w;
+}
+void main() {
+    uint i = gl_GlobalInvocationID.x, lane = gl_LocalInvocationIndex;
+    Task t;
+    uint n = 0;
+    range[lane] = uvec4(0);
+    if (i < camera.count) {
+        t = tasks[i];
+        uint slot = t.draw.y;
+        uint mask = selection[camera.pages + (slot >> 2)];
+        if (((mask >> (8 * (slot & 3))) & 255u) == 0u && visible(t, i)) {
+            n = t.indexCount;
+            range[lane] = uvec4(slot, t.draw.z, n, t.firstIndex);
+        }
+    }
+    barrier();
+    if (n == 0) return;
+    if (lane > 0 && range[lane-1].z != 0 && follows(i-1, i)) return;
+    for (uint j = lane + 1; j < 64; ++j) {
+        if (range[j].z == 0 || !follows(i-lane+j-1, i-lane+j)) break;
+        n += range[j].z;
+    }
+    uint dst = t.draw.w + atomicAdd(counts[camera.pages + t.draw.z], 1u);
+    commands[dst] = Command(n, 1u, t.firstIndex, t.draw.x, t.draw.y);
+    atomicAdd(draws, 1u);
+    atomicAdd(triangles, n / 3u);
+    if (i >= camera.leafCount) {
+        atomicAdd(lodDraws, 1u);
+        atomicAdd(lodTriangles, n / 3u);
+    }
+}

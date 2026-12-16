@@ -128,6 +128,11 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
     root.Boolean("particlesEnabled", settings.particlesEnabled);
     root.Boolean("frustumCullingEnabled", settings.frustumCullingEnabled);
     root.Boolean("gpuInstancingEnabled", settings.gpuInstancingEnabled);
+    root.Boolean("gpuDrivenEnabled", settings.gpuDrivenEnabled);
+    root.Boolean("clusterStreamingEnabled", settings.clusterStreamingEnabled);
+    root.Number("clusterStreamBudgetMiB", settings.clusterStreamBudgetMiB, 1u, 96u);
+    root.Boolean("clusterLodEnabled", settings.clusterLodEnabled);
+    root.Number("clusterLodPixelError", settings.clusterLodPixelError, 0.25f, 4.0f);
     root.Boolean("hlodEnabled", settings.hlodEnabled);
     root.Number("hlodPixelError", settings.hlodPixelError, 0.5f, 6.0f);
     root.Number("frustumCullingPadding", settings.frustumCullingPadding);
@@ -242,6 +247,11 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
         {"particlesEnabled", settings.particlesEnabled},
         {"frustumCullingEnabled", settings.frustumCullingEnabled}, {"frustumCullingPadding", settings.frustumCullingPadding},
         {"gpuInstancingEnabled", settings.gpuInstancingEnabled},
+        {"gpuDrivenEnabled", settings.gpuDrivenEnabled},
+        {"clusterStreamingEnabled", settings.clusterStreamingEnabled},
+        {"clusterStreamBudgetMiB", settings.clusterStreamBudgetMiB},
+        {"clusterLodEnabled", settings.clusterLodEnabled},
+        {"clusterLodPixelError", settings.clusterLodPixelError},
         {"hlodEnabled", settings.hlodEnabled},
         {"hlodPixelError", settings.hlodPixelError},
         {"mosaicEnabled", settings.mosaicEnabled},

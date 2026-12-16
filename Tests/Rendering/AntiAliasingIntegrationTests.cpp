@@ -1,6 +1,8 @@
 #include "Runtime/Renderer/RenderSystem.hpp"
 #include "Runtime/UserState/UserState.hpp"
 #include "Runtime/Scene/SceneManager.hpp"
+#include "Runtime/Scene/ClusterLod.hpp"
+#include "Runtime/Scene/ClusterPageSource.hpp"
 #include "Applications/ApplicationPaths.hpp"
 #include "Runtime/UI/EditorLayout.hpp"
 #include <imgui_internal.h>
@@ -11,6 +13,27 @@
 
 using namespace engine;
 void Require(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
+
+// A flat, regularly tessellated patch can simplify without changing its
+// silhouette. Every level has the same depth in the front-facing fixture.
+static EngineMesh MakeLodPatch() {
+    EngineMesh mesh;
+    constexpr uint32_t n = 16;
+    for (uint32_t y = 0; y <= n; ++y) for (uint32_t x = 0; x <= n; ++x) {
+        const glm::vec2 uv = glm::vec2(x, y) / float(n);
+        mesh.positions.emplace_back(2.f * uv - 1.f, 0.f);
+        mesh.normals.emplace_back(0.f, 0.f, 1.f);
+        mesh.texcoords.push_back(uv);
+        if (x && y) {
+            const auto a = (y - 1) * (n + 1) + x - 1;
+            const auto b = a + n + 1;
+            mesh.indices.insert(mesh.indices.end(), {a, a + 1, b, b, a + 1, b + 1});
+        }
+    }
+    mesh.localAabbMin = glm::vec3(-1, -1, 0);
+    mesh.localAabbMax = glm::vec3(1, 1, 0);
+    return mesh;
+}
 
 // Count only draws with this fixture's index count. The same repeated mesh
 // must either be instanced, or use the direct fallback on older devices.
@@ -202,6 +225,204 @@ void RunEditorRegression() {
             }
             std::cout << "PASS repeated rigid draws, Forward MSAA and Deferred, indirect calls " << observe.apiCalls << '\n';
             for (auto entity : repeated) entity.destruct();
+        }
+
+        {
+            // A real deferred depth pass, compute cull, indirect-count draws
+            // and motion replay. No physics meshes are needed in this fixture.
+            const auto saved = state.render;
+            state.render.path = RenderPath::Deferred;
+            state.render.frustumCullingEnabled = state.render.gpuDrivenEnabled = state.render.taaEnabled = true;
+            state.render.clusterLodEnabled = false;
+            state.render.clusterLodPixelError = 4.f;
+            state.render.clusterStreamingEnabled = false;
+            state.render.clusterStreamBudgetMiB = 1;
+            const auto patch = MakeLodPatch();
+            const auto lod = BuildClusterLod(patch, patch.indices);
+            Require(!lod.groups.empty() && !lod.indices.empty(), "Static GPU fixture has no simplifiable geometry");
+            const auto fullTriangles = patch.indices.size() / 3;
+            // Set the first parent error to one pixel at the visible patch's
+            // depth (camera z=4, patch z=2), independent of the window size.
+            const auto& view = renderer.GetFrameGraph().profileContext;
+            const auto projection = editor_viewport::CanvasProjection(state.editor.sceneCamera.State(), {view.width, view.height});
+            const float focalPixels = 0.5f * float(view.height) * std::abs(projection[1][1]);
+            const float frontScale = 2.f / (lod.groups.front().error * focalPixels);
+            // Instances share index data. Supply enough distinct mesh slots
+            // in one model upload to exceed the 1 MiB pool by at least 25%.
+            constexpr uint32_t budgetBytes = 1u << 20;
+            const auto meshCount = uint32_t(5 * budgetBytes / 4 / (lod.indices.size() * sizeof(uint32_t))) + 1;
+            Require(meshCount <= 2050, "Not enough distinct meshes to exercise streaming");
+            EngineModel model;
+            model.meshes.assign(meshCount, patch);
+            model.materials.emplace_back();
+            // The decoded model is procedural. Use the fixture source as its cache key.
+            const auto asset = renderer.AcquireModelAsset(__FILE__, &model);
+            scene.load_static_model(asset->model, asset->firstMesh, asset->firstMaterial, RenderLayer::Default);
+            std::vector<flecs::entity> parts;
+            for (int i = 0; i < 2050; ++i) {
+                // Behind the opaque sphere, in front of it, or outside the camera.
+                const glm::vec3 p = i == 0 ? glm::vec3(0,0,-2) :
+                    i == 1 ? glm::vec3(0,0,2) : glm::vec3(1000,0,-1);
+                const auto matrix = glm::scale(glm::translate(glm::mat4(1), p), glm::vec3(i == 1 ? frontScale : 0.025f));
+                // Keep the occluded and visible instances on different pages.
+                const auto meshSlot = asset->firstMesh + (i == 1 ? meshCount - 1 : uint32_t(i) % meshCount);
+                parts.push_back(scene.get_world().entity().add<StaticObject>().set<LocalTransform>({matrix})
+                    .set<WorldTransform>({matrix}).set<MeshComponent>({meshSlot})
+                    .set<MaterialComponent>({asset->firstMaterial}).set<EntityStatus>({true, false}));
+            }
+            for (int i = 0; i < 10; ++i) frame();
+            const auto& stats = state.renderStats;
+            if (stats.gpuTasks) {
+                const auto groups = parts.size() * lod.groups.size();
+                const auto checkVisibility = [&] {
+                    Require(stats.gpuTasks == parts.size() && stats.gpuLodGroups == groups &&
+                        stats.gpuCulled == 2048 && stats.gpuOccluded == 1 && stats.gpuDraws == 1,
+                        "GPU LOD selection changed camera or Hi-Z visibility");
+                };
+                const auto checkFullDetail = [&] {
+                    checkVisibility();
+                    Require(stats.gpuTriangles == fullTriangles && !stats.gpuLodDraws && !stats.gpuLodTriangles,
+                        "GPU LOD failed to restore the original index range");
+                };
+                checkFullDetail();
+                state.render.clusterLodEnabled = true;
+                state.render.clusterLodPixelError = 0.25f;
+                for (int i = 0; i < 8; ++i) frame();
+                checkFullDetail();
+                state.render.clusterLodPixelError = 4.f;
+                for (int i = 0; i < 8; ++i) frame();
+                checkVisibility();
+                const auto coarseTriangles = stats.gpuTriangles;
+                Require(stats.gpuLodDraws == 1 && stats.gpuLodTriangles == coarseTriangles &&
+                    coarseTriangles > 0 && coarseTriangles < fullTriangles,
+                    "Relaxing the GPU pixel error did not select one reduced mesh");
+                const auto& passes = renderer.GetFrameGraph().passes;
+                Require(std::any_of(passes.begin(), passes.end(), [](const auto& p) { return p.name == "TAA motion vectors"; }) &&
+                    std::any_of(passes.begin(), passes.end(), [](const auto& p) { return p.name == "TAA history resolve"; }),
+                    "GPU LOD lost the TAA motion or resolve pass");
+                const auto& pages = stats.clusterStream;
+                const auto pinnedBytes = pages.indexBytes;
+                Require(!pages.virtualPages && pinnedBytes > budgetBytes, "Missing fully resident LOD baseline");
+                const auto checkCoarse = [&] {
+                    checkVisibility();
+                    Require(stats.gpuLodDraws == 1 && stats.gpuLodTriangles == coarseTriangles &&
+                        stats.gpuTriangles == coarseTriangles, "Streamed geometry differs from the fully resident cut");
+                };
+                const auto warmStream = [&] {
+                    state.render.clusterStreamingEnabled = true;
+                    bool cold = false, requested = false;
+                    uint32_t uploads = 0, stable = 0;
+                    // GPU counters arrive when the frame slot is reused. Pool
+                    // changes reflect the previous frame and IO is asynchronous.
+                    for (int i = 0; i < 48; ++i) {
+                        frame();
+                        Require(pages.capacityPages == budgetBytes / ClusterPageSource::PageBytes &&
+                            pages.virtualPages > pages.capacityPages && pages.residentPages <= 1 &&
+                            pages.indexBytes >= budgetBytes && pages.indexBytes < pinnedBytes,
+                            "GPU page pool exceeded its budget or admitted invisible geometry");
+                        Require(!pages.failedPages && !pages.evictions && pages.requestedPages <= 1 &&
+                            pages.missingPages <= pages.requestedPages &&
+                            pages.uploadBytes == pages.uploads * ClusterPageSource::PageBytes,
+                            "Unexpected page demand, IO failure or upload size");
+                        uploads += pages.uploads;
+                        requested |= pages.missingPages == 1;
+                        if (!cold && !stats.gpuDraws && !stats.gpuCulled) continue;
+                        if (pages.pageMisses) {
+                            Require(pages.pageMisses == 1, "Invisible geometry generated a GPU page miss");
+                            checkFullDetail();
+                            cold = true;
+                            stable = 0;
+                        } else {
+                            checkCoarse();
+                            const bool settled = pages.residentPages == 1 && pages.requestedPages == 1 &&
+                                !pages.missingPages && !pages.uploads;
+                            stable = settled ? stable + 1 : 0;
+                        }
+                        if (i >= 13 && stable >= 4) break;
+                    }
+                    Require(cold && requested && uploads == 1 && stable >= 4,
+                        "GPU streaming must fall back, upload once and converge to the preferred cut");
+                };
+                warmStream();
+                state.render.clusterStreamingEnabled = false;
+                for (int i = 0; i < 8; ++i) frame();
+                checkCoarse();
+                Require(!pages.virtualPages && !pages.capacityPages && !pages.residentPages &&
+                    !pages.pageMisses && !pages.uploads && pages.indexBytes == pinnedBytes,
+                    "Disabling streaming did not restore the resident partition");
+                warmStream();
+                std::cout << "PASS GPU cluster streaming, two cold starts, " << pages.residentPages << '/'
+                    << pages.capacityPages << " resident, " << pages.virtualPages << " virtual pages, "
+                    << (pages.diskBacked ? "disk" : "memory") << ", index bytes " << pinnedBytes << " -> "
+                    << pages.indexBytes << '\n';
+                state.render.clusterLodEnabled = false;
+                for (int i = 0; i < 8; ++i) frame();
+                checkFullDetail();
+                state.render.clusterLodEnabled = true;
+                // Force a Flecs row swap and a different candidate count.
+                // The original GPU slots must survive and keep their IDs.
+                parts[2].destruct();
+                parts.erase(parts.begin() + 2);
+                for (int i = 0; i < 10; ++i) frame();
+                Require(stats.gpuTasks == parts.size() + 1 && stats.gpuLodGroups == groups && stats.gpuCulled == 2047 &&
+                    stats.gpuDraws == 1 && stats.gpuOccluded == 1 && stats.gpuLodDraws == 1 &&
+                    stats.gpuTriangles == coarseTriangles && stats.gpuLodTriangles == coarseTriangles,
+                    "Removing one part rebuilt the GPU scene or mismatched source slots");
+                parts[1].set<LocalTransform>({glm::translate(glm::mat4(1), glm::vec3(999,0,0))});
+                for (int i = 0; i < 10; ++i) frame();
+                Require(stats.gpuTasks == parts.size() + 1 && stats.gpuDraws == 0 && stats.gpuOccluded == 1 &&
+                    !stats.gpuLodDraws && !stats.gpuLodTriangles,
+                    "A moved static part remained in the resident indirect stream");
+                state.render.gpuDrivenEnabled = false;
+                frame();
+                Require(!stats.gpuTasks && !stats.gpuDraws && !stats.gpuLodGroups && !stats.gpuLodDraws && !stats.gpuLodTriangles,
+                    "Disabling GPU culling must restore CPU visibility");
+                state.render.gpuDrivenEnabled = true;
+                for (int i = 0; i < 8; ++i) frame();
+                Require(stats.gpuTasks && stats.gpuLodGroups && !stats.gpuDraws && !stats.gpuLodDraws && !stats.gpuLodTriangles,
+                    "GPU culling failed to resume after a live toggle");
+                std::cout << "PASS static GPU frustum / Hi-Z, motion replay, sparse edits and live toggle, LOD triangles "
+                    << fullTriangles << " -> " << coarseTriangles << '\n';
+
+                // Make one instance of every mesh visible. The first and second
+                // LOD cuts fit individually, but their union exceeds this pool.
+                // Alternate cuts to overwrite slots while earlier frames still
+                // have indirect draws in flight on the same graphics queue.
+                state.render.clusterStreamingEnabled = false;
+                const auto front = glm::scale(glm::translate(glm::mat4(1), glm::vec3(0,0,2)), glm::vec3(frontScale));
+                for (uint32_t i = 0; i < meshCount; ++i) {
+                    parts[3 + i].set<LocalTransform>({front}).set<WorldTransform>({front})
+                        .set<MeshComponent>({asset->firstMesh + i});
+                }
+                for (int i = 0; i < 8; ++i) frame();
+                Require(stats.gpuDraws == meshCount, "Eviction fixture has incorrect coverage");
+                state.render.clusterStreamingEnabled = true;
+                uint32_t evicted = 0;
+                for (float threshold : {1.5f, 4.f, 1.5f}) {
+                    state.render.clusterLodPixelError = threshold;
+                    const uint32_t expected = threshold == 4.f ? coarseTriangles : lod.groups[0].indexCount / 3;
+                    int stable = 0;
+                    for (int i = 0; i < 48 && stable < 5; ++i) {
+                        frame();
+                        evicted += pages.evictions;
+                        if (!stats.gpuCulled && !stats.gpuDraws) continue;
+                        Require(stats.gpuDraws == meshCount && !pages.failedPages &&
+                            pages.residentPages <= pages.capacityPages, "Page reuse lost visible geometry");
+                        stable = !pages.pageMisses && !pages.uploads && stats.gpuLodDraws == meshCount &&
+                            stats.gpuTriangles == meshCount * expected ? stable + 1 : 0;
+                    }
+                    Require(stable == 5, "Index pool did not converge after an LOD cut");
+                }
+                Require(evicted > 0, "No slot was reused during the eviction test");
+                std::cout << "PASS GPU page replacement, evictions=" << evicted << '\n';
+            } else {
+                std::cout << "SKIP optional indirect-count culling unavailable on this device\n";
+            }
+            for (auto e : parts) e.destruct();
+            state.render = saved;
+            frame();
+            Require(!stats.gpuTasks && !stats.gpuLodGroups && !stats.clusterStream.virtualPages,
+                "Retired static objects leaked into the next frame");
         }
 
         state.render.path = RenderPath::Forward;
