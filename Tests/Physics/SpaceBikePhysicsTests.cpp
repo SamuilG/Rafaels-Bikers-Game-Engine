@@ -1,5 +1,6 @@
 #include "Projects/Bikers/SpaceBike/SpaceBikeConfig.hpp"
 #include "Projects/Bikers/SpaceBike/SpaceBikeMath.hpp"
+#include "Runtime/Core/FrameScheduler.hpp"
 
 #include <Jolt/Jolt.h>
 #include <Jolt/RegisterTypes.h>
@@ -182,18 +183,41 @@ static void TestOrbitKinematicAndPause() {
     }
     Require(checked30 && checked120, "Orbit positions at 30 s and 120 s were checked");
 
-    // Pause: frozen simulation time means no MoveKinematic, no physics update and no position changes.
+    // Pause and resume run through the engine's real frame gates, as Application does:
+    // scene Update (MoveKinematic) is gameplay, the Jolt step is physics.
+    engine::GameFlowController flow;
+    const engine::FrameSteps steps{
+        .gameplay = [&](float) {
+            const double nextTime = time + static_cast<double>(dt);
+            const auto next = ResolveBodyCenters(config, fixedCenters, nextTime);
+            MoveTo(world, satelliteA1, next[1], dt);
+            MoveTo(world, satelliteA2, next[2], dt);
+            time = nextTime;
+        },
+        .physics = [&](float) { world.Update(dt); },
+    };
+    const auto runFrame = [&] {
+        engine::FrameScheduler::Execute(engine::FrameScheduler::BeginFrame(flow, [] { return true; }), dt, steps);
+    };
+
+    flow.Request(engine::GameFlowCommand::Start);
+    const glm::vec3 beforePlay = world.Position(satelliteA1);
+    runFrame();
+    Require(glm::length(world.Position(satelliteA1) - beforePlay) > 0.1f, "Playing frame advances the orbit");
+
+    flow.Request(engine::GameFlowCommand::Pause);
     const glm::vec3 frozen = world.Position(satelliteA1);
-    for (int step = 0; step < 60; ++step) {
-        // paused frames intentionally do nothing
-    }
+    const glm::vec3 frozenA2 = world.Position(satelliteA2);
+    const double frozenTime = time;
+    for (int frame = 0; frame < 60; ++frame) runFrame();
+    Require(time == frozenTime, "Paused frames do not advance simulation time");
     Require(NearVec3(world.Position(satelliteA1), frozen, 1.0e-4f), "Paused satellite does not move");
-    const double resumedTime = time + static_cast<double>(dt);
-    const auto resumed = ResolveBodyCenters(config, fixedCenters, resumedTime);
-    MoveTo(world, satelliteA1, resumed[1], dt);
-    MoveTo(world, satelliteA2, resumed[2], dt);
-    world.Update(dt);
+    Require(NearVec3(world.Position(satelliteA2), frozenA2, 1.0e-4f), "Second satellite also stays put while paused");
+
+    flow.Request(engine::GameFlowCommand::Resume);
+    runFrame();
     const glm::vec3 afterResume = world.Position(satelliteA1);
+    const auto resumed = ResolveBodyCenters(config, fixedCenters, time);
     Require(NearVec3(afterResume, resumed[1], 0.05f), "Resume continues from the frozen simulation time");
     Require(glm::length(afterResume - frozen) < 1.0f, "Resume does not jump forward over paused time");
     std::printf("PASS Jolt kinematic orbit positions at 0/30/120 s, pause freeze and resume\n");
@@ -250,14 +274,16 @@ static void TestKinematicCollisionAndHighSpeed() {
         const BodyID bike = world.CreateSphere(EMotionType::Dynamic, kMovingLayer,
             glm::vec3(0.0f, 101.0f, 0.0f), 0.5f, 100.0f, 0.0f, true);
         world.interface().SetLinearVelocity(bike, Vec3(0.0f, -100.0f, 0.0f));
-        const float dt = 1.0f / 60.0f;
-        for (int step = 0; step < 60; ++step) {
-            world.Update(dt);
-            const glm::vec3 position = world.Position(bike);
-            Require(std::isfinite(position.y), "High-speed LinearCast position stays finite");
-            Require(glm::length(position) >= 100.5f - 0.15f, "High-speed vehicle does not penetrate the planet");
+        // 1/60 s and the engine's dt cap (Application.cpp kMaxDt) at 100 m/s downward.
+        for (const float dt : {1.0f / 60.0f, 0.05f}) {
+            for (int step = 0; step < 60; ++step) {
+                world.Update(dt);
+                const glm::vec3 position = world.Position(bike);
+                Require(std::isfinite(position.y), "High-speed LinearCast position stays finite");
+                Require(glm::length(position) >= 100.5f - 0.15f, "High-speed vehicle does not penetrate the planet");
+            }
         }
-        std::printf("PASS high-speed sphere collision with LinearCast\n");
+        std::printf("PASS high-speed sphere collision with LinearCast at dt=1/60 s and dt=0.05 s\n");
     }
 }
 

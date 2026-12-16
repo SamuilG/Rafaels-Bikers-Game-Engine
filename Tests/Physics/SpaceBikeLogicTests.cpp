@@ -765,6 +765,109 @@ static void TestFlightControlsAndLandingAlignment() {
     }
 }
 
+static void TestSurfaceSteerReverseBoost() {
+    const float dt = 1.0f / 60.0f;
+    const SpaceBikeConfig config = DefaultSpaceBikeConfig();
+    const auto forwardOf = [](const SimModel& model) {
+        return model.orientation * glm::vec3(1.0f, 0.0f, 0.0f);
+    };
+    {
+        // A (+1 steer) turns the forward vector around the local up by turnRate per second.
+        SimModel model(config);
+        VehicleInput drive;
+        drive.forward = 1.0f;
+        for (int step = 0; step < 120; ++step) model.Step(dt, drive);
+        const glm::vec3 before = forwardOf(model);
+        const glm::vec3 turnAxis = SafeNormalize(model.position);
+        drive.steer = 1.0f;
+        constexpr int kSteps = 30;
+        for (int step = 0; step < kSteps; ++step) {
+            model.Step(dt, drive);
+            Require(model.controller.State() == DrivingState::Surface, "Steering while driving stays on Surface");
+        }
+        const glm::vec3 after = forwardOf(model);
+        const float expectedAngle = config.vehicle.turnRate * dt * static_cast<float>(kSteps);
+        Require(std::abs(std::acos(std::clamp(glm::dot(before, after), -1.0f, 1.0f)) - expectedAngle) < 0.02f,
+            "A turns forward by turnRate * dt per step");
+        Require(glm::dot(glm::cross(before, after), turnAxis) > 0.0f, "A turns left around the local up");
+        Require(std::abs(model.ClearanceToBody(0) - 0.5f) < 0.05f, "Steering keeps the hover clearance");
+    }
+    {
+        // S brakes first and then reverses; speed never drops faster than the brake deceleration.
+        SimModel model(config);
+        VehicleInput drive;
+        drive.forward = 1.0f;
+        for (int step = 0; step < 120; ++step) model.Step(dt, drive);
+        float previousSpeed = glm::dot(model.velocity, forwardOf(model));
+        Require(previousSpeed > 20.0f, "Setup reaches driving speed");
+        drive.forward = -1.0f;
+        for (int step = 0; step < 600; ++step) {
+            model.Step(dt, drive);
+            const float speed = glm::dot(model.velocity, forwardOf(model));
+            Require(speed >= previousSpeed - config.vehicle.brakeDeceleration * dt - 0.05f, // 0.05 = surface-follow jitter
+                "S brakes smoothly instead of jumping to reverse speed");
+            previousSpeed = std::min(previousSpeed, speed);
+            Require(model.controller.State() == DrivingState::Surface, "Reversing stays on Surface");
+        }
+        Require(std::abs(previousSpeed + config.vehicle.reverseSpeed) < 0.05f,
+            "S eventually reverses at reverseSpeed");
+        Require(std::abs(model.ClearanceToBody(0) - 0.5f) < 0.05f, "Reversing keeps the hover clearance");
+    }
+    {
+        // Shift raises the cruise limit; releasing it returns to cruise speed.
+        SimModel model(config);
+        VehicleInput boost;
+        boost.forward = 1.0f;
+        boost.boost = true;
+        for (int step = 0; step < 600; ++step) model.Step(dt, boost);
+        Require(glm::dot(model.velocity, forwardOf(model)) > config.vehicle.boostSpeed - 0.5f,
+            "Shift accelerates up to boostSpeed");
+        Require(std::abs(model.ClearanceToBody(0) - 0.5f) < 0.05f, "Boosting keeps the hover clearance");
+        boost.boost = false;
+        for (int step = 0; step < 300; ++step) model.Step(dt, boost);
+        Require(std::abs(glm::dot(model.velocity, forwardOf(model)) - config.vehicle.cruiseSpeed) < 0.5f,
+            "Releasing Shift settles back to cruiseSpeed");
+    }
+    std::printf("PASS surface steering, brake-then-reverse and boost\n");
+}
+
+static void TestSurfaceTraversalLowFrameRate() {
+    // Handoff step 8: low frame rate (engine dt cap, Application.cpp kMaxDt) at boost speed.
+    const float dt = 0.05f;
+    SimModel model(DefaultSpaceBikeConfig());
+    VehicleInput drive;
+    drive.forward = 1.0f;
+    drive.boost = true;
+    ChaseCameraState camera;
+    float minClearance = 1.0e9f;
+    float maxClearance = -1.0e9f;
+    bool reachedBottom = false;
+    for (int step = 0; step < 260; ++step) {
+        const auto out = model.Step(dt, drive);
+        Require(model.controller.State() == DrivingState::Surface, "Low frame rate boost stays on Surface");
+        Require(IsFiniteVec3(model.position) && IsFiniteVec3(model.velocity), "Low frame rate stays finite");
+        Require(std::isfinite(out.orientation.w) && std::isfinite(out.orientation.x), "Low frame rate orientation finite");
+        Require(glm::length(model.velocity) > 0.5f, "Low frame rate keeps driving");
+        const float clearance = model.ClearanceToBody(0);
+        Require(clearance > 0.2f, "Low frame rate boost does not sink into the planet");
+        if (step > 20) {
+            minClearance = std::min(minClearance, clearance);
+            maxClearance = std::max(maxClearance, clearance);
+        }
+        const glm::vec3 up = model.orientation * glm::vec3(0.0f, 1.0f, 0.0f);
+        const glm::vec3 forward = out.orientation * glm::vec3(1.0f, 0.0f, 0.0f);
+        Require(glm::dot(up, SafeNormalize(model.position)) > 0.99f, "Low frame rate keeps up radial");
+        Require(std::abs(glm::dot(forward, up)) < 1.0e-2f, "Low frame rate keeps forward tangent");
+        if (model.position.y < -50.0f) reachedBottom = true;
+        ComputeChaseCameraPose(camera, model.position, forward, up, dt, false);
+        Require(glm::dot(camera.smoothedUp, up) > 0.5f, "Low frame rate camera up does not flip");
+    }
+    Require(reachedBottom, "Low frame rate boost passes under the planet");
+    Require(maxClearance - 0.5f < 0.25f, "Low frame rate boost does not lift off the surface");
+    std::printf("PASS surface loop at dt=0.05 s and boost speed: clearance [%.4f, %.4f] m\n",
+        minClearance, maxClearance);
+}
+
 int main() {
     TestDefaultConfig();
     TestConfigValidation();
@@ -776,6 +879,8 @@ int main() {
     TestLanding();
     TestLandingInterruptAndReentry();
     TestSurfaceTraversal();
+    TestSurfaceSteerReverseBoost();
+    TestSurfaceTraversalLowFrameRate();
     TestSatelliteStayAndLeave();
     TestRespawnAndGuards();
     TestFlightControlsAndLandingAlignment();

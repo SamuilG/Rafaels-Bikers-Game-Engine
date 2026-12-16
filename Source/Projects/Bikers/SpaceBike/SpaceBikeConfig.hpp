@@ -45,7 +45,6 @@ struct VehicleConfig {
     float brakeDeceleration = 25.0f;
     float flightAcceleration = 25.0f;
     float flightBrakeDeceleration = 12.0f;
-    float verticalAcceleration = 20.0f;
 
     float landingHeightRate = 3.0f;
     float landingHeightGain = 2.0f;
@@ -117,7 +116,6 @@ inline void ValidateSpaceBikeConfig(const SpaceBikeConfig& config) {
     requirePositive(config.vehicle.brakeDeceleration, "brake deceleration");
     requirePositive(config.vehicle.flightAcceleration, "flight acceleration");
     requireNonNegative(config.vehicle.flightBrakeDeceleration, "flight brake deceleration");
-    requirePositive(config.vehicle.verticalAcceleration, "vertical acceleration");
     requirePositive(config.vehicle.landingHeightRate, "landing height rate");
     requirePositive(config.vehicle.landingHeightGain, "landing height gain");
     requireNonNegative(config.vehicle.landingTangentialBrake, "landing tangential brake");

@@ -79,8 +79,18 @@ public:
     bool AutoLandArmed() const { return mAutoLandArmed; }
 
 private:
+    // Result of the per-step surface probe shared by Surface, TakingOff and Landing.
+    struct SurfaceProbe {
+        glm::vec3 up{0.0f, 1.0f, 0.0f};
+        glm::vec3 bodyVelocity{0.0f};
+        RelativeKinematics kinematics;
+    };
+
     void ResetDrivingState();
     void EnterFlying(bool suppressReentry);
+    SurfaceProbe ProbeTargetSurface(float dt, const VehicleInput& input,
+        const std::vector<BodySnapshot>& bodies, const glm::vec3& position,
+        const glm::vec3& worldVelocity);
     ControlOutput MakeRespawnOutput();
     void UpdateTelemetry(float dt, const std::vector<BodySnapshot>& bodies,
         const glm::vec3& position, const glm::vec3& worldVelocity);

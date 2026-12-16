@@ -21,6 +21,7 @@
 #include <cstdarg>
 #include <cmath>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <algorithm>
 
@@ -298,6 +299,30 @@ namespace {
 		if (!std::isfinite(radius) || radius <= 0.0f)
 			throw std::invalid_argument("Sphere body radius must be positive and finite.");
 	}
+
+	// Shared by the additive sphere helpers: `kind` only labels failure messages.
+	JPH::ShapeRefC CreateSphereShape(float radius, const char* kind)
+	{
+		JPH::SphereShapeSettings sphereSettings(radius);
+		sphereSettings.mDensity = 1000.f; // kg/m³
+		JPH::ShapeRefC shape = sphereSettings.Create().Get();
+		if (!shape) throw std::runtime_error(std::string("Unable to create ") + kind + " sphere shape.");
+		return shape;
+	}
+
+	JPH::BodyID AddSphereBody(JPH::PhysicsSystem& physicsSystem, const JPH::BodyCreationSettings& bodySettings,
+		JPH::EActivation activation, const char* kind)
+	{
+		JPH::BodyInterface& bodyInterface = physicsSystem.GetBodyInterface();
+		JPH::Body* body = bodyInterface.CreateBody(bodySettings);
+		if (!body) throw std::runtime_error(std::string("Unable to create ") + kind + " sphere body.");
+		const JPH::BodyID bodyID = body->GetID();
+		bodyInterface.AddBody(bodyID, activation);
+
+		// ensure broad phase is optimised after adding the body
+		physicsSystem.OptimizeBroadPhase();
+		return bodyID;
+	}
 }
 
 JPH::BodyID PhysicsSystem::create_static_sphere_body(const glm::vec3& position, float radius)
@@ -305,26 +330,15 @@ JPH::BodyID PhysicsSystem::create_static_sphere_body(const glm::vec3& position, 
 	if (!m_physicsSystem) throw std::runtime_error("PhysicsSystem is not initialized.");
 	ValidateSphereBodyInputs(position, radius);
 
-	JPH::BodyInterface& bodyInterface = m_physicsSystem->GetBodyInterface();
-	JPH::SphereShapeSettings sphereSettings(radius);
-	JPH::ShapeRefC shape = sphereSettings.Create().Get();
-	if (!shape) throw std::runtime_error("Unable to create static sphere shape.");
-
 	JPH::BodyCreationSettings bodySettings(
-		shape,
+		CreateSphereShape(radius, "static"),
 		JPH::RVec3(position.x, position.y, position.z),
 		JPH::Quat::sIdentity(),
 		JPH::EMotionType::Static,
 		Layers::NON_MOVING
 	);
 	bodySettings.mAllowSleeping = false;
-
-	JPH::Body* body = bodyInterface.CreateBody(bodySettings);
-	if (!body) throw std::runtime_error("Unable to create static sphere body.");
-	const JPH::BodyID bodyID = body->GetID();
-	bodyInterface.AddBody(bodyID, JPH::EActivation::DontActivate);
-	m_physicsSystem->OptimizeBroadPhase();
-	return bodyID;
+	return AddSphereBody(*m_physicsSystem, bodySettings, JPH::EActivation::DontActivate, "static");
 }
 
 JPH::BodyID PhysicsSystem::create_kinematic_sphere_body(const glm::vec3& position, float radius)
@@ -332,26 +346,15 @@ JPH::BodyID PhysicsSystem::create_kinematic_sphere_body(const glm::vec3& positio
 	if (!m_physicsSystem) throw std::runtime_error("PhysicsSystem is not initialized.");
 	ValidateSphereBodyInputs(position, radius);
 
-	JPH::BodyInterface& bodyInterface = m_physicsSystem->GetBodyInterface();
-	JPH::SphereShapeSettings sphereSettings(radius);
-	JPH::ShapeRefC shape = sphereSettings.Create().Get();
-	if (!shape) throw std::runtime_error("Unable to create kinematic sphere shape.");
-
 	JPH::BodyCreationSettings bodySettings(
-		shape,
+		CreateSphereShape(radius, "kinematic"),
 		JPH::RVec3(position.x, position.y, position.z),
 		JPH::Quat::sIdentity(),
 		JPH::EMotionType::Kinematic,
 		Layers::MOVING
 	);
 	bodySettings.mAllowSleeping = false;
-
-	JPH::Body* body = bodyInterface.CreateBody(bodySettings);
-	if (!body) throw std::runtime_error("Unable to create kinematic sphere body.");
-	const JPH::BodyID bodyID = body->GetID();
-	bodyInterface.AddBody(bodyID, JPH::EActivation::Activate);
-	m_physicsSystem->OptimizeBroadPhase();
-	return bodyID;
+	return AddSphereBody(*m_physicsSystem, bodySettings, JPH::EActivation::Activate, "kinematic");
 }
 
 JPH::BodyID PhysicsSystem::create_vehicle_sphere_body(const glm::vec3& position, float radius,
@@ -362,14 +365,8 @@ JPH::BodyID PhysicsSystem::create_vehicle_sphere_body(const glm::vec3& position,
 	if (!std::isfinite(mass) || mass <= 0.0f)
 		throw std::invalid_argument("Vehicle sphere mass must be positive and finite.");
 
-	JPH::BodyInterface& bodyInterface = m_physicsSystem->GetBodyInterface();
-	JPH::SphereShapeSettings sphereSettings(radius);
-	sphereSettings.mDensity = 1000.0f;
-	JPH::ShapeRefC shape = sphereSettings.Create().Get();
-	if (!shape) throw std::runtime_error("Unable to create vehicle sphere shape.");
-
 	JPH::BodyCreationSettings bodySettings(
-		shape,
+		CreateSphereShape(radius, "vehicle"),
 		JPH::RVec3(position.x, position.y, position.z),
 		toJolt(rotation),
 		JPH::EMotionType::Dynamic,
@@ -382,13 +379,7 @@ JPH::BodyID PhysicsSystem::create_vehicle_sphere_body(const glm::vec3& position,
 	bodySettings.mLinearDamping = 0.0f;
 	bodySettings.mAngularDamping = 0.0f;
 	bodySettings.mAllowSleeping = false;
-
-	JPH::Body* body = bodyInterface.CreateBody(bodySettings);
-	if (!body) throw std::runtime_error("Unable to create vehicle sphere body.");
-	const JPH::BodyID bodyID = body->GetID();
-	bodyInterface.AddBody(bodyID, JPH::EActivation::Activate);
-	m_physicsSystem->OptimizeBroadPhase();
-	return bodyID;
+	return AddSphereBody(*m_physicsSystem, bodySettings, JPH::EActivation::Activate, "vehicle");
 }
 
 void PhysicsSystem::create_ground_plane(float y)

@@ -69,11 +69,16 @@ private:
     flecs::entity mBikeEntity;
     JPH::BodyID mBikeBodyId;
 
+    // Per-frame scratch, reserved once in Init so Update does not allocate.
+    std::vector<glm::vec3> mCurrentCenters;
+    BodyCenterScratch mCenterScratch;
+    std::vector<BodySnapshot> mSnapshots;
+
     ChaseCameraState mCameraState;
     double mSimTime = 0.0;
     float mTelemetryLogTimer = 0.0f;
     DrivingState mLastLoggedState = DrivingState::Surface;
-    int mLastLoggedTarget = -2;
+    int mLastLoggedTarget = -2; // no log yet; neither a body index nor -1 (no target)
     bool mHasLogged = false;
 };
 

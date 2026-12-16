@@ -12,22 +12,32 @@
 
 namespace engine::bikers {
 
+namespace {
+
+// Options shared by every Bikers scene; callers add the scene-specific fields.
+ApplicationOptions MakeBikersOptions(const ProjectDescriptor& project, bool editor) {
+    ApplicationOptions options;
+    options.windowTitle = editor ? "Steer Engine - " + project.name : project.name + " - Demo";
+    options.imguiIniPath = (project.filePath.parent_path() / ".steer" /
+        (editor ? "Editor.ini" : "Demo.ini")).string();
+    options.editorAvailable = editor;
+    options.showEditorInitially = editor;
+    options.editingProject = editor;
+    options.playInEditorAvailable = editor;
+    options.sceneSnapshotPath = ProjectPathText(project.snapshotPath);
+    return options;
+}
+
+} // namespace
+
 ApplicationOptions CreateOptions(const ProjectDescriptor& project, bool editor) {
     if (project.contentModule != "bikers")
         throw std::runtime_error("Bikers project cannot load content module: " + project.contentModule);
     if (project.startupScene == "space_bike") {
-        ApplicationOptions options;
+        ApplicationOptions options = MakeBikersOptions(project, editor);
         options.createScene = [] { return std::make_unique<spacebike::SpaceBikeScene>(); };
-        options.windowTitle = editor ? "Steer Engine - " + project.name : project.name + " - Demo";
-        options.imguiIniPath = (project.filePath.parent_path() / ".steer" /
-            (editor ? "Editor.ini" : "Demo.ini")).string();
-        options.editorAvailable = editor;
-        options.showEditorInitially = editor;
         options.runtimeUiEnabled = false;
         options.startPlaying = !editor;
-        options.editingProject = editor;
-        options.playInEditorAvailable = editor;
-        options.sceneSnapshotPath = ProjectPathText(project.snapshotPath);
         options.editorCameraPosition = glm::vec3(-12.0f, 112.0f, 14.0f);
         options.editorCameraTarget = glm::vec3(0.0f, 101.0f, 0.0f);
         return options;
@@ -46,18 +56,10 @@ ApplicationOptions CreateOptions(const ProjectDescriptor& project, bool editor) 
             throw std::runtime_error("Bikers project asset is missing: " + path.string());
     }
 
-    ApplicationOptions options;
+    ApplicationOptions options = MakeBikersOptions(project, editor);
     options.createScene = [] { return std::make_unique<level>(); };
-    options.windowTitle = editor ? "Steer Engine - " + project.name : project.name + " - Demo";
-    options.imguiIniPath = (project.filePath.parent_path() / ".steer" /
-        (editor ? "Editor.ini" : "Demo.ini")).string();
-    options.editorAvailable = editor;
-    options.showEditorInitially = editor;
     options.runtimeUiEnabled = true;
     options.startPlaying = false;
-    options.editingProject = editor;
-    options.playInEditorAvailable = editor;
-    options.sceneSnapshotPath = ProjectPathText(project.snapshotPath);
     options.editorCameraPosition = glm::vec3(-145.0f, 10.0f, -72.0f);
     options.editorCameraTarget = glm::vec3(-152.0f, 3.0f, -84.0f);
     options.configureRenderer = [](RenderSystem& renderer) {

@@ -10,6 +10,7 @@ namespace engine::spacebike {
 namespace {
 
 constexpr float kDegenerateDistanceSquared = 1.0e-6f;
+constexpr float kTakeoffLiftAcceleration = 5.0f; // m/s², handoff §5 mixed takeoff
 
 float ApproachScalar(float current, float target, float maxDelta) {
     const float delta = target - current;
@@ -228,17 +229,14 @@ bool SpaceBikeController::UpdateSurface(float dt, const VehicleInput& input,
         mAutoLandSuppressTimer = 0.0f;
         return false;
     }
+    const SurfaceProbe probe = ProbeTargetSurface(dt, input, bodies, position, worldVelocity);
     const BodySnapshot& body = bodies[mTargetBody];
-    const glm::vec3 newUp = SafeNormalize(position - body.center, mLastUp);
-    AdvanceSurfaceForward(mForward, mLastUp, newUp, input.steer, dt, vehicle.turnRate);
-    mAttitude = QuatFromBasis(mForward, newUp);
-    const glm::vec3 bodyVelocity = body.Velocity(dt);
-    const RelativeKinematics kinematics = ComputeRelativeKinematics(position, body.center, body.radius,
-        vehicle.collisionRadius, bodyVelocity, worldVelocity, mForward);
+    mAttitude = QuatFromBasis(mForward, probe.up);
     mTargetHeight = vehicle.hoverHeight;
-    const glm::vec3 tangentCommand = ComputeDriveTangentCommand(vehicle, input, kinematics, mForward, dt);
+    const glm::vec3 tangentCommand = ComputeDriveTangentCommand(vehicle, input, probe.kinematics,
+        mForward, dt);
     output.orientation = mAttitude;
-    output.worldVelocity = SurfaceFollowVelocity(vehicle, position, body, bodyVelocity,
+    output.worldVelocity = SurfaceFollowVelocity(vehicle, position, body, probe.bodyVelocity,
         tangentCommand, mTargetHeight, dt);
     return true;
 }
@@ -253,22 +251,20 @@ bool SpaceBikeController::UpdateTakingOff(float dt, const VehicleInput& input,
         mAutoLandSuppressTimer = 0.0f;
         return false;
     }
+    const SurfaceProbe probe = ProbeTargetSurface(dt, input, bodies, position, worldVelocity);
     const BodySnapshot& body = bodies[mTargetBody];
-    const glm::vec3 newUp = SafeNormalize(position - body.center, mLastUp);
-    AdvanceSurfaceForward(mForward, mLastUp, newUp, input.steer, dt, vehicle.turnRate);
-    mAttitude = QuatFromBasis(mForward, newUp);
-    const glm::vec3 bodyVelocity = body.Velocity(dt);
-    const RelativeKinematics kinematics = ComputeRelativeKinematics(position, body.center, body.radius,
-        vehicle.collisionRadius, bodyVelocity, worldVelocity, mForward);
+    mAttitude = QuatFromBasis(mForward, probe.up);
 
-    mLiftSpeed = std::min(vehicle.verticalSpeedLimit, mLiftSpeed + 5.0f * dt);
+    // Mixed takeoff (handoff §5): liftSpeed = min(20, liftSpeed + 5 * dt).
+    mLiftSpeed = std::min(vehicle.verticalSpeedLimit, mLiftSpeed + kTakeoffLiftAcceleration * dt);
     mTargetHeight += mLiftSpeed * dt;
-    const glm::vec3 tangentCommand = ComputeDriveTangentCommand(vehicle, input, kinematics, mForward, dt);
+    const glm::vec3 tangentCommand = ComputeDriveTangentCommand(vehicle, input, probe.kinematics,
+        mForward, dt);
     output.orientation = mAttitude;
-    output.worldVelocity = SurfaceFollowVelocity(vehicle, position, body, bodyVelocity,
+    output.worldVelocity = SurfaceFollowVelocity(vehicle, position, body, probe.bodyVelocity,
         tangentCommand, mTargetHeight, dt);
 
-    const float requiredLiftSpeed = RequiredLiftSpeed(kinematics.forwardSpeed);
+    const float requiredLiftSpeed = RequiredLiftSpeed(probe.kinematics.forwardSpeed);
     if (mLiftSpeed >= requiredLiftSpeed) {
         EnterFlying(true);
     }
@@ -382,26 +378,21 @@ bool SpaceBikeController::UpdateLanding(float dt, const VehicleInput& input,
         EnterFlying(true);
         return false;
     }
+    const SurfaceProbe probe = ProbeTargetSurface(dt, input, bodies, position, worldVelocity);
     const BodySnapshot& body = bodies[mTargetBody];
-    const glm::vec3 newUp = SafeNormalize(position - body.center, mLastUp);
-    AdvanceSurfaceForward(mForward, mLastUp, newUp, input.steer, dt, vehicle.turnRate);
-    const glm::quat aligned = QuatFromBasis(mForward, newUp);
+    const glm::quat aligned = QuatFromBasis(mForward, probe.up);
     const float alignAlpha = std::clamp(vehicle.landingAlignRate * dt, 0.0f, 1.0f);
     mAttitude = SlerpShortest(mAttitude, aligned, alignAlpha);
 
-    const glm::vec3 bodyVelocity = body.Velocity(dt);
-    const RelativeKinematics kinematics = ComputeRelativeKinematics(position, body.center, body.radius,
-        vehicle.collisionRadius, bodyVelocity, worldVelocity, mForward);
-
-    if (std::abs(kinematics.clearance - vehicle.hoverHeight) <= vehicle.landingCompleteHeightError &&
-        std::abs(kinematics.radialSpeed) <= vehicle.landingCompleteRadialSpeed) {
+    if (std::abs(probe.kinematics.clearance - vehicle.hoverHeight) <= vehicle.landingCompleteHeightError &&
+        std::abs(probe.kinematics.radialSpeed) <= vehicle.landingCompleteRadialSpeed) {
         mState = DrivingState::Surface;
         mTargetHeight = vehicle.hoverHeight;
         mLiftSpeed = 0.0f;
         mAttitude = aligned;
-        const glm::vec3 tangentCommand = ClampLength(kinematics.tangentVelocity, vehicle.boostSpeed);
+        const glm::vec3 tangentCommand = ClampLength(probe.kinematics.tangentVelocity, vehicle.boostSpeed);
         output.orientation = mAttitude;
-        output.worldVelocity = SurfaceFollowVelocity(vehicle, position, body, bodyVelocity,
+        output.worldVelocity = SurfaceFollowVelocity(vehicle, position, body, probe.bodyVelocity,
             tangentCommand, mTargetHeight, dt);
         return true;
     }
@@ -413,12 +404,27 @@ bool SpaceBikeController::UpdateLanding(float dt, const VehicleInput& input,
     mTargetHeight = heightDelta >= 0.0f
         ? std::min(nextTargetHeight, vehicle.hoverHeight)
         : std::max(nextTargetHeight, vehicle.hoverHeight);
-    const glm::vec3 tangentCommand = ApproachVector(kinematics.tangentVelocity, glm::vec3(0.0f),
+    const glm::vec3 tangentCommand = ApproachVector(probe.kinematics.tangentVelocity, glm::vec3(0.0f),
         vehicle.landingTangentialBrake * dt);
     output.orientation = mAttitude;
-    output.worldVelocity = SurfaceFollowVelocity(vehicle, position, body, bodyVelocity,
+    output.worldVelocity = SurfaceFollowVelocity(vehicle, position, body, probe.bodyVelocity,
         tangentCommand, mTargetHeight, dt);
     return true;
+}
+
+SpaceBikeController::SurfaceProbe SpaceBikeController::ProbeTargetSurface(float dt, const VehicleInput& input,
+    const std::vector<BodySnapshot>& bodies, const glm::vec3& position,
+    const glm::vec3& worldVelocity) {
+    // Shared by the surface-bound states: carry the forward frame onto the target's
+    // local up, then measure the vehicle's motion relative to that body.
+    const BodySnapshot& body = bodies[mTargetBody];
+    SurfaceProbe probe;
+    probe.up = SafeNormalize(position - body.center, mLastUp);
+    AdvanceSurfaceForward(mForward, mLastUp, probe.up, input.steer, dt, mConfig.vehicle.turnRate);
+    probe.bodyVelocity = body.Velocity(dt);
+    probe.kinematics = ComputeRelativeKinematics(position, body.center, body.radius,
+        mConfig.vehicle.collisionRadius, probe.bodyVelocity, worldVelocity, mForward);
+    return probe;
 }
 
 void SpaceBikeController::UpdateTelemetry(float dt, const std::vector<BodySnapshot>& bodies,

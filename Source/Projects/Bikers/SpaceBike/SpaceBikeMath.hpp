@@ -9,7 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
-#include <functional>
+#include <cstddef>
 #include <vector>
 
 namespace engine::spacebike {
@@ -27,32 +27,54 @@ inline glm::vec3 OrbitOffset(float orbitRadius, float period, float phase, doubl
         static_cast<float>(std::sin(angle) * orbitRadius));
 }
 
+// Scratch buffers for ResolveBodyCentersInto. Reusing one instance across frames
+// keeps allocation out of the per-frame orbit update.
+struct BodyCenterScratch {
+    std::vector<glm::vec3> centers;
+    std::vector<unsigned char> resolved; // 0 = pending, 1 = in progress, 2 = known
+};
+
+namespace detail {
+inline glm::vec3 ResolveBodyCenter(const SpaceBikeConfig& config, const std::vector<glm::vec3>& fixedCenters,
+    double time, BodyCenterScratch& scratch, int index) {
+    const int count = static_cast<int>(config.bodies.size());
+    if (index < 0 || index >= count) return glm::vec3(0.0f);
+    auto& state = scratch.resolved[static_cast<std::size_t>(index)];
+    if (state == 2) return scratch.centers[static_cast<std::size_t>(index)];
+    // In progress means the parent chain is cyclic; fall back to the configured position.
+    if (state == 1) return config.bodies[static_cast<std::size_t>(index)].position;
+    state = 1;
+    const auto& body = config.bodies[static_cast<std::size_t>(index)];
+    glm::vec3 center = body.position;
+    if (body.orbit.IsOrbiting()) {
+        center = ResolveBodyCenter(config, fixedCenters, time, scratch, body.orbit.parentId) + OrbitOffset(
+            body.orbit.orbitRadius, body.orbit.period, body.orbit.phase, time);
+    } else if (index < static_cast<int>(fixedCenters.size())) {
+        center = fixedCenters[static_cast<std::size_t>(index)];
+    }
+    scratch.centers[static_cast<std::size_t>(index)] = center;
+    state = 2;
+    return center;
+}
+} // namespace detail
+
 // Fixed bodies keep their supplied world centers (read from physics bodies at runtime);
 // orbiting bodies are resolved analytically from their parent's center at `time`.
+// Writes into scratch.centers and returns it; allocates only when the body count grows.
+inline const std::vector<glm::vec3>& ResolveBodyCentersInto(const SpaceBikeConfig& config,
+    const std::vector<glm::vec3>& fixedCenters, double time, BodyCenterScratch& scratch) {
+    const int count = static_cast<int>(config.bodies.size());
+    scratch.centers.assign(static_cast<std::size_t>(count), glm::vec3(0.0f));
+    scratch.resolved.assign(static_cast<std::size_t>(count), static_cast<unsigned char>(0));
+    for (int i = 0; i < count; ++i) detail::ResolveBodyCenter(config, fixedCenters, time, scratch, i);
+    return scratch.centers;
+}
+
+// Convenience wrapper for one-off callers; per-frame code uses ResolveBodyCentersInto.
 inline std::vector<glm::vec3> ResolveBodyCenters(const SpaceBikeConfig& config,
     const std::vector<glm::vec3>& fixedCenters, double time) {
-    const int count = static_cast<int>(config.bodies.size());
-    std::vector<glm::vec3> centers(count, glm::vec3(0.0f));
-    std::vector<char> state(count, 0);
-    std::function<glm::vec3(int)> resolve = [&](int index) -> glm::vec3 {
-        if (index < 0 || index >= count) return glm::vec3(0.0f);
-        if (state[index] == 2) return centers[index];
-        if (state[index] == 1) return config.bodies[index].position;
-        state[index] = 1;
-        const auto& body = config.bodies[index];
-        if (body.orbit.IsOrbiting()) {
-            const glm::vec3 parentCenter = resolve(body.orbit.parentId);
-            centers[index] = parentCenter + OrbitOffset(
-                body.orbit.orbitRadius, body.orbit.period, body.orbit.phase, time);
-        } else {
-            centers[index] = index < static_cast<int>(fixedCenters.size())
-                ? fixedCenters[index] : body.position;
-        }
-        state[index] = 2;
-        return centers[index];
-    };
-    for (int i = 0; i < count; ++i) resolve(i);
-    return centers;
+    BodyCenterScratch scratch;
+    return ResolveBodyCentersInto(config, fixedCenters, time, scratch);
 }
 
 struct RelativeKinematics {

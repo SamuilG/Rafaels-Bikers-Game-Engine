@@ -182,6 +182,10 @@ void SpaceBikeScene::Init(RenderSystem* render, SceneManager* scene, PhysicsSyst
 
     mBodyEntities.reserve(mConfig.bodies.size());
     mBodyIds.reserve(mConfig.bodies.size());
+    mCurrentCenters.reserve(mConfig.bodies.size());
+    mSnapshots.reserve(mConfig.bodies.size());
+    mCenterScratch.centers.reserve(mConfig.bodies.size());
+    mCenterScratch.resolved.reserve(mConfig.bodies.size());
     for (std::size_t i = 0; i < mConfig.bodies.size(); ++i) {
         const auto& body = mConfig.bodies[i];
         const glm::vec3& center = initialCenters[i];
@@ -248,7 +252,7 @@ void SpaceBikeScene::Init(RenderSystem* render, SceneManager* scene, PhysicsSyst
             MakeColorMaterial(glm::vec3(0.90f, 0.95f, 1.0f), 0.08f));
         const uint32_t materialIndex = m_render->get_runtime_mat_index();
         mBikeBodyId = m_physics->create_vehicle_sphere_body(mController.SpawnPosition(),
-            mConfig.vehicle.collisionRadius, mController.SpawnRotation(), 100.0f);
+            mConfig.vehicle.collisionRadius, mController.SpawnRotation());
         if (mBikeBodyId.IsInvalid())
             throw std::runtime_error("SpaceBike failed to create the vehicle body.");
         mBikeEntity = m_scene->create_dynamic_entity("SpaceBikeVehicle", meshIndex, materialIndex,
@@ -295,10 +299,11 @@ void SpaceBikeScene::Update(float dt) {
     mSimTime += static_cast<double>(dt);
     JPH::BodyInterface& bodies = m_physics->get_body_interface();
 
-    std::vector<glm::vec3> currentCenters(mBodyIds.size());
+    mCurrentCenters.resize(mBodyIds.size());
     for (std::size_t i = 0; i < mBodyIds.size(); ++i)
-        currentCenters[i] = FromRVec(bodies.GetPosition(mBodyIds[i]));
-    const std::vector<glm::vec3> nextCenters = ResolveBodyCenters(mConfig, currentCenters, mSimTime);
+        mCurrentCenters[i] = FromRVec(bodies.GetPosition(mBodyIds[i]));
+    const std::vector<glm::vec3>& nextCenters =
+        ResolveBodyCentersInto(mConfig, mCurrentCenters, mSimTime, mCenterScratch);
 
     for (std::size_t i = 0; i < mBodyIds.size(); ++i) {
         if (!mConfig.bodies[i].orbit.IsOrbiting()) continue;
@@ -308,16 +313,15 @@ void SpaceBikeScene::Update(float dt) {
             JPH::RVec3(nextCenters[i].x, nextCenters[i].y, nextCenters[i].z), rotation, dt);
     }
 
-    std::vector<BodySnapshot> snapshots;
-    snapshots.reserve(mBodyIds.size());
+    mSnapshots.resize(mBodyIds.size());
     for (std::size_t i = 0; i < mBodyIds.size(); ++i)
-        snapshots.push_back({currentCenters[i], nextCenters[i], mConfig.bodies[i].radius});
+        mSnapshots[i] = {mCurrentCenters[i], nextCenters[i], mConfig.bodies[i].radius};
 
     if (!bodies.IsAdded(mBikeBodyId)) return;
     const glm::vec3 position = FromRVec(bodies.GetPosition(mBikeBodyId));
     const glm::vec3 worldVelocity = toGlm(bodies.GetLinearVelocity(mBikeBodyId));
 
-    const ControlOutput output = mController.Update(dt, SampleInput(), snapshots, position, worldVelocity);
+    const ControlOutput output = mController.Update(dt, SampleInput(), mSnapshots, position, worldVelocity);
     if (output.teleport) {
         bodies.SetPositionAndRotation(mBikeBodyId,
             JPH::RVec3(output.teleportPosition.x, output.teleportPosition.y, output.teleportPosition.z),
