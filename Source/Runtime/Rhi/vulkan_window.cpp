@@ -27,16 +27,10 @@ namespace
 {
 	// The device selection process has changed somewhat w.r.t. the one used 
 	// earlier (e.g., with VulkanContext.
-	VkPhysicalDevice select_device( VkInstance, VkSurfaceKHR );
-	float score_device( VkPhysicalDevice, VkSurfaceKHR );
+	VkPhysicalDevice select_device( VkInstance, VkSurfaceKHR, bool& );
+	float score_device( VkPhysicalDevice, VkSurfaceKHR, bool& );
 
 	std::optional<std::uint32_t> find_queue_family( VkPhysicalDevice, VkQueueFlags, VkSurfaceKHR = VK_NULL_HANDLE );
-
-	VkDevice create_device( 
-		VkPhysicalDevice,
-		std::vector<std::uint32_t> const& aQueueFamilies,
-		std::vector<char const*> const& aEnabledDeviceExtensions, bool dlss
-	);
 
 	std::vector<VkSurfaceFormatKHR> get_surface_formats( VkPhysicalDevice, VkSurfaceKHR );
 	std::unordered_set<VkPresentModeKHR> get_present_modes( VkPhysicalDevice, VkSurfaceKHR );
@@ -267,7 +261,7 @@ namespace labut2
 
 
 		// Select appropriate Vulkan device
-		ret.physicalDevice = select_device( ret.instance, ret.surface );
+		ret.physicalDevice = select_device( ret.instance, ret.surface, ret.rayQueryEnabled );
 		if( VK_NULL_HANDLE == ret.physicalDevice )
 			throw Error( "No suitable physical device found!" );
 
@@ -298,7 +292,8 @@ namespace labut2
 
 		//done TODO: logic to select necessary queue families to instantiate
 		// try find single queue supporting graphics + present
-        if( auto const index = find_queue_family( ret.physicalDevice, VK_QUEUE_GRAPHICS_BIT, ret.surface ) )
+        const VkQueueFlags graphicsFlags = VK_QUEUE_GRAPHICS_BIT | (ret.rayQueryEnabled ? VK_QUEUE_COMPUTE_BIT : 0);
+        if( auto const index = find_queue_family( ret.physicalDevice, graphicsFlags, ret.surface ) )
         {
             // store combined queue index
             ret.graphicsFamilyIndex = *index;
@@ -307,7 +302,7 @@ namespace labut2
         else
         {
             // find separate graphics and present queues
-            auto graphics = find_queue_family( ret.physicalDevice, VK_QUEUE_GRAPHICS_BIT );
+            auto graphics = find_queue_family( ret.physicalDevice, graphicsFlags );
             auto present  = find_queue_family( ret.physicalDevice, 0, ret.surface );
 
             assert( graphics && present );
@@ -321,8 +316,17 @@ namespace labut2
             queueFamilyIndices.emplace_back( *present );
         }
 
+		VkPhysicalDeviceFeatures supportedFeatures{};
+		vkGetPhysicalDeviceFeatures(ret.physicalDevice, &supportedFeatures);
+		VkPhysicalDeviceFeatures deviceFeatures{};
+		// Wireframe diagnostics remain optional on hardware without non-solid fill.
+		deviceFeatures.fillModeNonSolid = supportedFeatures.fillModeNonSolid;
+		deviceFeatures.independentBlend = VK_TRUE; // 开启独立混合特性
+		deviceFeatures.multiDrawIndirect = supportedFeatures.multiDrawIndirect;
+		deviceFeatures.drawIndirectFirstInstance = supportedFeatures.drawIndirectFirstInstance;
 
-		ret.device = create_device( ret.physicalDevice, queueFamilyIndices, enabledDevExensions, ret.dlssExtensionsEnabled );
+		ret.device = detail::create_device(ret.physicalDevice, queueFamilyIndices, enabledDevExensions,
+			deviceFeatures, ret.dlssExtensionsEnabled, ret.rayQueryEnabled);
 
 		// Retrieve VkQueues
 		vkGetDeviceQueue( ret.device, ret.graphicsFamilyIndex, 0, &ret.graphicsQueue );
@@ -655,84 +659,11 @@ namespace
 		return {};
 	}
 
-	VkDevice create_device( VkPhysicalDevice aPhysicalDev, std::vector<std::uint32_t> const& aQueues, std::vector<char const*> const& aEnabledExtensions, bool dlss )
-	{
-		if( aQueues.empty() )
-			throw lut::Error( "create_device(): no queues requested" );
-
-		float queuePriorities[1] = { 1.f };
-
-		std::vector<VkDeviceQueueCreateInfo> queueInfos( aQueues.size() );
-		for( std::size_t i = 0; i < aQueues.size(); ++i )
-		{
-			auto& queueInfo = queueInfos[i];
-			queueInfo.sType  = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
-			queueInfo.queueFamilyIndex  = aQueues[i];
-			queueInfo.queueCount        = 1;
-			queueInfo.pQueuePriorities  = queuePriorities;
-		}
-
-		VkPhysicalDeviceFeatures supportedFeatures{};
-		vkGetPhysicalDeviceFeatures(aPhysicalDev, &supportedFeatures);
-		VkPhysicalDeviceFeatures deviceFeatures{};
-		// Wireframe diagnostics remain optional on hardware without non-solid fill.
-		deviceFeatures.fillModeNonSolid = supportedFeatures.fillModeNonSolid;
-		deviceFeatures.independentBlend = VK_TRUE; // 开启独立混合特性
-		deviceFeatures.multiDrawIndirect = supportedFeatures.multiDrawIndirect;
-		deviceFeatures.drawIndirectFirstInstance = supportedFeatures.drawIndirectFirstInstance;
-
-		VkPhysicalDeviceVulkan12Features vk12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
-		{
-			VkPhysicalDeviceFeatures2 supported{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-			supported.pNext = &vk12;
-			vkGetPhysicalDeviceFeatures2(aPhysicalDev, &supported);
-			const bool bufferDeviceAddress = dlss && vk12.bufferDeviceAddress;
-			const bool indirectCount = vk12.drawIndirectCount;
-			vk12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
-			vk12.bufferDeviceAddress = bufferDeviceAddress;
-			vk12.drawIndirectCount = indirectCount;
-		}
-		VkPhysicalDeviceVulkan13Features vk13{};
-		vk13.sType  = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
-		vk13.synchronization2  = VK_TRUE;
-		vk13.dynamicRendering  = VK_TRUE;
-		vk13.pNext = &vk12;
-
-		VkPhysicalDeviceVulkan14Features vk14{};
-		vk14.sType  = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES;
-		vk14.pNext  = &vk13;
-		vk14.pushDescriptor = std::any_of(aEnabledExtensions.begin(), aEnabledExtensions.end(),
-			[](const char* ext) { return std::string_view(ext) == VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME; });
-		vk14.maintenance5  = VK_TRUE; // Required in Vulkan 1.4, but we need to say that we want it.
-
-		VkDeviceCreateInfo deviceInfo{};
-		deviceInfo.sType  = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
-
-		deviceInfo.queueCreateInfoCount     = std::uint32_t(queueInfos.size());
-		deviceInfo.pQueueCreateInfos        = queueInfos.data();
-
-		deviceInfo.enabledExtensionCount    = std::uint32_t(aEnabledExtensions.size());
-		deviceInfo.ppEnabledExtensionNames  = aEnabledExtensions.data();
-
-		deviceInfo.pEnabledFeatures         = &deviceFeatures;
-
-		deviceInfo.pNext                    = &vk14;
-
-		VkDevice device = VK_NULL_HANDLE;
-		if( auto const res = vkCreateDevice( aPhysicalDev, &deviceInfo, nullptr, &device ); VK_SUCCESS != res )
-		{
-			throw lut::Error( "Unable to create logical device\n"
-				"vkCreateDevice() returned {}", lut::to_string(res)
-			);
-		}
-
-		return device;
-	}
 }
 
 namespace
 {
-	float score_device( VkPhysicalDevice aPhysicalDev, VkSurfaceKHR aSurface )
+	float score_device( VkPhysicalDevice aPhysicalDev, VkSurfaceKHR aSurface, bool& rayQueries )
 	{
 		VkPhysicalDeviceProperties props;
 		vkGetPhysicalDeviceProperties( aPhysicalDev, &props );
@@ -794,10 +725,13 @@ namespace
 		else if( VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU == props.deviceType )
 			score += 100.f;
 
-		return score;
+		// Prefer query support within a GPU class, while keeping raster-only devices eligible.
+		rayQueries = find_queue_family(aPhysicalDev, VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT).has_value()
+			&& lut::detail::supports_ray_queries(aPhysicalDev, exts);
+		return score + (rayQueries ? 1.f : 0.f);
 	}
 	
-	VkPhysicalDevice select_device( VkInstance aInstance, VkSurfaceKHR aSurface )
+	VkPhysicalDevice select_device( VkInstance aInstance, VkSurfaceKHR aSurface, bool& rayQueries )
 	{
 		std::uint32_t numDevices = 0;
 		if( auto const res = vkEnumeratePhysicalDevices( aInstance, &numDevices, nullptr ); VK_SUCCESS != res )
@@ -820,11 +754,13 @@ namespace
 
 		for( auto const device : devices )
 		{
-			auto const score = score_device( device, aSurface );
+			bool supportsQueries = false;
+			auto const score = score_device( device, aSurface, supportsQueries );
 			if( score > bestScore )
 			{
 				bestScore = score;
 				bestDevice = device;
+				rayQueries = supportsQueries;
 			}
 		}
 

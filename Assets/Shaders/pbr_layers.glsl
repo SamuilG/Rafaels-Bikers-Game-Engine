@@ -273,6 +273,11 @@ vec3 environmentLayers(vec3 N, vec3 V, vec3 base, float metal, float roughness,
         vec3 irradiance = environmentColor(textureLod(uDiffuseEnvironment,
             environmentDirection(N, uScene.iblParams.w), 0.0).rgb, uScene.environmentTint);
         vec3 diffuse = irradiance * layeredResponse;
+#ifdef PBR_GBUFFER
+        // Defer only front-side diffuse. Back transmission, sheen and coat
+        // still require the layer maps and normals available here.
+        if (uScene.ddgiSky != 0u) diffuse = vec3(0);
+#endif
         if (layers.diffuseFraction > 0.0) {
             vec3 back = environmentColor(textureLod(uDiffuseEnvironment,
                 environmentDirection(-N, uScene.iblParams.w), 0.0).rgb, uScene.environmentTint);

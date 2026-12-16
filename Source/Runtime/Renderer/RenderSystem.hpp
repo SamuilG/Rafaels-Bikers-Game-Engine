@@ -18,6 +18,8 @@
 #include "RenderUtilities/SceneScanCapture.hpp"
 #include "RenderUtilities/SceneScanSmoothing.hpp"
 #include "RenderUtilities/ScreenSpaceGi.hpp"
+#include "RenderUtilities/RayQueryScene.hpp"
+#include "RenderUtilities/DdgiRenderer.hpp"
 #include "RenderUtilities/SsrDepthHierarchy.hpp"
 #include "RenderUtilities/DlssPass.hpp"
 #include "RenderUtilities/SceneComposition.hpp"
@@ -141,6 +143,7 @@ namespace engine {
 
     class RenderSystem final : public System
     {
+        friend struct RayQueryTestAccess;
  
     public:
         using InitProgressCallback = std::function<void(float, std::string_view)>;
@@ -455,6 +458,8 @@ namespace engine {
             return editor_viewport::ActiveRenderMode(mState->editor, mRenderingGameViewport);
         }
         void SetActiveScene(SceneManager* scene, AnimationSystem* animation) {
+            mRayQueryScene.Invalidate();
+            mDdgi.Invalidate();
             ResetPerformanceHistory();
             ResetEyeAdaptation();
             mSceneScanCapture.Clear();
@@ -777,6 +782,7 @@ namespace engine {
             mAllocator = lut::create_allocator(mWindow);
             mDlss.Initialize(mWindow);
             mState->capabilities.dlssAvailable = mDlss.Available();
+            mState->capabilities.rayQueryEnabled = mWindow.rayQueryEnabled;
             mState->capabilities.dlssStatus = mDlss.Status();
             mSceneExtent = mSceneOutputExtent = mDlssConfiguredOutput = mWindow.swapchainExtent;
             mDockViewportSizes = {};
@@ -2106,6 +2112,31 @@ namespace engine {
             }
             const glm::mat4 profileProjection = sceneUniforms.projection;
             const bool dlssActive = mState->capabilities.dlssActive;
+            const auto rayView = defaultMode && !restrictedPlayerView
+                ? mState->editor.rayQueryView : RayQueryView::Off;
+            const bool requestDdgi = defaultMode && !restrictedPlayerView && rayView == RayQueryView::Off &&
+                mState->render.path == RenderPath::Deferred && mState->render.ddgi.enabled;
+            const bool rayQueryActive = mRayQueryScene.Prepare(mWindow, mAllocator, mFrameIndex,
+                mCmdBuffers.size(), mRayQueryGeometry, rigidCandidates,
+                dlssActive ? mDlss.OutputExtent() : mSceneExtent, rayView,
+                profileProjection * sceneUniforms.camera, camPosWorld, mState->capabilities.rayQuery, requestDdgi);
+            DdgiRenderer::Inputs ddgiInputs{};
+            if (requestDdgi && rayQueryActive) {
+                ddgiInputs = {{mDepthBuffer.image, mDepthBuffer.view}, {mNormalImage.image, mNormalImage.view},
+                    {mBrightImage.image, mBrightImage.view}, mDeferred.Albedo(), mDeferred.EmissiveMetallic(),
+                    {mOffscreenImage.image, mOffscreenImage.view}, {mSsrOutputImage.image, mSsrOutputImage.view},
+                    {mSsaoRawImage.image, mSsaoRawImage.view}, mDeferred.Material(),
+                    mIbl.irradianceMap.view, mSkyboxView.handle, mIbl.sampler.handle};
+            }
+            const bool ddgiActive = mDdgi.Prepare(mWindow, mAllocator, mFrameIndex, mCmdBuffers.size(),
+                requestDdgi && rayQueryActive ? &mRayQueryScene : nullptr, mState->capabilities.rayQuery,
+                mState->render.ddgi, mState->editor.ddgiResetSequence, sceneUniforms, mSceneExtent, ddgiInputs,
+                mRayQueryGeometry, mModel, mDdgiTextures, mState->capabilities.ddgi);
+            // Portal views have their own uniforms. Only defer the main view's
+            // diffuse sky term once we know the replacement pass will run.
+            const auto& probes = mState->render.ddgi;
+            const bool skyTakeover = ddgiActive && probes.skyMode == DdgiSkyMode::Ddgi && probes.skyContribution > 0.f;
+            sceneUniforms.ddgiSky = skyTakeover ? 1u : 0u;
             if (dlssActive) {
                 const auto mode = mState->camera.State().mode;
                 const auto crossing = mState->effects.portalShardCrossingSequence;
@@ -2118,8 +2149,20 @@ namespace engine {
                 mDlssCrossingSequence = crossing;
             }
             const bool temporalEnabled = mState->render.taaEnabled && defaultMode && !dlssActive;
-            const bool giEnabled = UsesScreenSpaceGi(mState->render) && defaultMode;
-            const bool indirectOnly = giEnabled && mState->render.ssgi.DebugOnly();
+            const bool giEnabled = UsesScreenSpaceGi(mState->render) && defaultMode && !ddgiActive;
+            const bool indirectOnly = ddgiActive ? mDdgi.IndirectOnly() : giEnabled && mState->render.ssgi.DebugOnly();
+            const bool probeMarkers = ddgiActive && mState->render.ddgi.showProbes;
+            const bool nearGrid = ddgiActive && mState->render.ddgi.nearField;
+            const auto probeView = ddgiActive ? probes.DebugView() : 0u;
+            if (ddgiActive != mDdgiWasActive || probeMarkers != mDdgiHadMarkers || nearGrid != mDdgiHadNearGrid ||
+                probeView != mDdgiView || skyTakeover != mDdgiHadSky) {
+                mTemporalAa.ResetHistory();
+                mDdgiWasActive = ddgiActive;
+                mDdgiView = probeView;
+                mDdgiHadSky = skyTakeover;
+                mDdgiHadMarkers = probeMarkers;
+                mDdgiHadNearGrid = nearGrid;
+            }
             const auto& volumeSettings = mState->render.volumetricLighting;
             VolumetricLightingFrame volumeFrame{mVolumetricLighting, volumeSettings};
             if (restrictedPlayerView) volumeFrame.lights = {false, lighting.LightMask(headlightId)};
@@ -2158,7 +2201,12 @@ namespace engine {
                 ResetEyeAdaptation();
                 mEyeAdaptationActive = eyeActive;
             }
-            const float manualExposure = mState->render.bloomExposure;
+            // Visibility is a unitless fraction. Keep the output transfer
+            // function but bypass the scene's exposure and tone curve.
+            const bool skyVisibility = probeView == 3u;
+            auto displayToneMapping = mState->render.toneMapping;
+            if (skyVisibility) displayToneMapping.acesEnabled = false;
+            const float manualExposure = skyVisibility ? 1.0f : mState->render.bloomExposure;
             auto& eyeStatus = mState->renderStats.eyeAdaptation;
             // The frame-slot fence above already covers the meter's image-to-buffer copy.
             eyeStatus = eyeActive ? mEyeExposure.Update(eyeSettings, manualExposure, dt, mEyeMeter.Read(mFrameIndex))
@@ -2311,6 +2359,23 @@ namespace engine {
                 configuration.Add(restrictedPlayerView);
                 configuration.Add(settings.ssaoHalfResolution); configuration.Add(settings.bloomEnabled);
                 configuration.Add(giEnabled); configuration.Add(settings.ssgi.indirectOnly);
+                configuration.Add(rayView);
+                configuration.Add(ddgiActive);
+                if (ddgiActive) {
+                    configuration.Add(settings.ddgi.counts); configuration.Add(settings.ddgi.raysPerProbe);
+                    configuration.Add(settings.ddgi.probesPerFrame); configuration.Add(indirectOnly);
+                    configuration.Add(settings.ddgi.intensity); configuration.Add(settings.ddgi.visibilityPower);
+                    configuration.Add(settings.ddgi.classification); configuration.Add(settings.ddgi.relocation);
+                    configuration.Add(settings.ddgi.multiBounce); configuration.Add(settings.ddgi.feedback);
+                    configuration.Add(settings.ddgi.clearance); configuration.Add(settings.ddgi.showProbes);
+                    configuration.Add(settings.ddgi.nearField); configuration.Add(settings.ddgi.nearScale);
+                    configuration.Add(settings.ddgi.nearBudget); configuration.Add(settings.ddgi.fastResponse);
+                    configuration.Add(settings.ddgi.adaptiveUpdates); configuration.Add(settings.ddgi.convergenceThreshold);
+                    configuration.Add(settings.ddgi.rapidRelight); configuration.Add(mState->capabilities.ddgi.sleeping);
+                    configuration.Add(probes.skyMode); configuration.Add(probes.skyIntensity);
+                    configuration.Add(probes.skyContribution); configuration.Add(probes.skyRadianceClamp);
+                    configuration.Add(probeView);
+                }
                 configuration.Add(settings.ssgi.intensity); configuration.Add(settings.ssgi.radius);
                 configuration.Add(settings.ssgi.method);
                 configuration.Add(settings.ssgi.rayCount);
@@ -2598,7 +2663,7 @@ namespace engine {
                 bloomActive ? mState->render.bloomStrength : 0.0f,
                 mState->render.bloom,
                 eyeStatus.exposure,
-                mState->render.toneMapping,
+                displayToneMapping,
                 editorBackdrop,
                 mBufferViewPipe.handle,
                 mSpeedPostPipeLayout.handle,
@@ -2682,7 +2747,7 @@ namespace engine {
                 eyeActive ? &mEyeMeter : nullptr, volumeActive ? &volumeFrame : nullptr, &portalResolution, &portalShadowPass,
                 &mSsrDepthHierarchy, showScanner ? &scanFrame : nullptr,
                 restrictedPlayerView ? &restrictedView : nullptr, revealCapture.target.image ? &revealCapture : nullptr,
-                &instancing
+                &instancing, rayQueryActive ? &mRayQueryScene : nullptr, ddgiActive ? &mDdgi : nullptr
             );
             stream.Flush(mAllocator);
             mState->renderStats.indirectCalls = stream.CallCount() + (gpuStatic ? gpuStatic->Calls() : 0);
@@ -2723,6 +2788,8 @@ namespace engine {
             // 1. 确保 GPU 已经完全停下，再开始拆除资源
             vkDeviceWaitIdle(mWindow.device);
             mGpuTimer.Shutdown();
+            mDdgi.Shutdown();
+            mRayQueryScene.Shutdown();
             mPassTimer.Shutdown(); mPassGraphs.clear();
             mScreenSpaceGi = {};
             mSsrDepthHierarchy = {};
@@ -4041,7 +4108,8 @@ void InitSkybox()
     // 第二次屏障：TRANSFER_DST -> SHADER_READ_ONLY
     lut::image_barrier(cmd, mSkyboxTex.image,
         VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
         range);
 
     vkEndCommandBuffer(cmd);
@@ -4137,15 +4205,17 @@ void InitSkybox()
 }
 
 
-        void UploadSingleMesh(lut::UploadBatch& batch, const EngineMesh& mesh, uint32_t meshIdx) {
+        void UploadSingleMesh(lut::UploadBatch& batch, const EngineMesh& mesh, uint32_t meshIdx,
+                              VkBufferUsageFlags rayUsage) {
             mMeshPositions[meshIdx] = batch.UploadBuffer(mesh.positions.data(),
-                mesh.positions.size() * sizeof(glm::vec3), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+                mesh.positions.size() * sizeof(glm::vec3), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rayUsage);
             mMeshTexCoords[meshIdx] = batch.UploadBuffer(mesh.texcoords.data(),
-                mesh.texcoords.size() * sizeof(glm::vec2), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+                mesh.texcoords.size() * sizeof(glm::vec2), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rayUsage);
             mMeshNormals[meshIdx] = batch.UploadBuffer(mesh.normals.data(),
                 mesh.normals.size() * sizeof(glm::vec3), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
             mMeshIndices[meshIdx] = batch.UploadBuffer(mesh.indices.data(),
-                mesh.indices.size() * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+                mesh.indices.size() * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT | rayUsage);
+            if (rayUsage) RegisterRayQueryGeometry({&meshIdx, 1});
         }
 
         void UploadSkinningBuffers(lut::UploadBatch& batch, const EngineMesh& mesh, uint32_t meshIdx) {
@@ -4226,6 +4296,10 @@ void InitSkybox()
         ScanPointCloudDraw mSceneScanDraw;
         SceneScanSmoothing mSceneScanSmoothing;
         ScreenSpaceGi mScreenSpaceGi;
+        RayQueryScene mRayQueryScene;
+        DdgiRenderer mDdgi;
+        bool mDdgiWasActive{}, mDdgiHadSky{}, mDdgiHadMarkers{}, mDdgiHadNearGrid{};
+        std::uint32_t mDdgiView{};
         SceneComposition mComposition;
         DlssPass mDlss;
         VkExtent2D mSceneExtent{}, mSceneOutputExtent{}, mDlssConfiguredOutput{};

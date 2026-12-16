@@ -10,14 +10,14 @@ namespace lut = labut2;
 inline lut::Pipeline CreateFullscreenEffectPipeline(const lut::VulkanContext& context, VkPipelineLayout layout,
     const char* fragment, VkFormat format, VkColorComponentFlags writeMask = 15, uint32_t targetCount = 1,
     VkFormat depthFormat = VK_FORMAT_UNDEFINED, const VkPipelineColorBlendAttachmentState* blendOverride = nullptr,
-    VkFormat secondFormat = VK_FORMAT_UNDEFINED) {
+    VkFormat secondFormat = VK_FORMAT_UNDEFINED, const char* vertexPath = "Assets/Shaders/spirv/fullscreen.vert.spv") {
     const auto check = [](VkResult result, const char* what) {
         if (result != VK_SUCCESS) throw lut::Error("{} failed ({})", what, int(result));
     };
     using Shader = lut::UniqueHandle<VkShaderModule, VkDevice, vkDestroyShaderModule>;
     std::array<Shader, 2> modules;
     VkPipelineShaderStageCreateInfo stages[2]{};
-    const char* paths[]{"Assets/Shaders/spirv/fullscreen.vert.spv", fragment};
+    const char* paths[]{vertexPath, fragment};
     for (int i = 0; i < 2; ++i) {
         const auto code = lut::load_file_u32(paths[i]);
         VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO}; info.codeSize = code.size() * 4; info.pCode = code.data();

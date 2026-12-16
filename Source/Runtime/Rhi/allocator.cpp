@@ -52,6 +52,8 @@ namespace labut2
 		allocInfo.device            = aContext.device;
 		allocInfo.instance          = aContext.instance;
 		allocInfo.pVulkanFunctions  = &functions;
+		if (aContext.rayQueryEnabled)
+			allocInfo.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
 		
 		VmaAllocator allocator = VK_NULL_HANDLE;
 		if( auto const res = vmaCreateAllocator( &allocInfo, &allocator ); VK_SUCCESS != res )

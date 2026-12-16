@@ -5,6 +5,7 @@
 
 namespace engine {
 struct ScreenSpaceGiFrame;
+class DdgiRenderer;
 class FrameGraphCapture;
 // Shared single-sample HDR composition. Portal views remain Forward, while the
 // main Deferred view applies screen-space effects before transparent surfaces.
@@ -20,7 +21,8 @@ public:
         const ImageAndView& color, const ImageAndView& sceneMask) const;
     void SetPortalView(uint32_t view, const ImageAndView& color, const ImageAndView& sceneMask, VkDescriptorSet set);
     void Shutdown();
-    void ApplyHdrEffects(VkCommandBuffer, bool editorBackdrop, FrameGraph*, const ScreenSpaceGiFrame* gi = nullptr);
+    void ApplyHdrEffects(VkCommandBuffer, bool editorBackdrop, FrameGraph*, const ScreenSpaceGiFrame* gi = nullptr,
+        DdgiRenderer* ddgi = nullptr);
     void SeedReactive(VkCommandBuffer, uint32_t view, bool forceReactive, FrameGraph*, VkExtent2D viewport = {});
     void BeginTransparency(VkCommandBuffer, uint32_t view, const ImageAndView& depth, FrameGraphCapture&,
         VkExtent2D viewport, bool refractive, bool composed);

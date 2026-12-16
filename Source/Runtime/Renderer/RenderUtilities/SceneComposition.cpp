@@ -1,6 +1,7 @@
 #include "SceneComposition.hpp"
 #include "FullscreenEffectPipeline.hpp"
 #include "ScreenSpaceGi.hpp"
+#include "DdgiRenderer.hpp"
 #include "../../Scene/model_loader/engine_model.hpp"
 #include "../FrameGraphCapture.hpp"
 #include "../../Rhi/load.hpp"
@@ -146,10 +147,11 @@ void SceneComposition::Fullscreen(VkCommandBuffer cmd, uint32_t view, VkPipeline
     vkCmdPushConstants(cmd, mLayout.handle, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float), &parameter);
     vkCmdDraw(cmd, 3, 1, 0, 0); vkCmdEndRendering(cmd);
 }
-void SceneComposition::ApplyHdrEffects(VkCommandBuffer cmd, bool backdrop, FrameGraph* frameGraph, const ScreenSpaceGiFrame* gi) {
+void SceneComposition::ApplyHdrEffects(VkCommandBuffer cmd, bool backdrop, FrameGraph* frameGraph,
+    const ScreenSpaceGiFrame* gi, DdgiRenderer* ddgi) {
     FrameGraphCapture graph(frameGraph); using Access = FrameGraph::Access;
     graph.Image(mHdrScratch.image, "HDR screen-space composition", mExtent);
-    if (!gi) {
+    if (!gi && !ddgi) {
         graph.Pass("Deferred HDR effects (SSR / SSAO)", "HDR composition");
         for (const auto image : {mColors[0].image, mSceneMasks[0].image, mSsr.image, mSsao.image}) graph.Use(image, Access::Sample);
         graph.Use(mHdrScratch.image, Access::Color);
@@ -157,7 +159,9 @@ void SceneComposition::ApplyHdrEffects(VkCommandBuffer cmd, bool backdrop, Frame
     Barrier(cmd, mSceneMasks[0].image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     Barrier(cmd, mHdrScratch.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     const ImageAndView output{mHdrScratch.image, mHdrScratch.view};
-    if (gi) {
+    if (ddgi) {
+        ddgi->RecordComposite(cmd, output, backdrop, frameGraph);
+    } else if (gi) {
         gi->renderer.Record(cmd, output, gi->scene, gi->settings, gi->frame, gi->historyValid, backdrop, frameGraph);
     } else {
         Fullscreen(cmd, 0, mHdrEffects.handle, output, VK_ATTACHMENT_LOAD_OP_DONT_CARE, backdrop ? 1.f : 0.f);

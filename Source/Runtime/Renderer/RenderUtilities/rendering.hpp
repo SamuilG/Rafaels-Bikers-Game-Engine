@@ -15,7 +15,7 @@
 #include "AoTraceParameters.hpp"
 #include "VolumetricLighting.hpp"
 #include "PortalShadowCache.hpp"
-namespace engine { struct RigidInstancing; }
+namespace engine { struct RigidInstancing; class RayQueryScene; class DdgiRenderer; }
 #include "../../Scene/PortalShardEmitter.hpp"
 #include "camera.hpp"
 #include "../../Rhi/vkobject.hpp"
@@ -316,7 +316,9 @@ void record_commands(
 	const SceneScanFrame* aSceneScan = nullptr,
 	const RestrictedPlayerView* aRestrictedView = nullptr,
 	const RestrictedViewDepthCapture* aRevealCapture = nullptr,
-	const engine::RigidInstancing* aInstancing = nullptr
+	const engine::RigidInstancing* aInstancing = nullptr,
+	engine::RayQueryScene* aRayQuery = nullptr,
+	engine::DdgiRenderer* aDdgi = nullptr
 );
 
 

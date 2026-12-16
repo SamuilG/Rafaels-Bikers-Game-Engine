@@ -1755,6 +1755,223 @@ namespace engine {
         if (ImGui::Button(_SL("Reset Radiance Cascades"))) rc = RC{};
     }
 
+    static void DrawDdgiSkySettings(RenderSettings& render, const RenderOverrides& overrides) {
+        auto& ddgi = render.ddgi;
+        ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.48f);
+        const char* modes[] = {_SL("Legacy IBL"), _SL("DDGI")};
+        int mode = static_cast<int>(ddgi.skyMode);
+        if (ImGui::Combo(_SL("Sky Lighting Mode"), &mode, modes, IM_ARRAYSIZE(modes))) {
+            ddgi.skyMode = static_cast<DdgiSkyMode>(mode);
+            ddgi.skyOnly = ddgi.skyOcclusion = false;
+        }
+        if (ddgi.skyMode == DdgiSkyMode::Ddgi) {
+            ImGui::TextWrapped("%s", _SL("Probes handle diffuse sky lighting. Specular IBL stays active when enabled."));
+            if (!overrides.IblEnabled(render))
+                ImGui::TextWrapped("%s", _SL("IBL is off. Check Environment / IBL and the scene override."));
+            else if (render.environment.intensity <= 0.f || render.environment.diffuseIntensity <= 0.f)
+                ImGui::TextWrapped("%s", _SL("Raise Total intensity and Diffuse strength above zero in Environment / IBL."));
+            constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
+            ImGui::SliderFloat(_SL("Sky Intensity"), &ddgi.skyIntensity, 0.0f, DdgiSettings::kMaxIntensity, "%.2f", clamp);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", _SL("Multiplies total and diffuse IBL strength independently of DDGI strength."));
+            ImGui::SliderFloat(_SL("Sky Contribution"), &ddgi.skyContribution, 0.0f, 1.0f, "%.2f", clamp);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", _SL("Blend diffuse sky lighting from legacy IBL at 0 to DDGI at 1."));
+            ImGui::SliderFloat(_SL("Sky Radiance Clamp"), &ddgi.skyRadianceClamp, DdgiSettings::kMinRadianceClamp,
+                DdgiSettings::kMaxRadianceClamp, "%.2f", clamp);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", _SL("Limits bright sky samples seen by probe rays."));
+            if (ImGui::Checkbox(_SL("Show Sky GI Only"), &ddgi.skyOnly) && ddgi.skyOnly)
+                ddgi.indirectOnly = ddgi.skyOcclusion = false;
+            if (ImGui::Checkbox(_SL("Sky Occlusion Debug"), &ddgi.skyOcclusion) && ddgi.skyOcclusion)
+                ddgi.indirectOnly = ddgi.skyOnly = false;
+            if (ddgi.skyOcclusion)
+                ImGui::TextWrapped("%s", _SL("White shows visible sky. Black shows full occlusion."));
+        }
+        ImGui::PopItemWidth();
+    }
+
+    static void DrawDdgiSettings(RenderSettings& render, const RenderOverrides& overrides, EditorState& editor,
+        const RenderCapabilities& capabilities) {
+        using D = DdgiSettings;
+        auto& ddgi = render.ddgi;
+        const auto& status = capabilities.ddgi;
+        const bool supported = render.path == RenderPath::Deferred && capabilities.rayQueryEnabled;
+        // Let an unsupported device turn off a request saved on another machine.
+        ImGui::BeginDisabled(!supported && !ddgi.enabled);
+        if (ImGui::Checkbox(_SL("DDGI (world-space probes)"), &ddgi.enabled) && !ddgi.enabled)
+            ddgi.skyOnly = ddgi.skyOcclusion = false;
+        ImGui::EndDisabled();
+        if (!supported) {
+            ImGui::TextWrapped("%s", _SL("DDGI requires Deferred rendering and Vulkan Ray Query."));
+            return;
+        }
+        if (!ddgi.enabled) return;
+        if (editor.rayQueryView != RayQueryView::Off)
+            ImGui::TextWrapped("%s", _SL("Ray Query diagnostics take priority. Set Ray view to Off to see DDGI."));
+        if (!status.message.empty()) ImGui::TextWrapped("%s", _SL(status.message.c_str()));
+        if (render.ssgi.enabled)
+            ImGui::TextWrapped("%s", _SL("DDGI takes priority while active. SSGI resumes if DDGI is off or unavailable."));
+        if (status.active) {
+            ImGui::TextWrapped("%s", status.sleeping
+                ? _SL("Probes converged. Tracing is paused. Compositing continues with cached lighting.")
+                : _SL("Updating probes"));
+            if (status.driftReady)
+                ImGui::TextWrapped(_SL("Mean relative probe change %.2f%%"), 100.0 * status.drift);
+            else if (ddgi.adaptiveUpdates)
+                ImGui::TextWrapped("%s", _SL("Measuring relative probe change..."));
+            ImGui::TextWrapped(_SL("Probes processed %u / %u   Updated %u"), status.valid, status.probeCount, status.updated);
+            if (ddgi.nearField && status.nearCount) {
+                ImGui::TextWrapped(_SL("Fixed grid %u / %u   Updated %u"), status.valid - status.nearValid,
+                    status.probeCount - status.nearCount, status.updated - status.nearUpdated);
+                ImGui::TextWrapped(_SL("Near grid %u / %u   Updated %u"), status.nearValid, status.nearCount, status.nearUpdated);
+                ImGui::TextWrapped(_SL("New near probes this frame %u"), status.scrolled);
+            }
+            if (status.statsReady) {
+                ImGui::TextWrapped(_SL("Relocated %u   Inactive %u"), status.relocated, status.inactive);
+                ImGui::TextWrapped(_SL("Probe rays %u   Placement rays %u"), status.rayCount, status.placementRays);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", _SL("GPU counts arrive a few frames later and exclude shadow rays."));
+            } else {
+                ImGui::TextWrapped("%s", _SL("Waiting for GPU probe counts..."));
+            }
+            ImGui::TextWrapped(_SL("DDGI memory %.2f MiB"), static_cast<double>(status.bytes) / (1024.0 * 1024.0));
+        }
+        DrawDdgiSkySettings(render, overrides);
+        if (ImGui::Checkbox(_SL("Show DDGI only"), &ddgi.indirectOnly) && ddgi.indirectOnly)
+            ddgi.skyOnly = ddgi.skyOcclusion = false;
+        ImGui::Checkbox(_SL("Show probe markers"), &ddgi.showProbes);
+        if (ddgi.showProbes) {
+            ImGui::TextWrapped("%s", _SL("Cyan = active, orange = relocated, red = inactive, gray = pending."));
+            if (ddgi.nearField) ImGui::TextWrapped("%s", _SL("White rings mark near-grid probes."));
+        }
+        ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.52f);
+        constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
+        ImGui::SliderFloat(_SL("DDGI strength"), &ddgi.intensity, 0.0f, D::kMaxIntensity, "%.2f", clamp);
+        ImGui::Checkbox(_SL("Multiple diffuse bounces"), &ddgi.multiBounce);
+        if (ddgi.multiBounce) {
+            ImGui::SliderFloat(_SL("Bounce feedback"), &ddgi.feedback, 0.0f, D::kMaxFeedback, "%.2f", clamp);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", _SL("Controls how much cached indirect light returns at the next bounce."));
+        }
+        ImGui::Checkbox(_SL("Relocate probes"), &ddgi.relocation);
+        if (ddgi.relocation) {
+            ImGui::SliderFloat(_SL("Surface clearance"), &ddgi.clearance, D::kMinClearance, D::kMaxClearance, "%.2f", clamp);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", _SL("Target distance from surfaces as a fraction of the smallest probe spacing."));
+        }
+        ImGui::Checkbox(_SL("Classify probes"), &ddgi.classification);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", _SL("Inactive probes skip lighting rays and contribute no irradiance."));
+        ImGui::Checkbox(_SL("Fast response"), &ddgi.fastResponse);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", _SL("Reduce history weight after changes to lights, emissive materials or geometry."));
+        if (ddgi.fastResponse && status.active && status.responding) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", _SL("Updating lighting"));
+        }
+        if (ddgi.fastResponse) {
+            ImGui::Checkbox(_SL("Rapid relight"), &ddgi.rapidRelight);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", _SL("Reduce color left by previous bounces after abrupt lighting changes."));
+        }
+        ImGui::Checkbox(_SL("Adaptive probe updates"), &ddgi.adaptiveUpdates);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", _SL("Pause tracing when probes converge and resume when the scene changes."));
+        if (ddgi.adaptiveUpdates) {
+            float percent = 100.0f * ddgi.convergenceThreshold;
+            if (ImGui::SliderFloat(_SL("Convergence threshold"), &percent, 100.0f * D::kMinConvergence,
+                    100.0f * D::kMaxConvergence, "%.2f%%", clamp))
+                ddgi.convergenceThreshold = percent / 100.0f;
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", _SL("Lower thresholds require smaller relative changes before tracing pauses."));
+        }
+        ImGui::Checkbox(_SL("Camera-following near grid"), &ddgi.nearField);
+        if (ddgi.nearField) {
+            ImGui::TextWrapped("%s", _SL("The near grid follows the camera inside the fixed grid. Both grids use the same XYZ counts."));
+            ImGui::SliderFloat(_SL("Near spacing"), &ddgi.nearScale, D::kMinNearScale, D::kMaxNearScale, "%.2f x", clamp);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", _SL("Spacing relative to the fixed grid. Smaller values concentrate probes closer to the camera."));
+            ImGui::SliderFloat(_SL("Near budget share"), &ddgi.nearBudget, D::kMinNearBudget, D::kMaxNearBudget, "%.2f", clamp);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", _SL("Fraction of updates reserved for the near grid. Set 0.50 to split the budget equally."));
+        }
+        ImGui::DragInt3(_SL("Probes (XYZ)"), ddgi.counts.data(), 0.1f, D::kMinCount, D::kMaxCount, "%d", clamp);
+        ImGui::SliderInt(_SL("Rays per probe"), &ddgi.raysPerProbe, D::kMinRays, D::kMaxRays, "%d", clamp);
+        ImGui::SliderInt(_SL("Probes per frame"), &ddgi.probesPerFrame, D::kMinBudget, D::kMaxBudget, "%d", clamp);
+        const int count = ddgi.counts[0] * ddgi.counts[1] * ddgi.counts[2];
+        const int budget = std::clamp(ddgi.probesPerFrame, 1, ddgi.nearField ? 2 * count : count);
+        if (ddgi.nearField)
+            ImGui::TextWrapped(_SL("Both grids share up to %d updates and %d probe rays per frame."),
+                budget, budget * ddgi.raysPerProbe);
+        else
+            ImGui::TextWrapped(_SL("Full grid in %d frames at up to %d probe rays per frame."),
+                (count + budget - 1) / budget, budget * ddgi.raysPerProbe);
+        ImGui::Checkbox(_SL("Fit grid to scene"), &ddgi.autoBounds);
+        if (!ddgi.autoBounds) {
+            ImGui::DragFloat3(_SL("Grid center"), ddgi.center.data(), 0.1f, 0.0f, 0.0f, "%.2f");
+            ImGui::DragFloat3(_SL("Grid size"), ddgi.size.data(), 0.1f, D::kMinSize, D::kMaxSize, "%.2f", clamp);
+        }
+        if (ImGui::TreeNode(_SL("DDGI filtering"))) {
+            ImGui::SliderFloat(_SL("DDGI history weight"), &ddgi.hysteresis, 0.0f, D::kMaxHysteresis, "%.2f", clamp);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", _SL("Higher weights smooth noise and delay the response to lighting changes."));
+            ImGui::SliderFloat(_SL("Normal bias"), &ddgi.normalBias, 0.0f, D::kMaxNormalBias, "%.3f", clamp);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", _SL("Offsets the receiver along its normal by a fraction of the probe spacing."));
+            ImGui::SliderFloat(_SL("Visibility power"), &ddgi.visibilityPower, D::kMinVisibilityPower,
+                D::kMaxVisibilityPower, "%.2f", clamp);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", _SL("Higher values reduce light leaks but can darken corners."));
+            ImGui::SliderFloat(_SL("Radiance clamp"), &ddgi.radianceClamp, D::kMinRadianceClamp,
+                D::kMaxRadianceClamp, "%.1f", clamp);
+            ImGui::TreePop();
+        }
+        ImGui::PopItemWidth();
+        if (ImGui::Button(_SL("Clear DDGI history"))) ++editor.ddgiResetSequence;
+    }
+
+    static void DrawRayQuerySettings(EditorState& editor, const RenderCapabilities& capabilities) {
+        if (!ImGui::CollapsingHeader(_SL("Ray Query diagnostics"))) return;
+
+        const auto& stats = capabilities.rayQuery;
+        const char* views[] = {_SL("Off"), _SL("Hit distance"), _SL("Geometric normals"),
+            _SL("Instance IDs"), _SL("Panorama")};
+        static_assert(IM_ARRAYSIZE(views) == static_cast<int>(RayQueryView::Panorama) + 1);
+        int view = static_cast<int>(editor.rayQueryView);
+        ImGui::BeginDisabled(!capabilities.rayQueryEnabled);
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.65f);
+        if (ImGui::Combo(_SL("Ray view"), &view, views, IM_ARRAYSIZE(views)))
+            editor.rayQueryView = static_cast<RayQueryView>(view);
+        ImGui::EndDisabled();
+
+        if (!capabilities.rayQueryEnabled) {
+            ImGui::TextWrapped("%s", _SL("Vulkan Ray Query is unavailable on the current device."));
+            return;
+        }
+        ImGui::TextWrapped("%s", _SL("Requires Default shading. The ray view is not saved with the scene."));
+        if (view <= 0 || view >= IM_ARRAYSIZE(views)) return;
+        static constexpr const char* hints[] = {"", "Hits fade from yellow to blue as distance increases.",
+            "World-space triangle normals map X/Y/Z to R/G/B.",
+            "Colors are assigned by entity ID.",
+            "Panorama shows normals from the camera position along fixed world directions."};
+        static_assert(IM_ARRAYSIZE(hints) == IM_ARRAYSIZE(views));
+        ImGui::TextWrapped("%s", _SL(hints[view]));
+        ImGui::TextWrapped("%s", _SL("MASK surfaces are opaque. Skinned meshes are excluded."));
+        if (!stats.message.empty())
+            ImGui::TextWrapped("%s", _SL(stats.message.c_str()));
+        else
+            ImGui::TextUnformatted(stats.active ? _SL("Ray Query active") : _SL("Ray Query inactive"));
+        if (!stats.active) return;
+
+        ImGui::TextWrapped(_SL("BLAS %u   TLAS instances %u   Skipped %u"),
+            stats.blasCount, stats.instanceCount, stats.skippedCount);
+        ImGui::TextWrapped(_SL("Triangles %llu   AS memory %.2f MiB"),
+            static_cast<unsigned long long>(stats.triangleCount), static_cast<double>(stats.bytes) / (1024.0 * 1024.0));
+        ImGui::TextWrapped(_SL("Builds   BLAS %llu   TLAS %llu"),
+            static_cast<unsigned long long>(stats.blasBuilds), static_cast<unsigned long long>(stats.tlasBuilds));
+    }
+
     void EngineUi::DrawRenderSettings(RenderSettings& render, const RenderOverrides& overrides, EditorState& editor,
         const RenderCapabilities& capabilities, const EyeAdaptationStatus& eyeStatus, bool sceneScannerAvailable) {
         if (!editor.showRenderSettings) return;
@@ -1802,6 +2019,7 @@ namespace engine {
             if (render.path == RenderPath::Deferred)
                 ImGui::TextWrapped("Deferred uses 1x sampling. Enable TAA to smooth the main view and visible portal views.");
             DrawShadowMapResolution(render.shadowMapResolution);
+            DrawRayQuerySettings(editor, capabilities);
             ImGui::SeparatorText("Presentation");
             ImGui::Checkbox("VSync", &render.vsyncEnabled);
             if (ImGui::IsItemHovered())
@@ -1904,7 +2122,9 @@ namespace engine {
             }
             ImGui::EndDisabled();
             ImGui::BeginDisabled(diagnosticsActive);
-            ImGui::BeginDisabled(render.path != RenderPath::Deferred);
+            DrawDdgiSettings(render, overrides, editor, capabilities);
+            const bool ddgiActive = render.ddgi.enabled && capabilities.ddgi.active;
+            ImGui::BeginDisabled(render.path != RenderPath::Deferred || ddgiActive);
             ImGui::Checkbox(_SL("Screen Space Global Illumination (SSGI)"), &render.ssgi.enabled);
             ImGui::BeginDisabled(!render.ssgi.enabled);
             ImGui::Checkbox(_SL("Show SSGI only"), &render.ssgi.indirectOnly);
@@ -1936,8 +2156,9 @@ namespace engine {
             ImGui::EndDisabled();
             ImGui::Checkbox(_SL("Particle System"), &render.particlesEnabled);
             auto& fog = render.volumetricLighting;
-            const bool fogAvailable = !diagnosticsActive && render.path == RenderPath::Deferred &&
-                !(UsesScreenSpaceGi(render) && render.ssgi.DebugOnly());
+            const bool indirectOnly = ddgiActive ? render.ddgi.DebugView() != 0
+                                                 : UsesScreenSpaceGi(render) && render.ssgi.DebugOnly();
+            const bool fogAvailable = !diagnosticsActive && render.path == RenderPath::Deferred && !indirectOnly;
             ImGui::BeginDisabled(!fogAvailable);
             ImGui::Checkbox(_SL("Volumetric Lighting"), &fog.enabled);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
@@ -1981,8 +2202,9 @@ namespace engine {
             ImGui::SliderFloat(_SL("Rotation (deg)"), &render.environment.rotationDegrees, -180.0f, 180.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
             ImGui::BeginDisabled(!overrides.IblEnabled(render));
             ImGui::SliderFloat(_SL("Diffuse strength"), &render.environment.diffuseIntensity, 0.0f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Scales diffuse sky lighting for both legacy IBL and DDGI."));
             ImGui::SliderFloat(_SL("Specular strength"), &render.environment.specularIntensity, 0.0f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Diffuse and specular strengths affect material IBL only; direct lights use their own settings."));
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Scales environment reflections in both sky lighting modes."));
             ImGui::EndDisabled();
             ImGui::PopItemWidth();
             if (ImGui::Button(_SL("Reset environment"))) {

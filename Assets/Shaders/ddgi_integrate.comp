@@ -1,0 +1,111 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#define DDGI_SKY_WRITE
+#include "ddgi_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, set = 0, binding = 2) readonly buffer RayData { DdgiRay rays[]; };
+layout(std430, set = 0, binding = 3) buffer ProbeData { ProbeTexel probes[]; };
+shared DdgiRay samples[128];
+shared vec4 skySamples[128];
+
+float largest(vec3 v) { return max(v.x, max(v.y, v.z)); }
+
+void main() {
+    uint slot = gl_WorkGroupID.x;
+    uint probe = updatedProbe(slot);
+    if (probeState(probe) <= 0.0) return;
+    uint lane = gl_LocalInvocationIndex;
+    for (uint i = lane; i < grid.counts.w; i += 64u) {
+        uint index = slot * grid.counts.w + i;
+        samples[i] = rays[index];
+        if (traceSky()) skySamples[i] = readIrradiance(words[skyRay(index)]);
+    }
+    barrier();
+    vec3 n = octDirection((vec2(gl_LocalInvocationID.xy) + 0.5) * 0.25 - 1.0);
+    vec4 sum = vec4(0);
+    vec4 skySum = vec4(0);
+    vec3 recycled = vec3(0);
+    vec3 moments = vec3(0);
+    // Limit the reach of sky misses in the local distance variance.
+    float maxDepth = length(probeSpacing(probe)) * 1.6;
+    for (uint i = 0u; i < grid.counts.w; ++i) {
+        float cosine = max(0.0, dot(n, samples[i].direction.xyz));
+        vec4 sampleValue = samples[i].radianceDistance;
+        sum += vec4(sampleValue.rgb, 1.0) * cosine;
+        if (traceSky()) skySum += skySamples[i] * cosine;
+        if (grid.shift.w > 0)
+            recycled += sampleValue.rgb * cosine * unpackUnorm4x8(uint(samples[i].direction.w)).rgb;
+        float d = min(maxDepth, sampleValue.a);
+        float w = cosine * cosine;
+        w *= w;
+        w *= w;
+        w *= w;
+        moments += vec3(d, d*d, 1.0) * w;
+    }
+    uint address = probe * 64u + lane;
+    vec4 old = readIrradiance(probes[address].history);
+    vec2 oldDepth = probes[address].moments;
+    vec3 incoming = sum.rgb / max(sum.a, 0.00001);
+    vec2 distanceMoments = moments.xy / max(moments.z, 0.00001);
+    // A new probe takes its first sample directly. Ramp history up during warmup.
+    float blend = min(grid.settings.x, old.w / (1.0 + old.w));
+    if (traceSky()) {
+        // RGB contains direct and bounced sky radiance. Alpha counts direct
+        // visibility only, using the very same cosine-weighted directions.
+        vec4 sky = skySum / max(sum.w, 0.00001);
+        vec4 previous = readIrradiance(words[skyHistory(address)]);
+        float weight = blend;
+        if (grid.revision.y != 0u && old.w > 0.0) {
+            float delta = largest(abs(sky.rgb - previous.rgb)) / (0.01 + largest(max(sky.rgb, previous.rgb)));
+            float changed = max(smoothstep(0.35, 0.85, delta), smoothstep(0.12, 0.5, abs(sky.a - previous.a)));
+            weight = mix(weight, min(weight, 0.1), changed);
+        }
+        sky = mix(sky, previous, weight);
+        words[skyHistory(address)] = packIrradiance(sky.rgb, clamp(sky.a, 0.0, 1.0));
+    }
+    float depthBlend = blend;
+    float confidence = min(128.0, old.w + 1.0);
+    if ((grid.revision.y != 0u || grid.shift.w > 0) && old.w > 0.0) {
+        float motion = 0.0;
+        if ((grid.revision.y & 2u) != 0u) {
+            // A mixed-depth direction beside an edge naturally varies between
+            // sweeps. React to displacement beyond that uncertainty.
+            float sigma = sqrt(max(0.0, oldDepth.y - oldDepth.x * oldDepth.x)) +
+                sqrt(max(0.0, distanceMoments.y - distanceMoments.x * distanceMoments.x));
+            float displacement = abs(oldDepth.x - distanceMoments.x) - 0.5 * sigma;
+            motion = smoothstep(0.04, 0.22, displacement / maxDepth);
+            depthBlend = mix(blend, min(blend, 0.06), motion);
+        }
+        // Include hue changes at constant brightness. The floor limits noise
+        // amplification in dark corners. Lighting edits leave visibility alone.
+        float scale = largest(max(incoming, old.rgb)) + 0.005;
+        float change = smoothstep(0.20, 0.65, largest(abs(incoming - old.rgb)) / scale);
+        float response = (grid.revision.y & 1u) != 0u ? change : change * motion;
+        float target = 0.035;
+        if (grid.shift.w > 0) {
+            // A sudden light change can recycle old colored illumination even
+            // when the ordinary history weight is zero. Remove only the cached
+            // fraction of fading channels. Leave newly traced source energy intact.
+            float phase = min(1.0, float(grid.shift.w) / 3.0);
+            vec3 lost = (old.rgb - incoming) / (old.rgb + 0.005);
+            // Compare chromaticity too. Old red can stay bright in absolute
+            // terms when a new blue source raises the total energy.
+            vec3 oldHue = old.rgb / (dot(old.rgb, vec3(1)) + 0.005);
+            vec3 newHue = incoming / (dot(incoming, vec3(1)) + 0.005);
+            vec3 rejection = max(smoothstep(vec3(0.10), vec3(0.60), lost),
+                smoothstep(vec3(0.04), vec3(0.30), oldHue - newHue));
+            vec3 cached = min(incoming, recycled / max(sum.a, 1e-5));
+            incoming -= cached * rejection * (change * sqrt(phase));
+            response = max(response, change);
+            target = mix(0.35, 0.01, phase);
+        }
+        blend = mix(blend, min(blend, target), response);
+        // Later bounces still carry some of the old color on the first visit.
+        // Rebuild confidence locally as those bounces propagate through the grid.
+        if (response > 0.0)
+            confidence = min(confidence, mix(12.0, 0.5, response));
+    }
+    probes[address].history = packIrradiance(mix(incoming, old.rgb, blend), confidence);
+    probes[address].moments = mix(distanceMoments, oldDepth, depthBlend);
+}

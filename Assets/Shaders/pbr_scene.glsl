@@ -21,7 +21,7 @@ layout( scalar, set = 0, binding = 0 ) uniform UScene
     uint lightCount;
     uint renderMode;
     uint iblEnabled;
-    uint _pad1;
+    uint ddgiSky;
 
     mat4 lightVP[4];
     vec4 cascadeSplits;

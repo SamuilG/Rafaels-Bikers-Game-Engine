@@ -131,9 +131,13 @@ vec3 evaluatePbr(vec3 baseColor, float metalness, float roughness, float ao, vec
         // The cosine-convolved cubemap stores irradiance / pi.
         vec3 ambientIrradiance = textureLod(uDiffuseEnvironment, environmentDirection(N, uScene.iblParams.w), 0.0).rgb;
         ambientIrradiance = environmentColor(ambientIrradiance, uScene.environmentTint);
-        vec3 kS_env = F0 + (max(vec3(F90 * (1.0 - roughness)), F0) - F0) * pow(1.0 - NoV, 5.0);
-        vec3 kD_env = (vec3(1.0) - kS_env) * (1.0 - metalness);
+        vec3 kD_env = pbrDiffuseIblWeight(fresnel, metalness, roughness, NoV);
         vec3 LambientDiffuse = ambientIrradiance * baseColor * kD_env;
+#ifdef PBR_DEFERRED_LIGHTING
+        // The DDGI composite supplies the complete blended diffuse sky term.
+        // Leave specular IBL here for the split-sum response and SSR correction.
+        if (uScene.ddgiSky != 0u) LambientDiffuse = vec3(0.0);
+#endif
 #ifdef PBR_GI_SOURCE
         // Sky-lit surfaces can bounce light even in direct shadow. Use the
         // diffuse response without the viewing-angle term or IBL reflections.

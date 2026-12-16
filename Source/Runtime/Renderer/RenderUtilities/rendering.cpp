@@ -6,6 +6,8 @@
 #include "EyeAdaptationMeter.hpp"
 #include "VolumetricLighting.hpp"
 #include "ScreenSpaceGi.hpp"
+#include "RayQueryScene.hpp"
+#include "DdgiRenderer.hpp"
 #include "SsrDepthHierarchy.hpp"
 #include "RestrictedPlayerDepth.hpp"
 #include "ScanPointCloudDraw.hpp"
@@ -257,7 +259,9 @@ void record_commands(
 	const SceneScanFrame* aSceneScan,
 	const RestrictedPlayerView* aRestrictedView,
 	const RestrictedViewDepthCapture* aRevealCapture,
-	const engine::RigidInstancing* aInstancing
+	const engine::RigidInstancing* aInstancing,
+	engine::RayQueryScene* aRayQuery,
+	engine::DdgiRenderer* aDdgi
 )
 {
 	// Begin command buffer
@@ -762,7 +766,8 @@ void record_commands(
         const bool temporal = aAntiAliasing && (view == 0 ? aAntiAliasing->temporal != nullptr : aAntiAliasing->portals[view < 3 ? 0 : 1] != nullptr);
         if (!draws.empty() || temporal || (view == 0 && aDlss))
             aComposition->SeedReactive(aCmdBuff, view, view != 0 && aPortalWave.wave.strength > 0.f, aFrameGraph, extent);
-        if (draws.empty() || (view == 0 && aGi && aGi->settings.DebugOnly())) return;
+        if (draws.empty() || (view == 0 && ((aGi && aGi->settings.DebugOnly()) ||
+            (aDdgi && aDdgi->IndirectOnly())))) return;
         const bool refractive = std::any_of(draws.begin(), draws.end(), [&](const auto& draw) {
             return aMaterials[draw.batch->materialIndex].refractive;
         });
@@ -1834,6 +1839,8 @@ void record_commands(
 	mrtInfo.pColorAttachments = colorAtts;
 	mrtInfo.pDepthAttachment = &depthAttachmentInfo;
 
+	if (aRayQuery) aRayQuery->RecordBuild(aCmdBuff, aFrameGraph);
+	if (aDdgi) aDdgi->RecordProbes(aCmdBuff, aSceneUniform.projCam, aFrameGraph);
 	const VkPipeline mainOpaquePipeline = deferred ? aDeferred->GeometryPipeline() : aGraphicsPipe;
 	const VkPipeline mainSkinnedPipeline = deferred ? aDeferred->SkinnedPipeline() : aSkinnedPipe;
 	if (deferred) {
@@ -2297,7 +2304,11 @@ void record_commands(
             auto& motion = aGi ? aGi->motion : *aDlssTemporal;
             motion.RecordMotion(aCmdBuff, aAntiAliasing->slot, *aAntiAliasing->geometry, aDepthAttach.image, aFrameGraph);
         }
-        aComposition->ApplyHdrEffects(aCmdBuff, aEditorBackdrop, aFrameGraph, aGi);
+        if (aDdgi && depthLayout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) {
+            depthRead(aDepthAttach, depthLayout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+            depthLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        }
+        aComposition->ApplyHdrEffects(aCmdBuff, aEditorBackdrop, aFrameGraph, aGi, aDdgi);
         if (aVolumetric && !aRestrictedView)
             aVolumetric->renderer.Record(aCmdBuff, aSceneDescriptors, aSceneUniform, aVolumetric->settings,
                 aComposition->HdrScratch(), aShadowMap.image, depthLayout, aEditorBackdrop, aFrameGraph, aVolumetric->lights);
@@ -2714,6 +2725,8 @@ void record_commands(
 	// ==========================================================
 
 	// 杞崲 aFinalSceneColor 鐨勭姸鎬侊紝鍥犱负瀹冪幇鍦ㄦ槸 3D 鍦烘櫙鐨勮浇浣擄紝ImGui 闇€瑕佹妸瀹冨綋璐村浘璇?
+	if (aRayQuery && aRayQuery->DebugView())
+		aRayQuery->Record(aCmdBuff, aFinalSceneColor.image, aFinalSceneColor.view, aFrameGraph);
 	finishFrame();
 }
 

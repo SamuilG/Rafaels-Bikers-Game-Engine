@@ -1,0 +1,89 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#define DDGI_SKY_WRITE
+#include "ddgi_common.glsl"
+
+layout(local_size_x = 64) in;
+// Ray data has been consumed by integration. Reuse its first few bytes to
+// return one drift estimate per scheduled probe without an extra dispatch.
+layout(std430, set = 0, binding = 2) writeonly buffer DriftData { float drift[]; };
+layout(std430, set = 0, binding = 3) buffer ProbeData { ProbeTexel probes[]; };
+shared uint neighbor[6];
+shared float confidence[6];
+shared vec2 variation[64];
+
+vec2 difference(vec3 previous, vec3 current) {
+    // Measure change in the same square-root space as the trilinear gather.
+    // The floor keeps a few dark, noisy directions from dominating a cell.
+    vec3 a = sqrt(previous + 0.001);
+    vec3 b = sqrt(current + 0.001);
+    return vec2(dot(abs(a - b), vec3(1)), dot(max(a, b), vec3(1)));
+}
+void measureDrift(uint lane, vec2 delta) {
+    variation[lane] = delta;
+    barrier();
+    for (uint stepSize = 32u; stepSize > 0u; stepSize >>= 1u) {
+        if (lane < stepSize) variation[lane] += variation[lane + stepSize];
+        barrier();
+    }
+    if (lane == 0u) drift[gl_WorkGroupID.x] = variation[0].x / variation[0].y;
+}
+
+// A wall between two cells must not turn the spatial filter into a light source.
+// Both endpoints must have observed the intervening free space.
+float freeSpace(uint id, vec3 dir, float distance) {
+    uvec2 q = uvec2(clamp((octEncode(dir) + 1.0) * 4.0, vec2(0), vec2(7)));
+    vec2 m = probes[64u * id + 8u * q.y + q.x].moments;
+    float sigma = sqrt(max(0.0, m.y - m.x * m.x));
+    return smoothstep(0.5, 0.95, (m.x - 0.3 * sigma) / distance);
+}
+
+void main() {
+    uint id = updatedProbe(gl_WorkGroupID.x);
+    uint lane = gl_LocalInvocationIndex;
+    if (probeState(id) <= 0.0) {
+        if (grid.ring.w != 0 && lane == 0u) drift[gl_WorkGroupID.x] = -1.0;
+        return;
+    }
+    if (lane < 6u) {
+        ivec3 cell = ivec3(probeCoord(id));
+        cell[lane / 2u] += (lane & 1u) != 0u ? 1 : -1;
+        confidence[lane] = 0.0;
+        if (all(greaterThanEqual(cell, ivec3(0))) && all(lessThan(cell, ivec3(grid.counts.xyz)))) {
+            uint j = probeIndex(uvec3(cell), fineProbe(id));
+            vec3 delta = probePosition(j) - probePosition(id);
+            float d = max(1e-5, length(delta));
+            vec3 dir = delta / d;
+            neighbor[lane] = j;
+            if (probeState(j) > 0.0)
+                confidence[lane] = 0.42 * freeSpace(id, dir, d) * freeSpace(j, -dir, d);
+        }
+    }
+    barrier();
+    uint address = id * 64u + lane;
+    vec4 value = readIrradiance(probes[address].history);
+    vec4 sum = vec4(value.rgb, 1.0);
+    vec4 sky = vec4(0.0);
+    if (traceSky()) sky = readIrradiance(words[skyHistory(address)]);
+    for (uint k = 0u; k < 6u; ++k) {
+        if (confidence[k] <= 0.0) continue;
+        vec3 rgb = readIrradiance(probes[neighbor[k] * 64u + lane].history).rgb;
+        sum += vec4(rgb, 1.0) * confidence[k];
+        if (traceSky())
+            sky += readIrradiance(words[skyHistory(neighbor[k] * 64u + lane)]) * confidence[k];
+    }
+    // Keep raw temporal history separate from the filtered lighting used by ray hits.
+    vec3 filtered = sum.rgb / sum.w;
+    vec2 delta = vec2(0);
+    if (grid.ring.w != 0) delta = difference(readIrradiance(probes[address].filtered).rgb, filtered);
+    if (traceSky()) {
+        sky /= sum.w;
+        if (grid.ring.w != 0) {
+            vec2 skyDelta = difference(readIrradiance(words[skyFiltered(address)]).rgb, sky.rgb);
+            if (skyDelta.x * delta.y > delta.x * skyDelta.y) delta = skyDelta;
+        }
+        words[skyFiltered(address)] = packIrradiance(sky.rgb, sky.w);
+    }
+    if (grid.ring.w != 0) measureDrift(lane, delta);
+    probes[address].filtered = packIrradiance(filtered, value.a);
+}

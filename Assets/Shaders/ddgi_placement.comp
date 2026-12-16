@@ -1,0 +1,151 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_ray_query : require
+#define DDGI_PLACEMENT
+#include "ddgi_common.glsl"
+
+layout(local_size_x = 32) in;
+layout(set = 0, binding = 0) uniform accelerationStructureEXT world;
+layout(std430, set = 0, binding = 3) buffer ProbeData { ProbeTexel probes[]; };
+
+// One group handles a single scheduled cell. Deterministic rays along the
+// axes, face diagonals and corners prevent camera-dependent placement drift.
+shared float distances[26];
+shared vec3 offset;
+shared uint resetCell;
+shared uint cached;
+
+vec3 directionFor(uint lane) {
+    uint k = lane < 13u ? lane : lane + 1u;
+    vec3 v = vec3(k % 3u, (k / 3u) % 3u, k / 9u) - 1.0;
+    return worldVector(normalize(v));
+}
+
+float signedDistance(vec3 pos, vec3 dir, vec3 stepSize) {
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, world, gl_RayFlagsOpaqueEXT, 0xff, pos, 0.0001,
+        dir, 1.5 * length(stepSize));
+    while (rayQueryProceedEXT(q)) {}
+    if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) return 0.0;
+    float t = rayQueryGetIntersectionTEXT(q, true);
+    return rayQueryGetIntersectionFrontFaceEXT(q, true) ? t : -t;
+}
+
+struct Survey {
+    int hits;
+    bool inside;
+    float nearest;
+    float opposite;
+    vec3 escape;
+};
+
+Survey inspectCell() {
+    int hits = 0;
+    int backs = 0;
+    float nearest = 1e30;
+    float exitDistance = 1e30;
+    uint frontId = 0u;
+    uint backId = 0u;
+    for (uint j = 0u; j < 26u; ++j) {
+        float t = distances[j];
+        if (t == 0.0) continue;
+        ++hits;
+        if (t < 0.0) {
+            ++backs;
+            if (-t < exitDistance) {
+                exitDistance = -t;
+                backId = j;
+            }
+        } else if (t < nearest) {
+            nearest = t;
+            frontId = j;
+        }
+    }
+    // A few two-sided cards must not classify an open space as a solid.
+    bool inside = backs >= 8 && backs * 2 > hits;
+    return Survey(hits, inside, inside ? exitDistance : nearest, abs(distances[25u - frontId]),
+        inside ? directionFor(backId) : -directionFor(frontId));
+}
+
+bool moved(vec3 v) { return dot(v, v) > 1e-10; }
+
+void main() {
+    uint id = updatedProbe(gl_WorkGroupID.x);
+    uint lane = gl_LocalInvocationIndex;
+    int revision = int(grid.revision.x);
+    if (lane == 0u) {
+        int previous = probeGeneration(id);
+        cached = abs(previous) == revision ? 1u : 0u;
+        if (cached != 0u && previous > 0) atomicAdd(stats.z, grid.counts.w);
+        offset = vec3(0);
+        resetCell = 0u;
+    }
+    barrier();
+    if (cached != 0u) return;
+
+    vec3 anchor = probeAnchor(id);
+    bool relocate = grid.feedback.z > 0.0;
+    bool classify = grid.feedback.w > 0.0;
+    vec3 stepSize = probeSpacing(id);
+    float spacing = min(stepSize.x, min(stepSize.y, stepSize.z));
+    float clearance = spacing * grid.feedback.y;
+    bool blocked = false;
+    if (relocate || classify) {
+        if (lane < 26u) distances[lane] = signedDistance(anchor, directionFor(lane), stepSize);
+        barrier();
+        if (lane == 0u) {
+            atomicAdd(stats.w, 26u);
+            Survey s = inspectCell();
+            blocked = s.inside || s.hits == 0;
+            if (relocate && (s.inside || s.nearest < clearance)) {
+                // From inside, cross the nearest backface. From outside, move
+                // away from the closest surface. Never leave the owning cell.
+                float travel = s.inside ? s.nearest + clearance : clearance - s.nearest;
+                vec3 candidate = s.escape * travel;
+                // Opposite lanes sum to 25. An exterior probe must not cross
+                // another wall even if the end point would be in open space.
+                bool clearPath = s.inside || s.opposite == 0.0 || s.opposite > travel + 0.5 * clearance;
+                if (clearPath && length(gridVector(candidate) / stepSize) <= 0.45)
+                    offset = candidate;
+            }
+        }
+        barrier();
+        // Recheck the proposed point, including concave corners and thin walls.
+        if (moved(offset)) {
+            if (lane < 26u) distances[lane] = signedDistance(anchor + offset, directionFor(lane), stepSize);
+            barrier();
+            if (lane == 0u) {
+                atomicAdd(stats.w, 26u);
+                Survey s = inspectCell();
+                if (!s.inside && s.hits > 0 && s.nearest >= 0.5 * clearance) blocked = false;
+                else offset = vec3(0);
+            }
+        }
+    }
+    if (lane == 0u) {
+        ProbePlacement old = ProbePlacement(probeOffset(id), probeGeneration(id));
+        bool dormant = classify && blocked;
+        vec3 finalOffset = dormant ? vec3(0) : offset;
+        bool wasDormant = old.generation < 0;
+        if (dormant != wasDormant) atomicAdd(stats.y, dormant ? 1u : 0xffffffffu);
+        if (moved(finalOffset) != moved(old.offset)) atomicAdd(stats.x, moved(finalOffset) ? 1u : 0xffffffffu);
+        if (!dormant) atomicAdd(stats.z, grid.counts.w);
+        // Newly scrolled slots can still contain the previous cell's atlas data.
+        if ((fineProbe(id) && old.generation == 0) || dormant != wasDormant || moved(finalOffset - old.offset))
+            resetCell = 1u;
+        placeProbe(id, finalOffset, dormant ? -revision : revision);
+    }
+    barrier();
+    // Moved or reactivated probes cannot feed back radiance from the old location.
+    if (resetCell != 0u) {
+        ProbeTexel empty = ProbeTexel(uvec2(0), vec2(0), uvec2(0));
+        probes[id * 64u + lane] = empty;
+        probes[id * 64u + lane + 32u] = empty;
+        if (traceSky()) {
+            for (uint k = lane; k < 64u; k += 32u) {
+                words[skyHistory(id * 64u + k)] = uvec2(0);
+                words[skyFiltered(id * 64u + k)] = uvec2(0);
+            }
+        }
+    }
+}

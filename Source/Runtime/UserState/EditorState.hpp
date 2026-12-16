@@ -2,9 +2,12 @@
 
 #include "CameraController.hpp"
 #include "EditorGizmoSettings.hpp"
+#include "RayQuerySettings.hpp"
 
 namespace engine {
 struct EditorState {
+    RayQueryView rayQueryView = RayQueryView::Off;
+    std::uint32_t ddgiResetSequence{};
     CameraController sceneCamera;
     EditorGizmoSettings gizmos;
     int renderMode = 0; // Stable IDs are defined in Renderer/RenderUtilities/ViewMode.hpp.

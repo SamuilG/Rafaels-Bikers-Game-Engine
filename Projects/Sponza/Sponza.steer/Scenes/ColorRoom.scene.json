@@ -735,6 +735,38 @@
     "bloomEnabled": true,
     "bloomExposure": 4.5,
     "bloomStrength": 1.4600000381469727,
+    "ddgi": {
+      "autoBounds": true,
+      "center": [
+        0.0,
+        4.0,
+        0.0
+      ],
+      "classification": true,
+      "clearance": 0.11999999731779099,
+      "counts": [
+        16,
+        8,
+        12
+      ],
+      "enabled": true,
+      "feedback": 0.5,
+      "hysteresis": 0.8999999761581421,
+      "indirectOnly": false,
+      "intensity": 1.0,
+      "multiBounce": true,
+      "normalBias": 0.20000000298023224,
+      "probesPerFrame": 256,
+      "radianceClamp": 12.0,
+      "raysPerProbe": 64,
+      "relocation": true,
+      "size": [
+        24.0,
+        10.0,
+        20.0
+      ],
+      "visibilityPower": 3.0
+    },
     "environment": {
       "diffuseIntensity": 0.18000000715255737,
       "ignoreSceneOverride": false,

@@ -6,6 +6,11 @@ Selecting a renderer while the Scene viewport shows a diagnostic returns that
 viewport to Default. Deferred is the initial path for the session. Switching
 paths resets temporal history and frame statistics.
 
+The [world-space ray query views](RayQuery.md) can be used with Default shading
+to inspect the geometry available for DDGI in either rendering path.
+See [DDGI diffuse probe lighting](DDGI.md) for the optional Deferred lighting
+pass, probe update budgets and comparisons against SSGI.
+
 Deferred moves the main viewport's opaque material rendering to a G-buffer,
 then evaluates lighting in a fullscreen pass. Static, skinned and procedural
 checkpoint geometry use their existing vertex transforms, clipping and material

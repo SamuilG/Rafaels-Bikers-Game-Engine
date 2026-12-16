@@ -1,0 +1,142 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+#define DDGI_SKY_WRITE
+#include "ddgi_common.glsl"
+#include "ddgi_material.glsl"
+#include "ddgi_sampling.glsl"
+#include "environment.glsl"
+
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) uniform accelerationStructureEXT world;
+struct Mesh { uvec2 positions, indices, entity; uint material, padding; };
+layout(std430, set = 0, binding = 1) readonly buffer MeshData { Mesh meshes[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer RayData { DdgiRay rays[]; };
+layout(set = 0, binding = 7) uniform samplerCube irradianceMap;
+layout(set = 0, binding = 18) uniform samplerCube skyboxMap;
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Positions { float v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Indices { uint v[]; };
+
+vec3 positionAt(Positions positions, uint index) {
+    uint i = 3u * index;
+    return vec3(positions.v[i], positions.v[i + 1u], positions.v[i + 2u]);
+}
+
+vec3 rayDirection(uint probe, uint slot, uint index) {
+    // Rotate a Fibonacci sphere per probe and sweep, independent of the viewer.
+    uint sweep = fineProbe(probe) ? (nearUpdate(slot) >> 16u)
+        : grid.work.z + (grid.work.x + slot) / gridSize();
+    float phase = fract(float(probe) * 0.75487767 + float(sweep % 128u) * 0.61803399);
+    float offset = fract(float(probe) * 0.56984029 + float(sweep % 128u) * 0.41421356);
+    float z = 1.0 - 2.0 * (float(index) + offset) / float(grid.counts.w);
+    float a = 6.28318531 * fract(float(index) * 0.61803399 + phase);
+    float r = sqrt(max(1.0 - z*z, 0.0));
+    return vec3(r * cos(a), z, r * sin(a));
+}
+
+bool occluded(vec3 point, vec3 toLight, float distance) {
+    rayQueryEXT shadow;
+    rayQueryInitializeEXT(shadow, world, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT,
+        0xff, point, 0.001, toLight, distance);
+    while (rayQueryProceedEXT(shadow)) {}
+    return rayQueryGetIntersectionTypeEXT(shadow, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+}
+
+vec3 outgoing(vec3 point, vec3 n, vec3 diffuse, vec3 emission, bool detail,
+              out vec3 bounce, out vec3 skyBounce) {
+    bounce = vec3(0.0);
+    skyBounce = vec3(0.0);
+    vec3 radiance = emission;
+    if (!any(greaterThan(diffuse, vec3(0.0)))) return radiance;
+    // Only read the previous filtered atlas. Integration starts after this
+    // entire dispatch and never feeds a freshly traced ray back into itself.
+    if (grid.feedback.x > 0.0) {
+        vec4 sky;
+        float coverage;
+        bounce = diffuse * grid.feedback.x * gatherIrradiance(point, n, detail, sky, coverage);
+        if (traceSky()) skyBounce = diffuse * grid.feedback.x * sky.rgb * coverage;
+        radiance += bounce;
+    }
+    // The engine's diffuse environment cube already stores irradiance / pi.
+    if (grid.sky.x < 1.0 && grid.environment.x * grid.environment.y > 0.0) {
+        vec3 sky = textureLod(irradianceMap, environmentDirection(n, grid.environment.w), 0.0).rgb;
+        radiance += diffuse * environmentColor(sky, grid.tint) * grid.environment.x * grid.environment.y * (1.0 - grid.sky.x);
+    }
+    for (uint i = 0u; i < grid.work.w; ++i) {
+        DdgiLight light = grid.lights[i];
+        bool sun = light.position.w == 0.0;
+        vec3 l = light.position.xyz - (sun ? vec3(0) : point);
+        float d = length(l);
+        if (d < 0.002 || (!sun && d >= light.direction.w)) continue;
+        l /= d;
+        float cosine = max(dot(n, l), 0.0);
+        float falloff = sun ? 1.0 : max(1.0 - d / light.direction.w, 0.0);
+        float factor = cosine * falloff * falloff * light.color.w;
+        if (light.position.w == 2.0) {
+            float angle = dot(-l, normalize(light.direction.xyz));
+            factor *= clamp((angle - light.params.y) / max(0.00001, light.params.x - light.params.y), 0.0, 1.0);
+        }
+        if (factor <= 0.0 || occluded(point + n * 0.002, l, sun ? max(grid.origin.w, grid.sky.w) : d - 0.001)) continue;
+        radiance += light.color.rgb * diffuse * (factor * 0.318309886);
+    }
+    return radiance;
+}
+
+void main() {
+    uint slot = gl_WorkGroupID.x;
+    uint probe = updatedProbe(slot);
+    if (probeState(probe) <= 0.0) return;
+    vec3 origin = probePosition(probe);
+    for (uint i = gl_LocalInvocationIndex; i < grid.counts.w; i += 64u) {
+        vec3 dir = rayDirection(probe, slot, i);
+        rayQueryEXT ray;
+        float reach = max(grid.origin.w, grid.sky.w);
+        rayQueryInitializeEXT(ray, world, gl_RayFlagsOpaqueEXT, 0xff, origin, 0.001, dir, reach);
+        while (rayQueryProceedEXT(ray)) {}
+        vec3 L = vec3(0.0);
+        vec3 sky = vec3(0);
+        float visible = 0.0;
+        vec3 bounce = vec3(0.0);
+        float dist = reach;
+        if (rayQueryGetIntersectionTypeEXT(ray, true) == gl_RayQueryCommittedIntersectionTriangleEXT) {
+            dist = rayQueryGetIntersectionTEXT(ray, true);
+            uint id = rayQueryGetIntersectionInstanceCustomIndexEXT(ray, true);
+            Mesh mesh = meshes[id];
+            uint index = 3u * rayQueryGetIntersectionPrimitiveIndexEXT(ray, true);
+            Positions positions = Positions(mesh.positions);
+            Indices indices = Indices(mesh.indices);
+            uvec3 tri = uvec3(indices.v[index], indices.v[index + 1u], indices.v[index + 2u]);
+            vec3 a = positionAt(positions, tri.x);
+            mat4x3 transform = rayQueryGetIntersectionObjectToWorldEXT(ray, true);
+            vec3 ab = transform * vec4(positionAt(positions, tri.y) - a, 0.0);
+            vec3 ac = transform * vec4(positionAt(positions, tri.z) - a, 0.0);
+            vec3 n = normalize(cross(ab, ac));
+            if (dot(n, dir) > 0.0) n = -n;
+            vec2 uv = rayQueryGetIntersectionBarycentricsEXT(ray, true);
+            vec3 diffuse, emission;
+            ddgiMaterial(id, tri, vec3(1.0 - uv.x - uv.y, uv), diffuse, emission);
+            L = outgoing(origin + dir * dist, n, diffuse, emission, fineProbe(probe), bounce, sky);
+        } else if (traceSky()) {
+            // Sample the original linear radiance once. Cosine convolution
+            // happens during integration, independently of the local light.
+            vec3 uvw = environmentDirection(dir, grid.environment.w);
+            sky = environmentColor(textureLod(skyboxMap, uvw, 0.0).rgb, grid.tint);
+            visible = 1.0;
+        }
+        if (traceSky()) {
+            float brightest = max(sky.x, max(sky.y, sky.z));
+            sky *= grid.sky.z / max(grid.sky.z, brightest);
+            words[skyRay(slot * grid.counts.w + i)] = packIrradiance(sky, visible);
+        }
+        // The unused fourth component can represent a 24-bit integer exactly.
+        // Store each channel's cached share so clamping preserves its ratio.
+        float share = 0.0;
+        if (grid.shift.w > 0)
+            share = float(packUnorm4x8(vec4(bounce / max(L, vec3(1e-6)), 0.0)));
+        float peak = max(L.r, max(L.g, L.b));
+        L *= grid.spacing.w / max(peak, grid.spacing.w);
+        rays[slot * grid.counts.w + i] = DdgiRay(vec4(max(L, vec3(0)), dist), vec4(dir, share));
+    }
+}
