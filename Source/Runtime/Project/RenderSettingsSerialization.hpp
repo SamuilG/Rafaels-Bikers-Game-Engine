@@ -119,6 +119,7 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
     if (settings.shadowMapResolution != ValidatedShadowMapResolution(settings.shadowMapResolution))
         Reader::Invalid(root.Field("shadowMapResolution"), "expected 1024, 2048 or 4096 texels");
     root.Boolean("iblEnabled", settings.iblEnabled);
+    root.Boolean("giEnabled", settings.giEnabled);
     root.Boolean("bloomEnabled", settings.bloomEnabled);
     root.Boolean("ssrEnabled", settings.ssrEnabled);
     root.Boolean("ssaoEnabled", settings.ssaoEnabled);
@@ -211,6 +212,7 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
         ddgi->Number("probesPerFrame", probes.probesPerFrame, D::kMinBudget, D::kMaxBudget);
         ddgi->Number("hysteresis", probes.hysteresis, 0.0f, D::kMaxHysteresis);
         ddgi->Number("normalBias", probes.normalBias, 0.0f, D::kMaxNormalBias);
+        ddgi->Number("viewBias", probes.viewBias, 0.0f, D::kMaxViewBias);
         ddgi->Number("visibilityPower", probes.visibilityPower, D::kMinVisibilityPower, D::kMaxVisibilityPower);
         ddgi->Number("radianceClamp", probes.radianceClamp, D::kMinRadianceClamp, D::kMaxRadianceClamp);
         ddgi->Boolean("autoBounds", probes.autoBounds);
@@ -290,7 +292,7 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
         {"msaaSamples", settings.msaaSamples}, {"taaEnabled", settings.taaEnabled},
         {"superResolution", static_cast<std::uint32_t>(settings.superResolution)}, {"taaHistoryWeight", settings.taaHistoryWeight},
         {"shadowMapResolution", settings.shadowMapResolution},
-        {"iblEnabled", settings.iblEnabled}, {"bloomEnabled", settings.bloomEnabled},
+        {"iblEnabled", settings.iblEnabled}, {"giEnabled", settings.giEnabled}, {"bloomEnabled", settings.bloomEnabled},
         {"ssrEnabled", settings.ssrEnabled}, {"ssaoEnabled", settings.ssaoEnabled},
         {"ambientOcclusionMode", static_cast<std::uint32_t>(settings.ambientOcclusionMode)},
         {"ssaoHalfResolution", settings.ssaoHalfResolution},
@@ -339,6 +341,7 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
             {"gaussianScanTemplate", static_cast<std::uint32_t>(scanner.gaussianScanTemplate)},
             {"gaussianCenterDensity", scanner.gaussianCenterDensity}}}
     };
+    if (ddgi.viewBias != 0.0f) value["ddgi"]["viewBias"] = ddgi.viewBias;
     // Leave the original document shape unchanged for legacy environments.
     if (env.backgroundEv != 0.0f) value["environment"]["backgroundEv"] = env.backgroundEv;
     if (!env.skyboxAsset.empty()) value["environment"]["skyboxAsset"] = env.skyboxAsset;

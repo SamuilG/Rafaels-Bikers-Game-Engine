@@ -79,7 +79,13 @@ void main() {
         }
         vec4 sky;
         float coverage;
-        vec3 local = gatherIrradiance(world, n, true, sky, coverage);
+        vec3 towardEye = vec3(0);
+        if (grid.eye.w > 0.0) {
+            vec3 toCamera = grid.eye.xyz - world;
+            float distanceSquared = dot(toCamera, toCamera);
+            if (distanceSquared > 1e-12) towardEye = toCamera * inversesqrt(distanceSquared);
+        }
+        vec3 local = gatherIrradiance(world, n, towardEye, true, sky, coverage);
         if (pc.flags.z != 0u) local += emitterLight(pixel, p.w, n);
         indirect = local * diffuse * base.a * grid.settings.w;
         if (traceSky()) {

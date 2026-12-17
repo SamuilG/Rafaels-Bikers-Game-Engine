@@ -415,6 +415,7 @@ struct Convergence {
         next.skyOnly = next.skyOcclusion = false;
         next.skyIntensity = 1.f; // Applied only at the receiver.
         next.intensity = 1.f;
+        next.viewBias = 0.f;
         if (!next.nearField) next.nearScale = next.nearBudget = 0.f;
         if (!dirty && inputs == next && irradiance == environment) return;
         ++epoch;
@@ -787,7 +788,9 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         }
         params.sky = {skyBlend, std::clamp(settings.skyIntensity, 0.f, DdgiSettings::kMaxIntensity),
             skyClamp, volume.skyDistance};
-        params.eye = scene.cameraPos;
+        const float viewBias = std::isfinite(settings.viewBias)
+            ? std::clamp(settings.viewBias, 0.f, DdgiSettings::kMaxViewBias) : 0.f;
+        params.eye = glm::vec4(glm::vec3(scene.cameraPos), viewBias);
         params.spacing = glm::vec4(grid.spacing, std::clamp(settings.radianceClamp, 0.1f, 100.f));
         params.counts = glm::uvec4(grid.counts, perProbe);
         const auto lights = std::min(scene.lightCount, 16u);

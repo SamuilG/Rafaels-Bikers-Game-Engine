@@ -13,6 +13,7 @@
 #include "Runtime/AudioSystem/AudioSystem.hpp"
 #include "Runtime/Input/InputSystem.hpp"
 #include "Runtime/Physics/PhysicsSystem.hpp"
+#include "Runtime/UI/SceneNumericBaseline.hpp"
 #include "Runtime/UserState/GameplayState.hpp"
 #include <Jolt/Physics/Body/BodyFilter.h>
 #include <Jolt/Physics/Collision/CastResult.h>
@@ -25,6 +26,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -376,6 +378,49 @@ void TestModelResourceOwnership(Context& context) {
     std::puts("PASS 10 import/delete cycles return real VMA allocations to baseline; shared previews, instances and stable slots");
 }
 
+void TestSceneNumericBaseline(Context& context, const fs::path& outputDirectory) {
+    auto& scene = *context.authoring;
+    auto& renderer = *context.renderer;
+    const auto sun = scene.get_world().lookup("MainSun");
+    const auto initialSettings = renderer.GetRenderSettings();
+    const auto initialLight = sun.get<LightComponent>();
+    const auto* initial = scene_numeric_baseline::Render();
+    Require(initial && initial->taaHistoryWeight == initialSettings.taaHistoryWeight,
+        "Opening the scene did not initialize its numeric checkpoint");
+
+    auto settings = initialSettings;
+    settings.taaEnabled = false;
+    settings.taaHistoryWeight = 0.82f;
+    renderer.SetRenderSettings(settings);
+    auto light = initialLight;
+    light.intensity = 3.5f;
+    sun.set<LightComponent>(light);
+    Require(EngineUi::SaveProject(&scene, &renderer, Utf8(outputDirectory / "numeric-checkpoint.snapshot.json")),
+        "Cannot save the numeric checkpoint fixture");
+
+    settings.taaHistoryWeight = 0.66f;
+    renderer.SetRenderSettings(settings);
+    light.intensity = 7.0f;
+    sun.set<LightComponent>(light);
+    Require(!EngineUi::SaveProject(&scene, &renderer, Utf8(outputDirectory)),
+        "Saving a snapshot over a directory unexpectedly succeeded");
+    const auto* savedRender = scene_numeric_baseline::Render();
+    const auto* savedSun = scene_numeric_baseline::Entity(sun);
+    Require(savedRender && savedRender->taaHistoryWeight == 0.82f &&
+        savedSun && savedSun->light && savedSun->light->intensity == 3.5f,
+        "The successful save did not preserve numeric values before they were displayed");
+
+    flecs::world otherWorld;
+    const auto unrelated = otherWorld.make_alive(sun.id()).set<LightComponent>(light);
+    Require(!scene_numeric_baseline::Entity(unrelated),
+        "An entity in another world inherited a checkpoint with the same entity ID");
+
+    renderer.SetRenderSettings(initialSettings);
+    sun.set<LightComponent>(initialLight);
+    scene_numeric_baseline::Capture(&scene, &renderer);
+    std::puts("PASS saved numeric values survive later edits and stay scoped to the authoring world");
+}
+
 void SeedAuthoring(Context& context) {
     auto& scene = *context.authoring;
     auto& renderer = *context.renderer;
@@ -663,6 +708,7 @@ void TestPlayAndDocumentReopen(const fs::path& outputDirectory) {
         };
         Application application(std::move(options));
         // Application creates a hidden GLFW window; do not call ShowMainWindow.
+        TestSceneNumericBaseline(context, outputDirectory);
         TestGeometryPage(*context.renderer, outputDirectory);
         TestModelResourceOwnership(context);
         SeedAuthoring(context);
@@ -833,6 +879,70 @@ void TestSceneMenu(Context& context, const ProjectDescriptor& project) {
     std::cout << "[PASS] Recent Open selects a non-startup level through the actual menu and save/discard guard\n";
 }
 
+void TestGiPanel() {
+    const std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(1100, 1900);
+    io.DeltaTime = 1.0f / 60.0f;
+    unsigned char* atlas;
+    int atlasWidth, atlasHeight;
+    io.Fonts->GetTexDataAsRGBA32(&atlas, &atlasWidth, &atlasHeight);
+
+    RenderSettings render;
+    render.path = RenderPath::Deferred;
+    render.ssgi.enabled = true;
+    render.ddgi.enabled = true;
+    EditorState editor;
+    RenderCapabilities capabilities;
+    capabilities.rayQueryEnabled = true;
+    const auto frame = [&] {
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(600, 1900), ImGuiCond_Always);
+        EngineUi::DrawRenderSettings(render, {}, editor, capabilities, {}, false);
+        ImGui::Render();
+        Require(context->ErrorCountCurrentFrame == 0, "Render Settings produced an ImGui stack error");
+    };
+    const auto activate = [&](ImGuiID id) {
+        ImGui::ActivateItemByID(id);
+        frame(); frame();
+    };
+    frame(); frame();
+    auto* panel = ImGui::FindWindowByName("Render Settings###RenderSettings");
+    Require(panel && panel->Active, "Render Settings did not open");
+    const auto control = [&](const char* name) { activate(panel->GetID(name)); };
+    const auto method = [&](const char* name) {
+        control("##GiMethod");
+        const auto& popups = context->OpenPopupStack;
+        Require(!popups.empty() && popups.back().Window, "GI method selector did not open");
+        activate(popups.back().Window->GetID(name));
+    };
+
+    control("Enable GI");
+    Require(!render.giEnabled && render.ssgi.enabled && render.ddgi.enabled && !UsesScreenSpaceGi(render),
+        "Disabling GI lost its DDGI and SSGI fallback settings or left screen-space GI running");
+    control("Environment / IBL");
+    control("Image-based Lighting (IBL)");
+    Require(!render.iblEnabled && !render.giEnabled, "IBL must remain editable when GI is disabled");
+    control("Enable GI");
+    Require(render.giEnabled && render.ddgi.enabled && render.ssgi.enabled,
+        "Re-enabling GI did not resume the saved DDGI and SSGI fallback settings");
+
+    const auto screenMethod = [&](const char* label, ScreenSpaceGiMethod expected) {
+        method(label);
+        Require(render.ssgi.enabled && !render.ddgi.enabled && render.ssgi.method == expected,
+            std::string("Selected the wrong GI method: ") + label);
+    };
+    screenMethod("Ray march", ScreenSpaceGiMethod::RayMarch);
+    screenMethod("Visibility slices", ScreenSpaceGiMethod::VisibilitySlices);
+    screenMethod("Radiance Cascades (RC)", ScreenSpaceGiMethod::RadianceCascades);
+    method("DDGI");
+    Require(render.ddgi.enabled && render.ssgi.enabled && render.ssgi.method == ScreenSpaceGiMethod::RadianceCascades,
+        "DDGI selection did not retain the configured screen-space fallback");
+    std::cout << "[PASS] Render Settings GI master, all four methods and independent IBL\n";
+}
+
 void TestMultipleProjectScenes(const fs::path& outputDirectory) {
     // Package only an empty asset root. Neither level references external assets,
     // so the hidden Application can use the normal test host's shaders and fonts.
@@ -909,6 +1019,7 @@ void TestMultipleProjectScenes(const fs::path& outputDirectory) {
         Require(simulated, "Standalone Demo exited before loading the startup level");
     }
     std::cout << "[PASS] Editor Play/Stop isolates a selected non-startup scene and Demo runs the saved startup scene\n";
+    TestGiPanel();
 }
 
 struct NativeContext {

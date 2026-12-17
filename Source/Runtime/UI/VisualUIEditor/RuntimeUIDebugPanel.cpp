@@ -1,3 +1,4 @@
+#include "../NumericFields.hpp"
 #include "RuntimeUIDebugPanel.hpp"
 
 #include <algorithm>
@@ -318,6 +319,7 @@ namespace engine {
         void DrawDebugPanel(DebugState& state,
                             UIManager& uiManager,
                             const GameFlowController& flow) {
+            const numeric_edit::DomainScope domain(numeric_edit::Domain::RuntimeUiDebug);
             // 选中目标如果已经被销毁就立刻清空，避免后面的查询拿到悬空指针。
             if (state.selectedElementId != 0 && !state.selectedScreenName.empty()) {
                 const UIScreen* selectedScreen = uiManager.GetScreen(state.selectedScreenName);
@@ -372,13 +374,14 @@ namespace engine {
             // ---------- 全局参数 ----------
             ImGui::Separator();
             ImGui::TextUnformatted("Runtime UI Parameters");
-            ImGui::SliderFloat("ui.globalScale", &settings.globalScale, 0.5f, 2.5f, "%.2f");
-            ImGui::SliderFloat("ui.hudOpacity", &settings.hudOpacity, 0.0f, 1.0f, "%.2f");
-            ImGui::SliderFloat("ui.speedTextScale", &settings.speedTextScale, 0.5f, 2.5f, "%.2f");
+            numeric_edit::SliderFloat("ui.globalScale", &settings.globalScale, 0.5f, 2.5f, "%.2f");
+            numeric_edit::SliderFloat("ui.hudOpacity", &settings.hudOpacity, 0.0f, 1.0f, "%.2f");
+            numeric_edit::SliderFloat("ui.speedTextScale", &settings.speedTextScale, 0.5f, 2.5f, "%.2f");
             ImGui::Checkbox("ui.showDebugHud", &settings.showDebugHud);
-            ImGui::SliderFloat("ui.animationSpeed", &settings.animationSpeed, 0.1f, 3.0f, "%.2f");
+            numeric_edit::SliderFloat("ui.animationSpeed", &settings.animationSpeed, 0.1f, 3.0f, "%.2f");
             if (ImGui::Button("Save Runtime UI Debug Settings")) {
-                EngineUi::LogPrint("[RuntimeUI] Debug settings save is not persistent yet. Current changes remain session-only.\n");
+                numeric_edit::Checkpoint(numeric_edit::Domain::RuntimeUiDebug);
+                EngineUi::LogPrint("[RuntimeUI] Debug settings saved for this session.\n");
             }
 
             // ---------- 数据上下文键值快照 ----------
@@ -446,8 +449,10 @@ namespace engine {
                     ImGui::Text("Font Size: %.1f", selectedElement->style.fontSize);
                     glm::vec4 tintColor = selectedElement->style.tintColor;
                     glm::vec4 textColor = selectedElement->style.textColor;
+                    ImGui::BeginDisabled();
                     ImGui::ColorEdit4("Tint Color", &tintColor.x, ImGuiColorEditFlags_NoInputs);
                     ImGui::ColorEdit4("Text Color", &textColor.x, ImGuiColorEditFlags_NoInputs);
+                    ImGui::EndDisabled();
 
                     ImGui::Separator();
                     ImGui::TextUnformatted("Bindings");

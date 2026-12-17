@@ -15,6 +15,7 @@ struct DdgiSettings {
     static constexpr float kMaxIntensity = 8.0f;
     static constexpr float kMaxHysteresis = 0.99f;
     static constexpr float kMaxNormalBias = 0.5f;
+    static constexpr float kMaxViewBias = 0.5f;
     static constexpr float kMinVisibilityPower = 1.0f, kMaxVisibilityPower = 6.0f;
     static constexpr float kMinRadianceClamp = 0.1f, kMaxRadianceClamp = 100.0f;
     static constexpr float kMinSize = 0.1f, kMaxSize = 10000.0f;
@@ -32,6 +33,7 @@ struct DdgiSettings {
     int probesPerFrame = 256;
     float hysteresis = 0.90f;
     float normalBias = 0.20f; // Fraction of probe spacing.
+    float viewBias = 0.0f; // Fraction of probe spacing, toward the camera at visible receivers.
     float visibilityPower = 3.0f;
     float radianceClamp = 12.0f;
     bool autoBounds = true;

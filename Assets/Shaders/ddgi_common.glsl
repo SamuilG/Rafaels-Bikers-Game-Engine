@@ -18,7 +18,7 @@ layout(std140, set = 0, binding = 6) uniform DdgiFrame {
     DdgiLight lights[16];
     uvec4 nearWork[256]; // low 16 bits physical id, next 7 bits sample rotation
     vec4 sky;          // takeover fraction, intensity, source clamp, scene trace distance
-    vec4 eye;
+    vec4 eye;          // camera position, receiver view bias in probe cells
 } grid;
 
 // The sign of the checked placement revision identifies dormant probes.

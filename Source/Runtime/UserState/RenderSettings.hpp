@@ -193,6 +193,7 @@ struct RenderSettings {
     EnvironmentLightingSettings environment;
     ToneMappingSettings toneMapping;
     EyeAdaptationSettings eyeAdaptation;
+    bool giEnabled = true; // Master gate; retain the selected method and its fallback while off.
     ScreenSpaceGiSettings ssgi;
     DdgiSettings ddgi;
     VolumetricLightingSettings volumetricLighting;
@@ -222,7 +223,10 @@ struct RenderSettings {
     bool operator==(const RenderSettings&) const = default;
 };
 inline bool UsesScreenSpaceGi(const RenderSettings& settings) {
-    return settings.path == RenderPath::Deferred && settings.ssgi.enabled;
+    return settings.path == RenderPath::Deferred && settings.giEnabled && settings.ssgi.enabled;
+}
+inline bool UsesDdgi(const RenderSettings& settings) {
+    return settings.path == RenderPath::Deferred && settings.giEnabled && settings.ddgi.enabled;
 }
 inline uint32_t RequestedSceneSamples(const RenderSettings& settings) {
     return settings.path == RenderPath::Deferred ? 1u : settings.msaaSamples;

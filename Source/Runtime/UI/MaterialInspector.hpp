@@ -1,5 +1,6 @@
 #pragma once
 
+#include "NumericFields.hpp"
 #include "../Scene/model_loader/engine_model.hpp"
 #include "SwitchLanguage.hpp"
 #include <imgui.h>
@@ -8,11 +9,14 @@
 #include <optional>
 
 namespace engine {
-inline bool DrawMaterialInspector(const EngineMaterial& source, std::optional<MaterialInstance>& authored) {
+inline bool DrawMaterialInspector(const EngineMaterial& source, std::optional<MaterialInstance>& authored,
+    const std::optional<MaterialInstance>* saved = nullptr) {
     ImGui::TextWrapped("%s", authored ? _SL("Material instance on this entity.") :
         source.fromGltf ? _SL("Using glTF factors. Editing affects this entity only.") :
             _SL("Using original shading. Editing creates an instance on this entity."));
     auto value = authored.value_or(MakeMaterialInstance(source));
+    const auto savedValue = saved ? saved->value_or(MakeMaterialInstance(source)) : MaterialInstance{};
+    const numeric_edit::BaselineScope baseline(value, saved ? &savedValue : nullptr);
     auto& p = value.properties;
     bool changed = false;
     const auto beginFields = [] {
@@ -34,29 +38,29 @@ inline bool DrawMaterialInspector(const EngineMaterial& source, std::optional<Ma
     if (beginFields()) {
         row("Base color");
         // Alpha and cutout behavior stay with the source mesh.
-        changed |= ImGui::ColorEdit3("##BaseColor", &value.baseColorFactor.x, colorFlags);
+        changed |= numeric_edit::ColorEdit3("##BaseColor", &value.baseColorFactor.x, colorFlags);
         row("Metallic");
-        changed |= ImGui::SliderFloat("##Metallic", &value.metallicFactor, 0, 1, "%.3f", clamp);
+        changed |= numeric_edit::SliderFloat("##Metallic", &value.metallicFactor, 0, 1, "%.3f", clamp);
         row("Roughness");
-        changed |= ImGui::SliderFloat("##Roughness", &value.roughnessFactor, 0, 1, "%.3f", clamp);
+        changed |= numeric_edit::SliderFloat("##Roughness", &value.roughnessFactor, 0, 1, "%.3f", clamp);
         ImGui::BeginDisabled(source.normalTexture < 0);
         row("Normal scale");
-        changed |= ImGui::DragFloat("##NormalScale", &p.normalScale, 0.02f);
+        changed |= numeric_edit::DragFloat("##NormalScale", &p.normalScale, 0.02f);
         ImGui::EndDisabled();
         ImGui::BeginDisabled(source.occlusionTexture < 0);
         row("AO strength");
-        changed |= ImGui::SliderFloat("##AO", &p.occlusionStrength, 0, 1, "%.3f", clamp);
+        changed |= numeric_edit::SliderFloat("##AO", &p.occlusionStrength, 0, 1, "%.3f", clamp);
         ImGui::EndDisabled();
         row("Emission color");
-        changed |= ImGui::ColorEdit3("##EmissionColor", &value.emissiveFactor.x, colorFlags | ImGuiColorEditFlags_HDR);
+        changed |= numeric_edit::ColorEdit3("##EmissionColor", &value.emissiveFactor.x, colorFlags | ImGuiColorEditFlags_HDR);
         row("Emission strength");
-        changed |= ImGui::DragFloat("##Emission", &p.emissiveStrength, 0.05f, 0, FLT_MAX, "%.2f", clamp);
+        changed |= numeric_edit::DragFloat("##Emission", &p.emissiveStrength, 0.05f, 0, FLT_MAX, "%.2f", clamp);
         row("IOR");
-        changed |= ImGui::DragFloat("##IOR", &p.ior, 0.005f, 1, FLT_MAX, "%.3f", clamp);
+        changed |= numeric_edit::DragFloat("##IOR", &p.ior, 0.005f, 1, FLT_MAX, "%.3f", clamp);
         row("Specular strength");
-        changed |= ImGui::SliderFloat("##Specular", &p.specularFactor, 0, 1, "%.3f", clamp);
+        changed |= numeric_edit::SliderFloat("##Specular", &p.specularFactor, 0, 1, "%.3f", clamp);
         row("Specular color");
-        changed |= ImGui::ColorEdit3("##SpecularColor", &p.specularColorFactor.x, colorFlags | ImGuiColorEditFlags_HDR);
+        changed |= numeric_edit::ColorEdit3("##SpecularColor", &p.specularColorFactor.x, colorFlags | ImGuiColorEditFlags_HDR);
         ImGui::EndTable();
     }
     ImGui::BeginDisabled(source.specularTexture < 0 && source.specularColorTexture < 0);
@@ -75,11 +79,11 @@ inline bool DrawMaterialInspector(const EngineMaterial& source, std::optional<Ma
     // editors so that even the narrow docked inspector can edit RGB values.
     const auto unit = [&](const char* label, const char* id, float& v) {
         row(label);
-        changed |= ImGui::SliderFloat(id, &v, 0, 1, "%.3f", clamp);
+        changed |= numeric_edit::SliderFloat(id, &v, 0, 1, "%.3f", clamp);
     };
     const auto color = [&](const char* label, const char* id, glm::vec3& v) {
         row(label);
-        changed |= ImGui::ColorEdit3(id, &v.x, colorFlags);
+        changed |= numeric_edit::ColorEdit3(id, &v.x, colorFlags);
     };
     const auto group = [&](const char* label, auto controls, auto hint) {
         if (!ImGui::TreeNodeEx(label, ImGuiTreeNodeFlags_SpanAvailWidth, "%s", _SL(label))) return;
@@ -96,7 +100,7 @@ inline bool DrawMaterialInspector(const EngineMaterial& source, std::optional<Ma
         unit("Roughness", "##CoatRoughness", p.clearcoatRoughness);
         ImGui::BeginDisabled(!p.useExtensionTextures || source.clearcoatNormalTexture < 0);
         row("Normal scale");
-        changed |= ImGui::DragFloat("##CoatNormal", &p.clearcoatNormalScale, 0.02f);
+        changed |= numeric_edit::DragFloat("##CoatNormal", &p.clearcoatNormalScale, 0.02f);
         ImGui::EndDisabled();
     }, noHint);
     group("Sheen", [&] {
@@ -109,8 +113,10 @@ inline bool DrawMaterialInspector(const EngineMaterial& source, std::optional<Ma
         unit("Strength", "##Anisotropy", p.anisotropyStrength);
         row("Rotation (deg)");
         float degrees = glm::degrees(p.anisotropyRotation);
-        if (ImGui::DragFloat("##AnisotropyAngle", &degrees, 0.5f, 0, 0, "%.1f")) {
-            p.anisotropyRotation = glm::radians(degrees);
+        const float savedDegrees = glm::degrees(savedValue.properties.anisotropyRotation);
+        const numeric_edit::BaselineScope angleBaseline(degrees, saved ? &savedDegrees : nullptr);
+        if (numeric_edit::DragFloat("##AnisotropyAngle", &degrees, 0.5f, 0, 0, "%.1f")) {
+            p.anisotropyRotation = numeric_edit::WasRestored() && saved ? savedValue.properties.anisotropyRotation : glm::radians(degrees);
             changed = true;
         }
     }, noHint);
@@ -125,9 +131,9 @@ inline bool DrawMaterialInspector(const EngineMaterial& source, std::optional<Ma
         changed |= ImGui::Combo("##HeightSource", &p.heightSource, channels, IM_ARRAYSIZE(channels));
         ImGui::BeginDisabled(!source.HasHeightSource(p));
         row("UV scale");
-        changed |= ImGui::SliderFloat("##ParallaxScale", &p.parallaxScale, 0, 0.2f, "%.4f", clamp);
+        changed |= numeric_edit::SliderFloat("##ParallaxScale", &p.parallaxScale, 0, 0.2f, "%.4f", clamp);
         row("Steps");
-        changed |= ImGui::SliderInt("##ParallaxSteps", &p.parallaxSteps, 8, 64, "%d", clamp);
+        changed |= numeric_edit::SliderInt("##ParallaxSteps", &p.parallaxSteps, 8, 64, "%d", clamp);
         ImGui::EndDisabled();
     }, [&] {
         if (!source.HasHeightSource(p)) ImGui::TextWrapped("%s", _SL("Height map unavailable. Choose an existing texture channel or enable extension maps."));
@@ -135,10 +141,10 @@ inline bool DrawMaterialInspector(const EngineMaterial& source, std::optional<Ma
     group("Glass / volume", [&] {
         unit("Transmission", "##Transmission", p.transmissionFactor);
         row("Thickness");
-        changed |= ImGui::DragFloat("##Thickness", &p.thickness, 0.005f, 0, FLT_MAX, "%.4f", clamp);
+        changed |= numeric_edit::DragFloat("##Thickness", &p.thickness, 0.005f, 0, FLT_MAX, "%.4f", clamp);
         color("Absorption tint", "##AttenuationColor", p.attenuationColor);
         row("Attenuation dist.");
-        changed |= ImGui::DragFloat("##AttenuationDistance", &p.attenuationDistance, 0.01f, 0, FLT_MAX, "%.4f", clamp);
+        changed |= numeric_edit::DragFloat("##AttenuationDistance", &p.attenuationDistance, 0.01f, 0, FLT_MAX, "%.4f", clamp);
     }, [] {
         ImGui::TextWrapped("%s", _SL("Glass uses the base IOR. Zero thickness gives a thin sheet. Zero distance disables absorption."));
     });
@@ -146,21 +152,22 @@ inline bool DrawMaterialInspector(const EngineMaterial& source, std::optional<Ma
         unit("Strength", "##Subsurface", p.subsurfaceFactor);
         color("Scatter tint", "##ScatterColor", p.subsurfaceColor);
         row("Radius (world)");
-        changed |= ImGui::DragFloat("##ScatterRadius", &p.subsurfaceRadius, 0.001f, 0.00001f, FLT_MAX, "%.5f", clamp);
+        changed |= numeric_edit::DragFloat("##ScatterRadius", &p.subsurfaceRadius, 0.001f, 0.00001f, FLT_MAX, "%.5f", clamp);
     }, noHint);
     group("Iridescence", [&] {
         unit("Strength", "##Iridescence", p.iridescenceFactor);
         row("Film IOR");
-        changed |= ImGui::DragFloat("##FilmIor", &p.iridescenceIor, 0.005f, 1, FLT_MAX, "%.3f", clamp);
+        changed |= numeric_edit::DragFloat("##FilmIor", &p.iridescenceIor, 0.005f, 1, FLT_MAX, "%.3f", clamp);
         ImGui::BeginDisabled(!p.useExtensionTextures || source.iridescenceThicknessTexture < 0);
         row("Min (nm)");
-        if (ImGui::DragFloat("##FilmMin", &p.iridescenceThicknessMin, 1, 0, FLT_MAX, "%.1f", clamp)) {
-            p.iridescenceThicknessMin = std::min(p.iridescenceThicknessMin, p.iridescenceThicknessMax);
+        if (numeric_edit::DragFloat("##FilmMin", &p.iridescenceThicknessMin, 1, 0, FLT_MAX, "%.1f", clamp)) {
+            if (numeric_edit::WasRestored()) p.iridescenceThicknessMax = std::max(p.iridescenceThicknessMax, p.iridescenceThicknessMin);
+            else p.iridescenceThicknessMin = std::min(p.iridescenceThicknessMin, p.iridescenceThicknessMax);
             changed = true;
         }
         ImGui::EndDisabled();
         row("Max (nm)");
-        if (ImGui::DragFloat("##FilmMax", &p.iridescenceThicknessMax, 1, 0, FLT_MAX, "%.1f", clamp)) {
+        if (numeric_edit::DragFloat("##FilmMax", &p.iridescenceThicknessMax, 1, 0, FLT_MAX, "%.1f", clamp)) {
             p.iridescenceThicknessMin = std::min(p.iridescenceThicknessMin, p.iridescenceThicknessMax);
             changed = true;
         }

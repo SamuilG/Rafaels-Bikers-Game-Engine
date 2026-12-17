@@ -99,6 +99,7 @@ namespace lut = labut2;
 // ================= UI System =================
 #include "../UI/ui.hpp"
 #include "../UI/EngineUi.hpp"
+#include "../UI/NumericFields.hpp"
 #include "../UI/EditorTheme.hpp"
 #include "../UI/SceneViewport.hpp"
 #include "../UI/EditorViewportRouting.hpp"
@@ -2111,7 +2112,7 @@ namespace engine {
             const auto rayView = defaultMode && !restrictedPlayerView
                 ? mState->editor.rayQueryView : RayQueryView::Off;
             const bool requestDdgi = defaultMode && !restrictedPlayerView && rayView == RayQueryView::Off &&
-                mState->render.path == RenderPath::Deferred && mState->render.ddgi.enabled;
+                UsesDdgi(mState->render);
             const bool rayQueryActive = mRayQueryScene.Prepare(mWindow, mAllocator, mFrameIndex,
                 mCmdBuffers.size(), mRayQueryGeometry, rigidCandidates,
                 dlssActive ? mDlss.OutputExtent() : mSceneExtent, rayView,
@@ -2371,6 +2372,7 @@ namespace engine {
                     configuration.Add(settings.ddgi.counts); configuration.Add(settings.ddgi.raysPerProbe);
                     configuration.Add(settings.ddgi.probesPerFrame); configuration.Add(indirectOnly);
                     configuration.Add(settings.ddgi.intensity); configuration.Add(settings.ddgi.visibilityPower);
+                    configuration.Add(settings.ddgi.normalBias); configuration.Add(settings.ddgi.viewBias);
                     configuration.Add(settings.ddgi.classification); configuration.Add(settings.ddgi.relocation);
                     configuration.Add(settings.ddgi.multiBounce); configuration.Add(settings.ddgi.feedback);
                     configuration.Add(settings.ddgi.clearance);
