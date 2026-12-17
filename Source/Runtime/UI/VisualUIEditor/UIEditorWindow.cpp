@@ -9,6 +9,7 @@
 #include <deque>
 #include <filesystem>
 #include <format>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
@@ -24,6 +25,7 @@
 
 #include "../EngineUi.hpp"
 #include "../EditorTheme.hpp"
+#include "../NumericFields.hpp"
 #include "UICompiler.hpp"
 #include "VisualUIRuntime.hpp"
 
@@ -98,6 +100,7 @@ namespace engine {
         // 这里集中保存当前编辑的屏幕、选中节点、拖拽/缩放状态和文件对话框状态。
         struct UiEditorSession {
             std::unique_ptr<UIScreen> screen;
+            std::unique_ptr<UIScreen> savedScreen;
             std::filesystem::path currentPath;
             UIElementId selectedElementId = 0;
             UIElementId renameElementId = 0;
@@ -387,6 +390,11 @@ namespace engine {
             ApplyHistorySnapshot(session, snapshot);
             EngineUi::LogPrint("[UIEditor] Redo (undo stack: {}, redo stack: {})\n",
                 session.history.undoStack.size(), session.history.redoStack.size());
+        }
+
+        void CaptureSavedFields(UiEditorSession& session) {
+            session.savedScreen = UISerializer::LoadFromString(SnapshotCurrentScreen(session));
+            numeric_edit::Reset(numeric_edit::Domain::UiDocument);
         }
 
         void EnsureScreen(UiEditorSession& session) {
@@ -1940,18 +1948,8 @@ namespace engine {
         bool DrawVec2Editor(const char* label, glm::vec2& value) {
             ImGui::PushID(label);
             ImGui::TextUnformatted(label);
-
-            float values[2] = { value.x, value.y };
-            bool changed = false;
             ImGui::SetNextItemWidth(-1.0f);
-			//changed |= ImGui::InputFloat2("##Input", values, "%.3f");//输入框
-            ImGui::SetNextItemWidth(-1.0f);
-            changed |= ImGui::DragFloat2("##Drag", values, 1.0f, 0.0f, 0.0f, "%.3f");//拖拽框（可输入）
-
-            if (changed) {
-                value = glm::vec2(values[0], values[1]);
-            }
-
+            const bool changed = numeric_edit::DragFloat2("##Drag", &value.x, 1.0f, 0.0f, 0.0f, "%.3f");
             ImGui::PopID();
             return changed;
         }
@@ -1959,43 +1957,22 @@ namespace engine {
         bool DrawNormalizedVec2Editor(const char* label, glm::vec2& value) {
             ImGui::PushID(label);
             ImGui::TextUnformatted(label);
-
-            float values[2] = { value.x, value.y };
-            bool changed = false;
             ImGui::SetNextItemWidth(-1.0f);
-            //changed |= ImGui::InputFloat2("##Input", values, "%.3f");
-            ImGui::SetNextItemWidth(-1.0f);
-            changed |= ImGui::SliderFloat2("##Slider", values, 0.0f, 1.0f, "%.3f");
-
-            if (changed) {
-                value = glm::clamp(glm::vec2(values[0], values[1]), glm::vec2(0.0f), glm::vec2(1.0f));
-            }
-
+            const bool changed = numeric_edit::SliderFloat2("##Slider", &value.x, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
             ImGui::PopID();
             return changed;
         }
 
-        bool DrawFloatInputAndSlider(
+        bool DrawLabeledSlider(
             const char* label,
             float& value,
-            float inputStep,
             float sliderMin,
             float sliderMax,
             const char* format = "%.3f") {
             ImGui::PushID(label);
             ImGui::TextUnformatted(label);
-
-            bool changed = false;
-            float localValue = value;
             ImGui::SetNextItemWidth(-1.0f);
-            changed |= ImGui::InputFloat("##Input", &localValue, inputStep, inputStep * 10.0f, format);
-            ImGui::SetNextItemWidth(-1.0f);
-            changed |= ImGui::SliderFloat("##Slider", &localValue, sliderMin, sliderMax, format);
-
-            if (changed) {
-                value = localValue;
-            }
-
+            const bool changed = numeric_edit::SliderFloatUnclampedInput("##Slider", &value, sliderMin, sliderMax, format);
             ImGui::PopID();
             return changed;
         }
@@ -2017,13 +1994,7 @@ namespace engine {
         }
 
         bool DrawColorEditor(const char* label, glm::vec4& value) {
-            float values[4] = { value.x, value.y, value.z, value.w };
-            if (ImGui::ColorEdit4(label, values)) {
-                value = glm::vec4(values[0], values[1], values[2], values[3]);
-                return true;
-            }
-
-            return false;
+            return numeric_edit::ColorEdit4(label, &value.x);
         }
 
         float NormalizeWidgetValue(float value, float minValue, float maxValue) {
@@ -2316,6 +2287,7 @@ namespace engine {
                 return false;
             }
 
+            CaptureSavedFields(session);
             session.currentPath = normalizedPath;
             SetFileDialogPath(session, normalizedPath);
             // 保存成功后顺带触发运行时热刷新，让 F1 视图立刻看到最新 UI。
@@ -2338,6 +2310,7 @@ namespace engine {
 
             StopAnimationPreview(session, true);
             session.screen = std::move(loaded);
+            CaptureSavedFields(session);
             // 加载新文件后重置编辑期状态，避免拖拽 / 缩放残留到另一张 UI。
             session.currentPath = normalizedPath;
             session.selectedElementId = 0;
@@ -2792,7 +2765,7 @@ namespace engine {
             ImGui::Checkbox("Enabled", &element.enabled);
             ImGui::Checkbox("Interactable", &element.interactable);
             ImGui::Checkbox("Runtime Mutable", &element.runtimeMutable);
-            ImGui::InputInt("Z Order", &element.zOrder);
+            numeric_edit::InputInt("Z Order", &element.zOrder);
         }
 
         void DrawLayerInspector(UIElement& element) {
@@ -2824,7 +2797,7 @@ namespace engine {
             DrawNormalizedVec2Editor("Anchor Min", element.transform.anchorMin);
             DrawNormalizedVec2Editor("Anchor Max", element.transform.anchorMax);
             DrawNormalizedVec2Editor("Pivot", element.transform.pivot);
-            DrawFloatInputAndSlider("Rotation", element.transform.rotation, 0.1f, -360.0f, 360.0f, "%.1f");
+            DrawLabeledSlider("Rotation", element.transform.rotation, -360.0f, 360.0f, "%.1f");
             DrawVec2Editor("Scale", element.transform.scale);
         }
 
@@ -2894,7 +2867,7 @@ namespace engine {
 
             drawOverrideHeader("Opacity", element.style.overrides.opacity);
             ImGui::BeginDisabled(!element.style.overrides.opacity && !element.style.presetName.empty());
-            ImGui::SliderFloat("##Opacity", &element.style.opacity, 0.0f, 1.0f, "%.2f");
+            numeric_edit::SliderFloat("##Opacity", &element.style.opacity, 0.0f, 1.0f, "%.2f");
             ImGui::EndDisabled();
 
             drawOverrideHeader("Texture Path", element.style.overrides.texturePath);
@@ -2913,17 +2886,17 @@ namespace engine {
 
             drawOverrideHeader("Font Size", element.style.overrides.fontSize);
             ImGui::BeginDisabled(!element.style.overrides.fontSize && !element.style.presetName.empty());
-            DrawFloatInputAndSlider("##FontSize", element.style.fontSize, 0.5f, 4.0f, 128.0f, "%.1f");
+            DrawLabeledSlider("##FontSize", element.style.fontSize, 4.0f, 128.0f, "%.1f");
             ImGui::EndDisabled();
 
             drawOverrideHeader("Border Width", element.style.overrides.borderWidth);
             ImGui::BeginDisabled(!element.style.overrides.borderWidth && !element.style.presetName.empty());
-            DrawFloatInputAndSlider("##BorderWidth", element.style.borderWidth, 0.1f, 0.0f, 32.0f, "%.2f");
+            DrawLabeledSlider("##BorderWidth", element.style.borderWidth, 0.0f, 32.0f, "%.2f");
             ImGui::EndDisabled();
 
             drawOverrideHeader("Border Radius", element.style.overrides.borderRadius);
             ImGui::BeginDisabled(!element.style.overrides.borderRadius && !element.style.presetName.empty());
-            DrawFloatInputAndSlider("##BorderRadius", element.style.borderRadius, 0.5f, 0.0f, 128.0f, "%.1f");
+            DrawLabeledSlider("##BorderRadius", element.style.borderRadius, 0.0f, 128.0f, "%.1f");
             ImGui::EndDisabled();
 
             drawOverrideHeader("Border Color", element.style.overrides.borderColor);
@@ -3004,7 +2977,7 @@ namespace engine {
             return keys;
         }
 
-        void DrawBindingsInspector(UIScreen& screen, UIElement& element) {
+        void DrawBindingsInspector(UIScreen& screen, UIElement& element, const UIScreen* savedScreen) {
             ImGui::SeparatorText("Bindings");
 
             auto& bindings = screen.GetBindings();
@@ -3019,6 +2992,22 @@ namespace engine {
 
                 hasBinding = true;
                 ImGui::PushID(static_cast<int>(index));
+                const UIPropertyBinding* savedBinding = nullptr;
+                if (savedScreen) {
+                    const auto& savedBindings = savedScreen->GetBindings();
+                    if (savedBindings.size() == bindings.size() && savedBindings[index].targetElementId == binding.targetElementId) {
+                        savedBinding = &savedBindings[index];
+                    } else {
+                        const auto found = std::find_if(savedBindings.begin(), savedBindings.end(), [&](const UIPropertyBinding& saved) {
+                            return saved.targetElementId == binding.targetElementId &&
+                                saved.targetProperty == binding.targetProperty && saved.sourceKey == binding.sourceKey;
+                        });
+                        if (found != savedBindings.end()) {
+                            savedBinding = &*found;
+                        }
+                    }
+                }
+                const numeric_edit::BaselineScope baseline(binding, savedBinding);
 
                 const std::string header = std::format("Binding {}##binding{}", index + 1, index);
                 if (ImGui::CollapsingHeader(header.c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -3067,11 +3056,11 @@ namespace engine {
                     ImGui::Checkbox("Invert", &binding.invert);
                     ImGui::Checkbox("Use Min", &binding.hasMin);
                     if (binding.hasMin) {
-                        ImGui::InputFloat("Min", &binding.minValue, 0.1f, 1.0f, "%.3f");
+                        numeric_edit::InputFloat("Min", &binding.minValue, 0.1f, 1.0f, "%.3f");
                     }
                     ImGui::Checkbox("Use Max", &binding.hasMax);
                     if (binding.hasMax) {
-                        ImGui::InputFloat("Max", &binding.maxValue, 0.1f, 1.0f, "%.3f");
+                        numeric_edit::InputFloat("Max", &binding.maxValue, 0.1f, 1.0f, "%.3f");
                     }
 
                     ImGui::TextDisabled("Target Element ID: %llu", static_cast<unsigned long long>(binding.targetElementId));
@@ -3103,14 +3092,14 @@ namespace engine {
             }
         }
 
-        bool DrawAnimationValueEditor(const char* label, UIAnimationProperty property, UIValue& value) {
+        bool DrawAnimationValueEditor(const char* label, UIAnimationProperty property, UIValue& value, const UIValue* savedValue) {
             switch (property) {
             case UIAnimationProperty::Position:
             case UIAnimationProperty::Size:
             case UIAnimationProperty::Scale: {
-                glm::vec2 vec2Value = std::get_if<glm::vec2>(&value.data)
-                    ? *std::get_if<glm::vec2>(&value.data)
-                    : glm::vec2(0.0f);
+                const auto* current = std::get_if<glm::vec2>(&value.data);
+                glm::vec2 vec2Value = current ? *current : glm::vec2(0.0f);
+                const numeric_edit::BaselineScope baseline(vec2Value, savedValue ? std::get_if<glm::vec2>(&savedValue->data) : nullptr);
                 if (DrawVec2Editor(label, vec2Value)) {
                     value = UIValue(vec2Value);
                     return true;
@@ -3119,12 +3108,12 @@ namespace engine {
             }
             case UIAnimationProperty::Rotation:
             case UIAnimationProperty::Opacity: {
-                float floatValue = std::get_if<float>(&value.data)
-                    ? *std::get_if<float>(&value.data)
-                    : 0.0f;
+                const auto* current = std::get_if<float>(&value.data);
+                float floatValue = current ? *current : 0.0f;
+                const numeric_edit::BaselineScope baseline(floatValue, savedValue ? std::get_if<float>(&savedValue->data) : nullptr);
                 const float speed = property == UIAnimationProperty::Opacity ? 0.01f : 1.0f;
                 const char* format = property == UIAnimationProperty::Opacity ? "%.3f" : "%.2f";
-                if (ImGui::DragFloat(label, &floatValue, speed, -FLT_MAX, FLT_MAX, format)) {
+                if (numeric_edit::DragFloat(label, &floatValue, speed, -FLT_MAX, FLT_MAX, format)) {
                     value = UIValue(floatValue);
                     return true;
                 }
@@ -3133,10 +3122,10 @@ namespace engine {
             case UIAnimationProperty::BackgroundColor:
             case UIAnimationProperty::TintColor:
             case UIAnimationProperty::TextColor: {
-                glm::vec4 colorValue = std::get_if<glm::vec4>(&value.data)
-                    ? *std::get_if<glm::vec4>(&value.data)
-                    : glm::vec4(1.0f);
-                if (ImGui::ColorEdit4(label, &colorValue.x)) {
+                const auto* current = std::get_if<glm::vec4>(&value.data);
+                glm::vec4 colorValue = current ? *current : glm::vec4(1.0f);
+                const numeric_edit::BaselineScope baseline(colorValue, savedValue ? std::get_if<glm::vec4>(&savedValue->data) : nullptr);
+                if (DrawColorEditor(label, colorValue)) {
                     value = UIValue(colorValue);
                     return true;
                 }
@@ -3581,17 +3570,32 @@ namespace engine {
                 ImGui::TextDisabled("Select an element to generate presets.");
             }
 
+            const UIAnimationClip* savedClip = nullptr;
+            if (selectedClip && session.savedScreen) {
+                const auto& savedClips = session.savedScreen->GetAnimationClips();
+                const auto found = std::find_if(savedClips.begin(), savedClips.end(), [&](const UIAnimationClip& saved) {
+                    return saved.name == selectedClip->name;
+                });
+                if (found != savedClips.end()) {
+                    savedClip = &*found;
+                } else if (savedClips.size() == clips.size()) {
+                    savedClip = &savedClips[static_cast<std::size_t>(session.selectedAnimationClipIndex)];
+                }
+            }
+
             if (selectedClip) {
+                ImGui::PushID(session.selectedAnimationClipIndex);
+                const numeric_edit::BaselineScope baseline(*selectedClip, savedClip);
                 ImGui::SeparatorText("Selected Clip");
                 ImGui::InputText("Name", &selectedClip->name);
-                ImGui::DragFloat("Duration", &selectedClip->duration, 0.01f, 0.0f, 30.0f, "%.2f s");
+                numeric_edit::DragFloat("Duration", &selectedClip->duration, 0.01f, 0.0f, 30.0f, "%.2f s");
                 selectedClip->duration = std::max(0.0f, selectedClip->duration);
                 bool loopForever = selectedClip->loopCount == 0;
                 if (ImGui::Checkbox("Loop", &loopForever)) {
                     selectedClip->loopCount = loopForever ? 0 : std::max(1, selectedClip->loopCount);
                 }
                 if (!loopForever) {
-                    ImGui::DragInt("Loop Count", &selectedClip->loopCount, 1.0f, 1, 99);
+                    numeric_edit::DragInt("Loop Count", &selectedClip->loopCount, 1.0f, 1, 99);
                 }
                 ImGui::Checkbox("Play On Show", &selectedClip->playOnShow);
 
@@ -3638,6 +3642,7 @@ namespace engine {
                         ScrubAnimationPreview(session, session.animationPreviewTime);
                     }
                 }
+                ImGui::PopID();
             }
 
             ImGui::NextColumn();
@@ -3658,17 +3663,20 @@ namespace engine {
             if (ImGui::Button("Stop Preview")) {
                 StopAnimationPreview(session, true);
             }
-            ImGui::SameLine();
-            ImGui::SetNextItemWidth(180.0f);
-            ImGui::SliderFloat("Zoom", &session.animationTimelineZoom, 0.5f, 4.0f, "%.2fx");
-            ImGui::SameLine();
-            ImGui::TextDisabled("%d key(s) selected", static_cast<int>(session.selectedAnimationKeys.size()));
+            {
+                const numeric_edit::DomainScope workspace(numeric_edit::Domain::GameUiWorkspace);
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(180.0f);
+                numeric_edit::SliderFloat("Zoom", &session.animationTimelineZoom, 0.5f, 4.0f, "%.2fx");
+                ImGui::SameLine();
+                ImGui::TextDisabled("%d key(s) selected", static_cast<int>(session.selectedAnimationKeys.size()));
 
-            float previewTime = std::clamp(session.animationPreviewTime, 0.0f, std::max(0.0f, selectedClip->duration));
-            const float sliderMax = std::max(0.01f, selectedClip->duration);
-            if (ImGui::SliderFloat("Current Time", &previewTime, 0.0f, sliderMax, "%.2f s")) {
-                StopAnimationPreview(session, true);
-                ScrubAnimationPreview(session, previewTime);
+                float previewTime = std::clamp(session.animationPreviewTime, 0.0f, std::max(0.0f, selectedClip->duration));
+                const float sliderMax = std::max(0.01f, selectedClip->duration);
+                if (numeric_edit::SliderFloat("Current Time", &previewTime, 0.0f, sliderMax, "%.2f s")) {
+                    StopAnimationPreview(session, true);
+                    ScrubAnimationPreview(session, previewTime);
+                }
             }
 
             DrawAnimationTimeline(session, *selectedClip);
@@ -3703,11 +3711,65 @@ namespace engine {
 
             UIKeyframe* selectedKeyframe = GetSelectedAnimationKeyframe(session);
             if (selectedTrack && selectedKeyframe) {
+                const UIAnimationTrack* savedTrack = nullptr;
+                if (savedClip) {
+                    const auto found = std::find_if(savedClip->tracks.begin(), savedClip->tracks.end(), [&](const UIAnimationTrack& saved) {
+                        return saved.targetElementId == selectedTrack->targetElementId && saved.property == selectedTrack->property;
+                    });
+                    if (found != savedClip->tracks.end()) {
+                        savedTrack = &*found;
+                    }
+                }
+                const UIKeyframe* savedKeyframe = nullptr;
+                if (savedTrack) {
+                    const auto& savedKeys = savedTrack->keyframes;
+                    const auto byTime = std::find_if(savedKeys.begin(), savedKeys.end(), [&](const UIKeyframe& saved) {
+                        return saved.time == selectedKeyframe->time;
+                    });
+                    const auto matchesValue = [&](const UIKeyframe& saved) {
+                        return saved.easing == selectedKeyframe->easing && AreUIValuesEqual(saved.value, selectedKeyframe->value);
+                    };
+                    const auto byValue = std::find_if(savedKeys.begin(), savedKeys.end(), matchesValue);
+                    if (byTime != savedKeys.end()) {
+                        savedKeyframe = &*byTime;
+                    } else if (byValue != savedKeys.end() && std::none_of(std::next(byValue), savedKeys.end(), matchesValue)) {
+                        savedKeyframe = &*byValue;
+                    } else if (savedKeys.size() == selectedTrack->keyframes.size()) {
+                        savedKeyframe = &savedKeys[static_cast<std::size_t>(session.selectedAnimationKeyframeIndex)];
+                    }
+                }
+                ImGui::PushID(session.selectedAnimationClipIndex);
+                ImGui::PushID(session.selectedAnimationTrackIndex);
+                ImGui::PushID(savedKeyframe ? static_cast<int>(savedKeyframe - savedTrack->keyframes.data()) : session.selectedAnimationKeyframeIndex);
                 ImGui::SeparatorText("Selected Keyframe");
                 float keyframeTime = selectedKeyframe->time;
-                if (ImGui::DragFloat("Time", &keyframeTime, 0.01f, 0.0f, std::max(0.0f, selectedClip->duration), "%.2f s")) {
-                    selectedKeyframe->time = std::clamp(keyframeTime, 0.0f, std::max(0.0f, selectedClip->duration));
-                    SortTrackKeyframes(*selectedTrack);
+                const numeric_edit::BaselineScope baseline(keyframeTime, savedKeyframe ? &savedKeyframe->time : nullptr);
+                const float maxKeyTime = std::max(0.0f, selectedClip->duration);
+                if (numeric_edit::DragFloat("Time", &keyframeTime, 0.01f, 0.0f, maxKeyTime, "%.2f s")) {
+                    auto& keys = selectedTrack->keyframes;
+                    const int oldIndex = session.selectedAnimationKeyframeIndex;
+                    UIKeyframe edited = std::move(*selectedKeyframe);
+                    edited.time = numeric_edit::WasRestored() ? keyframeTime : std::clamp(keyframeTime, 0.0f, maxKeyTime);
+                    keys.erase(keys.begin() + oldIndex);
+                    const auto insertAt = std::lower_bound(keys.begin(), keys.end(), edited.time, [](const UIKeyframe& key, float time) {
+                        return key.time < time;
+                    });
+                    const auto inserted = keys.insert(insertAt, std::move(edited));
+                    const int newIndex = static_cast<int>(inserted - keys.begin());
+                    for (auto& key : session.selectedAnimationKeys) {
+                        if (key.trackIndex != session.selectedAnimationTrackIndex) {
+                            continue;
+                        }
+                        if (key.keyframeIndex == oldIndex) {
+                            key.keyframeIndex = newIndex;
+                        } else if (key.keyframeIndex > oldIndex && key.keyframeIndex <= newIndex) {
+                            --key.keyframeIndex;
+                        } else if (key.keyframeIndex >= newIndex && key.keyframeIndex < oldIndex) {
+                            ++key.keyframeIndex;
+                        }
+                    }
+                    session.selectedAnimationKeyframeIndex = newIndex;
+                    selectedKeyframe = &*inserted;
                     SyncAnimationSelection(session);
                     ScrubAnimationPreview(session, session.animationPreviewTime);
                 }
@@ -3726,7 +3788,7 @@ namespace engine {
                     ScrubAnimationPreview(session, session.animationPreviewTime);
                 }
 
-                if (DrawAnimationValueEditor("Value", selectedTrack->property, selectedKeyframe->value)) {
+                if (DrawAnimationValueEditor("Value", selectedTrack->property, selectedKeyframe->value, savedKeyframe ? &savedKeyframe->value : nullptr)) {
                     ScrubAnimationPreview(session, session.animationPreviewTime);
                 }
 
@@ -3734,6 +3796,9 @@ namespace engine {
                     DeleteSelectedAnimationKeys(session, *selectedClip);
                     selectedTrack = GetSelectedAnimationTrack(session);
                 }
+                ImGui::PopID();
+                ImGui::PopID();
+                ImGui::PopID();
             }
 
             ImGui::Columns(1);
@@ -3807,17 +3872,17 @@ namespace engine {
             if (DrawColorEditor("Disabled Color", button.disabledColor)) {
                 button.usePresetTransitionStyle = false;
             }
-            if (DrawFloatInputAndSlider("Normal Scale", button.normalScale, 0.01f, 0.5f, 2.0f, "%.2f")) {
+            if (DrawLabeledSlider("Normal Scale", button.normalScale, 0.5f, 2.0f, "%.2f")) {
                 button.usePresetTransitionStyle = false;
             }
-            if (DrawFloatInputAndSlider("Hover Scale", button.hoverScale, 0.01f, 0.5f, 2.0f, "%.2f")) {
+            if (DrawLabeledSlider("Hover Scale", button.hoverScale, 0.5f, 2.0f, "%.2f")) {
                 button.usePresetTransitionStyle = false;
             }
-            if (DrawFloatInputAndSlider("Pressed Scale", button.pressedScale, 0.01f, 0.5f, 2.0f, "%.2f")) {
+            if (DrawLabeledSlider("Pressed Scale", button.pressedScale, 0.5f, 2.0f, "%.2f")) {
                 button.usePresetTransitionStyle = false;
             }
          
-            if (DrawFloatInputAndSlider("Transition Duration", button.transitionDuration, 0.01f, 0.01f, 1.0f, "%.2f s")) {
+            if (DrawLabeledSlider("Transition Duration", button.transitionDuration, 0.01f, 1.0f, "%.2f s")) {
                 button.usePresetTransitionStyle = false;
             }
             ImGui::EndDisabled();
@@ -3827,24 +3892,38 @@ namespace engine {
             ImGui::InputText("onClick", &button.events.onClick);
         }
 
-        void DrawSliderInspector(UISlider& slider) {
+        void DrawBoundedValue(float& value, float& minValue, float& maxValue, const float* savedValue, bool wholeNumbers = false) {
+            DrawLabeledSlider("Min Value", minValue, -1000.0f, 1000.0f, "%.2f");
+            DrawLabeledSlider("Max Value", maxValue, -1000.0f, 1000.0f, "%.2f");
+            if (maxValue < minValue) {
+                std::swap(minValue, maxValue);
+            }
+
+            const float firstWholeNumber = std::ceil(minValue);
+            const float lastWholeNumber = std::floor(maxValue);
+            const auto constrain = [&](float input) {
+                if (wholeNumbers && firstWholeNumber <= lastWholeNumber) {
+                    return std::clamp(std::round(input), firstWholeNumber, lastWholeNumber);
+                }
+                return std::clamp(input, minValue, maxValue);
+            };
+            value = constrain(value);
+            const float boundedSaved = savedValue ? constrain(*savedValue) : 0.0f;
+            const numeric_edit::BaselineScope baseline(value, savedValue ? &boundedSaved : nullptr);
+            if (numeric_edit::SliderFloat("Value", &value, minValue, maxValue, "%.2f", ImGuiSliderFlags_AlwaysClamp)) {
+                value = constrain(value);
+            }
+        }
+
+        void DrawSliderInspector(UISlider& slider, const UISlider* saved) {
             ImGui::SeparatorText("Slider");
-            DrawFloatInputAndSlider("Min Value", slider.minValue, 0.1f, -1000.0f, 1000.0f, "%.2f");
-            DrawFloatInputAndSlider("Max Value", slider.maxValue, 0.1f, -1000.0f, 1000.0f, "%.2f");
-            DrawFloatInputAndSlider("Value", slider.value, 0.1f, slider.minValue, std::max(slider.minValue, slider.maxValue), "%.2f");
             ImGui::Checkbox("Whole Numbers", &slider.wholeNumbers);
+            DrawBoundedValue(slider.value, slider.minValue, slider.maxValue, saved ? &saved->value : nullptr, slider.wholeNumbers);
             DrawColorEditor("Fill Color", slider.fillColor);
             DrawColorEditor("Handle Color", slider.handleColor);
             DrawAssetPathCombo("Fill Image", slider.fillImagePath, GetTextureAssetPaths(), "<None>");
             DrawAssetPathCombo("Handle Image", slider.handleImagePath, GetTextureAssetPaths(), "<None>");
             ImGui::InputText("onValueChanged", &slider.events.onValueChanged);
-            if (slider.maxValue < slider.minValue) {
-                std::swap(slider.minValue, slider.maxValue);
-            }
-            slider.value = std::clamp(slider.value, slider.minValue, slider.maxValue);
-            if (slider.wholeNumbers) {
-                slider.value = std::round(slider.value);
-            }
         }
 
         void DrawToggleInspector(UIToggle& toggle) {
@@ -3859,40 +3938,28 @@ namespace engine {
             ImGui::InputText("onValueChanged", &toggle.events.onValueChanged);
         }
 
-        void DrawProgressBarInspector(UIProgressBar& progressBar) {
+        void DrawProgressBarInspector(UIProgressBar& progressBar, const UIProgressBar* saved) {
             ImGui::SeparatorText("Progress Bar");
-            DrawFloatInputAndSlider("Min Value", progressBar.minValue, 0.1f, -1000.0f, 1000.0f, "%.2f");
-            DrawFloatInputAndSlider("Max Value", progressBar.maxValue, 0.1f, -1000.0f, 1000.0f, "%.2f");
-            DrawFloatInputAndSlider("Value", progressBar.value, 0.1f, progressBar.minValue, std::max(progressBar.minValue, progressBar.maxValue), "%.2f");
+            DrawBoundedValue(progressBar.value, progressBar.minValue, progressBar.maxValue, saved ? &saved->value : nullptr);
             ImGui::Checkbox("Show Percentage", &progressBar.showPercentage);
             DrawColorEditor("Fill Color", progressBar.fillColor);
-            if (progressBar.maxValue < progressBar.minValue) {
-                std::swap(progressBar.minValue, progressBar.maxValue);
-            }
-            progressBar.value = std::clamp(progressBar.value, progressBar.minValue, progressBar.maxValue);
         }
 
-        void DrawRadialProgressBarInspector(UIRadialProgressBar& radialProgressBar) {
+        void DrawRadialProgressBarInspector(UIRadialProgressBar& radialProgressBar, const UIRadialProgressBar* saved) {
             ImGui::SeparatorText("Radial Progress Bar");
-            DrawFloatInputAndSlider("Min Value", radialProgressBar.minValue, 0.1f, -1000.0f, 1000.0f, "%.2f");
-            DrawFloatInputAndSlider("Max Value", radialProgressBar.maxValue, 0.1f, -1000.0f, 1000.0f, "%.2f");
-            DrawFloatInputAndSlider("Value", radialProgressBar.value, 0.1f, radialProgressBar.minValue, std::max(radialProgressBar.minValue, radialProgressBar.maxValue), "%.2f");
+            DrawBoundedValue(radialProgressBar.value, radialProgressBar.minValue, radialProgressBar.maxValue, saved ? &saved->value : nullptr);
             ImGui::Checkbox("Show Percentage", &radialProgressBar.showPercentage);
             DrawColorEditor("Background Fill Color", radialProgressBar.backgroundFillColor);
             DrawColorEditor("Fill Color", radialProgressBar.fillColor);
-            DrawFloatInputAndSlider("Start Angle", radialProgressBar.startAngleDegrees, 1.0f, -360.0f, 360.0f, "%.1f deg");
-            DrawFloatInputAndSlider("Sweep Angle", radialProgressBar.sweepAngleDegrees, 1.0f, 0.0f, 360.0f, "%.1f deg");
-            DrawFloatInputAndSlider("Outer Radius Ratio", radialProgressBar.outerRadiusRatio, 0.01f, 0.05f, 1.0f, "%.2f");
-            DrawFloatInputAndSlider("Inner Radius Ratio", radialProgressBar.innerRadiusRatio, 0.01f, 0.05f, 0.98f, "%.2f");
+            DrawLabeledSlider("Start Angle", radialProgressBar.startAngleDegrees, -360.0f, 360.0f, "%.1f deg");
+            DrawLabeledSlider("Sweep Angle", radialProgressBar.sweepAngleDegrees, 0.0f, 360.0f, "%.1f deg");
+            DrawLabeledSlider("Outer Radius Ratio", radialProgressBar.outerRadiusRatio, 0.05f, 1.0f, "%.2f");
+            DrawLabeledSlider("Inner Radius Ratio", radialProgressBar.innerRadiusRatio, 0.05f, 0.98f, "%.2f");
             ImGui::Checkbox("Clockwise", &radialProgressBar.clockwise);
             DrawAssetPathCombo("Background Image", radialProgressBar.backgroundImagePath, GetTextureAssetPaths(), "<None>");
             ImGui::Checkbox("Tint Background Image", &radialProgressBar.tintBackgroundImage);
             DrawAssetPathCombo("Fill Image", radialProgressBar.fillImagePath, GetTextureAssetPaths(), "<None>");
             ImGui::Checkbox("Tint Fill Image", &radialProgressBar.tintFillImage);
-            if (radialProgressBar.maxValue < radialProgressBar.minValue) {
-                std::swap(radialProgressBar.minValue, radialProgressBar.maxValue);
-            }
-            radialProgressBar.value = std::clamp(radialProgressBar.value, radialProgressBar.minValue, radialProgressBar.maxValue);
             radialProgressBar.outerRadiusRatio = std::clamp(radialProgressBar.outerRadiusRatio, 0.05f, 1.0f);
             radialProgressBar.innerRadiusRatio = std::clamp(radialProgressBar.innerRadiusRatio, 0.05f, 0.98f);
             radialProgressBar.sweepAngleDegrees = std::clamp(radialProgressBar.sweepAngleDegrees, 0.0f, 360.0f);
@@ -4136,11 +4203,14 @@ namespace engine {
         }
 
         void DrawToolbar(UiEditorSession& session) {
+            const numeric_edit::DomainScope workspace(numeric_edit::Domain::GameUiWorkspace);
             const auto& labels = GetResolutionLabels();
 
             if (ImGui::Button("New")) {
                 StopAnimationPreview(session, true);
                 session.screen = std::make_unique<UIScreen>("Untitled UI", ResolutionFromIndex(session.selectedResolution));
+                session.savedScreen.reset();
+                numeric_edit::Reset(numeric_edit::Domain::UiDocument);
                 session.currentPath.clear();
                 session.selectedElementId = session.screen->GetRootCanvas() ? session.screen->GetRootCanvas()->GetId() : 0;
                 session.draggedElementId = 0;
@@ -4242,7 +4312,7 @@ namespace engine {
 
             ImGui::SameLine();
             ImGui::SetNextItemWidth(110.0f);
-            ImGui::SliderFloat("Zoom", &session.zoomPercent, 25.0f, 300.0f, "%.0f%%");
+            numeric_edit::SliderFloat("Zoom", &session.zoomPercent, 25.0f, 300.0f, "%.0f%%");
 
             ImGui::SameLine();
             ImGui::Checkbox("Grid", &session.showGrid);
@@ -4252,7 +4322,7 @@ namespace engine {
 
             ImGui::SameLine();
             ImGui::SetNextItemWidth(110.0f);
-            ImGui::DragFloat("Grid Size", &session.gridSize, 1.0f, 1.0f, 200.0f, "%.0f px");
+            numeric_edit::DragFloat("Grid Size", &session.gridSize, 1.0f, 1.0f, 200.0f, "%.0f px");
         }
 
         void DrawFileDialog(UiEditorSession& session) {
@@ -4735,39 +4805,60 @@ namespace engine {
 
             UIElement* selected = GetSelectedElement(session);
             if (selected) {
+                const UIScreen* savedScreen = session.savedScreen.get();
+                const UIElement* saved = savedScreen ? savedScreen->FindById(selected->GetId()) : nullptr;
+                if (saved && saved->GetType() != selected->GetType()) {
+                    saved = nullptr;
+                }
+                const std::string id = std::to_string(selected->GetId());
+                ImGui::PushID(id.c_str());
                 ImGui::Text("Selected: %s", selected->GetName().c_str());
                 ImGui::Text("Type: %s", ToString(selected->GetType()).data());
                 ImGui::Text("Children: %d", static_cast<int>(selected->GetChildren().size()));
-                DrawBasicInspector(*selected);
-                DrawLayerInspector(*selected);
-                DrawTransformInspector(*selected);
-                DrawStyleInspector(*session.screen, *selected);
-                DrawBindingsInspector(*session.screen, *selected);
+                {
+                    const numeric_edit::BaselineScope baseline(*selected, saved);
+                    DrawBasicInspector(*selected);
+                    DrawLayerInspector(*selected);
+                    DrawTransformInspector(*selected);
+                    DrawStyleInspector(*session.screen, *selected);
+                }
+                DrawBindingsInspector(*session.screen, *selected, savedScreen);
 
+                auto drawWithBaseline = [&]<typename Element>(Element& element, auto draw) {
+                    const numeric_edit::BaselineScope baseline(element, dynamic_cast<const Element*>(saved));
+                    draw(element);
+                };
                 if (auto* text = dynamic_cast<UIText*>(selected)) {
-                    DrawTextInspector(*text);
+                    drawWithBaseline(*text, DrawTextInspector);
                 }
                 else if (auto* image = dynamic_cast<UIImage*>(selected)) {
-                    DrawImageInspector(*image);
+                    drawWithBaseline(*image, DrawImageInspector);
                 }
                 else if (auto* button = dynamic_cast<UIButton*>(selected)) {
-                    DrawButtonInspector(*session.screen, *button);
+                    drawWithBaseline(*button, [&](UIButton& element) { DrawButtonInspector(*session.screen, element); });
                 }
                 else if (auto* slider = dynamic_cast<UISlider*>(selected)) {
-                    DrawSliderInspector(*slider);
+                    const auto* savedSlider = dynamic_cast<const UISlider*>(saved);
+                    const numeric_edit::BaselineScope baseline(*slider, savedSlider);
+                    DrawSliderInspector(*slider, savedSlider);
                 }
                 else if (auto* toggle = dynamic_cast<UIToggle*>(selected)) {
-                    DrawToggleInspector(*toggle);
+                    drawWithBaseline(*toggle, DrawToggleInspector);
                 }
                 else if (auto* radialProgressBar = dynamic_cast<UIRadialProgressBar*>(selected)) {
-                    DrawRadialProgressBarInspector(*radialProgressBar);
+                    const auto* savedBar = dynamic_cast<const UIRadialProgressBar*>(saved);
+                    const numeric_edit::BaselineScope baseline(*radialProgressBar, savedBar);
+                    DrawRadialProgressBarInspector(*radialProgressBar, savedBar);
                 }
                 else if (auto* progressBar = dynamic_cast<UIProgressBar*>(selected)) {
-                    DrawProgressBarInspector(*progressBar);
+                    const auto* savedBar = dynamic_cast<const UIProgressBar*>(saved);
+                    const numeric_edit::BaselineScope baseline(*progressBar, savedBar);
+                    DrawProgressBarInspector(*progressBar, savedBar);
                 }
                 else if (auto* inputField = dynamic_cast<UIInputField*>(selected)) {
-                    DrawInputFieldInspector(*inputField);
+                    drawWithBaseline(*inputField, DrawInputFieldInspector);
                 }
+                ImGui::PopID();
             }
             else {
                 ImGui::TextDisabled("No UI element selected.");
@@ -4848,6 +4939,7 @@ namespace engine {
         }
 
         UiEditorSession& session = GetSession();
+        const numeric_edit::DomainScope numbers(numeric_edit::Domain::UiDocument);
         EnsureScreen(session);
         // 每帧重新统计输入捕获状态，由各个子窗口在绘制时逐步置位。
         session.wantsMouseCapture = false;
@@ -4957,6 +5049,8 @@ namespace engine {
         GetTexturePreviewResolver() = {};
         GetRuntimeUiFileChangedCallback() = {};
         GetSession() = UiEditorSession{};
+        numeric_edit::Reset(numeric_edit::Domain::UiDocument);
+        numeric_edit::Reset(numeric_edit::Domain::GameUiWorkspace);
         GetPreviewFontCache().clear();
         GetTextureAssetPathCache().clear();
         GetFontAssetPathCache().clear();

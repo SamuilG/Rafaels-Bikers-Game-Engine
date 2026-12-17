@@ -52,7 +52,7 @@ vec3 outgoing(vec3 point, vec3 n, vec3 diffuse, vec3 emission, bool detail,
     if (grid.feedback.x > 0.0 && !refreshLocal()) {
         vec4 sky;
         float coverage;
-        bounce = diffuse * grid.feedback.x * gatherIrradiance(point, n, detail, sky, coverage);
+        bounce = diffuse * grid.feedback.x * gatherIrradiance(point, n, vec3(0), detail, sky, coverage);
         if (traceSky() && !refreshSky()) skyBounce = diffuse * grid.feedback.x * sky.rgb * coverage;
         radiance += bounce;
     }

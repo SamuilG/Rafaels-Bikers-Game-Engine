@@ -125,6 +125,8 @@ static void ValidateDocuments() {
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["raysPerProbe"] = 129; }, "accepted too many rays per probe");
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["probesPerFrame"] = 0; }, "accepted a zero probe budget");
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["hysteresis"] = 1; }, "accepted frozen DDGI history");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["viewBias"] = -0.01; }, "accepted negative DDGI view bias");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["viewBias"] = 0.51; }, "accepted excessive DDGI view bias");
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["center"] = {0, 1}; }, "accepted a malformed DDGI center");
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["size"] = {10, 0, 4}; }, "accepted a zero DDGI volume");
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["adaptLargeScenes"] = 1; }, "accepted numeric large-scene adaptation");
@@ -203,6 +205,16 @@ static void ValidateDocuments() {
     const auto partialDdgi = DeserializeRenderSettings({{"ddgi", {{"enabled", true}}}});
     Require(partialDdgi.ddgi == DdgiSettings{.enabled = true} && !partialDdgi.ssgi.enabled,
         "partial DDGI configuration lost defaults or changed the SSGI switch");
+    Require(UsesDdgi(partialDdgi), "old enabled DDGI settings must bypass no master gate by default");
+    auto pausedGi = partialDdgi;
+    pausedGi.ssgi.enabled = true;
+    pausedGi.ssgi.method = ScreenSpaceGiMethod::RadianceCascades;
+    pausedGi.giEnabled = false;
+    const auto reopenedGi = DeserializeRenderSettings(SerializeRenderSettings(pausedGi));
+    Require(reopenedGi == pausedGi && !UsesDdgi(reopenedGi) && !UsesScreenSpaceGi(reopenedGi) && reopenedGi.iblEnabled,
+        "GI master off must survive a round trip, preserve the method and fallback, and leave IBL enabled");
+    Require(partialDdgi.ddgi.viewBias == 0.0f && !SerializeRenderSettings(partialDdgi).at("ddgi").contains("viewBias"),
+        "legacy DDGI settings acquired a receiver view offset");
     Require(partialDdgi.ddgi.relocation && partialDdgi.ddgi.classification && partialDdgi.ddgi.multiBounce &&
         partialDdgi.ddgi.feedback == 0.5f && partialDdgi.ddgi.clearance == 0.12f && !partialDdgi.ddgi.showProbes,
         "existing DDGI scenes must use the default placement and feedback settings");
@@ -495,6 +507,7 @@ static void SaveRoundTrip() {
     settings.ssgi.skyContribution = 0.7f;
     settings.ddgi = {.enabled = true, .indirectOnly = true, .intensity = 1.5f, .counts = {24, 10, 14},
         .raysPerProbe = 96, .probesPerFrame = 512, .hysteresis = 0.75f, .normalBias = 0.1f,
+        .viewBias = 0.25f,
         .visibilityPower = 4.0f, .radianceClamp = 16.0f, .autoBounds = false, .adaptLargeScenes = false,
         .center = {-2.25f, 7.5f, 0.75f}, .size = {18.5f, 12.0f, 14.75f},
         .relocation = false, .classification = false, .multiBounce = false, .feedback = 0.0f, .clearance = 0.35f,

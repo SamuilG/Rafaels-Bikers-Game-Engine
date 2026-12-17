@@ -1,5 +1,6 @@
 #include "Runtime/UI/EditorGizmoGeometry.hpp"
 #include "Runtime/UI/EditorGizmoToolbar.hpp"
+#include "Runtime/UI/NumericFields.hpp"
 #include <imgui_internal.h>
 #include <glm/gtc/type_ptr.hpp>
 #include <iostream>
@@ -218,8 +219,81 @@ void RealManipulatorDrag() {
     std::cout << "PASS real ImGuizmo mouse drags in world/local space and 0.5 m snapping\n";
 }
 
+void NumericInputsRestoreSavedValues() {
+    ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(420, 280);
+    io.DeltaTime = 1.0f / 60.0f;
+    io.Fonts->AddFontDefault();
+    unsigned char* atlas;
+    int width, height;
+    io.Fonts->GetTexDataAsRGBA32(&atlas, &width, &height);
+
+    float value = 2.f, saved = value;
+    bool slider = true, restored = false;
+    ImVec2 fieldPoint, restorePoint;
+    const auto frame = [&] {
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImVec2(420, 280));
+        ImGui::Begin("Numeric fields", nullptr, ImGuiWindowFlags_NoDecoration);
+        const numeric_edit::BaselineScope baseline(value, &saved);
+        const auto origin = ImGui::GetCursorScreenPos();
+        const float halfHeight = ImGui::GetFrameHeight() * 0.5f;
+        constexpr float fieldWidth = 175.f;
+        fieldPoint = ImVec2(origin.x + 65.f, origin.y + halfHeight);
+        restorePoint = ImVec2(origin.x + fieldWidth - halfHeight, origin.y + halfHeight);
+        ImGui::SetNextItemWidth(fieldWidth);
+        const bool changed = slider
+            ? numeric_edit::SliderFloat("##Slider", &value, 0.f, 10.f, "%.1f")
+            : numeric_edit::DragFloat("##Drag", &value, 0.2f, 0.f, 10.f, "%.1f");
+        restored = changed && numeric_edit::WasRestored();
+        ImGui::End();
+        ImGui::Render();
+    };
+    const auto move = [&](ImVec2 point) { io.AddMousePosEvent(point.x, point.y); frame(); };
+    const auto mouse = [&](bool down) { io.AddMouseButtonEvent(0, down); frame(); };
+    const auto click = [&] { mouse(true); mouse(false); };
+    const auto enter = [&](const char* text) {
+        io.AddInputCharactersUTF8(text);
+        frame();
+        io.AddKeyEvent(ImGuiKey_Enter, true);
+        frame();
+        io.AddKeyEvent(ImGuiKey_Enter, false);
+        frame();
+    };
+
+    frame();
+    move(fieldPoint);
+    click();
+    click();
+    enter("7.2");
+    Check(std::abs(value - 7.2f) < 0.001f, "double-click must allow typing into a slider");
+    move(restorePoint);
+    click();
+    Check(restored && value == 2.f, "restore must return the slider to its saved value");
+
+    slider = false;
+    saved = value = 4.f;
+    move(fieldPoint);
+    mouse(true);
+    move(ImVec2(fieldPoint.x + 15.f, fieldPoint.y));
+    mouse(false);
+    Check(value > 4.f, "numeric drag must still support pointer adjustment");
+    move(ImVec2(fieldPoint.x + 30.f, fieldPoint.y));
+    click();
+    enter("8.3");
+    Check(std::abs(value - 8.3f) < 0.001f, "click without dragging must allow typing into a drag field");
+    move(restorePoint);
+    click();
+    Check(restored && value == 4.f, "restore must use the latest saved value");
+    ImGui::DestroyContext();
+    std::cout << "PASS slider and drag typing, pointer adjustment and saved-value restore\n";
+}
+
 int main() {
-    try { LightGuidesMatchRendering(); FocusFitsCompleteBounds(); ManipulatorConfiguration(); RealToolbarInput(); RealManipulatorDrag(); }
+    try { LightGuidesMatchRendering(); FocusFitsCompleteBounds(); ManipulatorConfiguration(); RealToolbarInput(); RealManipulatorDrag(); NumericInputsRestoreSavedValues(); }
     catch (const std::exception& e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }
     std::cout << "All Scene Gizmo test groups passed.\n";
 }

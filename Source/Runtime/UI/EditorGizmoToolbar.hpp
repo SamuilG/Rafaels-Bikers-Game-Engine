@@ -1,5 +1,6 @@
 #pragma once
 
+#include "NumericFields.hpp"
 #include "../UserState/EditorState.hpp"
 #include "EditorTheme.hpp"
 #include "SwitchLanguage.hpp"
@@ -37,24 +38,26 @@ inline void DrawVisibilityOptions(EditorGizmoSettings& settings, bool& cameraIco
     ImGui::Checkbox("Light icons", &settings.lightIcons);
     ImGui::Checkbox("Light direction / range", &settings.lightGuides);
     ImGui::Checkbox("Particle icons", &settings.particleIcons);
-    ImGui::SliderFloat("Icon size", &settings.iconSize, 16, 48, "%.0f px", ImGuiSliderFlags_AlwaysClamp);
+    numeric_edit::SliderFloat("Icon size", &settings.iconSize, 16, 48, "%.0f px", ImGuiSliderFlags_AlwaysClamp);
     ImGui::BeginDisabled(!cameraFrustum);
     ImGui::Checkbox("Use camera far clip", &fullFrustum);
     ImGui::BeginDisabled(fullFrustum);
-    ImGui::SliderFloat("Frustum preview", &previewDistance, 0.5f, 30.0f, "%.1f m", ImGuiSliderFlags_AlwaysClamp);
+    numeric_edit::SliderFloat("Frustum preview", &previewDistance, 0.5f, 30.0f, "%.1f m", ImGuiSliderFlags_AlwaysClamp);
     ImGui::EndDisabled();
     ImGui::TextDisabled("Guide only; game lens is unchanged.");
     ImGui::EndDisabled();
     ImGui::EndDisabled();
     ImGui::Separator();
-    ImGui::SliderFloat("Handle size", &settings.handleSize, 0.07f, 0.25f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    numeric_edit::SliderFloat("Handle size", &settings.handleSize, 0.07f, 0.25f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 }
 
-inline void DrawSceneCameraSpeed(CameraController& camera) {
+inline void DrawSceneCameraSpeed(CameraController& camera, const EditorState* saved = nullptr) {
+    const numeric_edit::DomainScope domain(numeric_edit::Domain::Workspace);
     float speed = camera.State().moveSpeed;
+    const numeric_edit::BaselineScope baseline(speed, saved ? &saved->sceneCamera.State().moveSpeed : nullptr);
     ImGui::TextUnformatted(_SL("Free Move Speed"));
     ImGui::SetNextItemWidth(-FLT_MIN);
-    if (ImGui::SliderFloat("##SceneCameraMoveSpeed", &speed, CameraState::kMinMoveSpeed,
+    if (numeric_edit::SliderFloat("##SceneCameraMoveSpeed", &speed, CameraState::kMinMoveSpeed,
         CameraState::kMaxMoveSpeed, "%.2f m/s", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp))
         camera.SetMoveSpeed(speed);
 }
@@ -62,7 +65,9 @@ inline void DrawSceneCameraSpeed(CameraController& camera) {
 struct ToolbarResult { bool hovered = false; bool focus = false; bool alignedCamera = false; };
 // A dedicated strip reserves its own pixels; no controls float over pickable geometry.
 inline ToolbarResult DrawToolbar(EditorState& editor, bool canFocus, bool canTransform, bool moveOnly,
-    bool noScale, const CameraState* playerCamera) {
+    bool noScale, const CameraState* playerCamera, const EditorState* saved = nullptr) {
+    const numeric_edit::DomainScope domain(numeric_edit::Domain::Workspace);
+    const numeric_edit::BaselineScope baseline(editor, saved);
     ToolbarResult result;
     auto& settings = editor.gizmos;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(4, 3));
@@ -95,16 +100,16 @@ inline ToolbarResult DrawToolbar(EditorState& editor, bool canFocus, bool canTra
     if (ImGui::Button("Steps")) ImGui::OpenPopup("SnapSteps");
     if (ImGui::BeginPopup("SnapSteps")) {
         ImGui::TextUnformatted("Hold Ctrl while dragging to snap.");
-        ImGui::DragFloat("Move (m)", &settings.moveSnap, 0.1f, 0.001f, 1000, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-        ImGui::DragFloat("Rotate (deg)", &settings.rotateSnap, 1, 0.1f, 180, "%.1f", ImGuiSliderFlags_AlwaysClamp);
-        ImGui::DragFloat("Scale", &settings.scaleSnap, 0.01f, 0.001f, 10, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+        numeric_edit::DragFloat("Move (m)", &settings.moveSnap, 0.1f, 0.001f, 1000, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+        numeric_edit::DragFloat("Rotate (deg)", &settings.rotateSnap, 1, 0.1f, 180, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+        numeric_edit::DragFloat("Scale", &settings.scaleSnap, 0.01f, 0.001f, 10, "%.3f", ImGuiSliderFlags_AlwaysClamp);
         ImGui::EndPopup();
     }
     ImGui::SameLine();
     if (ImGui::Button(settings.visible ? "Gizmos" : "Gizmos (off)")) ImGui::OpenPopup("GizmoDisplay");
     if (ImGui::BeginPopup("GizmoDisplay")) {
         ImGui::SeparatorText(_SL("Scene Viewport Camera"));
-        DrawSceneCameraSpeed(editor.sceneCamera);
+        DrawSceneCameraSpeed(editor.sceneCamera, saved);
         ImGui::BeginDisabled(!playerCamera);
         if (ImGui::Button(_SL("Align to Player Camera")) && playerCamera && editor.sceneCamera.RequestFree()) {
             result.alignedCamera = editor.sceneCamera.SetFreeTransform(playerCamera->camera2world);

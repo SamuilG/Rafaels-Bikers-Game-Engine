@@ -7,6 +7,7 @@
 #include "../Event/EventSystem.hpp"
 #include "../Animation/AnimationSystem.hpp"
 #include "../AudioSystem/AudioSystem.hpp"
+#include "../UI/SceneNumericBaseline.hpp"
 #include "../UI/VisualUIEditor/RuntimeUiController.hpp"
 #include "../Project/ProjectDescriptor.hpp"
 #include "../Project/SceneDocument.hpp"
@@ -278,6 +279,8 @@ namespace engine {
         if (mOptions.editingProject) m_currentScene->RefreshEditorCameraPreview();
         RefreshGameCameraEntity();
         animationSystem->Update(0.0f);
+        if (mOptions.editingProject && !mEditorPlaySession)
+            scene_numeric_baseline::Capture(sceneManager, renderSystem, &mState.editor);
     }
 
     void Application::ApplySceneWorkspace(bool restoreRenderSettings, const nlohmann::json* startupDocument) {

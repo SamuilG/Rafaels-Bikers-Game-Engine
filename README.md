@@ -26,6 +26,11 @@ Install Visual Studio with the **Desktop development with C++** workload and a W
 
 Open (or reload) `EngineWorkspace.slnx` in Visual Studio 2026, select `Debug | x64`, and build the solution. `Debug` and `Release` are build configurations; Editor and Demo are separate application targets. The default startup project is **Demo**.
 
+After a pull or branch switch that adds, removes or renames source files or
+shaders, run Premake again with the same options and reload the solution.
+Visual Studio's **Rebuild** uses the existing project file list. To check for
+missing inputs before building, run `Tests/Build/verify-targets.ps1` below.
+
 Premake enables Vulkan DLSS when it finds a complete Windows SDK in
 `Intermediate/ThirdParty/DLSS` or a versioned `DLSS-*` directory under
 `Intermediate/ThirdParty`. Use `--dlss-sdk=<path>` for another SDK location

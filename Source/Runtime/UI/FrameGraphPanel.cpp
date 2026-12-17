@@ -1,3 +1,4 @@
+#include "NumericFields.hpp"
 #include "EngineUi.hpp"
 #include "../Renderer/FrameGraph.hpp"
 #include "../Renderer/FrameGraphProfiling.hpp"
@@ -375,6 +376,7 @@ void DrawGpuTimings(const Graph& graph) {
 
 void EngineUi::ResetFrameGraphPanel() { state = PanelState{}; }
 void EngineUi::DrawFrameGraph(EditorState& editor, const FrameGraph& capture) {
+    const numeric_edit::DomainScope domain(numeric_edit::Domain::Workspace);
     if (!editor.showFrameGraph) return;
     ImGui::SetNextWindowSize({1100, 720}, ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Frame Graph###FrameGraph", &editor.showFrameGraph)) { ImGui::End(); return; }
@@ -391,7 +393,7 @@ void EngineUi::DrawFrameGraph(EditorState& editor, const FrameGraph& capture) {
     ImGui::BeginDisabled(state.pass < 0 && state.texture < 0);
     if (ImGui::Button("Focus selection")) state.focus = true;
     ImGui::EndDisabled();
-    ImGui::SameLine(); ImGui::SetNextItemWidth(100); ImGui::SliderFloat("Zoom", &state.zoom, 0.06f, 1.8f, "%.2f");
+    ImGui::SameLine(); ImGui::SetNextItemWidth(100); numeric_edit::SliderFloat("Zoom", &state.zoom, 0.06f, 1.8f, "%.2f");
     ImGui::Checkbox("Ordering edges", &state.ordering);
     ImGui::SameLine(); ImGui::Checkbox("Unused RTs", &state.unused);
     state.filter.Draw("Search Pass / RT", 240);

@@ -32,7 +32,7 @@ vec2 moments(uint id, vec3 direction) {
     return mix(mix(a,b,f.x), mix(c,d,f.x), f.y);
 }
 
-vec4 gatherLevel(vec3 world, vec3 n, vec3 cells, bool detail, out vec4 sky, out float coverage) {
+vec4 gatherLevel(vec3 world, vec3 n, vec3 towardEye, vec3 cells, bool detail, out vec4 sky, out float coverage) {
     vec3 upper = vec3(grid.counts.xyz) - 1.0;
     vec3 spacing = levelSpacing(detail);
     vec3 localN = gridVector(n) / spacing;
@@ -41,7 +41,18 @@ vec4 gatherLevel(vec3 world, vec3 n, vec3 cells, bool detail, out vec4 sky, out 
     if (largeScene()) normalStep = min(normalStep, grid.basis.w);
     float bias = grid.settings.y * normalStep;
     vec3 biased = world + n * bias;
-    vec3 q = clamp(cells + localN * bias, vec3(0), upper);
+    vec3 q = cells + localN * bias;
+    // A view offset applies only to visible receivers. Feedback passes zero
+    // so the cached world-space lighting does not depend on a camera pose.
+    if (any(notEqual(towardEye, vec3(0)))) {
+        vec3 localView = gridVector(towardEye) / spacing;
+        float viewStep = 1.0 / length(localView);
+        if (largeScene()) viewStep = min(viewStep, grid.basis.w);
+        float viewBias = grid.eye.w * viewStep;
+        biased += towardEye * viewBias;
+        q += localView * viewBias;
+    }
+    q = clamp(q, vec3(0), upper);
     ivec3 lo = min(ivec3(q), ivec3(upper) - 1);
     vec3 f = q - vec3(lo);
     vec2 texel = octEncode(n) * 4.0 + 3.5;
@@ -94,7 +105,7 @@ vec4 gatherLevel(vec3 world, vec3 n, vec3 cells, bool detail, out vec4 sky, out 
     return vec4(average * average, confidence);
 }
 
-vec3 gatherIrradiance(vec3 world, vec3 n, bool allowDetail, out vec4 sky, out float coverage) {
+vec3 gatherIrradiance(vec3 world, vec3 n, vec3 towardEye, bool allowDetail, out vec4 sky, out float coverage) {
     sky = vec4(0);
     coverage = 0.0;
     vec3 p = gridVector(world);
@@ -117,7 +128,7 @@ vec3 gatherIrradiance(vec3 world, vec3 n, bool allowDetail, out vec4 sky, out fl
         vec3 blend = smoothstep(vec3(0.0), min(vec3(1.75), upper * 0.5), distanceToEdge);
         float weight = blend.x * blend.y * blend.z;
         if (weight > 0.0) {
-            local = gatherLevel(world, n, q, true, localSky, localCoverage);
+            local = gatherLevel(world, n, towardEye, q, true, localSky, localCoverage);
             local.a *= weight;
             // The fine grid can follow a receiver above the robust height
             // range of the large fixed grid, including an elevated track.
@@ -130,7 +141,7 @@ vec3 gatherIrradiance(vec3 world, vec3 n, bool allowDetail, out vec4 sky, out fl
         }
     }
     if (fade <= 0.0) return vec3(0);
-    vec4 coarse = gatherLevel(world, n, cells, false, sky, coverage);
+    vec4 coarse = gatherLevel(world, n, towardEye, cells, false, sky, coverage);
     if (largeScene()) {
         float fixedWeight = fade * (1.0 - local.a);
         float fixedSky = coverage * fixedWeight;

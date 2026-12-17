@@ -90,7 +90,7 @@ foreach ($name in $targetNames) {
     $sourceFiles = @()
     foreach ($compile in (Get-Nodes $project '/msb:Project/msb:ItemGroup/msb:ClCompile[@Include]')) {
         $absolute = Resolve-ProjectPath $compile.GetAttribute('Include') $name 'Debug'
-        Assert-Target (Test-Path -LiteralPath $absolute -PathType Leaf) "$name references missing source $absolute."
+        Assert-Target (Test-Path -LiteralPath $absolute -PathType Leaf) "$name references missing source $absolute. Run .\premake5.exe vs2026 and reload the solution."
         $relative = $absolute.Substring($repoRoot.Length).TrimStart('\', '/').Replace('\', '/')
         $sourceFiles += $relative
         Assert-Target (-not $compile.GetAttribute('Condition')) "$name source $relative has a conditional inclusion; validate both configurations explicitly before allowing this."
@@ -132,6 +132,29 @@ foreach ($name in $targetNames) {
     }
 }
 Write-Host '[PASS] Target kinds, source existence, configurations, and distinct final/intermediate outputs.'
+
+# Premake expands globs at generation time. An old project can have valid
+# entries for every file it lists and still omit files added by a pull.
+$missingInputs = @(
+    foreach ($file in (Get-ChildItem -LiteralPath (Join-Path $repoRoot 'Source/Runtime') -Recurse -File)) {
+        if ($file.Extension -notin '.c', '.cpp') { continue }
+        $relative = $file.FullName.Substring($repoRoot.Length + 1).Replace('\', '/')
+        if ($relative -notin $bikersFiles -and $relative -notin $demoFiles -and $relative -notin $sources.Engine) {
+            $relative
+        }
+    }
+    $shaders = Read-Project 'Shaders'
+    $shaderInputs = @(Get-Nodes $shaders '/msb:Project/msb:ItemGroup/msb:CustomBuild[@Include]' | ForEach-Object {
+        Resolve-ProjectPath $_.GetAttribute('Include') 'Shaders' 'Debug'
+    })
+    foreach ($file in (Get-ChildItem -LiteralPath (Join-Path $repoRoot 'Assets/Shaders') -File)) {
+        if ($file.Extension -in '.vert', '.frag', '.comp', '.geom' -and $file.FullName -notin $shaderInputs) {
+            $file.FullName.Substring($repoRoot.Length + 1).Replace('\', '/')
+        }
+    }
+)
+Assert-Target ($missingInputs.Count -eq 0) "Generated projects omit $($missingInputs -join ', '). Run .\premake5.exe vs2026 and reload the solution."
+Write-Host '[PASS] Generated projects include all runtime sources and shader entry points.'
 
 foreach ($file in ($bikersFiles + $demoFiles)) {
     Assert-Target ($sources.Engine -notcontains $file) "Engine must not compile application source $file."

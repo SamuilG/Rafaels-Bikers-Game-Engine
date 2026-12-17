@@ -529,6 +529,7 @@ inline bool RenderSystem::HandleRuntimeUiDebugSelection() {
 }
 
 inline void RenderSystem::DrawRuntimeUiDebugPanel() {
+    const numeric_edit::DomainScope domain(numeric_edit::Domain::RuntimeUiDebug);
     if (!mState || !mState->editor.showEngineUi || !mState->editor.showRuntimeUiDebugPanel) {
         return;
     }
@@ -581,13 +582,14 @@ inline void RenderSystem::DrawRuntimeUiDebugPanel() {
 
     ImGui::Separator();
     ImGui::TextUnformatted("Runtime UI Parameters");
-    ImGui::SliderFloat("ui.globalScale", &settings.globalScale, 0.5f, 2.5f, "%.2f");
-    ImGui::SliderFloat("ui.hudOpacity", &settings.hudOpacity, 0.0f, 1.0f, "%.2f");
-    ImGui::SliderFloat("ui.speedTextScale", &settings.speedTextScale, 0.5f, 2.5f, "%.2f");
+    numeric_edit::SliderFloat("ui.globalScale", &settings.globalScale, 0.5f, 2.5f, "%.2f");
+    numeric_edit::SliderFloat("ui.hudOpacity", &settings.hudOpacity, 0.0f, 1.0f, "%.2f");
+    numeric_edit::SliderFloat("ui.speedTextScale", &settings.speedTextScale, 0.5f, 2.5f, "%.2f");
     ImGui::Checkbox("ui.showDebugHud", &settings.showDebugHud);
-    ImGui::SliderFloat("ui.animationSpeed", &settings.animationSpeed, 0.1f, 3.0f, "%.2f");
+    numeric_edit::SliderFloat("ui.animationSpeed", &settings.animationSpeed, 0.1f, 3.0f, "%.2f");
     if (ImGui::Button("Save Runtime UI Debug Settings")) {
-        EngineUi::LogPrint("[RuntimeUI] Debug settings save is not persistent yet. Current changes remain session-only.\n");
+        numeric_edit::Checkpoint(numeric_edit::Domain::RuntimeUiDebug);
+        EngineUi::LogPrint("[RuntimeUI] Debug settings saved for this session.\n");
     }
 
     ImGui::Separator();
@@ -616,8 +618,10 @@ inline void RenderSystem::DrawRuntimeUiDebugPanel() {
             ImGui::Text("Font Size: %.1f", selectedElement->style.fontSize);
             glm::vec4 tintColor = selectedElement->style.tintColor;
             glm::vec4 textColor = selectedElement->style.textColor;
+            ImGui::BeginDisabled();
             ImGui::ColorEdit4("Tint Color", &tintColor.x, ImGuiColorEditFlags_NoInputs);
             ImGui::ColorEdit4("Text Color", &textColor.x, ImGuiColorEditFlags_NoInputs);
+            ImGui::EndDisabled();
 
             ImGui::Separator();
             ImGui::TextUnformatted("Bindings");
