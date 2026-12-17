@@ -25,7 +25,9 @@ float emitterVisibility(vec3 origin, vec3 dir, float distance, float radius) {
     return 1.0 - smoothstep(inner, min(0.48, 3.5 * inner), remaining);
 }
 
-vec3 ddgiEmitters(vec3 point, vec3 n) {
+const float kEmitterBias = 0.012;
+
+vec3 ddgiEmitters(vec3 point, vec3 n, float bias) {
     if (!largeScene()) return vec3(0);
     uvec2 table = ddgiTexels[0];
     if (table.x == 0u) return vec3(0);
@@ -35,7 +37,7 @@ vec3 ddgiEmitters(vec3 point, vec3 n) {
     uint hash = (cell.x * 73856093u) ^ (cell.y * 19349663u) ^ (cell.z * 83492791u);
     uvec2 refs = ddgiTexels[table.x + (hash & table.y)];
     vec3 sum = vec3(0);
-    vec3 origin = point + n * 0.012;
+    vec3 origin = point + n * bias;
     for (uint i = refs.x; i < refs.y; ++i) {
         uint a = ddgiTexels[i >> 1u][i & 1u];
         vec4 lamp = uintBitsToFloat(uvec4(ddgiTexels[a], ddgiTexels[a + 1u]));
@@ -54,4 +56,8 @@ vec3 ddgiEmitters(vec3 point, vec3 n) {
     }
     float peak = max(sum.r, max(sum.g, sum.b));
     return sum * (grid.spacing.w / max(peak, grid.spacing.w));
+}
+
+vec3 ddgiEmitters(vec3 point, vec3 n) {
+    return ddgiEmitters(point, n, kEmitterBias);
 }

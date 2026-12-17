@@ -568,23 +568,47 @@ void CheckStaticEmitters(RenderSystem& renderer, SceneManager& scene, UserState&
     lamps.get_mut<MaterialComponent>().instance = MakeMaterialInstance(page->model.materials[1]);
     lamps.modified<MaterialComponent>();
     const float focal = both.height * .5f / std::tan(glm::radians(renderer.RenderCameraState().cameraFov) * .5f);
+    const auto greenSignal = [](const Image& image, int rx, int ry) {
+        const int cx = int(image.width) / 2, cy = int(image.height) / 2;
+        Require(rx > 0 && ry > 0 && rx <= cx && ry <= cy, "Emitter signal window outside the viewport");
+        int signal = 0;
+        for (int y = cy - ry; y < cy + ry; ++y) for (int x = cx - rx; x < cx + rx; ++x) {
+            const auto j = 3 * (y * image.width + x);
+            signal += std::max(0, int(image.pixels[j + 1]) - int(image.pixels[j]));
+        }
+        return signal;
+    };
     const glm::vec3 from = center + glm::vec3(0, 2.2f, 52);
     int dimmest = 0, brightest = 0;
     for (int i = 0; i < 7; ++i) {
         const auto to = center + glm::vec3(0, (i - 3) * .5f * 52.f / focal, 0);
         camera = glm::inverse(glm::lookAt(from, to, glm::vec3(0, 1, 0)));
         const auto image = capture("emitters-pitch-" + std::to_string(i), 1);
-        const int cx = int(image.width) / 2, cy = int(image.height) / 2;
-        int signal = 0;
-        for (int y = cy - 8; y < cy + 8; ++y) for (int x = cx - 48; x < cx + 48; ++x) {
-            const auto j = 3 * (y * image.width + x);
-            signal += std::max(0, int(image.pixels[j + 1]) - int(image.pixels[j]));
-        }
+        const int signal = greenSignal(image, 48, 8);
         dimmest = i ? std::min(dimmest, signal) : signal;
         brightest = std::max(brightest, signal);
     }
     std::cout << "DDGI distant lamp signal " << dimmest << " .. " << brightest << std::endl;
     Require(dimmest > 0 && dimmest > .75 * brightest, "Distant emitter lighting pulsed during a subpixel tilt");
+
+    // Turn the floor into a facade far from the world origin. A small
+    // change of projection must not send shadow rays behind their own wall.
+    const glm::vec3 wall(-358, 38, -870);
+    const auto upright = glm::rotate(glm::translate(glm::mat4(1), wall), glm::radians(90.f), glm::vec3(1, 0, 0));
+    scene.set_local_transform(floor, upright);
+    scene.set_local_transform(lamps, glm::translate(upright, glm::vec3(0, 2, 0)));
+    const glm::vec3 street = wall + glm::vec3(13, -2, 46);
+    const int radius = int(focal * 4.f / glm::distance(wall, street));
+    for (int i = 0; i < 9; ++i) {
+        const auto to = wall + glm::vec3(0, (i - 4) * .25f * 46.f / focal, 0);
+        camera = glm::inverse(glm::lookAt(street, to, glm::vec3(0, 1, 0)));
+        const auto image = capture("emitters-wall-" + std::to_string(i), 1);
+        const int signal = greenSignal(image, radius, radius);
+        dimmest = i ? std::min(dimmest, signal) : signal;
+        brightest = std::max(brightest, signal);
+    }
+    std::cout << "DDGI distant facade signal " << dimmest << " .. " << brightest << std::endl;
+    Require(dimmest > 0 && dimmest > .9 * brightest, "Distant wall lighting flickered under a small camera tilt");
     lamps.destruct();
     floor.destruct();
     camera = eye;

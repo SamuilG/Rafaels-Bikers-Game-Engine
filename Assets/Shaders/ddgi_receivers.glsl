@@ -2,6 +2,12 @@
 // refer to pixel centers, so the first pixel is at 0, not 0.5.
 layout(push_constant) uniform Camera { mat4 inverseVP; uvec4 flags; } pc;
 
+// When emitter resolve is active the CPU supplies an inverse for z - 1.
+// Keep the far-plane subtraction exact before doing any interpolation.
+float receiverDepth(float z) {
+    return pc.flags.z != 0u ? z - 1.0 : z;
+}
+
 struct ReceiverRows {
     float center;     // screen row
     float pivot;      // corresponding integer row in the receiver buffer
@@ -12,7 +18,7 @@ struct ReceiverRows {
 ReceiverRows receiverRows(float height, int stepSize) {
     // Find the horizontal ray at the center column of the jittered camera.
     // Anchoring the lattice here keeps it on the road as the camera pitches.
-    vec4 p = pc.inverseVP[2] + pc.inverseVP[3];
+    vec4 p = pc.inverseVP[3];
     precise float vertical = p.y - grid.eye.y * p.w;
     precise float dy = pc.inverseVP[1].y - grid.eye.y * pc.inverseVP[1].w;
     if (abs(vertical) >= abs(dy))

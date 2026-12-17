@@ -382,12 +382,16 @@ void TemporalAntiAliasing::Prepare(const lut::VulkanContext& context, const lut:
 }
 std::array<glm::mat4, 2> TemporalAntiAliasing::MotionReprojection() const {
     if (!mHistoryValid) return {glm::mat4(1.f), glm::mat4(1.f)};
-    const auto worldFromClip = glm::inverse(mPendingViewProjection);
+    // Cancel the world translation before rounding to the GPU matrices.
+    // Otherwise even a stationary camera far from the origin can report
+    // non-jitter motion on the sky and pixels without a geometry vector.
+    const auto worldFromClip = glm::inverse(glm::dmat4(mPendingViewProjection));
+    const glm::dmat4 previous(mPreviousViewProjection);
     const auto currentCamera = glm::inverse(mLastView)[3];
-    glm::mat4 shiftToPreviousOrigin(1.f);
-    shiftToPreviousOrigin[3] += mPreviousCameraPosition - currentCamera;
-    return {mPreviousViewProjection * worldFromClip,
-        mPreviousViewProjection * shiftToPreviousOrigin * worldFromClip};
+    glm::dmat4 shiftToPreviousOrigin(1.0);
+    shiftToPreviousOrigin[3] += glm::dvec4(mPreviousCameraPosition - currentCamera);
+    return {glm::mat4(previous * worldFromClip),
+        glm::mat4(previous * shiftToPreviousOrigin * worldFromClip)};
 }
 
 bool TemporalAntiAliasing::PrepareIndirect(Frame& frame, const TemporalGeometry& geometry) {

@@ -17,6 +17,7 @@ layout(location = 0) out vec4 resolved;
 
 const float kSkyDepth = -1.0;
 const float kUntrackableDepth = -2.0;
+const float kFarEdgeDepth = 16.0;
 
 float peak(vec3 color) {
     return max(color.r, max(color.g, color.b));
@@ -37,14 +38,22 @@ vec2 bloomTexel(vec2 rasterPosition, ivec2 rasterSize, ivec2 bloomSize) {
     return clamp(mix(interior, edge, greaterThan(rasterPosition, beforeLastCenter)), vec2(0), last);
 }
 
-float depthAgreement(float current, float previous) {
+// A distant bulb can cover a single depth sample on one jitter phase and
+// none on the next. Mark such stationary edges with the sign of their
+// linear depth. Keep the sky and invalid-history sentinels distinct.
+float depthAgreement(float current, float previous, bool stationary) {
+    bool edge = current <= -kFarEdgeDepth || previous <= -kFarEdgeDepth;
+    if (current <= -kFarEdgeDepth) current = -current;
+    if (previous <= -kFarEdgeDepth) previous = -previous;
+    if (stationary && edge && (current >= kFarEdgeDepth || current == kSkyDepth)
+        && (previous >= kFarEdgeDepth || previous == kSkyDepth)) return 1.0;
     if (current == kSkyDepth) return previous == kSkyDepth ? 1.0 : 0.0;
     if (previous <= 0.0) return 0.0;
     float tolerance = max(0.02, 0.02 * current);
     return 1.0 - smoothstep(tolerance, 3.0 * tolerance, abs(current - previous));
 }
 
-vec4 sampleHistory(vec2 texel, ivec2 bloomSize, float depth) {
+vec4 sampleHistory(vec2 texel, ivec2 bloomSize, float depth, bool stationary) {
     ivec2 origin = ivec2(floor(texel));
     vec2 fraction = fract(texel);
     vec3 colorSum = vec3(0);
@@ -55,7 +64,7 @@ vec4 sampleHistory(vec2 texel, ivec2 bloomSize, float depth) {
             ivec2 pixel = min(origin + ivec2(x, y), bloomSize - 1);
             vec4 history = texelFetch(previousBloom, pixel, 0);
             vec2 weight = mix(1.0 - fraction, fraction, vec2(x, y));
-            float agreement = weight.x * weight.y * depthAgreement(depth, history.a);
+            float agreement = weight.x * weight.y * depthAgreement(depth, history.a, stationary);
             colorSum += history.rgb * agreement;
             weightSum += agreement;
         }
@@ -76,11 +85,13 @@ void main() {
     ivec2 centerPixel = clamp(ivec2(rasterCenter), ivec2(0), rasterSize - 1);
     ivec2 motionPixel = centerPixel;
     float closest = texelFetch(sceneDepth, centerPixel, 0).r;
+    float farthest = closest;
     for (int y = -1; y <= 1; ++y) {
         for (int x = -1; x <= 1; ++x) {
             if (x == 0 && y == 0) continue;
             ivec2 pixel = clamp(centerPixel + ivec2(x, y), ivec2(0), rasterSize - 1);
             float depth = texelFetch(sceneDepth, pixel, 0).r;
+            farthest = max(farthest, depth);
             if (depth < closest) {
                 closest = depth;
                 motionPixel = pixel;
@@ -95,15 +106,19 @@ void main() {
     vec2 centerMotion = texelFetch(sceneMotion, centerPixel, 0).xy;
     // A foreground object moving independently cannot carry the background glow.
     bool trackable = !portal && distance(motion, centerMotion) <= 1.0;
+    vec2 jitterMotion = pc.previousJitterPixels - pc.currentJitterPixels;
+    motion -= jitterMotion;
+    bool stationary = max(length(motion), length(centerMotion - jitterMotion)) < 0.08;
     float depth = linearDepth(closest);
-    resolved = vec4(current, trackable ? depth : kUntrackableDepth);
+    bool edge = stationary && depth >= kFarEdgeDepth && (farthest >= 1.0 || linearDepth(farthest) > 1.02 * depth);
+    float historyDepth = edge ? -depth : depth;
+    resolved = vec4(current, trackable ? historyDepth : kUntrackableDepth);
     if (pc.historyValid == 0u || !trackable) return;
 
-    motion -= pc.previousJitterPixels - pc.currentJitterPixels;
     vec2 previousCenter = stableCenter + motion;
     if (any(isnan(motion)) || any(isinf(motion)) || any(lessThan(previousCenter, vec2(0.5))) ||
         any(greaterThan(previousCenter, vec2(rasterSize) - 0.5))) return;
-    vec4 history = sampleHistory(bloomTexel(previousCenter, rasterSize, bloomSize), bloomSize, depth);
+    vec4 history = sampleHistory(bloomTexel(previousCenter, rasterSize, bloomSize), bloomSize, historyDepth, stationary);
     if (history.a < 0.0001) return;
 
     ivec2 center = ivec2(round(currentTexel));
@@ -120,6 +135,7 @@ void main() {
     // Allow low-energy tails while clipping unsupported bright history without changing its hue.
     float allowedPeak = 1.25 * localPeak + mix(0.20, 0.03, moving) * pc.bloomThreshold;
     history.rgb *= min(1.0, allowedPeak / max(peak(history.rgb), 0.0001));
-    float weight = mix(0.88, 0.40, moving) * history.a;
+    float stillWeight = stationary ? mix(0.88, 0.95, smoothstep(kFarEdgeDepth, 32.0, depth)) : 0.88;
+    float weight = mix(stillWeight, 0.40, moving) * history.a;
     resolved.rgb = mix(current, history.rgb, weight);
 }

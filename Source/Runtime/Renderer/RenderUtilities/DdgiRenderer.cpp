@@ -961,7 +961,17 @@ void DdgiRenderer::RecordProbes(VkCommandBuffer cmd, const glm::mat4& viewProjec
     auto& state = *mImpl;
     const auto& pipes = *state.pipelines;
     const auto& frame = pipes.frames[state.slot];
-    state.composite.inverseVP = glm::inverse(viewProjection);
+    if (state.composite.flags.z) {
+        // At city coordinates, reconstructing a receiver at z ~= 1 can
+        // subtract two terms of several thousand in FP32. A few lost bits
+        // can move the shadow ray behind its own wall as the camera jitters.
+        // Fold the far-plane offset into the inverse before narrowing it.
+        auto inverse = glm::inverse(glm::dmat4(viewProjection));
+        inverse[3] += inverse[2];
+        state.composite.inverseVP = glm::mat4(inverse);
+    } else {
+        state.composite.inverseVP = glm::inverse(viewProjection);
+    }
     state.viewProjection = viewProjection;
     if (state.updateCount == 0) return;
     FrameGraphCapture graph(frameGraph);

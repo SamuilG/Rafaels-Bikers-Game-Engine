@@ -830,7 +830,10 @@ void TestBloomAndEyeMeter(Gpu& gpu) {
     constexpr size_t center = bloomSize * (bloomSize / 2) + bloomSize / 2;
     constexpr float surfaceDepth = 5.f;
     const float nearPlane = temporalParameters.nearPlane, farPlane = temporalParameters.farPlane;
-    const float deviceDepth = ((surfaceDepth - nearPlane) * farPlane) / ((farPlane - nearPlane) * surfaceDepth);
+    const auto projectDepth = [&](float z) {
+        return ((z - nearPlane) * farPlane) / ((farPlane - nearPlane) * z);
+    };
+    const float deviceDepth = projectDepth(surfaceDepth);
     const auto makeDepth = [&](const std::vector<float>& pixels) {
         auto& image = gpu.Image(sceneSize, VK_FORMAT_D32_SFLOAT);
         gpu.Upload(image.image, sceneSize, 1, pixels.data(), pixels.size() * sizeof(float), VK_IMAGE_ASPECT_DEPTH_BIT);
@@ -921,6 +924,23 @@ void TestBloomAndEyeMeter(Gpu& gpu) {
         Near(resolvedSum / measured, expectedMean, .1f * expectedMean, "Temporal Bloom lost highlight energy");
     }
     temporalParameters.currentJitter = temporalParameters.previousJitter = {};
+    // Subpixel signage can disappear from the entire depth footprint on
+    // alternate jitter phases. Test both directions against a distant wall.
+    std::vector<float> street(sceneSize * sceneSize, projectDepth(60.f));
+    const auto wall = makeDepth(street);
+    street[inside] = projectDepth(30.f);
+    const auto bulb = makeDepth(street);
+    std::vector<Pixel> streetHistory(bloomSize * bloomSize, {0.f, 0.f, 0.f, 60.f});
+    streetHistory[center] = {.065f, .0325f, .008125f, 60.f};
+    const auto visible = resolveBloom(brightBloom, texture(bloomSize, streetHistory), metadata, motion, bulb);
+    const auto covered = gpu.Read(visible.first, bloomSize)[center];
+    const auto missing = gpu.Read(resolveBloom(dimBloom, visible.second, metadata, motion, wall).first, bloomSize)[center];
+    Require(covered[0] < .071f && missing[0] > .055f, "Distant Bloom flashed as a stationary bulb lost coverage");
+    const auto flatCut = gpu.Read(resolveBloom(dimBloom, makeHistory(30.f), metadata, motion, wall).first, bloomSize)[center];
+    Near(flatCut[0], 0.f, .001f, "Unrelated flat far surfaces shared Bloom history");
+    const auto movingCut = gpu.Read(resolveBloom(dimBloom, visible.second, metadata, right, wall).first, bloomSize)[center];
+    Near(movingCut[0], 0.f, .001f, "A moving edge retained the distant bulb's Bloom");
+
     std::vector<Pixel> crossingMotion(sceneSize * sceneSize, Pixel{});
     crossingMotion[inside] = {2.f, 0, 0, 0};
     const auto crossing = resolveBloom(dimBloom, previous, metadata, texture(sceneSize, crossingMotion), insideDepth);

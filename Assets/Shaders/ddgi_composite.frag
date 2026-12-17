@@ -62,7 +62,7 @@ void main() {
     float z = texelFetch(depthMap, pixel, 0).r;
     if (z < 1.0 && dot(n,n) > 0.25 && (grid.settings.w > 0.0 || traceSky())) {
         vec2 uv = gl_FragCoord.xy / vec2(textureSize(depthMap, 0));
-        vec4 p = pc.inverseVP * vec4(uv * 2.0 - 1.0, z, 1.0);
+        vec4 p = pc.inverseVP * vec4(uv * 2.0 - 1.0, receiverDepth(z), 1.0);
         vec3 world = p.xyz / p.w;
         n = normalize(n);
         vec4 base = texelFetch(albedo, pixel, 0);

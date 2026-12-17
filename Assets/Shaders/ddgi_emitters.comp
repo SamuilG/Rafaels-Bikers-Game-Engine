@@ -30,6 +30,7 @@ void main() {
         int adj = clamp(pixel.y + (offset < 0.0 ? -1 : 1), 0, size.y - 1);
         float adjacentDepth = texelFetch(depthMap, ivec2(pixel.x, adj), 0).r;
         float dz = adjacentDepth - z;
+        z = receiverDepth(z);
         float invDepth = pc.inverseVP[2].w * z + pc.inverseVP[3].w;
         if (adjacentDepth < 1.0 && abs(pc.inverseVP[2].w * dz) < 0.2 * invDepth) {
             uv.y += offset / float(size.y);
@@ -37,7 +38,14 @@ void main() {
         }
         vec4 p = pc.inverseVP * vec4(uv * 2.0 - 1.0, z, 1.0);
         n = normalize(n);
-        vec3 light = ddgiEmitters(p.xyz / p.w, n);
+        vec3 point = p.xyz / p.w;
+        // The rasterizer still sees FP32 clip coordinates. A rounding error
+        // of one world-space ULP in clip Z is amplified by depth / near.
+        // Only its normal component matters for receiver self-intersection.
+        vec3 magnitude = abs(point);
+        float ulp = max(magnitude.x, max(magnitude.y, magnitude.z)) * 1.1920929e-7;
+        float error = ulp * abs(pc.inverseVP[2].w) * dot(grid.eye.xyz - point, n);
+        vec3 light = ddgiEmitters(point, n, clamp(error, kEmitterBias, 0.06));
         sampleData = uvec4(packIrradiance(light, 1.0), floatBitsToUint(p.w), packSnorm4x8(vec4(n, 0.0)));
     }
     receivers[cell.y * int(pc.flags.w) + cell.x] = sampleData;
