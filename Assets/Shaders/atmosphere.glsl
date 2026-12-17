@@ -88,8 +88,16 @@ float skyStars(vec3 d, float pixelAngle) {
     return flux * flux * 0.003 / sigma2 * exp(-dot(delta, delta) / sigma2);
 }
 
-vec3 skyCloudLayer(AtmosphereData a, vec3 eye, vec3 d, vec3 clearSky, vec3 celestial, float cosTheta, float night) {
-    if (a.clouds.x <= 0.0 || a.clouds.y <= 0.0 || d.y <= 0.0 || eye.y >= a.clouds.z) return clearSky + celestial;
+// Evaluate the same two cloud intersections for both the visible disk and
+// the camera lens. The shadow-strength slider only affects scene lighting.
+struct CloudProfile {
+    float depth;
+    float body;
+    float gradient;
+};
+CloudProfile cloudProfile(AtmosphereData a, vec3 eye, vec3 d) {
+    if (a.clouds.x <= 0.0 || a.clouds.y <= 0.0 || d.y <= 0.0 || eye.y >= a.clouds.z)
+        return CloudProfile(0.0, 0.0, 0.0);
     vec2 p = cloudFootprint(a, eye, d);
     float weather = cloudWeather(p);
     vec2 q = (cloudOctave * cloudOctave * cloudOctave) * p;
@@ -105,12 +113,22 @@ vec3 skyCloudLayer(AtmosphereData a, vec3 eye, vec3 d, vec3 clearSky, vec3 celes
     float fine = smoothstep(0.06, 0.38, d.y);
     float body = weather + detail * (0.34 + 0.66 * fine);
     float depth = cloudDepth(a, max(body, top + 0.25 * detail - 0.095));
+    return CloudProfile(depth, body, top - weather);
+}
+
+float celestialVisibility(float depth, float elevation) {
+    return exp(-3.2 * depth / max(0.25, elevation));
+}
+
+vec3 skyCloudLayer(AtmosphereData a, vec3 eye, vec3 d, vec3 clearSky, vec3 celestial, float cosTheta, float night) {
+    CloudProfile profile = cloudProfile(a, eye, d);
+    float depth = profile.depth;
     if (depth <= 0.0) return clearSky + celestial;
     float optical = depth / max(0.25, d.y);
     vec3 lightDir = mix(a.sun.xyz, -a.sun.xyz, night);
     float forward = max(cosTheta * (1.0 - 2.0 * night), 0.0);
-    float delta = body - cloudWeather(p + 0.13 * lightDir.xz);
-    float lit = clamp(0.40 - 3.5 * delta + 2.2 * (top - weather), 0.0, 1.0);
+    float delta = profile.body - cloudWeather(cloudFootprint(a, eye, d) + 0.13 * lightDir.xz);
+    float lit = clamp(0.40 - 3.5 * delta + 2.2 * profile.gradient, 0.0, 1.0);
     float edge = exp(-0.77 * depth);
     float scatter = 0.009 + 0.24 * lit * exp(-0.34 * depth) + edge * (0.06 + 0.70 * pow(forward, 10.0));
     vec3 sunlight = a.scattering.w * solarTransmission(0.001 * a.clouds.z + 0.8, a.sun.y, a.scattering.xyz);
@@ -119,12 +137,12 @@ vec3 skyCloudLayer(AtmosphereData a, vec3 eye, vec3 d, vec3 clearSky, vec3 celes
     vec3 ambient = mix(vec3(0.0012, 0.0021, 0.004), vec3(0.038, 0.056, 0.085) * a.scattering.w, daylight);
     vec3 color = (0.45 + 0.45 * edge + 0.45 * lit) * ambient + (sunlight + moonlight) * scatter;
     float haze = smoothstep(0.0, 0.34, d.y);
-    return mix(clearSky, color, (1.0 - exp(-optical)) * haze) + celestial * exp(-3.2 * optical);
+    return mix(clearSky, color, (1.0 - exp(-optical)) * haze) + celestial * celestialVisibility(depth, d.y);
 }
 
 // Set pixelAngle to zero for lighting. The renderer already evaluates the
 // directional sun in the BRDF, shadow maps and probe ray hits.
-vec3 skyRadiance(AtmosphereData a, vec3 eye, vec3 direction, float pixelAngle) {
+vec3 skyRadiance(AtmosphereData a, vec3 eye, vec3 direction, float pixelAngle, vec3 solarDisk) {
     float night = 1.0 - smoothstep(-0.16, 0.015, a.sun.y);
     float daylight = smoothstep(-0.08, 0.40, a.sun.y);
     vec3 ground = mix(vec3(0.00045, 0.00065, 0.0012), vec3(0.031, 0.034, 0.041) * a.scattering.w, daylight);
@@ -136,13 +154,9 @@ vec3 skyRadiance(AtmosphereData a, vec3 eye, vec3 direction, float pixelAngle) {
     float airglow = 1.0 - smoothstep(0.0, 0.45, d.y);
     sky += night * (vec3(0.00065, 0.0015, 0.0042) + airglow * vec3(0.0045, 0.0040, 0.0050)
                     + vec3(0.005, 0.011, 0.027) * exp(-13.0 * (1.0 + c)));
-    vec3 celestial = vec3(0.0);
+    vec3 celestial = solarDisk;
     if (pixelAngle > 0.0 && direction.y > 0.0) {
         float width = clamp(pixelAngle * 0.6, 0.0001, 0.002);
-        if (c > 0.9999) {
-            float disk = 1.0 - smoothstep(0.00465 - width, 0.00465 + width, length(d - a.sun.xyz));
-            celestial += 70.0 * disk * a.scattering.w * solarTransmission(height, d.y, a.scattering.xyz);
-        }
         if (night > 0.0) {
             float moon = 1.0 - smoothstep(0.006 - width, 0.006 + width, length(d + a.sun.xyz));
             celestial += night * smoothstep(0.0, 0.15, d.y) *

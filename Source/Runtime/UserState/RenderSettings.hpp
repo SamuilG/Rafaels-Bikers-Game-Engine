@@ -22,6 +22,21 @@ constexpr const char* SuperResolutionLabel(SuperResolution mode) {
     default: return "Off";
     }
 }
+// Camera-visible effects shared by image skies and the physical atmosphere.
+struct SunSettings {
+    static constexpr float kMinDiameter = 0.1f, kMaxDiameter = 5.f;
+    static constexpr float kMaxDisk = 10.f, kMaxHalo = 5.f, kMaxFlare = 5.f;
+    static constexpr float kMaxGhost = 3.f, kMaxStreak = 3.f;
+    bool diskEnabled = true;
+    float diameterDegrees = 0.53f; // Full angular diameter.
+    float diskIntensity = 1.f;
+    float haloIntensity = 1.f;
+    bool lensFlareEnabled = true;
+    float flareIntensity = 0.65f;
+    float ghostIntensity = 1.f;
+    float streakIntensity = 1.f;
+    bool operator==(const SunSettings&) const = default;
+};
 struct EnvironmentLightingSettings {
     static constexpr float kMinBackgroundEv = -8.0f;
     static constexpr float kMaxBackgroundEv = 8.0f;
@@ -35,6 +50,7 @@ struct EnvironmentLightingSettings {
     float backgroundEv = 0.0f; // Visible sky only. Does not scale IBL or probe lighting.
     std::string skyboxAsset; // UTF-8 relative to Assets. Empty uses the scene filename convention.
     AtmosphereSettings atmosphere;
+    SunSettings sun;
     bool operator==(const EnvironmentLightingSettings&) const = default;
 };
 struct ToneMappingSettings {

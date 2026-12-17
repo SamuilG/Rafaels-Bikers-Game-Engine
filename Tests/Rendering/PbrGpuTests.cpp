@@ -1,5 +1,7 @@
 #include "PbrGpuHarness.hpp"
 #include "Runtime/UserState/RenderSettings.hpp"
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/ext/matrix_clip_space.hpp>
 #include <chrono>
 #include <thread>
 #include <utility>
@@ -15,13 +17,12 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
         VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO}; info.bindingCount = uint32_t(bindings.size()); info.pBindings = bindings.data();
         VkDescriptorSetLayout raw{}; VK_CHECK(vkCreateDescriptorSetLayout(device, &info, nullptr, &raw)); return labut2::DescriptorSetLayout(device, raw);
     };
-    std::vector<VkDescriptorSetLayoutBinding> sceneBindings, compositeBindings;
+    std::vector<VkDescriptorSetLayoutBinding> sceneBindings;
     for (uint32_t i = 0; i < 5; ++i) {
         sceneBindings.push_back({i, i ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1,
             VkShaderStageFlags(i ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT), nullptr});
-        compositeBindings.push_back({i, i == 2 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr});
     }
-    auto sceneLayout = makeLayout(sceneBindings), materialLayout = gpu.MaterialLayout(), compositeLayout = makeLayout(compositeBindings);
+    auto sceneLayout = makeLayout(sceneBindings), materialLayout = gpu.MaterialLayout(), compositeLayout = gpu.CompositeLayout();
     const auto skyboxBindings = SkyboxDescriptorBindings();
     Require((skyboxBindings[0].stageFlags & VK_SHADER_STAGE_FRAGMENT_BIT) != 0,
         "Skybox environment UBO is visible to the fragment shader");
@@ -35,7 +36,7 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
     auto compLayout = makePipelineLayout({compositeLayout.handle}, sizeof(glsl::CompositeParameters), VK_SHADER_STAGE_FRAGMENT_BIT);
     float backgroundEv = 0.f;
     auto skyboxLayout = makePipelineLayout({skyboxSetLayout.handle},sizeof(float),VK_SHADER_STAGE_FRAGMENT_BIT);
-    VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,4},{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,9 + engine::kMaterialTextureCount}};
+    VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,5},{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,10 + engine::kMaterialTextureCount}};
     VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO}; poolInfo.maxSets = 4; poolInfo.poolSizeCount = 2; poolInfo.pPoolSizes = sizes;
     VkDescriptorPool rawPool{}; VK_CHECK(vkCreateDescriptorPool(device, &poolInfo, nullptr, &rawPool)); labut2::DescriptorPool pool(device,rawPool);
     auto allocate = [&](VkDescriptorSetLayout layout) { VkDescriptorSetAllocateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO}; info.descriptorPool = rawPool; info.descriptorSetCount = 1; info.pSetLayouts = &layout; VkDescriptorSet set{}; VK_CHECK(vkAllocateDescriptorSets(device, &info, &set)); return set; };
@@ -70,17 +71,20 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
         glm::vec4 portalViewport{0.0f};
         glm::vec4 occlusionTargetAndRadius{0.0f};
         glm::vec4 atmosphere[4]{};
+        glm::vec4 sunDisk{}, sunLens{};
     } scene;
     struct Object {
         glm::mat4 transform{1}; glm::vec4 base{1}, emissive{0,0,0,1}; float metallic = 1, roughness = 1, cutoff = 0, pad = 0; glm::vec4 clip{};
     } object;
     static_assert(offsetof(Scene, environment) == 1568 && offsetof(Scene, occlusionTargetAndRadius) == 2208 &&
-        offsetof(Scene, atmosphere) == 2224 && sizeof(Scene) == 2288 && sizeof(Object) == 128);
+        offsetof(Scene, atmosphere) == 2224 && offsetof(Scene, sunDisk) == 2288 && offsetof(Scene, sunLens) == 2304 &&
+        sizeof(Scene) == 2320 && sizeof(Object) == 128);
     const VkBuffer ubo = gpu.Buffer(sizeof(scene),VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,&scene).buffer;
     // All draws finish before their uniform storage is reused.
     auto updateScene = [&]() { auto it = std::find_if(gpu.buffers.begin(),gpu.buffers.end(),[&](auto& b) { return b.buffer == ubo; }); void* p{}; VK_CHECK(vmaMapMemory(gpu.allocator.allocator,it->allocation,&p)); std::memcpy(p,&scene,sizeof(scene)); vmaFlushAllocation(gpu.allocator.allocator,it->allocation,0,sizeof(scene)); vmaUnmapMemory(gpu.allocator.allocator,it->allocation); };
     bindBuffer(sceneSet,0,ubo,sizeof(scene)); bindImage(sceneSet,1,shadowView,rawShadow);
     bindBuffer(skyboxSet,0,ubo,sizeof(scene));
+    bindBuffer(compositeSet,6,ubo,sizeof(scene));
     bindImage(sceneSet,2,ibl.prefilteredEnvMap.view,ibl.sampler.handle); bindImage(sceneSet,3,ibl.irradianceMap.view,ibl.sampler.handle); bindImage(sceneSet,4,ibl.brdfLut.view,ibl.sampler.handle);
     for (uint32_t i = 0; i < engine::kMaterialTextureCount; ++i) bindImage(materialSet,i,i == 4 ? normal : white,rawSampler);
     gpu.BindMaterialProperties(materialSet);
@@ -132,6 +136,22 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
         }
         return frame[center];
     };
+    // The 8x8 attachment has no pixel at NDC (0,0). Aim the light at the
+    // exact centre of the pixel read by draw(), using a tilted camera.
+    auto aimSun = [&](float fov) {
+        scene = {};
+        scene.cameraPos = {0,0,0,1};
+        scene.camera = glm::lookAtRH(glm::vec3(0), glm::vec3(0,.5f,1), glm::vec3(0,1,0));
+        scene.projection = glm::perspectiveRH_ZO(glm::radians(fov),1.f,.1f,100.f);
+        scene.projection[1][1] *= -1;
+        scene.projCam = scene.projection * scene.camera;
+        constexpr float ndc = 1.f / extent;
+        const auto point = glm::inverse(scene.projCam) * glm::vec4(ndc,ndc,0,1);
+        scene.lightPos = glm::vec4(glm::normalize(glm::vec3(point)),0);
+        scene.lightColor = {1,.85f,.6f,2.5f};
+        scene.sunDisk = {glm::radians(.265f),1,0,0};
+        scene.sunLens = {1,1,1,0};
+    };
     if (whiteEnvironment) {
         const Pixel cubePixels[6] = {{4,2,.5f,1},{.25f,3,1,1},{4,2,.5f,1},{4,2,.5f,1},{4,2,.5f,1},{4,2,.5f,1}};
         auto& cube = gpu.Image(1,VK_FORMAT_R32G32B32A32_SFLOAT,6,true);
@@ -160,7 +180,42 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
         const auto tinted = draw(skyboxPipeline.handle,skyboxLayout.handle,nullptr,0,true,false,true);
         Near(tinted[0],2.3169f,.01f,"Skybox applies saturation and RGB tint in linear space");
         Near(tinted[1],4.6338f,.01f,"Skybox applies global environment intensity");
-        scene.environment = {}; updateScene();
+        aimSun(4.f);
+        auto disk = [&](float depth = 1.f) {
+            updateScene();
+            return draw(skyboxPipeline.handle,skyboxLayout.handle,nullptr,0,true,false,true,depth)[0];
+        };
+        scene.sunDisk.y = 0.f;
+        const float background = disk();
+        scene.sunDisk.y = 1.f;
+        const float center = disk();
+        Require(center > background + 1.f,"Sun disk did not follow the primary light on the image sky");
+        Near(disk(.5f),.0625f,.0001f,"An opaque surface did not mask the sun disk");
+        scene.atmosphere[0] = {glm::vec3(scene.lightPos),1};
+        scene.atmosphere[1] = {1,1,1,1};
+        const float physical = disk();
+        scene.sunDisk.y = 0.f;
+        const float clearSky = disk();
+        Near(physical - clearSky,center - background,.15f,"The sky modes applied different sun disk radiance");
+        Require(clearSky < physical * .5f,"Physical atmosphere retained a second sun disk");
+        scene.sunDisk.y = 1.f;
+        scene.atmosphere[2] = {1,4,1800,1};
+        const float cloudy = disk();
+        scene.sunDisk.y = 0.f;
+        Near(cloudy,disk(),.002f,"Opaque clouds did not mask the physical sun disk");
+        aimSun(4.f);
+        scene.lightColor.w = 0;
+        Near(disk(),background,.002f,"A disabled image-sky light left a visible sun");
+        scene.lightColor.w = 2.5f;
+        scene.lightPos = glm::rotate(glm::mat4(1),glm::radians(1.2f),glm::vec3(0,1,0)) * scene.lightPos;
+        Near(disk(),background,.002f,"Moving the primary light did not move the sun disk");
+        scene.sunDisk.z = 1.f;
+        Require(disk() > background + .01f,"Solar halo did not extend past the disk");
+        scene.sunDisk.z = 0.f;
+        scene.sunDisk.x = glm::radians(2.5f);
+        Require(disk() > background + 1.f,"Increasing the angular diameter did not expand the sun disk");
+        scene = {}; updateScene();
+        std::cout << "[PASS] Image and physical sun disk: direction, power, diameter, halo, scene depth and clouds.\n";
         std::cout << "[PASS] Skybox: dedicated production descriptors, fragment UBO controls, three HDR attachments and foreground occlusion.\n";
     }
     if (patternEnvironment) {
@@ -592,6 +647,7 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
     struct Mosaic { int enabled = 0; float size = 1; } mosaic;
     bindBuffer(compositeSet,2,gpu.Buffer(sizeof(mosaic),VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,&mosaic).buffer,sizeof(mosaic));
     bindImage(compositeSet,0,hdr,rawSampler); bindImage(compositeSet,1,black,rawSampler); bindImage(compositeSet,3,black,rawSampler); bindImage(compositeSet,4,white,rawSampler);
+    bindImage(compositeSet,5,white,rawSampler);
     auto comp = engine::MakeCompositeParameters(.5f,0,false,true,engine::ToneMappingSettings{});
     Near(draw(compositePipeline.handle,compLayout.handle,&comp,sizeof(comp),false)[0],.91485f,.002f,"Composite applies exposure before exactly one ACES curve");
     engine::ToneMappingSettings toneMapping; toneMapping.acesEnabled = false;
@@ -659,6 +715,72 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
     }
     std::cout << "[PASS] MSAA editor edge coverage and paper compositing in both display paths.\n";
     std::cout << "[PASS] Production composite: HDR exposure, single tone map, display encoding and editor backdrop.\n";
+
+    // Isolate the lens response from sky radiance, bloom and exposure adaptation.
+    aimSun(50.f);
+    scene.sunDisk = {glm::radians(2.f),0,0,.65f};
+    bindImage(compositeSet,0,black,rawSampler);
+    comp = engine::MakeCompositeParameters(.25f,0,false,true,engine::ToneMappingSettings{});
+    VkSamplerCreateInfo nearestInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    VkSampler rawNearest{};
+    VK_CHECK(vkCreateSampler(device,&nearestInfo,nullptr,&rawNearest));
+    labut2::Sampler nearest(device,rawNearest);
+    constexpr uint32_t depthSize = 128;
+    auto makeDepth = [&](uint32_t edge) {
+        std::vector<float> data(depthSize * depthSize);
+        for (size_t i = 0; i < data.size(); ++i) data[i] = i % depthSize < edge ? 1.f : .5f;
+        auto& image = gpu.Image(depthSize,VK_FORMAT_D32_SFLOAT);
+        gpu.Upload(image.image,depthSize,1,data.data(),data.size()*sizeof(float),VK_IMAGE_ASPECT_DEPTH_BIT);
+        return image.view;
+    };
+    const auto clearDepth = makeDepth(depthSize);
+    const auto halfDepth = makeDepth(depthSize / 2 + depthSize / (2 * extent));
+    const auto blockedDepth = makeDepth(0);
+    auto flare = [&](VkImageView view) {
+        bindImage(compositeSet,5,view,rawNearest);
+        updateScene();
+        return draw(compositePipeline.handle,compLayout.handle,&comp,sizeof(comp),false)[0];
+    };
+    const float visible = flare(clearDepth);
+    const float partial = flare(halfDepth);
+    const float hidden = flare(blockedDepth);
+    Require(visible > .001f && visible > partial && partial > hidden,"Sun visibility did not smoothly attenuate lens flare");
+    Near(hidden,0,.0001f,"Opaque geometry leaked lens flare");
+    scene.sunLens.y = 0.f;
+    const float withoutStreak = flare(clearDepth);
+    scene.sunLens.x = 0.f;
+    const float glowOnly = flare(clearDepth);
+    Require(visible > withoutStreak && withoutStreak > glowOnly && glowOnly > 0.f,
+        "Streak and ghost controls did not independently modulate the optical response");
+    // Resolved color stays stable under projection jitter. Reconstructed depth
+    // does too, while native depth follows the jittered geometry.
+    scene.sunLens = {1,1,1,1};
+    scene.projection[2].x = 2.f / depthSize;
+    scene.projCam = scene.projection * scene.camera;
+    Near(flare(clearDepth),visible,.001f,"Deferred TAA moved the flare with projection jitter");
+    Require(flare(halfDepth) > partial,"Native depth did not follow the jittered sun projection");
+    scene.sunLens.w = 2.f;
+    Near(flare(halfDepth),partial,.001f,"Resolved depth retained a jitter offset");
+    scene.projection[2].x = 0.f;
+    scene.projCam = scene.projection * scene.camera;
+    scene.sunLens.w = 0.f;
+    scene.sunDisk.w = 0;
+    Near(flare(clearDepth),0,.0001f,"Disabled lens flare changed composite color");
+    scene.sunDisk.w = .65f;
+    scene.lightColor.w = 0;
+    Near(flare(clearDepth),0,.0001f,"An unpowered sun produced lens flare");
+    scene.lightColor.w = 2.5f;
+    scene.atmosphere[0] = {glm::vec3(scene.lightPos),1};
+    scene.atmosphere[1] = {1,1,1,1};
+    scene.atmosphere[2] = {1,4,1800,1};
+    Near(flare(clearDepth),0,.0001f,"Thick cloud cover leaked lens flare");
+    aimSun(50.f);
+    scene.sunDisk.w = .65f;
+    scene.camera = glm::lookAtRH(glm::vec3(0),glm::vec3(0,.5f,-1),glm::vec3(0,1,0));
+    scene.projCam = scene.projection * scene.camera;
+    Near(flare(clearDepth),0,.0001f,"A sun behind the camera produced lens flare");
+    std::cout << "[PASS] Lens flare under clear, partial and blocked depth: " << visible << ", " << partial << ", " << hidden
+        << ". Checked ghosts, streaks, jitter, power, disable, clouds and rear hemisphere.\n";
 }
 void TestBloomAndEyeMeter(Gpu& gpu) {
     const VkDevice device = gpu.context.device;

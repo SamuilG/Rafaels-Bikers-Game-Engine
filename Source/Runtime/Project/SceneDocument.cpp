@@ -101,22 +101,6 @@ void RestoreParticle(const Json& value, RenderSystem& renderer) {
     renderer.ResizeParticleGroup(renderer.GetParticles().size() - 1, value["count"].get<std::uint32_t>());
 }
 
-void RemoveBody(flecs::entity entity, PhysicsSystem* physics) {
-    if (!entity.has<PhysicsBody>()) return;
-    const JPH::BodyID id(entity.get<PhysicsBody>().bodyID);
-    if (physics && physics->get_system()) {
-        JPH::BodyLockRead lock(physics->get_system()->GetBodyLockInterface(), id);
-        const bool exists = lock.Succeeded();
-        lock.ReleaseLock();
-        if (exists) {
-            auto& bodyInterface = physics->get_body_interface();
-            if (bodyInterface.IsAdded(id)) bodyInterface.RemoveBody(id);
-            bodyInterface.DestroyBody(id);
-        }
-    }
-    entity.remove<PhysicsBody>();
-}
-
 std::unordered_map<std::string, std::shared_ptr<const EngineModel>> DecodeModels(
     const Json& document, const fs::path& assetRoot, RenderSystem* renderer = nullptr) {
     ValidateSceneDocumentAssets(document, assetRoot);
@@ -280,9 +264,9 @@ void InstantiateSceneDocument(const Json& document, SceneManager& scene, RenderS
     for (const auto& value : document["models"]) {
         const auto id = value["id"].get<std::string>();
         const auto path = value["asset"].get<std::string>();
-        scene.LoadModel(&renderer, path.c_str(),
+        scene.LoadDocumentModel(&renderer, path.c_str(),
             static_cast<ModelPhysicsType>(value["physicsType"].get<int>()), value["mass"].get<float>(),
-            ReadMatrix(value["transform"]), RenderLayer::Default);
+            ReadMatrix(value["transform"]));
         scene.SetModelImportIdentity(scene.ModelImports().back().id, id);
     }
     world.each([&](flecs::entity entity, const ModelPartSource& source) {
@@ -340,7 +324,6 @@ void InstantiateSceneDocument(const Json& document, SceneManager& scene, RenderS
     for (const auto& value : document["entities"]) {
         auto entity = entities.at(value["id"].get<std::string>());
         const auto transform = worldTransform(entity);
-        RemoveBody(entity, physics);
         if (!value.contains("model") || !value["status"]["physics"].get<bool>() || !physics) continue;
         const auto& source = *modelRecords.at(value["model"]["instance"].get<std::string>());
         const auto& mesh = scene.get_model().meshes.at(entity.get<MeshComponent>().meshIndex);

@@ -257,6 +257,35 @@ int main(int argc, char** argv) try {
         Require(base.b > dim.b && probes.sleeping && SameViews(initial, views()),
             "Sponza background exposure did not preserve the cached environment");
         std::cout << "PASS Sponza default PNG and background EV with converged probes" << std::endl;
+        // MainSun is rotated by its entity transform. Aim at the final light,
+        // irrespective of the image's orientation. Isolate optics from fog.
+        const auto mainSun = scene.GetLightingData().directional;
+        Require(mainSun.entityId && mainSun.light.color.a > 0.f, "Expected an active MainSun");
+        const auto direction = glm::vec3(mainSun.light.position);
+        const glm::vec3 above(0, 80, 0);
+        camera = glm::inverse(glm::lookAt(above, above + direction, glm::vec3(0,1,0)));
+        const auto fog = render.volumetricLighting.enabled;
+        render.volumetricLighting.enabled = false;
+        auto& sun = render.environment.sun;
+        sun.lensFlareEnabled = sun.diskEnabled = false;
+        for (int i = 0; i < 8; ++i) tick();
+        glm::dvec3 centerOff, centerOn;
+        RayQueryTestAccess::Capture(renderer, "sponza-image.png", &centerOff);
+        sun.diskEnabled = true;
+        tick();
+        RayQueryTestAccess::Capture(renderer, "sponza-image-sun.png", &centerOn);
+        Require(centerOn.r > centerOff.r + 10, "MainSun did not appear over the image sky");
+        const auto right = glm::normalize(glm::cross(direction, glm::vec3(0,1,0)));
+        camera = glm::inverse(glm::lookAt(above, above + direction + .57f * right, glm::vec3(0,1,0)));
+        tick();
+        const auto noFlare = RayQueryTestAccess::Capture(renderer, "sponza-disk.png");
+        sun.lensFlareEnabled = true;
+        tick();
+        const auto flare = RayQueryTestAccess::Capture(renderer, "sponza-lens-flare.png");
+        Require(flare.r > noFlare.r + .1 && SameViews(initial, views()),
+            "MainSun optics did not brighten the image or caused an unexpected IBL rebake");
+        render.volumetricLighting.enabled = fog;
+        std::cout << "PASS transformed MainSun over image sky, independent lens flare and IBL" << std::endl;
         render.environment.backgroundEv = 0.f;
         atmosphere.enabled = atmosphere.useTimeOfDay = true;
         atmosphere.dayOfYear = 172;

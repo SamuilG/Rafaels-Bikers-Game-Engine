@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <numeric>
 
 namespace engine {
@@ -108,9 +109,42 @@ lut::Buffer Upload(const lut::Allocator& allocator, const std::vector<T>& values
     return buffer;
 }
 
+struct MaterialEntries {
+    lut::Buffer gpu;
+    std::vector<DdgiMaterial> records;
+
+    void Update(const lut::Allocator& allocator, std::vector<DdgiMaterial> next, VkDeviceSize maxStorage) {
+        if (!gpu.buffer || records.size() != next.size()) {
+            gpu = Upload(allocator, next, maxStorage);
+        } else {
+            // Compare the CPU mirror of this retired buffer, not the last
+            // submitted frame. Coalesce neighboring dirty blocks into one copy.
+            constexpr std::size_t block = 128;
+            std::size_t first = next.size();
+            for (std::size_t i = 0; i < next.size(); i += block) {
+                const auto end = std::min(i + block, next.size());
+                const bool dirty = std::memcmp(records.data() + i, next.data() + i,
+                    (end - i) * sizeof(DdgiMaterial)) != 0;
+                if (dirty && first == next.size()) first = i;
+                if (first < next.size() && (!dirty || end == next.size())) {
+                    const auto count = (dirty ? end : i) - first;
+                    Check(vmaCopyMemoryToAllocation(allocator.allocator, next.data() + first, gpu.allocation,
+                        first * sizeof(DdgiMaterial), count * sizeof(DdgiMaterial)), "material update");
+                    first = next.size();
+                }
+            }
+        }
+        records = std::move(next);
+    }
+};
+
 struct Materials {
-    lut::Buffer entries, texels;
-    VkDeviceSize bytes{};
+    MaterialEntries entries;
+    // In-flight frames retain their own instance table. The texture/light
+    // buffer is immutable and may be shared across several such tables.
+    std::shared_ptr<lut::Buffer> texels;
+    std::shared_ptr<const DdgiMaterialCache> cache;
+    VkDeviceSize bytes{}, texelBytes{};
     std::uint32_t emitterCount{};
     bool sampleEmitters{};
 };
@@ -591,8 +625,8 @@ void Pipelines::Bind(VkDevice device, const Frame& frame, const RayQueryScene::I
     writes[0].pNext = &top;
     const VkDescriptorBufferInfo buffers[]{
         {rays.meshes, 0, VK_WHOLE_SIZE}, {frame.volume->rays.buffer, 0, VK_WHOLE_SIZE},
-        {frame.volume->probes.buffer, 0, VK_WHOLE_SIZE}, {frame.materials->entries.buffer, 0, VK_WHOLE_SIZE},
-        {frame.materials->texels.buffer, 0, VK_WHOLE_SIZE}, {frame.parameters.buffer, 0, sizeof(Parameters)}
+        {frame.volume->probes.buffer, 0, VK_WHOLE_SIZE}, {frame.materials->entries.gpu.buffer, 0, VK_WHOLE_SIZE},
+        {frame.materials->texels->buffer, 0, VK_WHOLE_SIZE}, {frame.parameters.buffer, 0, sizeof(Parameters)}
     };
     for (std::size_t i = 0; i < std::size(buffers); ++i) {
         writes[i+1].descriptorType = i == 5 ? kUniform : kStorage;
@@ -621,6 +655,7 @@ void Pipelines::Bind(VkDevice device, const Frame& frame, const RayQueryScene::I
 struct DdgiRenderer::Impl {
     std::unique_ptr<Pipelines> pipelines;
     std::shared_ptr<Materials> materials;
+    MaterialEntries spare;
     std::shared_ptr<Volume> volume;
     std::string failure;
     Inputs inputs{};
@@ -643,6 +678,7 @@ void DdgiRenderer::Shutdown() { mImpl.reset(); }
 void DdgiRenderer::Invalidate() {
     if (!mImpl) return;
     mImpl->materials.reset();
+    mImpl->spare = {};
     mImpl->volume.reset();
     mImpl->failure.clear();
 }
@@ -659,6 +695,10 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
     if (mImpl && mImpl->pipelines) {
         auto& retired = mImpl->pipelines->frames[slot];
         retired.volume.reset();
+        // Only recycle after the final referencing frame has signaled. The
+        // active table has a separate reference in Impl and is never mutated.
+        if (mImpl->materials && retired.materials.use_count() == 1)
+            mImpl->spare = std::move(retired.materials->entries);
         retired.materials.reset();
     }
     if (!rayScene) {
@@ -692,15 +732,24 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         const bool materialChange = !state.materials || rays.materialsChanged ||
             state.materials->sampleEmitters != grid.large || (grid.large && MovedDdgiEmitter(rays.moved, model));
         if (materialChange) {
-            auto data = BuildDdgiMaterials(rays.batches, geometry, model, textures, grid.large);
+            auto data = BuildDdgiMaterials(rays.batches, geometry, model, textures, grid.large,
+                state.materials ? state.materials->cache.get() : nullptr);
             // Fall back to ordinary ray hits if the optional index alone
             // would push an otherwise supported material table over the limit.
             if (data.emitterCount && data.texels.size() > pipelines.maxStorage / sizeof(std::uint32_t))
                 data = BuildDdgiMaterials(rays.batches, geometry, model, textures);
             auto materials = std::make_shared<Materials>();
-            materials->entries = Upload(allocator, data.materials, pipelines.maxStorage);
-            materials->texels = Upload(allocator, data.texels, pipelines.maxStorage);
-            materials->bytes = data.materials.size() * sizeof(DdgiMaterial) + data.texels.size() * sizeof(std::uint32_t);
+            materials->entries = std::move(state.spare);
+            materials->entries.Update(allocator, std::move(data.materials), pipelines.maxStorage);
+            if (data.reuseTexels) {
+                materials->texels = state.materials->texels;
+                materials->texelBytes = state.materials->texelBytes;
+            } else {
+                materials->texels = std::make_shared<lut::Buffer>(Upload(allocator, data.texels, pipelines.maxStorage));
+                materials->texelBytes = data.texels.size() * sizeof(std::uint32_t);
+            }
+            materials->cache = std::move(data.cache);
+            materials->bytes = materials->entries.records.size() * sizeof(DdgiMaterial) + materials->texelBytes;
             materials->emitterCount = data.emitterCount;
             materials->sampleEmitters = grid.large;
             state.materials = std::move(materials);
@@ -945,6 +994,7 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         status.updated = state.updateCount;
         status.valid = volume.valid + status.nearValid;
         status.bytes = volume.rayBytes + volume.probeBytes + volume.placementBytes + state.materials->bytes +
+            state.spare.records.size() * sizeof(DdgiMaterial) +
             frameCount * (sizeof(Parameters) + sizeof(Readback));
         return true;
     } catch (const std::exception& error) {

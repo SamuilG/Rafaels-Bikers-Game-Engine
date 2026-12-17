@@ -813,6 +813,7 @@ namespace engine {
             mDefaultSampler = lut::create_default_sampler(mWindow);
             mDebugSampler = create_debug_sampler(mWindow);
             mPostSampler = create_post_proc_sampler(mWindow);
+            mFlareDepthSampler = create_post_proc_sampler(mWindow, VK_FILTER_NEAREST);
             mShadowSampler = create_shadow_sampler(mWindow);
             ReportInitProgress(0.32f, "Creating samplers...");
             // ==========================================
@@ -1097,15 +1098,20 @@ namespace engine {
             imgs[3] = { mPostSampler.handle, ssaoView,  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
 
             VkDescriptorBufferInfo bi{ mosaicUbo, 0, VK_WHOLE_SIZE };
+            const auto depth = mState->capabilities.dlssActive ? mDlss.Depth().view : mDepthBuffer.view;
+            const VkDescriptorImageInfo depthInfo{mFlareDepthSampler.handle, depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+            const VkDescriptorBufferInfo sceneInfo{mSceneUBO.buffer, 0, sizeof(glsl::SceneUniform)};
 
-            VkWriteDescriptorSet w[5]{};
+            VkWriteDescriptorSet w[7]{};
             w[0] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgs[0], nullptr, nullptr };
             w[1] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgs[1], nullptr, nullptr };
             w[2] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 2, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &bi, nullptr };
             w[3] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 3, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgs[2], nullptr, nullptr };
             w[4] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 4, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgs[3], nullptr, nullptr };
 
-            vkUpdateDescriptorSets(mWindow.device, 5, w, 0, nullptr);
+            w[5] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 5, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &depthInfo, nullptr, nullptr };
+            w[6] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 6, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &sceneInfo, nullptr };
+            vkUpdateDescriptorSets(mWindow.device, static_cast<uint32_t>(std::size(w)), w, 0, nullptr);
         }
         // 【新增】：只更新，不分配！
         void UpdateSsrDesc(VkDescriptorSet ds, VkImageView colorView, VkImageView depthView, VkImageView normalView, VkBuffer uboBuffer) {
@@ -1833,6 +1839,11 @@ namespace engine {
             const auto& directionalLight = lighting.directional;
             update_directional_shadows(sceneUniforms, directionalLight,
                 RenderCameraState().nearPlane, RenderCameraState().farPlane, mShadowMap.resolution);
+            // The shadow setup publishes the selected world-space primary light
+            // after the solar clock has optionally overridden the authored source.
+            const auto& sunSettings = environment.sun;
+            sceneUniforms.sunDisk = {glm::radians(0.5f * sunSettings.diameterDegrees),
+                sunSettings.diskEnabled ? sunSettings.diskIntensity : 0.f, sunSettings.diskEnabled ? sunSettings.haloIntensity : 0.f, 0.f};
             if (mState->editor.showEngineUi && !mRenderingGameViewport && mSceneDebugDraw) mSceneDebugDraw(mDebugRenderer);
             const bool editorBackdrop = mState->editor.showEngineUi && !mRenderingGameViewport &&
                 mState->editor.editorViewportBackdrop &&
@@ -2172,6 +2183,12 @@ namespace engine {
             }
             const bool temporalEnabled = mState->render.taaEnabled && defaultMode && !dlssActive;
             const bool indirectOnly = ddgiActive ? mDdgi.IndirectOnly() : giEnabled && screenGi.DebugOnly();
+            if (sunSettings.lensFlareEnabled && defaultMode && !restrictedPlayerView && !editorBackdrop &&
+                !indirectOnly && rayView == RayQueryView::Off && !(giEnabled && screenGi.CascadeDebugActive())) {
+                sceneUniforms.sunDisk.w = sunSettings.flareIntensity;
+                sceneUniforms.sunLens = {sunSettings.ghostIntensity, sunSettings.streakIntensity, std::exp2(environment.backgroundEv),
+                    dlssActive ? 2.f : temporalEnabled && mState->render.path == RenderPath::Deferred ? 1.f : 0.f};
+            }
             const uint32_t probeMarkers = ddgiActive && probes.showProbes ? (probes.showInactive ? 2u : 1u) : 0u;
             const bool nearGrid = ddgiActive && mState->capabilities.ddgi.nearCount != 0;
             const auto probeView = ddgiActive ? probes.DebugView() : 0u;
@@ -2457,6 +2474,10 @@ namespace engine {
                     configuration.Add(sky.cloudCoverage); configuration.Add(sky.cloudDensity); configuration.Add(sky.cloudHeight);
                     configuration.Add(sky.windSpeed); configuration.Add(sky.windDegrees); configuration.Add(sky.cloudShadow);
                 }
+                configuration.Add(sunSettings.diskEnabled); configuration.Add(sunSettings.diameterDegrees);
+                configuration.Add(sunSettings.diskIntensity); configuration.Add(sunSettings.haloIntensity);
+                configuration.Add(sunSettings.lensFlareEnabled); configuration.Add(sunSettings.flareIntensity);
+                configuration.Add(sunSettings.ghostIntensity); configuration.Add(sunSettings.streakIntensity);
                 configuration.Add(settings.environment.backgroundEv);
                 configuration.Add(settings.environment.intensity); configuration.Add(settings.environment.diffuseIntensity);
                 configuration.Add(settings.environment.specularIntensity); configuration.Add(settings.environment.tint);
@@ -4210,7 +4231,7 @@ namespace engine {
 
         // Samplers
         lut::Sampler mDefaultSampler, mDebugSampler;
-        lut::Sampler mPostSampler, mShadowSampler;
+        lut::Sampler mPostSampler, mShadowSampler, mFlareDepthSampler;
 
         // Mesh GPU buffers
         std::vector<lut::Buffer> mMeshPositions;

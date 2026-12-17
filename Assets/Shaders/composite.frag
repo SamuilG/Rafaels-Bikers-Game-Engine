@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "tonemap.glsl"
+#include "lens_flare.glsl"
 
 layout(location = 0) in vec2 v2fTexCoord;
 
@@ -88,7 +89,8 @@ void main() {
     // ==========================================
     // 3. 叠加 Bloom 并进行色调映射
     // ==========================================
-    vec3 hdrColor = (sceneColor + bloom) * params.exposure;
+    vec3 flare = params.editorBackdrop > 0.5 ? vec3(0.0) : lensFlare(v2fTexCoord);
+    vec3 hdrColor = (sceneColor + bloom + flare) * params.exposure;
 
     vec3 mapped = displayToneMap(hdrColor);
     if (params.editorBackdrop > 0.5) mapped = mix(backdrop, mapped, coverage);

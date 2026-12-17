@@ -5,7 +5,7 @@ $shaderDirectory = Join-Path $outputDirectory 'shaders'
 New-Item -ItemType Directory -Force -Path $shaderDirectory | Out-Null
 $compiler = Join-Path $repoRoot 'glslc.exe'
 foreach ($shader in @('fullscreen.vert', 'ibl_bake.frag', 'default.vert', 'default.frag', 'transparent.frag',
-    'gbuffer.frag', 'deferred_lighting.frag', 'composite.frag')) {
+    'gbuffer.frag', 'deferred_lighting.frag', 'composite.vert', 'composite.frag')) {
     & $compiler --target-env=vulkan1.3 ('-I' + (Join-Path $repoRoot 'Assets/Shaders')) (Join-Path $repoRoot "Assets/Shaders/$shader") -o (Join-Path $shaderDirectory "$shader.spv")
     if ($LASTEXITCODE -ne 0) { throw "Production shader compilation failed: $shader" }
 }

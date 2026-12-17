@@ -4,6 +4,7 @@
 #include "Runtime/Renderer/RenderUtilities/Ibl.hpp"
 #include "Runtime/Renderer/RenderUtilities/MaterialUniform.hpp"
 #include "Runtime/Renderer/RenderUtilities/SkyboxAttachments.hpp"
+#include "Runtime/Renderer/RenderUtilities/CompositeAttachments.hpp"
 #include "Runtime/Renderer/RenderUtilities/RenderParameters.hpp"
 #include "Runtime/Rhi/vkbuffer.hpp"
 #include "Runtime/Rhi/load.hpp"
@@ -134,6 +135,15 @@ public:
         if (data) { void* mapped{}; VK_CHECK(vmaMapMemory(allocator.allocator, b.allocation, &mapped)); std::memcpy(mapped, data, size); vmaFlushAllocation(allocator.allocator, b.allocation, 0, size); vmaUnmapMemory(allocator.allocator, b.allocation); }
         return b;
     }
+    labut2::DescriptorSetLayout CompositeLayout() {
+        constexpr auto bindings = CompositeDescriptorBindings();
+        VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        info.bindingCount = uint32_t(bindings.size());
+        info.pBindings = bindings.data();
+        VkDescriptorSetLayout raw{};
+        VK_CHECK(vkCreateDescriptorSetLayout(context.device, &info, nullptr, &raw));
+        return labut2::DescriptorSetLayout(context.device, raw);
+    }
     labut2::DescriptorSetLayout MaterialLayout() {
         std::array<VkDescriptorSetLayoutBinding, engine::kMaterialTextureCount + 1> bindings{};
         for (uint32_t i = 0; i < engine::kMaterialTextureCount; ++i)
@@ -205,6 +215,7 @@ public:
         VkPipelineShaderStageCreateInfo stages[2]{};
         const char* names[2] = {lighting ? "fullscreen.vert.spv" : skybox ? "skybox.vert.spv" : portal ? "portal.vert.spv" : pbr ? "default.vert.spv" : "fullscreen.vert.spv",
             fragment ? fragment : lighting ? "deferred_lighting.frag.spv" : gbuffer ? "gbuffer.frag.spv" : skybox ? "skybox.frag.spv" : portal ? "portal.frag.spv" : pbr ? "default.frag.spv" : "composite.frag.spv"};
+        if (std::strcmp(names[1], "composite.frag.spv") == 0) names[0] = "composite.vert.spv";
         for (int i = 0; i < 2; ++i) {
             auto code = labut2::load_file_u32((shaders + "/" + names[i]).c_str());
             VkShaderModuleCreateInfo m{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO}; m.codeSize = code.size() * 4; m.pCode = code.data();

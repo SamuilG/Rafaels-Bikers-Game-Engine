@@ -3,6 +3,7 @@
 #include "RayQueryGeometry.hpp"
 #include <glm/glm.hpp>
 #include <cstddef>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -27,17 +28,23 @@ struct alignas(16) DdgiMaterial {
 };
 static_assert(sizeof(DdgiMaterial) == 48 && offsetof(DdgiMaterial, texcoords) == 32);
 
+struct DdgiMaterialCache;
+
 struct DdgiMaterialData {
     std::vector<DdgiMaterial> materials;
-    // uvec2 zero points to the optional spatial index after the texture maps.
+    // On a cache hit, keep the previous immutable texel SSBO and replace just
+    // the instance records. Otherwise uvec2 zero points to the spatial index.
     std::vector<std::uint32_t> texels;
     std::uint32_t emitterCount{};
+    bool reuseEmitters{}, reuseTexels{};
+    std::shared_ptr<const DdgiMaterialCache> cache;
 };
 
 bool MovedDdgiEmitter(std::span<const RenderBatch* const> moved, const EngineModel& model);
 
 DdgiMaterialData BuildDdgiMaterials(std::span<const RenderBatch* const> batches,
     std::span<const RayQueryGeometry> geometry, const EngineModel& model,
-    std::span<const DdgiTexture> textures, bool sampleEmitters = false);
+    std::span<const DdgiTexture> textures, bool sampleEmitters = false,
+    const DdgiMaterialCache* previous = nullptr);
 
 } // namespace engine

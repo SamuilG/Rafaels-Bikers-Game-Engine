@@ -6,7 +6,6 @@
 #include <bit>
 #include <cmath>
 #include <stdexcept>
-#include <unordered_map>
 
 namespace engine {
 namespace {
@@ -176,6 +175,28 @@ struct EmitterGrid {
 };
 } // namespace
 
+// Only inputs to explicit light sampling participate in this key. A pickup
+// can move thousands of unrelated TLAS slots without changing a single lamp.
+struct DdgiEmitterIndex {
+    struct Source {
+        std::uint64_t generation;
+        std::uint32_t mesh;
+        glm::vec3 emission;
+        glm::mat4 transform;
+        bool operator==(const Source&) const = default;
+    };
+    std::vector<Source> sources;
+    std::vector<std::uint8_t> sampled;
+    std::uint32_t count{};
+    std::vector<std::uint32_t> words;
+};
+
+struct DdgiMaterialCache {
+    std::shared_ptr<const DdgiEmitterIndex> lights;
+    // Compare actual packed pixels. Asset slots and texture IDs can be recycled.
+    std::vector<std::uint32_t> maps;
+};
+
 bool MovedDdgiEmitter(std::span<const RenderBatch* const> moved, const EngineModel& model) {
     return std::any_of(moved.begin(), moved.end(), [&](const RenderBatch* batch) {
         if (!batch->isStatic || batch->materialIndex >= model.materials.size()) return false;
@@ -212,12 +233,21 @@ DdgiTexture DownsampleDdgiTexture(const EngineTexture& texture) {
 
 DdgiMaterialData BuildDdgiMaterials(std::span<const RenderBatch* const> batches,
     std::span<const RayQueryGeometry> geometry, const EngineModel& model,
-    std::span<const DdgiTexture> textures, bool sampleEmitters) {
+    std::span<const DdgiTexture> textures, bool sampleEmitters, const DdgiMaterialCache* previous) {
     DdgiMaterialData out;
     out.materials.reserve(batches.size());
     out.texels = {0, 0}; // Reserved index header. Texture maps always start at a nonzero offset.
-    EmitterGrid emitters;
-    std::unordered_map<std::uint32_t, std::uint32_t> maps;
+    // Pack maps in asset-slot order. Reparenting a pickup can change the
+    // first occurrence of a material without changing any texture pixels.
+    std::vector<std::uint32_t> maps(model.materials.size());
+    std::vector<std::size_t> slots;
+    std::vector<DdgiEmitterIndex::Source> sources;
+    bool reusable = sampleEmitters && previous;
+    if (reusable) {
+        sources.reserve(previous->lights->sources.size());
+        slots.reserve(previous->lights->sources.size());
+    }
+    // Material entries always follow the current instanceCustomIndex order.
     for (const auto* batch : batches) {
         auto& material = out.materials.emplace_back();
         material.baseMetallic = glm::vec4(1, 1, 1, 0);
@@ -229,18 +259,65 @@ DdgiMaterialData BuildDdgiMaterials(std::span<const RenderBatch* const> batches,
         material.emission = glm::vec4(factors.emissiveFactor * factors.properties.emissiveStrength, 0.f);
         if (batch->meshIndex >= geometry.size()) continue;
         if (sampleEmitters && SampleEmitter(*batch, source, glm::vec3(material.emission)) &&
-            batch->meshIndex < model.meshes.size() &&
-            CollectEmitters(emitters.parts, model.meshes[batch->meshIndex], batch->transform)) {
-            for (const auto& part : emitters.parts) emitters.Add(out, part, glm::vec3(material.emission));
-            material.emission = glm::vec4(0.f); // Explicitly sampled, including at secondary hits.
+            batch->meshIndex < model.meshes.size()) {
+            const auto generation = geometry[batch->meshIndex].generation;
+            if (!generation) reusable = false;
+            sources.push_back({generation, batch->meshIndex, glm::vec3(material.emission), batch->transform});
+            slots.push_back(out.materials.size() - 1);
         }
         material.texcoords = geometry[batch->meshIndex].texcoords;
-        if (!material.texcoords) continue;
-        const auto [it, inserted] = maps.try_emplace(batch->materialIndex);
-        if (inserted) it->second = AppendMap(out.texels, source, textures);
-        material.firstTexel = it->second;
+        if (material.texcoords) maps[batch->materialIndex] = 1;
     }
-    emitters.Finish(out.texels);
+    for (std::size_t i = 0; i < maps.size(); ++i)
+        if (maps[i]) maps[i] = AppendMap(out.texels, model.materials[i], textures);
+    for (std::size_t i = 0; i < batches.size(); ++i) {
+        auto& material = out.materials[i];
+        if (material.texcoords) material.firstTexel = maps[batches[i]->materialIndex];
+    }
+    if (!sampleEmitters) return out;
+
+    // Keep the light index at the start of the buffer. Its absolute addresses
+    // then remain valid even when picking up a prop exposes a new texture map.
+    auto cache = std::make_shared<DdgiMaterialCache>();
+    if (reusable && sources == previous->lights->sources) {
+        cache->lights = previous->lights;
+        out.reuseEmitters = true;
+    } else {
+        auto index = std::make_shared<DdgiEmitterIndex>();
+        index->sources = std::move(sources);
+        EmitterGrid emitters;
+        DdgiMaterialData packed;
+        packed.texels = {0, 0};
+        for (const auto& light : index->sources) {
+            const bool sampled = CollectEmitters(emitters.parts, model.meshes[light.mesh], light.transform);
+            index->sampled.push_back(sampled);
+            if (sampled)
+                for (const auto& part : emitters.parts) emitters.Add(packed, part, light.emission);
+        }
+        emitters.Finish(packed.texels);
+        index->words = std::move(packed.texels);
+        index->count = packed.emitterCount;
+        cache->lights = std::move(index);
+    }
+    const auto& index = *cache->lights;
+    for (std::size_t i = 0; i < slots.size(); ++i)
+        if (index.sampled[i]) out.materials[slots[i]].emission = glm::vec4(0.f);
+
+    out.emitterCount = index.count;
+    cache->maps = std::move(out.texels);
+    // Each section starts with a uvec2 header. Only the index header survives.
+    const auto shift = index.words.size() / 2 - 1;
+    if (shift + cache->maps.size() / 2 > UINT32_MAX)
+        throw std::length_error("DDGI texture table too large");
+    for (auto& material : out.materials)
+        if (material.firstTexel) material.firstTexel += static_cast<std::uint32_t>(shift);
+    out.reuseTexels = out.reuseEmitters && cache->maps == previous->maps;
+    if (!out.reuseTexels) {
+        out.texels.reserve(index.words.size() + cache->maps.size() - 2);
+        out.texels.insert(out.texels.end(), index.words.begin(), index.words.end());
+        out.texels.insert(out.texels.end(), cache->maps.begin() + 2, cache->maps.end());
+    }
+    out.cache = std::move(cache);
     return out;
 }
 } // namespace engine

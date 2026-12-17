@@ -176,6 +176,7 @@ static void ValidateDocuments() {
         legacySettings->environment.skyboxAsset.empty(), "legacy scenes changed sky brightness or automatic selection");
     const auto legacyEnvironment = SerializeRenderSettings(*legacySettings).at("environment");
     Require(!legacyEnvironment.contains("skyboxAsset") && !legacyEnvironment.contains("backgroundEv") &&
+        !legacyEnvironment.contains("sun") && legacySettings->environment.sun == SunSettings{} &&
         !legacyEnvironment.contains("atmosphere") && !legacySettings->environment.atmosphere.enabled,
         "default sky settings changed the existing serialized format");
     Require(legacySettings && legacySettings->gpuInstancingEnabled, "Existing scenes should enable rigid instancing by default");
@@ -413,6 +414,35 @@ static void SkyboxAssets() {
     std::puts("PASS skybox assets: relative paths, HDR import, EV, legacy scene copy, explicit binding, relocation and preflight");
 }
 
+static void SunEffects() {
+    const auto fromSun = [](const Json& sun) {
+        return DeserializeRenderSettings({{"environment", {{"sun", sun}}}});
+    };
+    const auto defaults = fromSun(Json::object()).environment.sun;
+    Require(defaults.diskEnabled && defaults.lensFlareEnabled && defaults.diameterDegrees == 0.53f,
+        "default sun and camera flare should follow the primary light");
+    SunSettings flareOnly;
+    flareOnly.diskEnabled = false;
+    Require(fromSun({{"diskEnabled", false}}).environment.sun == flareOnly,
+        "disabling the sun disk also changed lens flare defaults");
+    for (const auto& invalid : std::vector<Json>{
+            Json::array(), nullptr, {{"diskEnabled", 1}}, {{"lensFlareEnabled", "true"}},
+            {{"diameterDegrees", 0.09}}, {{"diameterDegrees", 5.01}}, {{"diskIntensity", 10.01}},
+            {{"haloIntensity", 5.01}}, {{"flareIntensity", 5.01}}, {{"ghostIntensity", 3.01}},
+            {{"streakIntensity", 3.01}}, {{"diskIntensity", -0.01}}, {{"flareIntensity", -0.01}},
+            {{"streakIntensity", std::numeric_limits<double>::infinity()}}})
+        Reject([&] { fromSun(invalid); }, "invalid sun settings accepted");
+    auto settings = fromSun({{"lensFlareEnabled", false}, {"diameterDegrees", 0.1}, {"diskIntensity", 10.0},
+        {"haloIntensity", 5.0}, {"flareIntensity", 5.0}, {"ghostIntensity", 0.0}, {"streakIntensity", 3.0}});
+    const auto& sun = settings.environment.sun;
+    Require(sun.diskEnabled && !sun.lensFlareEnabled && sun.diameterDegrees == 0.1f &&
+        sun.diskIntensity == 10.f && sun.haloIntensity == 5.f && sun.flareIntensity == 5.f &&
+        sun.ghostIntensity == 0.f && sun.streakIntensity == 3.f, "sun effect limits were not loaded");
+    Require(DeserializeRenderSettings(SerializeRenderSettings(settings)) == settings,
+        "image sky lost sun controls with flare disabled");
+    std::puts("PASS sun disk and lens flare defaults, independent switches, numeric limits and round trip");
+}
+
 static void AtmosphereAssets() {
     const auto partial = DeserializeRenderSettings({{"environment", {{"atmosphere", {{"enabled", true}}}}}});
     AtmosphereSettings expected;
@@ -435,6 +465,9 @@ static void AtmosphereAssets() {
     Write(assets / "Skybox/Main.png", "unused scene sky");
     auto settings = partial;
     settings.environment.skyboxAsset = "Skybox/Optional.hdr";
+    settings.environment.sun.diskEnabled = false;
+    settings.environment.sun.diameterDegrees = 5.f;
+    settings.environment.sun.ghostIntensity = 3.f;
     auto& a = settings.environment.atmosphere;
     a.useTimeOfDay = a.animateTime = true;
     a.clouds = false;
@@ -935,7 +968,7 @@ static void RecentProjectHistory() {
 }
 
 int main() try {
-    ValidateDocuments(); SkyboxAssets(); AtmosphereAssets(); SaveRoundTrip(); ResourcePreflight(); FailurePreservesFiles();
+    ValidateDocuments(); SkyboxAssets(); SunEffects(); AtmosphereAssets(); SaveRoundTrip(); ResourcePreflight(); FailurePreservesFiles();
     MultipleScenesRoundTrip(); MultipleSceneFailures();
     ImportExternalAssets();
     RecentProjectHistory();

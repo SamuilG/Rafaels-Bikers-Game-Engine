@@ -2398,7 +2398,7 @@ void record_commands(
 	// 銆愭牳蹇冧慨澶嶃€戯細灏嗘繁搴﹀浘杞负鈥滃彧璇绘繁搴︽祴璇曗€濈姸鎬侊紒
 	if (!aDlss) lut::image_barrier(aCmdBuff, aDepthAttach.image,
 		VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-		VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+		VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
 		VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_SHADER_READ_BIT, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
 		VkImageSubresourceRange{ VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 }
 	);
@@ -2433,6 +2433,7 @@ void record_commands(
 	for (const auto image : {resolvedScene.image, aSsrOutput.image, aSsao.output.image})
 		graph.Use(image, GraphAccess::Sample);
 	if (aBloomStrength > 0.0f) graph.Use(aBloom.Output().image, GraphAccess::Sample);
+	graph.Use(overlayDepth.image, GraphAccess::Sample);
 	graph.Use(aCompositeOutput.image, GraphAccess::Color);
 	vkCmdBeginRendering(aCmdBuff, &compInfo);
 

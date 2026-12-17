@@ -467,6 +467,11 @@ workspace "EngineWorkspace"
             buildinputs { "Assets/Shaders/portal_aperture.glsl" }
         filter "files:Assets/Shaders/skybox.frag or files:Assets/Shaders/atmosphere_cube.comp"
             buildinputs { "Assets/Shaders/atmosphere.glsl", "Assets/Shaders/sky_clouds.glsl" }
+        filter "files:Assets/Shaders/skybox.frag or files:Assets/Shaders/composite.vert"
+            buildinputs { "Assets/Shaders/sun_view.glsl", "Assets/Shaders/atmosphere.glsl",
+                "Assets/Shaders/sky_clouds.glsl", "Assets/Shaders/environment.glsl" }
+        filter "files:Assets/Shaders/composite.frag"
+            buildinputs { "Assets/Shaders/lens_flare.glsl" }
         filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/skybox.frag"
             buildinputs { "Assets/Shaders/environment.glsl" }
         filter "files:Assets/Shaders/taa_motion.vert or files:Assets/Shaders/taa_motion_skinned.vert or files:Assets/Shaders/taa_motion_static.vert"

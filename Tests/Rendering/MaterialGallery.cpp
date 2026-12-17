@@ -258,6 +258,8 @@ class Studio {
         post = Allocate(compositeLayout.handle);
         for (uint32_t i : {0,1,3,4}) Bind(post,i,i ? white : color.view);
         Uniform(post,2,vec4(0));
+        Bind(post,5,depth.view,nearest.handle);
+        Uniform(post,6,scene);
         sceneCopySet = Allocate(background.handle);
         Bind(sceneCopySet,0,sceneCopy.view);
         gBufferSet = Allocate(gBufferLayout.handle);
@@ -357,6 +359,7 @@ class Studio {
         // The production compositor performs a bilinear 2x2 HDR resolve
         // before applying the same fixed exposure and ACES curve to each shot.
         gpu.Barrier(color.image,colorAttachment,sampled);
+        gpu.Barrier(depth.image,depthAttachment,sampled,1,1,VK_IMAGE_ASPECT_DEPTH_BIT);
         auto ldr = Attachment(display);
         VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
         rendering.renderArea.extent = output;
@@ -447,7 +450,7 @@ class Studio {
 
 public:
     explicit Studio(Gpu& g) : gpu(g), device(g.context.device), ibl(StudioLights(g)),
-        sceneLayout(Layout(0)),materialLayout(g.MaterialLayout()),compositeLayout(Layout(2)),
+        sceneLayout(Layout(0)),materialLayout(g.MaterialLayout()),compositeLayout(g.CompositeLayout()),
         bones(Layout(-1,0)),background(Layout(-1,1)),gBufferLayout(Layout(-1)),
         pbrLayout(PipelineLayout({sceneLayout.handle,materialLayout.handle}, stages,128)),
         postLayout(PipelineLayout({compositeLayout.handle}, VK_SHADER_STAGE_FRAGMENT_BIT,sizeof(glsl::CompositeParameters))),

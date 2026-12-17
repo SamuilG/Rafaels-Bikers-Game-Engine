@@ -164,6 +164,17 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
             EnvironmentLightingSettings::kMinBackgroundEv, EnvironmentLightingSettings::kMaxBackgroundEv);
         environment->String("skyboxAsset", env.skyboxAsset);
         if (!env.skyboxAsset.empty()) ValidateSkyboxAsset(env.skyboxAsset);
+        if (const auto sun = environment->Object("sun")) {
+            auto& s = env.sun;
+            sun->Boolean("diskEnabled", s.diskEnabled);
+            sun->Number("diameterDegrees", s.diameterDegrees, SunSettings::kMinDiameter, SunSettings::kMaxDiameter);
+            sun->Number("diskIntensity", s.diskIntensity, 0.f, SunSettings::kMaxDisk);
+            sun->Number("haloIntensity", s.haloIntensity, 0.f, SunSettings::kMaxHalo);
+            sun->Boolean("lensFlareEnabled", s.lensFlareEnabled);
+            sun->Number("flareIntensity", s.flareIntensity, 0.f, SunSettings::kMaxFlare);
+            sun->Number("ghostIntensity", s.ghostIntensity, 0.f, SunSettings::kMaxGhost);
+            sun->Number("streakIntensity", s.streakIntensity, 0.f, SunSettings::kMaxStreak);
+        }
         if (const auto sky = environment->Object("atmosphere")) {
             namespace limits = atmosphere_limits;
             auto& a = env.atmosphere;
@@ -370,6 +381,14 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
     // Leave the original document shape unchanged for legacy environments.
     if (env.backgroundEv != 0.0f) value["environment"]["backgroundEv"] = env.backgroundEv;
     if (!env.skyboxAsset.empty()) value["environment"]["skyboxAsset"] = env.skyboxAsset;
+    if (const auto& s = env.sun; s != SunSettings{}) {
+        value["environment"]["sun"] = {
+            {"diskEnabled", s.diskEnabled}, {"diameterDegrees", s.diameterDegrees},
+            {"diskIntensity", s.diskIntensity}, {"haloIntensity", s.haloIntensity},
+            {"lensFlareEnabled", s.lensFlareEnabled}, {"flareIntensity", s.flareIntensity},
+            {"ghostIntensity", s.ghostIntensity}, {"streakIntensity", s.streakIntensity}
+        };
+    }
     // Retain authored sun and weather settings when the user switches back to an image.
     if (const auto& a = env.atmosphere; a != AtmosphereSettings{}) {
         value["environment"]["atmosphere"] = {

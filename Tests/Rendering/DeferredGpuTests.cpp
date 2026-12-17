@@ -21,12 +21,14 @@ struct Scene {
     glm::vec4 portalViewport{0.0f};
     glm::vec4 occlusionTargetAndRadius{0.0f};
     glm::vec4 atmosphere[4]{};
+    glm::vec4 sunDisk{}, sunLens{};
 };
 struct Object {
     glm::mat4 transform{1}; glm::vec4 base{.8f,.9f,.7f,1}, emissive{.2f,.5f,.7f,1};
     float metallic=.5f, roughness=.8f, cutoff=.5f; uint32_t flags=0; glm::vec4 clip{};
 };
-static_assert(offsetof(Scene, occlusionTargetAndRadius) == 2208 && offsetof(Scene, atmosphere) == 2224 && sizeof(Scene) == 2288 && sizeof(Object) == 128);
+static_assert(offsetof(Scene, occlusionTargetAndRadius) == 2208 && offsetof(Scene, atmosphere) == 2224 &&
+    offsetof(Scene, sunDisk) == 2288 && offsetof(Scene, sunLens) == 2304 && sizeof(Scene) == 2320 && sizeof(Object) == 128);
 
 labut2::DescriptorSetLayout TestSetLayout(VkDevice device, std::initializer_list<uint32_t> images, bool uniform = false) {
     std::vector<VkDescriptorSetLayoutBinding> bindings;

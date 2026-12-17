@@ -89,12 +89,18 @@ configuration with three HDR targets and D32 depth: source radiance remains HDR,
 and a dedicated two-binding skybox descriptor layout exposes the scene UBO to
 both vertex and fragment stages. Tests share that production binding definition.
 The scene mask and normals retain their contents, and foreground depth blocks skybox drawing.
+The image-sky sun disk follows the primary light. Tests cover direction, power,
+angular diameter and occlusion. The production `composite.vert` and `composite.frag`
+share the renderer's descriptor layout. A black scene isolates lens flare under
+clear, partly occluded and blocked D32 depth. Tests check streaks, ghosts,
+projection jitter on native and reconstructed depth, cloud cover, disabled
+flare, zero sun intensity and the sun behind the camera.
 Live controls are tested with global/diffuse/specular IBL gains, tint, saturation
 on the actual skybox, coordinated IBL/sky rotation, ACES bypass and all five curve
 coefficients. The material tests use the production 32-byte uniform and compare
 HDR and thumbnail emission, AO strength, dielectric IOR, specular texture alpha,
 sRGB tint, direct and IBL grazing response, and pure metals. The PBR scene UBO
-is 2288 bytes and the composite push constants are 48 bytes.
+is 2320 bytes and the composite push constants are 48 bytes.
 Bloom readbacks verify color preservation, the threshold and soft knee, the HDR
 clamp, coverage, Forward screen effects, extreme highlights, odd extents, and
 normalized filtering for both uniform and localized inputs. Temporal tests

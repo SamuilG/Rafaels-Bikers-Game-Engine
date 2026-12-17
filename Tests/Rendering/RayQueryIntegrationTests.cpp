@@ -1433,8 +1433,9 @@ void CheckEmitterMaterials() {
     lamp.isStatic = true;
     const RenderBatch* batches[]{&lamp};
     RayQueryGeometry geometry[1]{};
+    geometry[0].generation = 1;
     geometry[0].texcoords = 4;
-    const DdgiTexture textures[]{DdgiTexture(16*16, 0xff336699u)};
+    DdgiTexture textures[]{DdgiTexture(16*16, 0xff336699u), DdgiTexture(16*16, 0xff446688u)};
     auto build = [&](bool large = true) { return BuildDdgiMaterials(batches, geometry, model, textures, large); };
     auto ordinary = [](const DdgiMaterialData& table) {
         return !table.emitterCount && table.texels[0] == 0 && table.materials[0].emission.g == .4f;
@@ -1443,16 +1444,72 @@ void CheckEmitterMaterials() {
     const auto sampled = build();
     const auto first = sampled.materials[0].firstTexel;
     Require(sampled.emitterCount == 1 && sampled.materials[0].emission.g == 0 &&
-        first && sampled.texels.at(2 * first) == 0xff336699u && sampled.texels[0] >= first + 256 &&
+        first && sampled.texels.at(2 * first) == 0xff336699u && sampled.texels[0] &&
+        sampled.texels.size() == 2 * (first + 256) &&
         MovedDdgiEmitter(batches, model), "Dim emitter was missed, counted twice or corrupted the texture table");
+    // Mirror the shader's absolute uvec2/word addressing for the cell containing the lamp.
+    const auto hash = (std::uint32_t(-15) * 73856093u) ^ (87u * 83492791u);
+    const auto bucket = 2 * (sampled.texels[0] + (hash & sampled.texels[1]));
+    const auto begin = sampled.texels.at(bucket);
+    const auto end = sampled.texels.at(bucket + 1);
+    Require(begin < end && end <= 2 * first &&
+        std::bit_cast<float>(sampled.texels.at(2 * sampled.texels.at(begin) + 1)) == 5.f,
+        "The emitter index overlaps a texture map or points to a stale light");
+
+    RenderBatch prop = lamp;
+    prop.isStatic = false;
+    prop.materialInstance = MakeMaterialInstance(source);
+    prop.materialInstance->emissiveFactor = glm::vec3(.75f);
+    const RenderBatch* reordered[]{&prop, &lamp};
+    const auto refresh = [&] {
+        return BuildDdgiMaterials(reordered, geometry, model, textures, true, sampled.cache.get());
+    };
+    const auto attached = refresh();
+    Require(attached.reuseEmitters && attached.reuseTexels && attached.texels.empty() &&
+        attached.emitterCount == 1 && attached.materials[0].emission.g == .75f &&
+        attached.materials[1].emission.g == 0 && attached.materials[1].firstTexel == first,
+        "Reordering dynamic instances must update hit materials without re-sampling static lights");
+    textures[0][0] = 0xffabcdefu;
+    const auto replaced = refresh();
+    Require(replaced.reuseEmitters && !replaced.reuseTexels && replaced.texels.at(2 * first) == 0xffabcdefu &&
+        std::equal(sampled.texels.begin(), sampled.texels.begin() + 2 * first, replaced.texels.begin()),
+        "Recycling a texture slot reused old pixels or rebuilt the static grid");
+    textures[0][0] = 0xff336699u;
+    ++geometry[0].generation;
+    Require(!refresh().reuseEmitters, "Recycling a mesh slot retained the previous emitter");
+    --geometry[0].generation;
+    lamp.transform[3].y += 1.f;
+    Require(!refresh().reuseTexels, "A moved light left its old position in the index");
+    lamp.transform[3].y -= 1.f;
+    lamp.materialInstance = prop.materialInstance;
+    Require(!refresh().reuseEmitters, "An emissive override left stale light intensity");
+    lamp.materialInstance.reset();
     lamp.isStatic = false;
-    Require(ordinary(build()) && !MovedDdgiEmitter(batches, model), "Dynamic glow invalidated the static index");
+    Require(ordinary(build()) && !MovedDdgiEmitter(batches, model) && !refresh().reuseEmitters,
+        "Dynamic glow retained a static light");
     lamp.isStatic = true;
     source.emissiveTexture = 0;
     Require(ordinary(build()), "A texture mask was replaced with a uniform emitter");
     source.emissiveTexture = -1;
+    const auto originalTransform = lamp.transform;
     lamp.transform = glm::scale(lamp.transform, glm::vec3(20));
-    Require(ordinary(build()), "A large area light was collapsed to a point");
+    const auto broad = build();
+    const auto broadAgain = BuildDdgiMaterials(batches, geometry, model, textures, true, broad.cache.get());
+    Require(ordinary(broad) && broadAgain.reuseEmitters && broadAgain.materials[0].emission.g == .4f,
+        "A cached area light lost its hit emission");
+
+    // Revealing an accessory introduces a new texture. A subsequent change
+    // to just the TLAS order should preserve both the light grid and maps.
+    lamp.transform = originalTransform;
+    model.materials.emplace_back().baseColorTexture = 1;
+    prop.materialIndex = 1;
+    const auto accessory = refresh();
+    const RenderBatch* swapped[]{&lamp, &prop};
+    const auto remap = BuildDdgiMaterials(swapped, geometry, model, textures, true, accessory.cache.get());
+    Require(accessory.reuseEmitters && !accessory.reuseTexels && remap.reuseTexels &&
+        remap.materials[0].firstTexel == first && remap.materials[1].firstTexel == accessory.materials[0].firstTexel &&
+        accessory.texels.at(2 * remap.materials[1].firstTexel) == 0xff446688u,
+        "A newly visible texture or instance reorder broke the cached map offsets");
 }
 
 int main(int argc, char** argv) try {

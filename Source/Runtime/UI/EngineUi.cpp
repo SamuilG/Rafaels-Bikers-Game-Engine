@@ -2284,10 +2284,38 @@ namespace engine {
         ImGui::EndDisabled();
     }
 
+    static void DrawSunSettings(SunSettings& sun) {
+        constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
+        ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.46f);
+        ImGui::Checkbox(_SL("Sun Disk"), &sun.diskEnabled);
+        ImGui::SetItemTooltip("%s", _SL("Follows the primary directional light (MainSun) or the solar clock. Turn off if the sky image already contains the sun."));
+        if (sun.diskEnabled) {
+            numeric_edit::SliderFloat(_SL("Angular diameter"), &sun.diameterDegrees,
+                SunSettings::kMinDiameter, SunSettings::kMaxDiameter, "%.2f deg", clamp);
+            ImGui::SetItemTooltip("%s", _SL("Apparent width of the sun in degrees. The default is 0.53 degrees."));
+            numeric_edit::SliderFloat(_SL("Disk brightness"), &sun.diskIntensity, 0.f, SunSettings::kMaxDisk, "%.2f", clamp);
+            ImGui::SetItemTooltip(_SL("Scales the visible disk from 0 to %.0fx without changing scene lighting."), SunSettings::kMaxDisk);
+            numeric_edit::SliderFloat(_SL("Halo strength"), &sun.haloIntensity, 0.f, SunSettings::kMaxHalo, "%.2f", clamp);
+            ImGui::SetItemTooltip(_SL("Scales the glow around the sun from 0 to %.0fx."), SunSettings::kMaxHalo);
+        }
+        ImGui::Checkbox(_SL("Lens Flare"), &sun.lensFlareEnabled);
+        ImGui::SetItemTooltip("%s", _SL("Works independently of the sun disk. Objects and clouds in the physical atmosphere can block the flare."));
+        if (sun.lensFlareEnabled) {
+            numeric_edit::SliderFloat(_SL("Flare strength"), &sun.flareIntensity, 0.f, SunSettings::kMaxFlare, "%.2f", clamp);
+            ImGui::SetItemTooltip(_SL("Scales the entire flare from 0 to %.0fx, including ghosts and streaks."), SunSettings::kMaxFlare);
+            numeric_edit::SliderFloat(_SL("Ghost strength"), &sun.ghostIntensity, 0.f, SunSettings::kMaxGhost, "%.2f", clamp);
+            ImGui::SetItemTooltip("%s", _SL("Controls the colored lens reflections along the line through the sun and the screen center."));
+            numeric_edit::SliderFloat(_SL("Streak strength"), &sun.streakIntensity, 0.f, SunSettings::kMaxStreak, "%.2f", clamp);
+        }
+        ImGui::PopItemWidth();
+        if (ImGui::Button(_SL("Reset sun disk and flare"))) sun = SunSettings{};
+    }
+
     static void DrawEnvironmentLightingSettings(RenderSettings& render, const RenderOverrides& overrides, EditorState& editor,
         const SkyboxStatus& status) {
         if (!ImGui::CollapsingHeader(_SL("Environment / IBL"))) return;
         DrawSkyboxSettings(render.environment, editor, status);
+        DrawSunSettings(render.environment.sun);
         ImGui::Checkbox(_SL("Image-based Lighting (IBL)"), &render.iblEnabled);
         if (overrides.iblEnabled.has_value()) {
             ImGui::TextDisabled(_SL("Scene IBL override: %s"), *overrides.iblEnabled ? _SL("IBL On") : _SL("IBL Off"));

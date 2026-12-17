@@ -1666,7 +1666,7 @@ int main(int argc, char** argv) {
         Require(!std::filesystem::exists(std::filesystem::path("Assets") / cfg::kPortalWaveMaskPath),
             "Legacy fixture unexpectedly contains the engine's portal wave mask");
         for (const char* file : {"default.vert.spv", "default_instanced.vert.spv", "shadowmap_instanced.vert.spv",
-            "composite.frag.spv", "taa_motion.vert.spv",
+            "composite.vert.spv", "composite.frag.spv", "taa_motion.vert.spv",
             "taa_motion_skinned.vert.spv", "taa_motion.frag.spv", "taa.frag.spv"}) {
             const auto relative = std::filesystem::path("Assets/Shaders/spirv") / file;
             const auto expected = labut2::load_file_u32((project.engineRoot / relative).string().c_str());

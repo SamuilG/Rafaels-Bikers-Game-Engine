@@ -114,7 +114,13 @@ public:
         mScene = scene;
         mContext.gameplay = state;
         if (!mContext.authoring) mContext.authoring = scene;
-        else mContext.runtime = scene;
+        else {
+            mContext.runtime = scene;
+            // This blank scene is initialized before document restoration. Count even
+            // transient bodies, including any created for parts deleted in the editor.
+            scene->get_world().observer().with<PhysicsBody>().event(flecs::OnAdd)
+                .each([this](flecs::entity) { ++mBodyAdds; });
+        }
         ++mContext.sceneInitializations;
     }
 
@@ -122,6 +128,20 @@ public:
         if (mFirstUpdate) {
             Require(mScene != mContext.authoring, "Play reused the authoring SceneManager");
             EqualDocument(mContext.authored, CaptureSceneDocument(*mScene, *mContext.renderer));
+            auto& world = mScene->get_world();
+            auto& physics = *mScene->get_physics_system()->get_system();
+            Require(mBodyAdds == world.count<PhysicsBody>() && mBodyAdds == physics.GetNumBodies(),
+                "Document restoration created temporary or orphaned physics bodies");
+            world.each([&](flecs::entity part, const ModelPartSource&, const EntityStatus& status, const WorldTransform& pose) {
+                Require(part.has<PhysicsBody>() == status.has_physics, "Restored body ignored the part's physics flag");
+                if (!status.has_physics) return;
+                const JPH::BodyID id(part.get<PhysicsBody>().bodyID);
+                const auto& bodies = physics.GetBodyInterface();
+                Require(bodies.IsAdded(id), "Restored part is missing from broad phase");
+                const auto p = bodies.GetPosition(id);
+                Require(glm::distance(glm::vec3(p.GetX(), p.GetY(), p.GetZ()), glm::vec3(pose.matrix[3])) < 1e-3f,
+                    "Restored body did not use the final world transform");
+            });
             Require(mContext.renderer->GetGameCameraState().cameraFov == 63.0f,
                 "Play did not apply the authored camera lens");
             ++mContext.firstSimulationUpdates;
@@ -136,6 +156,7 @@ private:
     Context& mContext;
     SceneManager* mScene = nullptr;
     blank mBlank;
+    uint32_t mBodyAdds = 0;
     bool mFirstUpdate = true;
 };
 
@@ -448,7 +469,9 @@ void SeedAuthoring(Context& context) {
     std::puts("PASS default directional entity, actual hierarchy listing and native source/shadow snapshot round trip");
     // The same source imported as Static and Dynamic must not reuse a Flecs
     // entity just because their independent generated-name counters coincide.
-    scene.LoadModel(&renderer, "Assets/Models/newspapaer.glb", ModelPhysicsType::Static);
+    const auto disabled = scene.LoadModel(&renderer, "Assets/Models/newspapaer.glb", ModelPhysicsType::Static);
+    Require(disabled.has<PhysicsBody>(), "Ordinary static imports must immediately create a collider");
+    disabled.set<EntityStatus>({true, false});
     const auto staticBeacon = scene.LoadModel(&renderer, "Assets/Models/Beacon.glb", ModelPhysicsType::Static,
         1.0f, glm::translate(glm::mat4(1.0f), {10.0f, 0.0f, 0.0f}));
     const auto first = scene.LoadModel(&renderer, "Assets/Models/tbike.glb", ModelPhysicsType::Static,
@@ -490,9 +513,10 @@ void SeedAuthoring(Context& context) {
     staticBeacon.set<MaterialComponent>(material);
     CheckBeaconMaterials(scene, context);
 
+    const auto parentPose = glm::translate(glm::mat4(1.0f), {5.0f, 1.0f, 0.0f});
     const auto parent = scene.get_world().entity("AuthoredParent")
-        .set<LocalTransform>({glm::mat4(1.0f)})
-        .set<WorldTransform>({glm::mat4(1.0f)});
+        .set<LocalTransform>({parentPose})
+        .set<WorldTransform>({parentPose});
     repeated.child_of(parent);
     repeated.set<EntityStatus>({false, true});
     context.authoredMesh = repeated.id();

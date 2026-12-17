@@ -3,6 +3,7 @@
 #include "TransparencyAttachments.hpp"
 #include "setup.hpp"
 #include "SkyboxAttachments.hpp"
+#include "CompositeAttachments.hpp"
 
 #include "../../Rhi/error.hpp"
 #include "../../Rhi/to_string.hpp"
@@ -808,39 +809,10 @@ lut::DescriptorSetLayout create_post_proc_descriptor_layout(lut::VulkanWindow co
 }
 lut::DescriptorSetLayout create_composite_descriptor_layout(lut::VulkanWindow const& aWindow)
 {
-	VkDescriptorSetLayoutBinding bindings[5]{}; // 3-4 for ssr
-	bindings[0].binding = 0;
-	bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-	bindings[0].descriptorCount = 1;
-	bindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-	// Binding 1: 模糊后的 Bloom 纹理 (Blurred Brightness)
-	bindings[1].binding = 1;
-	bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-	bindings[1].descriptorCount = 1;
-	bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-	// Binding 2: Mosaic Uniform Buffer
-	bindings[2].binding = 2;
-	bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-	bindings[2].descriptorCount = 1;
-	bindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-	// 【新增】Binding 3: SSR Color
-	bindings[3].binding = 3;
-	bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-	bindings[3].descriptorCount = 1;
-	bindings[3].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-	// 【新增】：Binding 4: SSAO Map
-	bindings[4].binding = 4;
-	bindings[4].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-	bindings[4].descriptorCount = 1;
-	bindings[4].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+	const auto bindings = CompositeDescriptorBindings();
 	VkDescriptorSetLayoutCreateInfo layoutInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-	layoutInfo.bindingCount = 5;
-	layoutInfo.pBindings = bindings;
-
+	layoutInfo.bindingCount = static_cast<uint32_t>(bindings.size());
+	layoutInfo.pBindings = bindings.data();
 
 	VkDescriptorSetLayout layout = VK_NULL_HANDLE;
 	if (auto const res = vkCreateDescriptorSetLayout(aWindow.device, &layoutInfo, nullptr, &layout); VK_SUCCESS != res)
@@ -1272,13 +1244,12 @@ lut::Sampler create_debug_sampler(lut::VulkanWindow const& aWindow)
 	return lut::Sampler(aWindow.device, sampler);
 }
 
-lut::Sampler create_post_proc_sampler(lut::VulkanWindow const& aWindow)
+lut::Sampler create_post_proc_sampler(lut::VulkanWindow const& aWindow, VkFilter filter)
 {
 	VkSamplerCreateInfo samplerInfo{};
 	samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-	samplerInfo.magFilter = VK_FILTER_LINEAR;
-	samplerInfo.minFilter = VK_FILTER_LINEAR;
-	samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+	samplerInfo.magFilter = samplerInfo.minFilter = filter;
+	samplerInfo.mipmapMode = filter == VK_FILTER_NEAREST ? VK_SAMPLER_MIPMAP_MODE_NEAREST : VK_SAMPLER_MIPMAP_MODE_LINEAR;
 	samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
 	samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
 	samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
@@ -1430,7 +1401,7 @@ lut::Pipeline create_post_proc_pipeline(lut::VulkanWindow const& aWindow, VkPipe
 
 lut::Pipeline create_composite_pipeline(lut::VulkanWindow const& aWindow, VkPipelineLayout aPipelineLayout) {
 	// load shader code
-	auto const vertSpirV = lut::load_file_u32(cfg::kFullscreenVertShaderPath);
+	auto const vertSpirV = lut::load_file_u32(cfg::kCompositeVertShaderPath);
 	auto const fragSpirV = lut::load_file_u32(cfg::kComShaderPath);
 
 	VkShaderModuleCreateInfo code[2]{};

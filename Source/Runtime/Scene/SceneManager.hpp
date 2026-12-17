@@ -162,6 +162,9 @@ namespace engine {
         flecs::entity LoadModel(engine::RenderSystem* renderSystem, const char* path, ModelPhysicsType physicsType, float mass = 1.0f, const glm::mat4& initialTransform = glm::mat4(1.0f), RenderLayer layer = RenderLayer::Default);
         flecs::entity LoadModelData(engine::RenderSystem* renderSystem, const char* path, EngineModel model,
             ModelPhysicsType physicsType, float mass, const glm::mat4& initialTransform, RenderLayer layer);
+        // Scene documents attach physics once, after restoring retained parts and their hierarchy.
+        void LoadDocumentModel(RenderSystem* renderer, const char* path, ModelPhysicsType physicsType,
+            float mass, const glm::mat4& initialTransform);
 
         const std::vector<ModelImportSource>& ModelImports() const { return mModelImports; }
         // Used only when restoring a document to retain its persisted import ID.
@@ -304,8 +307,11 @@ namespace engine {
         const ModelImportSource* mLoadingImport = nullptr;
         uint32_t mLoadingPart = 0;
         std::shared_ptr<const ModelAsset> mLoadingAsset;
+        enum class BodyCreation { Immediate, Deferred };
         flecs::entity InstantiateModelAsset(RenderSystem*, const char*, std::shared_ptr<const ModelAsset>,
-            ModelPhysicsType, float, const glm::mat4&, RenderLayer);
+            ModelPhysicsType, float, const glm::mat4&, RenderLayer, BodyCreation = BodyCreation::Immediate);
+        flecs::entity LoadStaticParts(const EngineModel&, uint32_t, uint32_t, RenderLayer, BodyCreation);
+        flecs::entity LoadDynamicParts(const EngineModel&, float, uint32_t, uint32_t, RenderLayer, BodyCreation);
         void RecordModelPart(flecs::entity entity);
         PhysicsSystem* m_physics_system; // Optional dependency
 

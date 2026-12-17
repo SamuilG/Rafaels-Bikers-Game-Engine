@@ -173,9 +173,17 @@ namespace engine {
             physicsType, mass, initialTransform, layer);
     }
 
+    void SceneManager::LoadDocumentModel(RenderSystem* renderer, const char* path, ModelPhysicsType physicsType,
+        float mass, const glm::mat4& initialTransform) {
+        if (physicsType != ModelPhysicsType::Static && physicsType != ModelPhysicsType::Dynamic)
+            throw std::invalid_argument("Scene documents only support static and dynamic model parts.");
+        InstantiateModelAsset(renderer, path, renderer->AcquireModelAsset(path), physicsType, mass,
+            initialTransform, RenderLayer::Default, BodyCreation::Deferred);
+    }
+
     flecs::entity SceneManager::InstantiateModelAsset(RenderSystem* renderSystem, const char* path,
         std::shared_ptr<const ModelAsset> asset, ModelPhysicsType physicsType, float mass,
-        const glm::mat4& initialTransform, RenderLayer layer) {
+        const glm::mat4& initialTransform, RenderLayer layer, BodyCreation bodies) {
         if (physicsType == ModelPhysicsType::Static && layer == RenderLayer::Default)
             renderSystem->EnsureHlod(asset);
         EngineModel newModel = asset->model;
@@ -196,9 +204,9 @@ namespace engine {
             case ModelPhysicsType::CustomC:
                 result = load_C_model(newModel, mass, baseMeshIdx, baseMaterialIdx, layer); break;
             case ModelPhysicsType::Static:
-                result = load_static_model(newModel, baseMeshIdx, baseMaterialIdx, layer); break;
+                result = LoadStaticParts(newModel, baseMeshIdx, baseMaterialIdx, layer, bodies); break;
             case ModelPhysicsType::Dynamic:
-                result = load_dynamic_model(newModel, mass, baseMeshIdx, baseMaterialIdx, layer); break;
+                result = LoadDynamicParts(newModel, mass, baseMeshIdx, baseMaterialIdx, layer, bodies); break;
             }
         }
         catch (...) {
@@ -268,6 +276,11 @@ namespace engine {
     }
 
     flecs::entity SceneManager::load_static_model(const EngineModel& model, uint32_t baseMeshIdx, uint32_t baseMatIdx, RenderLayer layer) {
+        return LoadStaticParts(model, baseMeshIdx, baseMatIdx, layer, BodyCreation::Immediate);
+    }
+
+    flecs::entity SceneManager::LoadStaticParts(const EngineModel& model, uint32_t baseMeshIdx, uint32_t baseMatIdx,
+        RenderLayer layer, BodyCreation bodies) {
         std::print("Loading static model with {} instances\n", model.scenes.size());
         cache_model_for_culling(model, baseMeshIdx, baseMatIdx);
         flecs::entity firstEntity = flecs::entity::null();
@@ -290,7 +303,7 @@ namespace engine {
             RecordModelPart(e);
             if (track) parts.push_back(e.id());
 
-            if (m_physics_system) {
+            if (bodies == BodyCreation::Immediate && m_physics_system) {
                 JPH::BodyID bodyID = m_physics_system->create_static_mesh_body(model.meshes[instance.meshIndex], instance.transform);
                 if (!bodyID.IsInvalid()) {
                     e.set<PhysicsBody>({ bodyID.GetIndexAndSequenceNumber() });
@@ -303,12 +316,17 @@ namespace engine {
         }
         if (track) mHlod.Add(mLoadingAsset, mLoadingImport->transform, std::move(parts));
         // Rebalance once after inserting the static meshes, before editor raycasts.
-        if (m_physics_system && model.scenes.size() > 1)
+        if (bodies == BodyCreation::Immediate && m_physics_system && model.scenes.size() > 1)
             m_physics_system->optimize_broad_phase();
         return firstEntity;
     }
 
     flecs::entity SceneManager::load_dynamic_model(const EngineModel& model, float mass, uint32_t baseMeshIdx, uint32_t baseMatIdx, RenderLayer layer) {
+        return LoadDynamicParts(model, mass, baseMeshIdx, baseMatIdx, layer, BodyCreation::Immediate);
+    }
+
+    flecs::entity SceneManager::LoadDynamicParts(const EngineModel& model, float mass, uint32_t baseMeshIdx, uint32_t baseMatIdx,
+        RenderLayer layer, BodyCreation bodies) {
         cache_model_for_culling(model, baseMeshIdx, baseMatIdx);
         flecs::entity firstEntity = flecs::entity::null();
 
@@ -328,7 +346,7 @@ namespace engine {
             RecordModelPart(e);
 
             // 【核心修改 2】：只有 mass >= 0 时，才生成物理刚体！
-            if (m_physics_system && mass >= 0.0f) {
+            if (bodies == BodyCreation::Immediate && m_physics_system && mass >= 0.0f) {
                 JPH::BodyID bodyID = m_physics_system->create_dynamic_convex_body(model.meshes[instance.meshIndex], instance.transform, mass);
                 if (!bodyID.IsInvalid()) {
                     e.set<PhysicsBody>({ bodyID.GetIndexAndSequenceNumber() });

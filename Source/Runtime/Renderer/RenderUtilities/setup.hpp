@@ -82,12 +82,16 @@ namespace glsl {
 		glm::vec4 portalViewport{0.0f};
 		glm::vec4 occlusionTargetAndRadius{0.0f}; // world position and radius at target depth
         engine::AtmosphereData atmosphere{};
+        glm::vec4 sunDisk{}; // angular radius, disk, halo, lens flare
+        glm::vec4 sunLens{}; // ghosts, streak, background gain, temporal resolve mode
 	};
     static_assert(offsetof(SceneUniform, environment) == 1568 && offsetof(SceneUniform, directionalShadow) == 1600 &&
         offsetof(SceneUniform, checkpointWave) == 1632 && offsetof(SceneUniform, checkpointDust) == 1664 &&
         offsetof(CheckpointDustMotion, history) == 16 && offsetof(SceneUniform, portalViewport) == 2192 &&
         offsetof(SceneUniform, occlusionTargetAndRadius) == 2208 && offsetof(SceneUniform, atmosphere) == 2224 &&
-        sizeof(SceneUniform) == 2288);
+        offsetof(SceneUniform, lightPos) == 1232 && offsetof(SceneUniform, lightColor) == 1248 &&
+        offsetof(SceneUniform, sunDisk) == 2288 && offsetof(SceneUniform, sunLens) == 2304 &&
+        sizeof(SceneUniform) == 2320);
 }
 
 namespace cfg
@@ -131,6 +135,7 @@ namespace cfg
 
 	//
 
+	constexpr char const* kCompositeVertShaderPath = SHADERDIR_ "composite.vert.spv";
 	constexpr char const* kComShaderPath = SHADERDIR_ "composite.frag.spv";
 
 	//Debug Line
@@ -272,7 +277,7 @@ lut::Pipeline create_shadow_skinned_pipeline( lut::VulkanWindow const&, VkPipeli
 lut::Pipeline create_particle_pipeline(lut::VulkanWindow const&, VkPipelineLayout, VkFormat);
 
 lut::Sampler create_debug_sampler( lut::VulkanWindow const& );
-lut::Sampler create_post_proc_sampler( lut::VulkanWindow const& );
+lut::Sampler create_post_proc_sampler( lut::VulkanWindow const&, VkFilter filter = VK_FILTER_LINEAR );
 
 
 lut::DescriptorSetLayout create_skybox_descriptor_layout(lut::VulkanWindow const& window);
