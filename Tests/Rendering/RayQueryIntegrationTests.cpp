@@ -562,6 +562,29 @@ void CheckStaticEmitters(RenderSystem& renderer, SceneManager& scene, UserState&
         "Equal sub-cell emitters did not light both receivers evenly");
     Require(green(blocked, false) < .2 * left && green(blocked, true) > .95 * right,
         "Emitter visibility ignored the blocker or shadowed the other light");
+
+    // Tilt through a full three-pixel sampling interval at grazing incidence.
+    // Integrate the green excess over the floor, independent of its screen row.
+    lamps.get_mut<MaterialComponent>().instance = MakeMaterialInstance(page->model.materials[1]);
+    lamps.modified<MaterialComponent>();
+    const float focal = both.height * .5f / std::tan(glm::radians(renderer.RenderCameraState().cameraFov) * .5f);
+    const glm::vec3 from = center + glm::vec3(0, 2.2f, 52);
+    int dimmest = 0, brightest = 0;
+    for (int i = 0; i < 7; ++i) {
+        const auto to = center + glm::vec3(0, (i - 3) * .5f * 52.f / focal, 0);
+        camera = glm::inverse(glm::lookAt(from, to, glm::vec3(0, 1, 0)));
+        const auto image = capture("emitters-pitch-" + std::to_string(i), 1);
+        const int cx = int(image.width) / 2, cy = int(image.height) / 2;
+        int signal = 0;
+        for (int y = cy - 8; y < cy + 8; ++y) for (int x = cx - 48; x < cx + 48; ++x) {
+            const auto j = 3 * (y * image.width + x);
+            signal += std::max(0, int(image.pixels[j + 1]) - int(image.pixels[j]));
+        }
+        dimmest = i ? std::min(dimmest, signal) : signal;
+        brightest = std::max(brightest, signal);
+    }
+    std::cout << "DDGI distant lamp signal " << dimmest << " .. " << brightest << std::endl;
+    Require(dimmest > 0 && dimmest > .75 * brightest, "Distant emitter lighting pulsed during a subpixel tilt");
     lamps.destruct();
     floor.destruct();
     camera = eye;

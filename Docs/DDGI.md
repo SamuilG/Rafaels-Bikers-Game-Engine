@@ -284,8 +284,14 @@ trail and can temporarily reduce indirect light after large changes.
 4. **DDGI emitters** reuses the ray scratch after integration and readback.
    When the index is populated, the pass evaluates nearby emitters using
    the current G-buffer and the full rigid ray scene, including offscreen
-   blockers. It computes one sample per 2–6 pixels on each axis depending
-   on viewport height. Sky-only views and zero strength skip this pass.
+   blockers. The buffer is sized for a base step of 2–6 pixels depending
+   on viewport height. Near the horizon, distant stretches of road can
+   project to a single row. The pass samples every row in a narrow band,
+   doubling the horizontal step there and spacing outer rows farther apart
+   to stay within budget. The band follows the jittered horizon. Fractional
+   rows interpolate nearby depth unless a depth discontinuity is detected.
+   This can soften thin vertical features in the band. Sky-only views and
+   zero strength skip this pass.
 5. **DDGI composite** reconstructs world position from the current jittered
    G-buffer. It blends the eight cell corners using trilinear, receiver-facing
    and variance-based visibility weights. It reconstructs the optional emitter
@@ -326,7 +332,9 @@ stationary view under a green point light while a remote mesh moves for
 two sweeps, then checks that removing the light changes the image.
 The emitter test uses two small lights in a single mesh and compares symmetric
 floor patches. A blocker must darken just one patch. Moving the lights, returning
-them and editing their emission exercise index invalidation. A CPU test covers
+them and editing their emission exercise index invalidation. A second view
+52 units away measures the same floor signal through seven half-pixel tilt
+positions to catch pulsing as the light moves between rows. A CPU test covers
 dim emission, texture offsets and routing to ordinary probe hits.
 Captures and per-pass GPU timestamps are under
 `Intermediate/Diagnostics/ray-query-integration/hardware/`.

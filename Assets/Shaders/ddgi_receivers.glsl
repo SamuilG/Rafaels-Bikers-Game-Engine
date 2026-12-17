@@ -13,17 +13,21 @@ ReceiverRows receiverRows(float height, int stepSize) {
     // Find the horizontal ray at the center column of the jittered camera.
     // Anchoring the lattice here keeps it on the road as the camera pitches.
     vec4 p = pc.inverseVP[2] + pc.inverseVP[3];
-    float vertical = p.y - grid.eye.y * p.w;
-    float dy = pc.inverseVP[1].y - grid.eye.y * pc.inverseVP[1].w;
+    precise float vertical = p.y - grid.eye.y * p.w;
+    precise float dy = pc.inverseVP[1].y - grid.eye.y * pc.inverseVP[1].w;
     if (abs(vertical) >= abs(dy))
         return ReceiverRows(float(stepSize / 2), 0.0, 0.0, 1.0 / float(stepSize));
 
     // A distant pool of light may only span one or two raster rows. Spend
     // more rows just below the horizon and keep the existing buffer height.
-    float center = (0.518 - 0.5 * vertical / dy) * height - 0.5;
-    float radius = max(0.0, min(0.025 * height, min(center, height - 1.0 - center)));
+    const float belowHorizon = 0.018;
+    const float halfBand = 0.025;
+    float center = (0.5 + belowHorizon - 0.5 * vertical / dy) * height - 0.5;
+    float radius = max(0.0, min(halfBand * height, min(center, height - 1.0 - center)));
     float rate = (height / float(stepSize) - 2.0 * radius) / (height - 2.0 * radius);
-    float pivot = round((center + 0.5 - radius) * rate + radius - 0.5);
+    // Both stages must pick the same row stride even at half-way cases.
+    // A one-row disagreement could address unwritten entries in the wide rows.
+    precise float pivot = roundEven((center + 0.5 - radius) * rate + radius - 0.5);
     return ReceiverRows(center, pivot, radius, rate);
 }
 

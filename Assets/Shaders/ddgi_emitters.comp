@@ -28,9 +28,10 @@ void main() {
         // back to integer depth here would reintroduce the camera jitter.
         float offset = row - float(pixel.y);
         int adj = clamp(pixel.y + (offset < 0.0 ? -1 : 1), 0, size.y - 1);
-        float dz = texelFetch(depthMap, ivec2(pixel.x, adj), 0).r - z;
+        float adjacentDepth = texelFetch(depthMap, ivec2(pixel.x, adj), 0).r;
+        float dz = adjacentDepth - z;
         float invDepth = pc.inverseVP[2].w * z + pc.inverseVP[3].w;
-        if (abs(pc.inverseVP[2].w * dz) < 0.2 * invDepth) {
+        if (adjacentDepth < 1.0 && abs(pc.inverseVP[2].w * dz) < 0.2 * invDepth) {
             uv.y += offset / float(size.y);
             z += abs(offset) * dz;
         }
