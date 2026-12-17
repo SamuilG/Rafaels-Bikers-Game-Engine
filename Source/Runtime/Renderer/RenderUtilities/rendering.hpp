@@ -261,6 +261,7 @@ void record_commands(
 	VkPipelineLayout skyboxPipeLayout = VK_NULL_HANDLE,
 	VkDescriptorSet skyboxDescSet = VK_NULL_HANDLE,
 	VkBuffer skyboxVBO = VK_NULL_HANDLE,
+	float backgroundEv = 0.f,
 
 	bool aPortalEnabled = false,
 	glsl::SceneUniform const* aPortalSceneUniform = nullptr,

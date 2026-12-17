@@ -1,17 +1,21 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_scalar_block_layout : require
+#define SSGI_SET 1
 #include "ssgi_common.glsl"
 #include "pbr_common.glsl"
+#include "pbr_scene.glsl"
+#include "environment.glsl"
 #include "deferred_screen_effects.glsl"
 
-layout(set = 0, binding = 7) uniform sampler2D geometryGuide;
-layout(set = 0, binding = 8) uniform sampler2D filteredIndirect;
-layout(set = 0, binding = 9) uniform sampler2D albedo;
-layout(set = 0, binding = 10) uniform sampler2D emissiveMetallic;
-layout(set = 0, binding = 11) uniform sampler2D sceneColor;
-layout(set = 0, binding = 12) uniform sampler2D ssr;
-layout(set = 0, binding = 13) uniform sampler2D ssao;
-layout(set = 0, binding = 14) uniform sampler2D gMaterial;
+layout(set = SSGI_SET, binding = 7) uniform sampler2D geometryGuide;
+layout(set = SSGI_SET, binding = 8) uniform sampler2D filteredIndirect;
+layout(set = SSGI_SET, binding = 9) uniform sampler2D albedo;
+layout(set = SSGI_SET, binding = 10) uniform sampler2D emissiveMetallic;
+layout(set = SSGI_SET, binding = 11) uniform sampler2D sceneColor;
+layout(set = SSGI_SET, binding = 12) uniform sampler2D ssr;
+layout(set = SSGI_SET, binding = 13) uniform sampler2D ssao;
+layout(set = SSGI_SET, binding = 14) uniform sampler2D gMaterial;
 layout(location = 0) out vec4 color;
 
 vec4 upsample(ivec2 pixel, vec4 center) {
@@ -43,30 +47,55 @@ void main() {
         color.rgb = texelFetch(filteredIndirect, pixel / 2, 0).rgb;
         return;
     }
-    vec3 bounced = vec3(0.0);
+    vec3 bounced = vec3(0.0), sky = vec3(0.0);
+    float visibility = 0.0;
     vec4 center = surfaceGuide(pixel);
-    if (center.w > 0.0 && ssgi.strength > 0.0) {
+    if (center.w > 0.0 && (ssgi.strength > 0.0 || screenSky())) {
         vec4 material = texelFetch(albedo, pixel, 0);
         float metal = texelFetch(emissiveMetallic, pixel, 0).a;
         vec4 surface = texelFetch(gMaterial, pixel, 0);
         vec3 diffuseResponse = material.rgb;
+        vec3 skyResponse = material.rgb;
+        float roughnessOrAo = texelFetch(ssgiNormal, pixel, 0).a;
         if (surface.r >= 0.0) {
-            vec3 f0 = pbrFresnelTerms(material.rgb, metal, pbrUnpackDielectric(surface.gba)).rgb;
-            diffuseResponse *= (1.0 - metal) * clamp(1.0 - f0, 0.0, 1.0);
+            vec4 fresnel = pbrFresnelTerms(material.rgb, metal, pbrUnpackDielectric(surface.gba));
+            diffuseResponse *= (1.0 - metal) * clamp(1.0 - fresnel.rgb, 0.0, 1.0);
+            if (screenSky()) {
+                // Match the view-dependent diffuse lobe in deferred lighting.
+                vec4 axis = ssgi.projection[3] - ssgi.projection[2] * center.w;
+                vec2 xy = ((ssgiUv(pixel) * 2.0 - 1.0) * axis.w - axis.xy) /
+                    vec2(ssgi.projection[0].x, ssgi.projection[1].y);
+                vec3 v = normalize(vec3(-xy, center.w));
+                float NoV = clamp(dot(mat3(uScene.camera) * center.xyz, v), 0.0001, 1.0);
+                skyResponse *= pbrDiffuseIblWeight(fresnel, metal, roughnessOrAo, NoV) * surface.r;
+            }
+        } else {
+            // Layered receivers store the front diffuse response and AO separately.
+            skyResponse *= roughnessOrAo;
         }
-        if (any(greaterThan(diffuseResponse, vec3(0.0))))
-            bounced = diffuseResponse * upsample(pixel, center).rgb * ssgi.strength * material.a;
+        vec4 incoming = upsample(pixel, center);
+        bounced = diffuseResponse * incoming.rgb * ssgi.strength * material.a;
+        if (screenSky()) {
+            // Alpha is the fraction of the cosine-weighted hemisphere blocked
+            // by visible geometry. Unsupported taps leave the sky open.
+            visibility = 1.0 - clamp(incoming.a, 0.0, 1.0);
+            vec3 direction = environmentDirection(center.xyz, uScene.iblParams.w);
+            vec3 irradiance = environmentColor(textureLod(uDiffuseEnvironment, direction, 0.0).rgb, uScene.environmentTint);
+            vec3 ambient = irradiance * skyResponse * (material.a * uScene.iblParams.x * uScene.iblParams.y);
+            sky = ambient * (visibility * ssgi.viewAxes[0].w * uScene.deferredSky);
+            if (!indirectOnly) sky += ambient * (1.0 - uScene.deferredSky);
+        }
     }
     if (indirectOnly) {
-        color.rgb = clamp(bounced, vec3(0.0), vec3(65504.0));
+        vec3 debug = ssgi.frame == 3u ? vec3(visibility) : ssgi.frame == 2u ? sky : bounced + sky;
+        color.rgb = clamp(debug, vec3(0.0), vec3(65504.0));
         return;
     }
 
     float coverage = (ssgi.flags & 2u) != 0u ? clamp(color.a, 0.0, 1.0) : 1.0;
     if (coverage < 0.0001) return;
-    // Keep the same base as Deferred HDR composition. The switch only adds the
-    // diffuse bounce, which already accounts for local visibility.
+    // Apply screen effects once to the same HDR terms as legacy deferred IBL.
     float ao = texelFetch(ssao, pixel, 0).r;
-    vec3 hdr = applyDeferredScreenEffects(color.rgb, texelFetch(ssr, pixel, 0).rgb, ao);
+    vec3 hdr = applyDeferredScreenEffects(color.rgb + sky, texelFetch(ssr, pixel, 0).rgb, ao);
     color.rgb = clamp(hdr + bounced, vec3(0.0), vec3(65504.0));
 }

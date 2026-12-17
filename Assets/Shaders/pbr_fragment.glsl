@@ -293,7 +293,7 @@ void main()
         oGAlbedo = vec4(layeredResponse, finalAlpha);
         // Layered SSR already reads its reflection roughness from GMaterial.r.
         // Keep AO separate so sky takeover does not attenuate local bounces.
-        oGNormal = vec4(normalize(N), uScene.ddgiSky != 0u ? ao : roughness);
+        oGNormal = vec4(normalize(N), uScene.deferredSky > 0.0 ? ao : roughness);
         vec3 scatter = layers.scattering * (1.0 - metalness);
         if (pbrMax(scatter) > 0.0) {
             float radiusUV = clamp(0.5 * abs(uScene.projection[1][1]) * gl_FragCoord.w *

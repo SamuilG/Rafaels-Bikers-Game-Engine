@@ -3,6 +3,7 @@
 #include "../../Scene/model_loader/engine_model.hpp"
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <stdexcept>
 #include <unordered_map>
@@ -48,7 +49,141 @@ std::uint32_t AppendMap(std::vector<std::uint32_t>& dst, const EngineMaterial& m
     }
     return static_cast<std::uint32_t>(first);
 }
+
+// The light can be smaller than one ray's solid angle at every city probe.
+// Integrate its area once, in world units. A single instanced mesh may contain
+// hundreds of disjoint bulbs, and normal/UV seams need not share indices.
+struct Emitter {
+    glm::vec3 position;
+    float area;
+};
+
+MaterialInstance SurfaceFactors(const RenderBatch& batch, const EngineMaterial& source) {
+    const auto& edit = batch.materialInstance;
+    return edit && edit->Valid() ? *edit : MakeMaterialInstance(source);
+}
+
+bool SampleEmitter(const RenderBatch& batch, const EngineMaterial& source, glm::vec3 emission) {
+    // Texture masks and animated props remain in the ordinary hit shader.
+    return batch.isStatic && source.emissiveTexture < 0 &&
+        glm::all(glm::greaterThanEqual(emission, glm::vec3(0.f))) &&
+        glm::any(glm::greaterThan(emission, glm::vec3(0.f))) &&
+        std::isfinite(emission.r + emission.g + emission.b);
+}
+
+bool CollectEmitters(std::vector<Emitter>& parts, const EngineMesh& mesh, const glm::mat4& world) {
+    parts.clear();
+    const auto& v = mesh.positions;
+    const glm::mat3 linear(world);
+    for (std::size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
+        const auto a = mesh.indices[i], b = mesh.indices[i+1], c = mesh.indices[i+2];
+        if (std::max({a, b, c}) >= v.size()) return false;
+        const auto ab = linear * (v[b] - v[a]);
+        const auto ac = linear * (v[c] - v[a]);
+        // Keep broad area sources on the regular probe-hit estimator. Switch
+        // a whole instance together, so no triangle can contribute twice.
+        if (std::max({glm::dot(ab, ab), glm::dot(ac, ac), glm::dot(ac-ab, ac-ab)}) > 4.f) return false;
+        const float area = .5f * glm::length(glm::cross(ab, ac));
+        if (!std::isfinite(area)) return false;
+        if (area < 1e-9f) continue;
+        const auto center = glm::vec3(world * glm::vec4(v[a], 1.f)) + (ab + ac) / 3.f;
+        if (!glm::all(glm::lessThan(glm::abs(center), glm::vec3(1e8f)))) return false;
+        // Search backwards to exploit triangle locality. Bound work even for
+        // pathological tessellated surfaces imported as a single instance.
+        auto it = std::find_if(parts.rbegin(), parts.rend(), [&](const Emitter& part) {
+            const auto d = center - part.position;
+            return glm::dot(d, d) <= .25f;
+        });
+        if (it == parts.rend()) {
+            if (parts.size() == 512) return false;
+            parts.push_back({center, area});
+        } else {
+            it->area += area;
+            it->position += (center - it->position) * (area / it->area);
+        }
+    }
+    return !parts.empty();
+}
+
+// This reuses the material texture SSBO, including on devices at the six
+// storage-buffer limit. See ddgi_emitters.glsl for the matching range lookup.
+struct EmitterGrid {
+    struct Reference { std::uint32_t hash, address; };
+    std::vector<Reference> refs;
+    std::vector<Emitter> parts;
+    static constexpr float kCellSize = 8.f;
+    static constexpr std::uint32_t kMinBuckets = 1024;
+
+    void Add(DdgiMaterialData& out, const Emitter& part, glm::vec3 emission) {
+        auto& dst = out.texels;
+        if (dst.size() > UINT32_MAX - 8) throw std::length_error("DDGI light table too large");
+        const auto address = static_cast<std::uint32_t>(dst.size() / 2);
+        const float peak = std::max({emission.x, emission.y, emission.z});
+        // Use a disk with twice the geometric area to approximate the spread
+        // of a fixture. Its finite solid angle bounds near-field irradiance.
+        // Limit the far tail to 16 m even for very bright signs.
+        const float range2 = std::min(256.f, 120.f * peak * part.area);
+        const float radius2 = 2.f * part.area / 3.14159265f;
+        const auto flux = emission * radius2;
+        for (float value : {part.position.x, part.position.y, part.position.z, range2,
+            flux.x, flux.y, flux.z, radius2})
+            dst.push_back(std::bit_cast<std::uint32_t>(value));
+        ++out.emitterCount;
+        const float range = std::sqrt(range2);
+        const auto lo = glm::ivec3(glm::floor((part.position - range) / kCellSize));
+        const auto hi = glm::ivec3(glm::floor((part.position + range) / kCellSize));
+        for (int z = lo.z; z <= hi.z; ++z) for (int y = lo.y; y <= hi.y; ++y)
+            for (int x = lo.x; x <= hi.x; ++x) {
+                const auto center = (glm::vec3(x,y,z) + .5f) * kCellSize;
+                const auto d = glm::max(glm::abs(center - part.position) - .5f * kCellSize, glm::vec3(0));
+                if (glm::dot(d,d) > range2) continue;
+                const auto hash = (std::uint32_t(x) * 73856093u) ^ (std::uint32_t(y) * 19349663u) ^
+                    (std::uint32_t(z) * 83492791u);
+                refs.push_back({hash, address});
+            }
+    }
+
+    void Finish(std::vector<std::uint32_t>& dst) {
+        if (refs.empty()) return;
+        const auto buckets = std::bit_ceil(std::clamp(refs.size() / 2, std::size_t(kMinBuckets), std::size_t(1u<<20)));
+        if (dst.size() + 2*buckets + refs.size() + 1 > UINT32_MAX)
+            throw std::length_error("DDGI light index too large");
+        const auto base = dst.size();
+        dst[0] = static_cast<std::uint32_t>(base / 2);
+        dst[1] = static_cast<std::uint32_t>(buckets - 1);
+        dst.resize(base + 2*buckets);
+        // Count references per bucket, then scatter into contiguous ranges.
+        // A collision only adds a distance test. Deduplicate the same emitter
+        // in two aliased cells so hash collisions never multiply light.
+        for (auto& ref : refs) {
+            ref.hash &= dst[1];
+            auto* bucket = &dst[base + 2*ref.hash];
+            if (bucket[1] == ref.address) { ref.address = 0; continue; }
+            ++bucket[0];
+            bucket[1] = ref.address;
+        }
+        auto cursor = static_cast<std::uint32_t>(dst.size());
+        for (std::size_t i = base; i < dst.size(); i += 2) {
+            const auto count = dst[i];
+            dst[i] = dst[i+1] = cursor;
+            cursor += count;
+        }
+        dst.resize(cursor + (cursor & 1u));
+        for (const auto& ref : refs) {
+            if (ref.address) dst[dst[base + 2*ref.hash + 1]++] = ref.address;
+        }
+    }
+};
 } // namespace
+
+bool MovedDdgiEmitter(std::span<const RenderBatch* const> moved, const EngineModel& model) {
+    return std::any_of(moved.begin(), moved.end(), [&](const RenderBatch* batch) {
+        if (!batch->isStatic || batch->materialIndex >= model.materials.size()) return false;
+        const auto& source = model.materials[batch->materialIndex];
+        const auto m = SurfaceFactors(*batch, source);
+        return SampleEmitter(*batch, source, m.emissiveFactor * m.properties.emissiveStrength);
+    });
+}
 
 DdgiTexture DownsampleDdgiTexture(const EngineTexture& texture) {
     const auto width = texture.width, height = texture.height;
@@ -77,10 +212,11 @@ DdgiTexture DownsampleDdgiTexture(const EngineTexture& texture) {
 
 DdgiMaterialData BuildDdgiMaterials(std::span<const RenderBatch* const> batches,
     std::span<const RayQueryGeometry> geometry, const EngineModel& model,
-    std::span<const DdgiTexture> textures) {
+    std::span<const DdgiTexture> textures, bool sampleEmitters) {
     DdgiMaterialData out;
     out.materials.reserve(batches.size());
-    out.texels = {0xffffffffu, 0xffffffffu}; // Untextured scenes also need a valid SSBO.
+    out.texels = {0, 0}; // Reserved index header. Texture maps always start at a nonzero offset.
+    EmitterGrid emitters;
     std::unordered_map<std::uint32_t, std::uint32_t> maps;
     for (const auto* batch : batches) {
         auto& material = out.materials.emplace_back();
@@ -88,17 +224,23 @@ DdgiMaterialData BuildDdgiMaterials(std::span<const RenderBatch* const> batches,
         material.emission = glm::vec4(0.f);
         if (batch->materialIndex >= model.materials.size()) continue;
         const auto& source = model.materials[batch->materialIndex];
-        const auto& edit = batch->materialInstance;
-        const auto factors = edit && edit->Valid() ? *edit : MakeMaterialInstance(source);
+        const auto factors = SurfaceFactors(*batch, source);
         material.baseMetallic = glm::vec4(glm::vec3(factors.baseColorFactor), factors.metallicFactor);
         material.emission = glm::vec4(factors.emissiveFactor * factors.properties.emissiveStrength, 0.f);
         if (batch->meshIndex >= geometry.size()) continue;
+        if (sampleEmitters && SampleEmitter(*batch, source, glm::vec3(material.emission)) &&
+            batch->meshIndex < model.meshes.size() &&
+            CollectEmitters(emitters.parts, model.meshes[batch->meshIndex], batch->transform)) {
+            for (const auto& part : emitters.parts) emitters.Add(out, part, glm::vec3(material.emission));
+            material.emission = glm::vec4(0.f); // Explicitly sampled, including at secondary hits.
+        }
         material.texcoords = geometry[batch->meshIndex].texcoords;
         if (!material.texcoords) continue;
         const auto [it, inserted] = maps.try_emplace(batch->materialIndex);
         if (inserted) it->second = AppendMap(out.texels, source, textures);
         material.firstTexel = it->second;
     }
+    emitters.Finish(out.texels);
     return out;
 }
 } // namespace engine

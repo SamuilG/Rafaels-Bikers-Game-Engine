@@ -25,6 +25,7 @@
 #include "../UserState/CameraController.hpp"
 #include "../UserState/EditorState.hpp"
 #include "../UserState/RenderSettings.hpp"
+#include "../Renderer/RenderUtilities/SkyboxSource.hpp"
 #include "../Renderer/RenderUtilities/ViewMode.hpp"
 
 #include <cstdio>
@@ -42,6 +43,8 @@
 #include <format>
 #include <algorithm>
 #include <stdexcept>
+#include <type_traits>
+#include <vector>
 
 #if defined(_WIN32)
 #include <Windows.h>
@@ -171,7 +174,7 @@ namespace engine {
             dialog.lStructSize = sizeof(dialog);
             dialog.hwndOwner = GetActiveWindow();
             dialog.lpstrTitle = L"Import files into Assets";
-            dialog.lpstrFilter = L"All Files\0*.*\0GLB Models\0*.glb\0Images\0*.png;*.jpg;*.jpeg;*.bmp;*.tga\0\0";
+            dialog.lpstrFilter = L"All Files\0*.*\0GLB Models\0*.glb\0Images\0*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.hdr\0Skybox images\0*.hdr;*.png;*.jpg;*.jpeg\0\0";
             dialog.lpstrFile = filenames.data();
             dialog.nMaxFile = static_cast<DWORD>(filenames.size());
             dialog.lpstrInitialDir = initialDirectory.c_str();
@@ -807,7 +810,7 @@ namespace engine {
 			}
 		}
 		root["Particles"] = particlesArray;
-        if (renderSys) root[kSceneRenderSettings] = SerializeRenderSettings(renderSys->GetRenderSettings());
+        if (renderSys) root[kSceneRenderSettings] = SerializeRenderSettings(renderSys->GetSaveRenderSettings());
 
 
 		// 写入文件// Write to file
@@ -1575,6 +1578,14 @@ namespace engine {
 								ImGui::EndDragDropSource();
 							}
 
+                            if (!isDirectoryEntry && IsSkyboxImage(entryPath) &&
+                                ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
+                                const auto asset = ProjectPathText(entryPath.lexically_relative(assetsRoot));
+                                ImGui::SetDragDropPayload("SKYBOX_ASSET", asset.c_str(), asset.size() + 1);
+                                ImGui::TextUnformatted(filename.c_str());
+                                ImGui::EndDragDropSource();
+                            }
+
 							if (ImGui::IsItemHovered()) //停留时显示完整路径 Hovering shows the full path as a tooltip to help distinguish similarly named assets.
 							{
 								ImGui::SetTooltip("%s", normalizedPath.c_str()); //Show the full path on hover for similarly named assets.
@@ -1747,7 +1758,7 @@ namespace engine {
             _SL("Transmittance"), _SL("Confidence")};
         ImGui::Combo(_SL("RC debug view"), &rc.debugView, views, IM_ARRAYSIZE(views));
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s", _SL("Diagnostic views override Show SSGI only and are not saved with the scene."));
+            ImGui::SetTooltip("%s", _SL("RC diagnostics override SSGI and sky debug views and are not saved with the scene."));
         rc.debugCascade = std::clamp(rc.debugCascade, 0, rc.cascadeCount - 1);
         if (rc.debugView >= 1 && rc.debugView <= 3 && rc.cascadeCount > 1)
             ImGui::SliderInt(_SL("RC debug cascade"), &rc.debugCascade, 0, rc.cascadeCount - 1, "C%d", ImGuiSliderFlags_AlwaysClamp);
@@ -1755,40 +1766,122 @@ namespace engine {
         if (ImGui::Button(_SL("Reset Radiance Cascades"))) rc = RC{};
     }
 
-    static void DrawDdgiSkySettings(RenderSettings& render, const RenderOverrides& overrides) {
-        auto& ddgi = render.ddgi;
-        ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.48f);
-        const char* modes[] = {_SL("Legacy IBL"), _SL("DDGI")};
-        int mode = static_cast<int>(ddgi.skyMode);
-        if (ImGui::Combo(_SL("Sky Lighting Mode"), &mode, modes, IM_ARRAYSIZE(modes))) {
-            ddgi.skyMode = static_cast<DdgiSkyMode>(mode);
-            ddgi.skyOnly = ddgi.skyOcclusion = false;
+    static void DrawSkyboxSettings(EnvironmentLightingSettings& env, EditorState& editor, const SkyboxStatus& status) {
+        ImGui::PushID("EnvironmentSkybox");
+        ImGui::TextUnformatted(_SL("Skybox source"));
+        const char* automatic = _SL("Automatic (scene default)");
+        ImGui::SetNextItemWidth(-1.0f);
+        if (ImGui::BeginCombo("##SkyboxAsset", env.skyboxAsset.empty() ? automatic : env.skyboxAsset.c_str(),
+            ImGuiComboFlags_HeightLarge)) {
+            // The project mount can change between invocations. Enumerate only
+            // on open, so large asset trees do not incur per-frame file IO.
+            static std::vector<std::string> images;
+            static ImGuiTextFilter filter;
+            static std::error_code error;
+            if (ImGui::IsWindowAppearing()) {
+                images.clear();
+                filter.Clear();
+                const fs::path root("Assets");
+                const auto options = fs::directory_options::skip_permission_denied;
+                for (fs::recursive_directory_iterator it(root, options, error), end; !error && it != end; it.increment(error)) {
+                    std::error_code ignored;
+                    if (IsSkyboxImage(it->path()) && it->is_regular_file(ignored) && !it->is_symlink(ignored) &&
+                        IsSkyboxLayout(it->path()))
+                        images.push_back(ProjectPathText(it->path().lexically_relative(root)));
+                }
+                std::sort(images.begin(), images.end(), [](const auto& a, const auto& b) {
+                    const bool first = a.starts_with("Skybox/"), second = b.starts_with("Skybox/");
+                    return first != second ? first : a < b;
+                });
+            }
+            filter.Draw(_SL("Filter"), ImGui::GetContentRegionAvail().x * 0.7f);
+            if (ImGui::Selectable(automatic, env.skyboxAsset.empty())) env.skyboxAsset.clear();
+            if (error) ImGui::TextWrapped("%s", _SL("Could not list all images under Assets."));
+            if (images.empty()) ImGui::TextWrapped("%s", _SL("Import a 2:1 panorama or 4x3 cross in Assets."));
+            for (const auto& image : images) {
+                if (!filter.PassFilter(image.c_str())) continue;
+                if (ImGui::Selectable(image.c_str(), image == env.skyboxAsset)) env.skyboxAsset = image;
+                ImGui::SetItemTooltip("%s", image.c_str());
+            }
+            ImGui::EndCombo();
         }
-        if (ddgi.skyMode == DdgiSkyMode::Ddgi) {
-            ImGui::TextWrapped("%s", _SL("Probes handle diffuse sky lighting. Specular IBL stays active when enabled."));
+        if (ImGui::BeginDragDropTarget()) {
+            if (const auto* payload = ImGui::AcceptDragDropPayload("SKYBOX_ASSET"))
+                env.skyboxAsset = static_cast<const char*>(payload->Data);
+            ImGui::EndDragDropTarget();
+        }
+        ImGui::SetItemTooltip("%s", _SL("Choose or drop a 2:1 panorama or 4x3 cross. Use Assets > Import Files for HDR, PNG and JPEG images."));
+        if (!status.activeAsset.empty()) ImGui::TextWrapped(_SL("Active sky  %s"), status.activeAsset.c_str());
+        if (status.loading) ImGui::TextWrapped(_SL("Loading  %s"), env.skyboxAsset.empty() ? automatic : env.skyboxAsset.c_str());
+        if (!status.error.empty()) {
+            ImGui::PushStyleColor(ImGuiCol_Text, editor_theme::Color(editor_theme::kError));
+            ImGui::TextWrapped(_SL("Skybox load failed. %s"), status.error.c_str());
+            ImGui::PopStyleColor();
+        }
+        ImGui::BeginDisabled(status.loading);
+        if (ImGui::Button(_SL("Reload skybox"))) ++editor.skyboxReloadSequence;
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(env.skyboxAsset.empty());
+        if (ImGui::Button(_SL("Use scene default"))) env.skyboxAsset.clear();
+        ImGui::EndDisabled();
+        if (editor.editorViewportBackdrop && editor.renderMode == 0)
+            ImGui::Checkbox(_SL("Show Viewport Skybox"), &editor.editorViewportSkybox);
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
+        ImGui::SliderFloat(_SL("Background EV"), &env.backgroundEv, EnvironmentLightingSettings::kMinBackgroundEv,
+            EnvironmentLightingSettings::kMaxBackgroundEv, "%+.2f", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip("%s", _SL("Changes only the visible sky. IBL, reflections and probe lighting keep their original brightness."));
+        ImGui::PopID();
+    }
+
+    template<class Gi>
+    static void DrawGiSkySettings(Gi& gi, const RenderSettings& render, const RenderOverrides& overrides) {
+        using SkyMode = decltype(gi.skyMode);
+        constexpr bool screenSpace = std::is_same_v<Gi, ScreenSpaceGiSettings>;
+        // Both controls can be visible when SSGI is the fallback for DDGI.
+        ImGui::PushID(screenSpace ? "ssgiSky" : "ddgiSky");
+        ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.48f);
+        const char* modes[] = {_SL("Legacy IBL"), screenSpace ? _SL("SSGI") : _SL("DDGI")};
+        int mode = static_cast<int>(gi.skyMode);
+        if (ImGui::Combo(_SL("Sky Lighting Mode"), &mode, modes, IM_ARRAYSIZE(modes))) {
+            gi.skyMode = static_cast<SkyMode>(mode);
+            gi.skyOnly = gi.skyOcclusion = false;
+        }
+        if (gi.skyMode != SkyMode::LegacyIbl) {
+            ImGui::TextWrapped("%s", screenSpace
+                ? _SL("SSGI uses visible surfaces to estimate diffuse sky occlusion. Specular IBL stays active when enabled.")
+                : _SL("Probes handle diffuse sky lighting. Specular IBL stays active when enabled."));
             if (!overrides.IblEnabled(render))
                 ImGui::TextWrapped("%s", _SL("IBL is off. Check Environment / IBL and the scene override."));
             else if (render.environment.intensity <= 0.f || render.environment.diffuseIntensity <= 0.f)
                 ImGui::TextWrapped("%s", _SL("Raise Total intensity and Diffuse strength above zero in Environment / IBL."));
             constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
-            ImGui::SliderFloat(_SL("Sky Intensity"), &ddgi.skyIntensity, 0.0f, DdgiSettings::kMaxIntensity, "%.2f", clamp);
+            ImGui::SliderFloat(_SL("Sky Intensity"), &gi.skyIntensity, 0.0f, Gi::kMaxIntensity, "%.2f", clamp);
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", _SL("Multiplies total and diffuse IBL strength independently of DDGI strength."));
-            ImGui::SliderFloat(_SL("Sky Contribution"), &ddgi.skyContribution, 0.0f, 1.0f, "%.2f", clamp);
+                ImGui::SetTooltip("%s", _SL("Multiplies total and diffuse IBL strength independently of bounce strength."));
+            ImGui::SliderFloat(_SL("Sky Contribution"), &gi.skyContribution, 0.0f, 1.0f, "%.2f", clamp);
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", _SL("Blend diffuse sky lighting from legacy IBL at 0 to DDGI at 1."));
-            ImGui::SliderFloat(_SL("Sky Radiance Clamp"), &ddgi.skyRadianceClamp, DdgiSettings::kMinRadianceClamp,
-                DdgiSettings::kMaxRadianceClamp, "%.2f", clamp);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", _SL("Limits bright sky samples seen by probe rays."));
-            if (ImGui::Checkbox(_SL("Show Sky GI Only"), &ddgi.skyOnly) && ddgi.skyOnly)
-                ddgi.indirectOnly = ddgi.skyOcclusion = false;
-            if (ImGui::Checkbox(_SL("Sky Occlusion Debug"), &ddgi.skyOcclusion) && ddgi.skyOcclusion)
-                ddgi.indirectOnly = ddgi.skyOnly = false;
-            if (ddgi.skyOcclusion)
+                ImGui::SetTooltip(_SL("Blend diffuse sky lighting from legacy IBL at 0 to %s at 1."), modes[1]);
+            if constexpr (!screenSpace) {
+                ImGui::SliderFloat(_SL("Sky Radiance Clamp"), &gi.skyRadianceClamp, Gi::kMinRadianceClamp,
+                    Gi::kMaxRadianceClamp, "%.2f", clamp);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", _SL("Limits bright sky samples seen by probe rays."));
+            }
+            if constexpr (screenSpace) {
+                if (!gi.SkyActive()) gi.skyOnly = gi.skyOcclusion = false;
+                ImGui::BeginDisabled(!gi.SkyActive() || gi.CascadeDebugActive());
+            }
+            if (ImGui::Checkbox(_SL("Show Sky GI Only"), &gi.skyOnly) && gi.skyOnly)
+                gi.indirectOnly = gi.skyOcclusion = false;
+            if (ImGui::Checkbox(_SL("Sky Occlusion Debug"), &gi.skyOcclusion) && gi.skyOcclusion)
+                gi.indirectOnly = gi.skyOnly = false;
+            if (gi.DebugView() == 3u)
                 ImGui::TextWrapped("%s", _SL("White shows visible sky. Black shows full occlusion."));
+            if constexpr (screenSpace) ImGui::EndDisabled();
         }
         ImGui::PopItemWidth();
+        ImGui::PopID();
     }
 
     static void DrawDdgiSettings(RenderSettings& render, const RenderOverrides& overrides, EditorState& editor,
@@ -1821,7 +1914,7 @@ namespace engine {
             else if (ddgi.adaptiveUpdates)
                 ImGui::TextWrapped("%s", _SL("Measuring relative probe change..."));
             ImGui::TextWrapped(_SL("Probes processed %u / %u   Updated %u"), status.valid, status.probeCount, status.updated);
-            if (ddgi.nearField && status.nearCount) {
+            if (status.nearCount) {
                 ImGui::TextWrapped(_SL("Fixed grid %u / %u   Updated %u"), status.valid - status.nearValid,
                     status.probeCount - status.nearCount, status.updated - status.nearUpdated);
                 ImGui::TextWrapped(_SL("Near grid %u / %u   Updated %u"), status.nearValid, status.nearCount, status.nearUpdated);
@@ -1837,13 +1930,14 @@ namespace engine {
             }
             ImGui::TextWrapped(_SL("DDGI memory %.2f MiB"), static_cast<double>(status.bytes) / (1024.0 * 1024.0));
         }
-        DrawDdgiSkySettings(render, overrides);
+        DrawGiSkySettings(ddgi, render, overrides);
         if (ImGui::Checkbox(_SL("Show DDGI only"), &ddgi.indirectOnly) && ddgi.indirectOnly)
             ddgi.skyOnly = ddgi.skyOcclusion = false;
         ImGui::Checkbox(_SL("Show probe markers"), &ddgi.showProbes);
         if (ddgi.showProbes) {
+            ImGui::Checkbox(_SL("Include inactive and pending probes"), &ddgi.showInactive);
             ImGui::TextWrapped("%s", _SL("Cyan = active, orange = relocated, red = inactive, gray = pending."));
-            if (ddgi.nearField) ImGui::TextWrapped("%s", _SL("White rings mark near-grid probes."));
+            if (status.nearCount) ImGui::TextWrapped("%s", _SL("White rings mark near-grid probes."));
         }
         ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.52f);
         constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
@@ -1886,12 +1980,32 @@ namespace engine {
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("%s", _SL("Lower thresholds require smaller relative changes before tracing pauses."));
         }
-        ImGui::Checkbox(_SL("Camera-following near grid"), &ddgi.nearField);
-        if (ddgi.nearField) {
-            ImGui::TextWrapped("%s", _SL("The near grid follows the camera inside the fixed grid. Both grids use the same XYZ counts."));
+        ImGui::Checkbox(_SL("Fit grid to scene"), &ddgi.autoBounds);
+        if (ddgi.autoBounds) {
+            ImGui::Checkbox(_SL("Adapt to large scenes"), &ddgi.adaptLargeScenes);
+        } else {
+            ImGui::DragFloat3(_SL("Grid center"), ddgi.center.data(), 0.1f, 0.0f, 0.0f, "%.2f");
+            ImGui::DragFloat3(_SL("Grid size"), ddgi.size.data(), 0.1f, D::kMinSize, D::kMaxSize, "%.2f", clamp);
+        }
+        const bool automaticNear = ddgi.autoBounds && ddgi.adaptLargeScenes && status.largeScene;
+        if (automaticNear)
+            ImGui::TextWrapped("%s", _SL("Large scene. A dense near grid follows the camera automatically."));
+        else
+            ImGui::Checkbox(_SL("Camera-following near grid"), &ddgi.nearField);
+        const bool useNear = automaticNear || ddgi.nearField;
+        if (status.active) {
+            ImGui::TextWrapped(_SL("Fixed spacing XYZ  %.2f / %.2f / %.2f"), status.spacing[0], status.spacing[1], status.spacing[2]);
+            if (status.nearCount)
+                ImGui::TextWrapped(_SL("Near spacing XYZ  %.2f / %.2f / %.2f"), status.nearSpacing[0], status.nearSpacing[1], status.nearSpacing[2]);
+            if (automaticNear)
+                ImGui::TextWrapped(_SL("Sampled static emitters  %u"), status.emitterCount);
+        }
+        if (useNear) {
+            if (!automaticNear) ImGui::TextWrapped("%s", _SL("The near grid follows the camera inside the fixed grid. Both grids use the same XYZ counts."));
             ImGui::SliderFloat(_SL("Near spacing"), &ddgi.nearScale, D::kMinNearScale, D::kMaxNearScale, "%.2f x", clamp);
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", _SL("Spacing relative to the fixed grid. Smaller values concentrate probes closer to the camera."));
+                ImGui::SetTooltip("%s", automaticNear ? _SL("The spacing multiplier uses at most 8 world units per axis.")
+                    : _SL("Spacing relative to the fixed grid. Smaller values concentrate probes closer to the camera."));
             ImGui::SliderFloat(_SL("Near budget share"), &ddgi.nearBudget, D::kMinNearBudget, D::kMaxNearBudget, "%.2f", clamp);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("%s", _SL("Fraction of updates reserved for the near grid. Set 0.50 to split the budget equally."));
@@ -1900,18 +2014,13 @@ namespace engine {
         ImGui::SliderInt(_SL("Rays per probe"), &ddgi.raysPerProbe, D::kMinRays, D::kMaxRays, "%d", clamp);
         ImGui::SliderInt(_SL("Probes per frame"), &ddgi.probesPerFrame, D::kMinBudget, D::kMaxBudget, "%d", clamp);
         const int count = ddgi.counts[0] * ddgi.counts[1] * ddgi.counts[2];
-        const int budget = std::clamp(ddgi.probesPerFrame, 1, ddgi.nearField ? 2 * count : count);
-        if (ddgi.nearField)
+        const int budget = std::clamp(ddgi.probesPerFrame, 1, useNear ? 2 * count : count);
+        if (useNear)
             ImGui::TextWrapped(_SL("Both grids share up to %d updates and %d probe rays per frame."),
                 budget, budget * ddgi.raysPerProbe);
         else
             ImGui::TextWrapped(_SL("Full grid in %d frames at up to %d probe rays per frame."),
                 (count + budget - 1) / budget, budget * ddgi.raysPerProbe);
-        ImGui::Checkbox(_SL("Fit grid to scene"), &ddgi.autoBounds);
-        if (!ddgi.autoBounds) {
-            ImGui::DragFloat3(_SL("Grid center"), ddgi.center.data(), 0.1f, 0.0f, 0.0f, "%.2f");
-            ImGui::DragFloat3(_SL("Grid size"), ddgi.size.data(), 0.1f, D::kMinSize, D::kMaxSize, "%.2f", clamp);
-        }
         if (ImGui::TreeNode(_SL("DDGI filtering"))) {
             ImGui::SliderFloat(_SL("DDGI history weight"), &ddgi.hysteresis, 0.0f, D::kMaxHysteresis, "%.2f", clamp);
             if (ImGui::IsItemHovered())
@@ -2125,9 +2234,12 @@ namespace engine {
             DrawDdgiSettings(render, overrides, editor, capabilities);
             const bool ddgiActive = render.ddgi.enabled && capabilities.ddgi.active;
             ImGui::BeginDisabled(render.path != RenderPath::Deferred || ddgiActive);
-            ImGui::Checkbox(_SL("Screen Space Global Illumination (SSGI)"), &render.ssgi.enabled);
+            if (ImGui::Checkbox(_SL("Screen Space Global Illumination (SSGI)"), &render.ssgi.enabled) && !render.ssgi.enabled)
+                render.ssgi.skyOnly = render.ssgi.skyOcclusion = false;
             ImGui::BeginDisabled(!render.ssgi.enabled);
-            ImGui::Checkbox(_SL("Show SSGI only"), &render.ssgi.indirectOnly);
+            if (render.ssgi.enabled) DrawGiSkySettings(render.ssgi, render, overrides);
+            if (ImGui::Checkbox(_SL("Show SSGI only"), &render.ssgi.indirectOnly) && render.ssgi.indirectOnly)
+                render.ssgi.skyOnly = render.ssgi.skyOcclusion = false;
             ImGui::SliderFloat(_SL("SSGI strength"), &render.ssgi.intensity, 0.0f,
                 ScreenSpaceGiSettings::kMaxIntensity, "%.2f", ImGuiSliderFlags_AlwaysClamp);
             ImGui::SliderFloat(_SL("SSGI radius"), &render.ssgi.radius, 0.5f,
@@ -2189,6 +2301,7 @@ namespace engine {
             }
             ImGui::EndDisabled();
             ImGui::SeparatorText(_SL("Environment / IBL"));
+            DrawSkyboxSettings(render.environment, editor, capabilities.skybox);
             ImGui::Checkbox(_SL("Image-based Lighting (IBL)"), &render.iblEnabled);
             if (overrides.iblEnabled.has_value()) {
                 ImGui::TextDisabled(_SL("Scene IBL override: %s"), *overrides.iblEnabled ? _SL("IBL On") : _SL("IBL Off"));
@@ -2202,9 +2315,9 @@ namespace engine {
             ImGui::SliderFloat(_SL("Rotation (deg)"), &render.environment.rotationDegrees, -180.0f, 180.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
             ImGui::BeginDisabled(!overrides.IblEnabled(render));
             ImGui::SliderFloat(_SL("Diffuse strength"), &render.environment.diffuseIntensity, 0.0f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Scales diffuse sky lighting for both legacy IBL and DDGI."));
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Scales diffuse sky lighting for legacy IBL, SSGI and DDGI."));
             ImGui::SliderFloat(_SL("Specular strength"), &render.environment.specularIntensity, 0.0f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Scales environment reflections in both sky lighting modes."));
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Scales environment reflections in all sky lighting modes."));
             ImGui::EndDisabled();
             ImGui::PopItemWidth();
             if (ImGui::Button(_SL("Reset environment"))) {
@@ -3277,6 +3390,10 @@ namespace engine {
             }
             catch (const std::exception& error) { reportError(error.what()); }
         };
+        const auto showSaveResult = [&](const char* message) {
+            ShowToast(capabilities.skybox.loading
+                ? _SL("Saved with the active skybox. Save again after the new skybox loads.") : message);
+        };
         const auto snapshot = [&](bool save) -> bool {
             if (play && play->IsPlaying()) {
                 ShowToast("Stop Play mode before saving or loading the editable scene");
@@ -3285,7 +3402,8 @@ namespace engine {
             try {
                 const bool ok = save ? SaveProject(sceneManager, renderSys, snapshotPath)
                                      : LoadProject(sceneManager, renderSys, snapshotPath);
-                ShowToast(ok ? (save ? "Scene snapshot saved" : "Scene snapshot loaded") : "Snapshot failed - see Console");
+                if (ok && save) showSaveResult("Scene snapshot saved");
+                else ShowToast(ok ? "Scene snapshot loaded" : "Snapshot failed - see Console");
                 if (!ok) editor.showConsole = true;
                 return ok;
             }
@@ -3307,7 +3425,7 @@ namespace engine {
                 if (!error.empty()) reportError(error);
                 else {
                     LogPrintf("[Project] Saved project: %s\n", project->projectFile.c_str());
-                    ShowToast(project->genericScene ? _SL("Project and scene saved") : _SL("Scene saved"));
+                    showSaveResult(project->genericScene ? _SL("Project and scene saved") : _SL("Scene saved"));
                     return true;
                 }
             }
@@ -3629,7 +3747,7 @@ namespace engine {
                     }
                     if (!error.empty()) { reportError(error); return false; }
                     if (dialog.action == WorkspaceChange::SaveSceneAs)
-                        ShowToast(_SL("Scene copy saved"));
+                        showSaveResult(_SL("Scene copy saved"));
                     else
                         appRunning = false; // The host changes worlds after the frame ends.
                     return true;

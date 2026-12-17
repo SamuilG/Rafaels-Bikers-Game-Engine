@@ -8,7 +8,7 @@ layout(std140, set = 0, binding = 6) uniform DdgiFrame {
     vec4 settings;     // history weight, bias, visibility exponent, intensity
     vec4 environment;
     vec4 tint;
-    vec4 basis;        // cosine and sine of grid yaw, boundary margin
+    vec4 basis;        // cosine and sine of grid yaw, boundary margin, local spacing cap (0 = disabled)
     vec4 feedback;     // bounce gain, clearance in cells, relocation, classification
     uvec4 revision;    // placement revision, change flags, fixed layer budget, cells per layer
     vec4 fine;         // first near probe in grid space, relative spacing (zero disables)
@@ -46,12 +46,21 @@ void placeProbe(uint id, vec3 offset, int generation) {
 
 uint gridSize() { return grid.revision.w; }
 bool traceSky() { return grid.sky.x > 0.0; }
+// During the first sweep after a hot swap, a neighbor can still hold the old sky.
+bool refreshSky() { return (grid.revision.y & 4u) != 0u; }
+bool refreshLocal() { return refreshSky() && grid.sky.x < 1.0; }
 uint probeCount() { return gridSize() * (grid.fine.w > 0.0 ? 2u : 1u); }
 uint skyHistory(uint address) { return 2u * probeCount() + address; }
 uint skyFiltered(uint address) { return 66u * probeCount() + address; }
 uint skyRay(uint index) { return 130u * probeCount() + index; }
 bool fineProbe(uint id) { return id >= gridSize(); }
-vec3 probeSpacing(uint id) { return grid.spacing.xyz * (fineProbe(id) ? grid.fine.w : 1.0); }
+bool largeScene() { return grid.basis.w > 0.0; }
+vec3 levelSpacing(bool detail) {
+    if (!detail) return grid.spacing.xyz;
+    vec3 base = largeScene() ? min(grid.spacing.xyz, vec3(grid.basis.w)) : grid.spacing.xyz;
+    return base * grid.fine.w;
+}
+vec3 probeSpacing(uint id) { return levelSpacing(fineProbe(id)); }
 
 uint nearUpdate(uint slot) {
     uint i = slot - grid.revision.z;

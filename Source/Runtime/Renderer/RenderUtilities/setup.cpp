@@ -2847,6 +2847,9 @@ lut::DescriptorSetLayout create_skybox_descriptor_layout(lut::VulkanWindow const
 lut::PipelineLayout create_skybox_pipeline_layout(lut::VulkanWindow const& window, VkDescriptorSetLayout dsetLayout) {
 	VkPipelineLayoutCreateInfo layoutInfo{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
 	layoutInfo.setLayoutCount = 1; layoutInfo.pSetLayouts = &dsetLayout;
+	const VkPushConstantRange exposure{ VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float) };
+	layoutInfo.pushConstantRangeCount = 1;
+	layoutInfo.pPushConstantRanges = &exposure;
 
 	VkPipelineLayout layout = VK_NULL_HANDLE;
 	vkCreatePipelineLayout(window.device, &layoutInfo, nullptr, &layout);

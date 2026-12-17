@@ -23,8 +23,11 @@ vec3 directionFor(uint lane) {
 
 float signedDistance(vec3 pos, vec3 dir, vec3 stepSize) {
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, world, gl_RayFlagsOpaqueEXT, 0xff, pos, 0.0001,
-        dir, 1.5 * length(stepSize));
+    // Bound the survey in cell coordinates. Long horizontal edges cannot
+    // make probes many floors above a road appear close to that road.
+    vec3 rate = abs(gridVector(dir) / stepSize);
+    float reach = largeScene() ? 1.5 / max(rate.x, max(rate.y, rate.z)) : 1.5 * length(stepSize);
+    rayQueryInitializeEXT(q, world, gl_RayFlagsOpaqueEXT, 0xff, pos, 0.0001, dir, reach);
     while (rayQueryProceedEXT(q)) {}
     if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) return 0.0;
     float t = rayQueryGetIntersectionTEXT(q, true);

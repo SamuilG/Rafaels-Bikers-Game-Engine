@@ -46,6 +46,7 @@ struct SceneWorkspace {
     void Bind(ProjectDescriptor saved, std::string id, RenderSystem& renderer) {
         project = std::move(saved);
         editingScene = std::move(id);
+        renderer.SetSkyboxPath(SceneSkyboxPath("Assets", project->Scene(editingScene).path));
         Describe(renderer.ProjectActions());
         const auto title = GenericProjectOptions(*project, true, editingScene).windowTitle;
         glfwSetWindowTitle(renderer.GetGLFWWindow(), title.c_str());
@@ -92,7 +93,12 @@ struct SceneWorkspace {
         };
         actions.saveSceneAs = [this, &renderer, activeAssets](const std::string& name, const nlohmann::json& scene) -> std::string {
             if (!project) return "Save your project first.";
-            auto saved = project_storage::AddScene(*project, activeAssets, name, scene);
+            auto [saved, pinnedSkybox] = project_storage::SaveSceneAs(*project, activeAssets, editingScene, name, scene);
+            if (!pinnedSkybox.empty() && renderer.GetRenderSettings().environment.skyboxAsset.empty()) {
+                auto settings = renderer.GetRenderSettings();
+                settings.environment.skyboxAsset = std::move(pinnedSkybox);
+                renderer.SetRenderSettings(settings);
+            }
             const auto id = saved.scenes.back().id;
             Bind(std::move(saved), id, renderer);
             return {};

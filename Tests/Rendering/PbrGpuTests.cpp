@@ -1,5 +1,7 @@
 #include "PbrGpuHarness.hpp"
 #include "Runtime/UserState/RenderSettings.hpp"
+#include <chrono>
+#include <thread>
 #include <utility>
 namespace {
 void Near(float value, float expected, float tolerance, const char* message) {
@@ -31,7 +33,8 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
     };
     auto pbrLayout = makePipelineLayout({sceneLayout.handle, materialLayout.handle}, 128, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
     auto compLayout = makePipelineLayout({compositeLayout.handle}, sizeof(glsl::CompositeParameters), VK_SHADER_STAGE_FRAGMENT_BIT);
-    auto skyboxLayout = makePipelineLayout({skyboxSetLayout.handle},0,0);
+    float backgroundEv = 0.f;
+    auto skyboxLayout = makePipelineLayout({skyboxSetLayout.handle},sizeof(float),VK_SHADER_STAGE_FRAGMENT_BIT);
     VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,4},{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,9 + engine::kMaterialTextureCount}};
     VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO}; poolInfo.maxSets = 4; poolInfo.poolSizeCount = 2; poolInfo.pPoolSizes = sizes;
     VkDescriptorPool rawPool{}; VK_CHECK(vkCreateDescriptorPool(device, &poolInfo, nullptr, &rawPool)); labut2::DescriptorPool pool(device,rawPool);
@@ -112,7 +115,8 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
         VkDescriptorSet sets[] = {skybox ? skyboxSet : pbr ? sceneSet : compositeSet, materialSet};
         vkCmdBindDescriptorSets(gpu.command,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,0,skybox ? 1 : pbr ? 2 : 1,sets,0,nullptr);
         if (pbr) { VkDeviceSize offset = 0; vkCmdBindVertexBuffers(gpu.command,0,1,&vertexBuffer,&offset); }
-        if (!skybox) vkCmdPushConstants(gpu.command,layout,pbr ? VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_FRAGMENT_BIT,0,pushBytes,push);
+        if (skybox) vkCmdPushConstants(gpu.command,layout,VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(float),&backgroundEv);
+        else vkCmdPushConstants(gpu.command,layout,pbr ? VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_FRAGMENT_BIT,0,pushBytes,push);
         vkCmdDraw(gpu.command,3,1,0,0); vkCmdEndRendering(gpu.command); gpu.Submit();
         auto frame = gpu.Read(targets[0],extent,0,1,1,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,ldr);
         for (auto& pixel : frame) for (float c : pixel) Require(std::isfinite(c),"Every production shader output pixel remains finite");
@@ -137,6 +141,10 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
         Near(sky[0],4,.005f,"Skybox color remains linear HDR in the scene MRT");
         Near(sky[1],2,.005f,"Skybox retains source channel ratios");
         Near(sky[2],.5f,.002f,"Skybox uses the float attachment without sRGB encoding");
+        backgroundEv = -1.f;
+        const auto dim = draw(skyboxPipeline.handle,skyboxLayout.handle,nullptr,0,true,false,true);
+        for (int c=0;c<3;++c) Near(dim[c],sky[c]*.5f,.005f,"Background -1 EV halves only visible sky radiance");
+        backgroundEv = 0.f;
         const auto occluded = draw(skyboxPipeline.handle,skyboxLayout.handle,nullptr,0,true,false,true,.5f);
         Near(occluded[0],.0625f,.0001f,"Foreground depth prevents skybox overwrite");
         Near(occluded[1],.125f,.0001f,"Foreground depth preserves scene color");
@@ -972,6 +980,54 @@ void TestBake(Gpu& gpu) {
         Require(distance > .3f, "Rough reflections broaden across cube faces instead of darkening");
     }
     std::cout << "[PASS] Cubemap face identity and rough GGX reflection broadening.\n";
+
+    // Feed a real HDR mip chain to both the startup and hot-reload paths.
+    // The blue channel stresses the RGBA16F limit, green identifies each face.
+    for (uint32_t face = 0; face < 6; ++face)
+        std::fill_n(pixels.begin() + face * size * size, size * size, Pixel{4.f, float(face), 65504.f, 1.f});
+    auto& hdr = gpu.Image(size, VK_FORMAT_R32G32B32A32_SFLOAT, 6, true);
+    gpu.Upload(hdr.image, size, 6, pixels.data(), pixels.size() * sizeof(Pixel));
+    auto mips = create_ibl_resources(gpu.context, gpu.allocator, gpu.pool, hdr.view, gpu.shaders.c_str(), settings);
+    const auto hdrView = mips.prefilteredEnvMap.view;
+    settings.prefilterSize = size / 2;
+    auto startup = create_ibl_resources(gpu.context, gpu.allocator, gpu.pool, hdrView, gpu.shaders.c_str(), settings);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    {
+        IblBakeJob stale(gpu.context, gpu.allocator, gpu.pool, hdrView, false, gpu.shaders.c_str(), settings);
+        while (!stale.CanDiscard()) {
+            Require(std::chrono::steady_clock::now() < deadline, "IBL cancellation timed out");
+            std::this_thread::yield();
+        }
+    }
+    IblBakeJob reload(gpu.context, gpu.allocator, gpu.pool, hdrView, false, gpu.shaders.c_str(), settings);
+    while (!reload.Poll()) {
+        Require(std::chrono::steady_clock::now() < deadline, "Asynchronous IBL bake timed out");
+        std::this_thread::yield();
+    }
+    auto replacement = reload.Finish();
+    Require(!replacement.brdfLut.view, "Hot reload skips the environment-independent DFG bake");
+    replacement.brdfLut = std::move(startup.brdfLut);
+    Require(replacement.brdfLut.view && !startup.brdfLut.view, "Hot reload can retain the existing DFG LUT");
+    Require(replacement.prefilteredMipLevels == startup.prefilteredMipLevels, "Hot reload preserves the mip count");
+    const auto halfSize = gpu.Read(mips.prefilteredEnvMap.image, size / 2, 1, 6, mips.prefilteredMipLevels);
+    const auto levels = replacement.prefilteredMipLevels;
+    for (uint32_t mip = 0; mip < levels; ++mip) {
+        const auto width = settings.prefilterSize >> mip;
+        const auto actual = gpu.Read(replacement.prefilteredEnvMap.image, width, mip, 6, levels);
+        Require(actual == gpu.Read(startup.prefilteredEnvMap.image, width, mip, 6, levels),
+                "Hot reload matches the startup specular bake on all faces");
+        if (mip == 0) for (size_t i = 0; i < actual.size(); ++i)
+            Near(actual[i][1], halfSize[i][1], .01f, "Smooth reflection selects the matching source mip");
+        for (const auto& pixel : actual) {
+            Near(pixel[0], 4.f, .02f, "HDR highlights survive IBL hot reload");
+            Near(pixel[2], 65504.f, 128.f, "HDR highlights stay finite at the half-float limit");
+        }
+    }
+    const auto irradiance = gpu.Read(replacement.irradianceMap.image, settings.irradianceSize, 0, 6);
+    Require(irradiance == gpu.Read(startup.irradianceMap.image, settings.irradianceSize, 0, 6),
+            "Hot reload matches the startup diffuse bake on all faces");
+    for (const auto& pixel : irradiance) Near(pixel[2], 65504.f, 128.f, "HDR irradiance stays finite");
+    std::cout << "[PASS] Asynchronous HDR IBL, BRDF reuse, mip parity and half-float range.\n";
 }
 void TestProjectSkybox(Gpu& gpu, const char* path) {
     int width{}, height{}, channels{};

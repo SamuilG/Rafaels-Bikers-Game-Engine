@@ -35,6 +35,7 @@ struct DdgiSettings {
     float visibilityPower = 3.0f;
     float radianceClamp = 12.0f;
     bool autoBounds = true;
+    bool adaptLargeScenes = true;
     std::array<float, 3> center{0.0f, 4.0f, 0.0f};
     std::array<float, 3> size{24.0f, 10.0f, 20.0f};
     bool relocation = true;
@@ -57,6 +58,7 @@ struct DdgiSettings {
     bool skyOnly = false;
     bool skyOcclusion = false;
     bool showProbes = false;
+    bool showInactive = false;
 
     // Matches the DDGI composite shader's view selector.
     std::uint32_t DebugView() const {
@@ -72,6 +74,9 @@ struct DdgiSettings {
 
 struct DdgiStatus {
     bool active{};
+    bool largeScene{};
+    std::uint32_t emitterCount{};
+    std::array<float, 3> spacing{}, nearSpacing{};
     std::uint32_t probeCount{}, updated{}, valid{}, rayCount{};
     std::uint32_t nearCount{}, nearValid{}, nearUpdated{}, scrolled{}; // Subset of the totals above.
     bool responding{};

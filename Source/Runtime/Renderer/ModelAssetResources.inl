@@ -85,7 +85,10 @@ private:
             const auto slot = first + static_cast<uint32_t>(i);
             // Future builds must stop using this slot immediately. Previously
             // submitted queries retain their page owners in RetiredModelAsset.
-            if (mWindow.rayQueryEnabled) mRayQueryGeometry[slot] = {};
+            if (mWindow.rayQueryEnabled && mRayQueryGeometry[slot].generation) {
+                mRayQueryGeometry[slot] = {};
+                ++mRayQueryGeneration;
+            }
             for (auto* buffer : {&mMeshPositions[slot], &mMeshTexCoords[slot], &mMeshNormals[slot], &mMeshIndices[slot]}) {
                 release(*buffer);
             }

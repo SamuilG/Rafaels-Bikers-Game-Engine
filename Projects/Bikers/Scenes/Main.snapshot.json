@@ -2834,9 +2834,9 @@
                 96.55045
             ],
             "Rotation": [
-                -180.0,
-                78.98006,
-                -180.0
+                180.0,
+                78.98009,
+                180.0
             ],
             "Scale": [
                 2.0,
@@ -2852,9 +2852,9 @@
                 96.55045
             ],
             "Rotation": [
-                -180.0,
-                78.98006,
-                -180.0
+                180.0,
+                78.98009,
+                180.0
             ],
             "Scale": [
                 2.0,
@@ -2870,9 +2870,9 @@
                 72.66895
             ],
             "Rotation": [
-                -180.0,
+                180.0,
                 64.36643,
-                -180.0
+                180.0
             ],
             "Scale": [
                 2.0,
@@ -2888,9 +2888,9 @@
                 72.66895
             ],
             "Rotation": [
-                -180.0,
+                180.0,
                 64.36643,
-                -180.0
+                180.0
             ],
             "Scale": [
                 2.0,
@@ -5786,9 +5786,9 @@
                 70.16124
             ],
             "Rotation": [
-                -180.0,
+                180.0,
                 89.98022,
-                -180.0
+                180.0
             ],
             "Scale": [
                 1.14044,
@@ -5804,9 +5804,9 @@
                 138.2093
             ],
             "Rotation": [
-                -180.0,
+                180.0,
                 -1e-05,
-                -180.0
+                180.0
             ],
             "Scale": [
                 2.0,
@@ -6452,9 +6452,9 @@
                 296.22412
             ],
             "Rotation": [
-                -180.0,
+                180.0,
                 -2e-05,
-                -180.0
+                180.0
             ],
             "Scale": [
                 2.0,
@@ -7586,9 +7586,9 @@
                 277.64331
             ],
             "Rotation": [
-                -180.0,
+                180.0,
                 89.98022,
-                -180.0
+                180.0
             ],
             "Scale": [
                 2.0,
@@ -7748,9 +7748,9 @@
                 -229.42252
             ],
             "Rotation": [
-                -180.0,
+                180.0,
                 -2e-05,
-                -180.0
+                180.0
             ],
             "Scale": [
                 4.57695,
@@ -7856,9 +7856,9 @@
                 0.90153
             ],
             "Rotation": [
-                -180.0,
+                180.0,
                 89.98022,
-                -180.0
+                180.0
             ],
             "Scale": [
                 55.52971,
@@ -7874,9 +7874,9 @@
                 -93.55365
             ],
             "Rotation": [
-                -180.0,
+                180.0,
                 -2e-05,
-                -180.0
+                180.0
             ],
             "Scale": [
                 55.52971,
@@ -7892,9 +7892,9 @@
                 -0.87388
             ],
             "Rotation": [
-                -180.0,
+                180.0,
                 -89.98022,
-                -180.0
+                180.0
             ],
             "Scale": [
                 55.52971,
@@ -8954,7 +8954,7 @@
             "Rotation": [
                 154.97672,
                 -23.4722,
-                180.0
+                -180.0
             ],
             "Scale": [
                 1.0,
@@ -9055,6 +9055,54 @@
         "bloomEnabled": true,
         "bloomExposure": 0.7900000214576721,
         "bloomStrength": 3.930000066757202,
+        "clusterLodEnabled": true,
+        "clusterLodPixelError": 0.25,
+        "clusterStreamBudgetMiB": 40,
+        "clusterStreamingEnabled": true,
+        "ddgi": {
+            "adaptLargeScenes": true,
+            "adaptiveUpdates": true,
+            "autoBounds": true,
+            "center": [
+                0.0,
+                4.0,
+                0.0
+            ],
+            "classification": true,
+            "clearance": 0.11999999731779099,
+            "convergenceThreshold": 0.02500000037252903,
+            "counts": [
+                16,
+                8,
+                12
+            ],
+            "enabled": false,
+            "fastResponse": true,
+            "feedback": 0.5,
+            "hysteresis": 0.8999999761581421,
+            "indirectOnly": false,
+            "intensity": 2.0,
+            "multiBounce": true,
+            "nearBudget": 0.5,
+            "nearField": false,
+            "nearScale": 0.5,
+            "normalBias": 0.20000000298023224,
+            "probesPerFrame": 256,
+            "radianceClamp": 12.0,
+            "rapidRelight": true,
+            "raysPerProbe": 64,
+            "relocation": true,
+            "size": [
+                24.0,
+                10.0,
+                20.0
+            ],
+            "skyContribution": 0.6499999761581421,
+            "skyIntensity": 1.0,
+            "skyMode": 1,
+            "skyRadianceClamp": 10.0,
+            "visibilityPower": 3.0
+        },
         "environment": {
             "diffuseIntensity": 0.09000000357627869,
             "ignoreSceneOverride": false,
@@ -9070,6 +9118,7 @@
         },
         "frustumCullingEnabled": true,
         "frustumCullingPadding": 0.5,
+        "gpuDrivenEnabled": true,
         "gpuInstancingEnabled": true,
         "gtaoBias": 0.014999999664723873,
         "gtaoMaxRadiusPixels": 96.0,
@@ -9117,7 +9166,7 @@
             "thickness": 1.0
         },
         "ssrEnabled": true,
-        "superResolution": 0,
+        "superResolution": 1,
         "taaEnabled": false,
         "taaHistoryWeight": 0.8999999761581421,
         "toneMapping": {

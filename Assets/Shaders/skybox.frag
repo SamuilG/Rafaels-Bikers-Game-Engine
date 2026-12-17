@@ -9,11 +9,13 @@ layout(set = 0, binding = 0) uniform EnvironmentSettings {
     layout(offset = 1584) vec4 environmentTint;
 } uEnvironment;
 
-// 【注意】：这里是 samplerCube，不是 sampler2D
+// Camera-visible sky only. Leave the linear environment shared by GI and IBL untouched.
+layout(push_constant) uniform Background { float ev; } background;
 layout(set = 0, binding = 1) uniform samplerCube skyboxSampler; 
 
 void main() {
     vec3 direction = environmentDirection(inUVW, uEnvironment.iblParams.w);
     vec3 radiance = environmentColor(texture(skyboxSampler, direction).rgb, uEnvironment.environmentTint);
-    outColor = vec4(radiance * max(uEnvironment.iblParams.x, 0.0), 1.0);
+    float gain = max(uEnvironment.iblParams.x, 0.0) * exp2(background.ev);
+    outColor = vec4(min(radiance * gain, vec3(65504.0)), 1.0);
 }

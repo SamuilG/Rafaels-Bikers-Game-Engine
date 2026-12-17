@@ -62,7 +62,7 @@ void main() {
     }
     // Slices and rays sample per half pixel. Gather two rings without
     // bridging a gap in the guide or filtering across a portal silhouette.
-    filtered = texelFetch(temporalIndirect, pixel, 0);
+    filtered = historyLight(texelFetch(temporalIndirect, pixel, 0));
     float total = 1.0;
     for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
         if (x == 0 && y == 0) continue;
@@ -76,8 +76,8 @@ void main() {
         float wn = support / (1.0 + 0.35 * d2);
         float wf = support * guideWeight(nearGuide, farGuide) /
             (1.0 + 1.4 * d2);
-        filtered += texelFetch(temporalIndirect, nearTap, 0) * wn +
-                    texelFetch(temporalIndirect, farTap, 0) * wf;
+        filtered += historyLight(texelFetch(temporalIndirect, nearTap, 0)) * wn +
+                    historyLight(texelFetch(temporalIndirect, farTap, 0)) * wf;
         total += wn + wf;
     }
     filtered /= max(total, 1e-5);

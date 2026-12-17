@@ -8,6 +8,7 @@
 #include <type_traits>
 #include <utility>
 #include "Runtime/UserState/RenderSettings.hpp"
+#include "SkyboxAsset.hpp"
 #include "ThirdParty/json/json.hpp"
 
 namespace engine {
@@ -25,6 +26,13 @@ public:
         if (const auto it = mObject.find(key); it != mObject.end()) {
             if (!it->is_boolean()) Invalid(Field(key), "expected a boolean");
             target = it->get<bool>();
+        }
+    }
+
+    void String(const char* key, std::string& target) const {
+        if (const auto it = mObject.find(key); it != mObject.end()) {
+            if (!it->is_string()) Invalid(Field(key), "expected a string");
+            target = it->get<std::string>();
         }
     }
 
@@ -151,6 +159,10 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
         environment->Number("saturation", env.saturation, 0.0f, 2.0f);
         environment->Number("rotationDegrees", env.rotationDegrees, -180.0f, 180.0f);
         environment->Boolean("ignoreSceneOverride", env.ignoreSceneOverride);
+        environment->Number("backgroundEv", env.backgroundEv,
+            EnvironmentLightingSettings::kMinBackgroundEv, EnvironmentLightingSettings::kMaxBackgroundEv);
+        environment->String("skyboxAsset", env.skyboxAsset);
+        if (!env.skyboxAsset.empty()) ValidateSkyboxAsset(env.skyboxAsset);
     }
     if (const auto toneMapping = root.Object("toneMapping")) {
         toneMapping->Boolean("acesEnabled", settings.toneMapping.acesEnabled);
@@ -168,6 +180,9 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
         ssgi->Number("sliceCount", gi.sliceCount, ScreenSpaceGiSettings::kMinSliceCount, ScreenSpaceGiSettings::kMaxSliceCount);
         ssgi->Number("sliceSteps", gi.sliceSteps, ScreenSpaceGiSettings::kMinSliceSteps, ScreenSpaceGiSettings::kMaxSliceSteps);
         ssgi->Number("thickness", gi.thickness, ScreenSpaceGiSettings::kMinThickness, ScreenSpaceGiSettings::kMaxThickness);
+        ssgi->Choice("skyMode", gi.skyMode, SsgiSkyMode::Ssgi);
+        ssgi->Number("skyIntensity", gi.skyIntensity, 0.0f, ScreenSpaceGiSettings::kMaxIntensity);
+        ssgi->Number("skyContribution", gi.skyContribution, 0.0f, 1.0f);
         if (const auto cascades = ssgi->Object("rc")) {
             using RC = RadianceCascadeSettings;
             auto& rc = gi.rc;
@@ -199,6 +214,7 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
         ddgi->Number("visibilityPower", probes.visibilityPower, D::kMinVisibilityPower, D::kMaxVisibilityPower);
         ddgi->Number("radianceClamp", probes.radianceClamp, D::kMinRadianceClamp, D::kMaxRadianceClamp);
         ddgi->Boolean("autoBounds", probes.autoBounds);
+        ddgi->Boolean("adaptLargeScenes", probes.adaptLargeScenes);
         constexpr float limit = std::numeric_limits<float>::max();
         ddgi->Array("center", probes.center, {-limit, -limit, -limit}, {limit, limit, limit});
         ddgi->Array("size", probes.size,
@@ -269,7 +285,7 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
     const auto& fog = settings.volumetricLighting;
     const auto& bloom = settings.bloom;
     const auto& scanner = settings.sceneScanner;
-    const nlohmann::json value = {
+    nlohmann::json value = {
         {"path", static_cast<std::uint32_t>(settings.path)}, {"vsyncEnabled", settings.vsyncEnabled},
         {"msaaSamples", settings.msaaSamples}, {"taaEnabled", settings.taaEnabled},
         {"superResolution", static_cast<std::uint32_t>(settings.superResolution)}, {"taaHistoryWeight", settings.taaHistoryWeight},
@@ -307,6 +323,7 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
             {"counts", ddgi.counts}, {"raysPerProbe", ddgi.raysPerProbe}, {"probesPerFrame", ddgi.probesPerFrame},
             {"hysteresis", ddgi.hysteresis}, {"normalBias", ddgi.normalBias}, {"visibilityPower", ddgi.visibilityPower},
             {"radianceClamp", ddgi.radianceClamp}, {"autoBounds", ddgi.autoBounds}, {"center", ddgi.center}, {"size", ddgi.size},
+            {"adaptLargeScenes", ddgi.adaptLargeScenes},
             {"relocation", ddgi.relocation}, {"classification", ddgi.classification}, {"multiBounce", ddgi.multiBounce},
             {"feedback", ddgi.feedback}, {"clearance", ddgi.clearance}, {"nearField", ddgi.nearField},
             {"nearScale", ddgi.nearScale}, {"nearBudget", ddgi.nearBudget}, {"fastResponse", ddgi.fastResponse},
@@ -322,6 +339,18 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
             {"gaussianScanTemplate", static_cast<std::uint32_t>(scanner.gaussianScanTemplate)},
             {"gaussianCenterDensity", scanner.gaussianCenterDensity}}}
     };
+    // Leave the original document shape unchanged for legacy environments.
+    if (env.backgroundEv != 0.0f) value["environment"]["backgroundEv"] = env.backgroundEv;
+    if (!env.skyboxAsset.empty()) value["environment"]["skyboxAsset"] = env.skyboxAsset;
+    // Keep the original SSGI document shape for scenes using all legacy defaults.
+    constexpr ScreenSpaceGiSettings defaults{};
+    if (gi.skyMode != defaults.skyMode || gi.skyIntensity != defaults.skyIntensity ||
+        gi.skyContribution != defaults.skyContribution) {
+        auto& ssgi = value["ssgi"];
+        ssgi["skyMode"] = static_cast<std::uint32_t>(gi.skyMode);
+        ssgi["skyIntensity"] = gi.skyIntensity;
+        ssgi["skyContribution"] = gi.skyContribution;
+    }
     (void)DeserializeRenderSettings(value);
     return value;
 }

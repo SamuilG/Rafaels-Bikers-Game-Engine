@@ -20,6 +20,7 @@
 #include "RenderUtilities/ScreenSpaceGi.hpp"
 #include "RenderUtilities/RayQueryScene.hpp"
 #include "RenderUtilities/DdgiRenderer.hpp"
+#include "RenderUtilities/SkyEnvironment.hpp"
 #include "RenderUtilities/SsrDepthHierarchy.hpp"
 #include "RenderUtilities/DlssPass.hpp"
 #include "RenderUtilities/SceneComposition.hpp"
@@ -835,27 +836,11 @@ namespace engine {
             mSceneUBO = lut::create_buffer(mAllocator, sizeof(glsl::SceneUniform), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
             mShadowMap = create_shadow_map(mWindow, mAllocator, ValidatedShadowMapResolution(mState->render.shadowMapResolution));
 
-            // 【关键】：这里调用 InitSkybox，依赖了刚才创建的 mAllocator, mCmdPool 和 mDefaultSampler
             InitSkybox();
             ReportInitProgress(0.46f, "Precomputing GGX environment lighting...");
-            mIbl = create_ibl_resources(mWindow, mAllocator, mCmdPool.handle, mSkyboxView.handle);
-            ReportInitProgress(0.48f, "Setting up scene buffers...");
-            // ==========================================
-            // 6. Scene descriptors: UBO, shadow map and split-sum IBL.
-            // ==========================================
-            mSceneDescriptors = lut::alloc_desc_set(mWindow, mDescPool.handle, mSceneLayout.handle);
-            {
-                VkDescriptorBufferInfo bi{ mSceneUBO.buffer, 0, VK_WHOLE_SIZE };
-                VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-                write.dstSet = mSceneDescriptors;
-                write.dstBinding = 0;
-                write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-                write.descriptorCount = 1;
-                write.pBufferInfo = &bi;
-                vkUpdateDescriptorSets(mWindow.device, 1, &write, 0, nullptr);
-            }
-            UpdateShadowDescriptor();
-            UpdateSceneDescriptorSkybox();
+            mSkyEnvironment.Initialize(mWindow, mAllocator, SkyBindings(), mSkyboxPath,
+                mState->render.environment.skyboxAsset, mState->capabilities.skybox);
+            mSceneDescriptors = mSkyEnvironment.Current().scene;
             ReportInitProgress(0.56f, "Binding scene descriptors...");
             // ==========================================
             // 7. 同步对象与管线初始化
@@ -1525,7 +1510,7 @@ namespace engine {
                     {mBrightImage.image, mBrightImage.view}, mDeferred.Albedo(), mDeferred.EmissiveMetallic(),
                     {motion.image, motion.view}, {mOffscreenImage.image, mOffscreenImage.view},
                     {mSsrOutputImage.image, mSsrOutputImage.view}, {mSsaoRawImage.image, mSsaoRawImage.view},
-                    mDeferred.Material(), &mSsrDepthHierarchy};
+                    mDeferred.Material(), &mSsrDepthHierarchy, mSceneLayout.handle};
                 const auto& gi = mState->render.ssgi;
                 if (mSceneTargetsDirty || mScreenSpaceGi.NeedsConfigure(mSceneExtent, inputs, gi)) {
                     WaitForSceneResources(sceneResourcesIdle);
@@ -1550,6 +1535,16 @@ namespace engine {
                 mModelFrameSubmissions.resize(mCmdBuffers.size(), 0);
             mGpuStatic.Retire(mFrameIndex);
             mCompletedModelSubmission = std::max(mCompletedModelSubmission, mModelFrameSubmissions[mFrameIndex]);
+            if (mSkyEnvironment.Update(SkyBindings(), mSkyboxPath, mState->render.environment.skyboxAsset,
+                mState->editor.skyboxReloadSequence, mLastModelSubmission, mCompletedModelSubmission,
+                mState->capabilities.skybox)) {
+                mSceneDescriptors = mSkyEnvironment.Current().scene;
+                mTemporalAa.ResetHistory();
+                for (auto& portal : mPortalTemporal) portal.ResetHistory();
+                mBloom.ResetHistory();
+                ResetEyeAdaptation();
+            }
+            const auto skyViews = mSkyEnvironment.Current();
             CollectModelResources();
             if (const auto gpuMs = mGpuTimer.ConsumeCompleted(static_cast<uint32_t>(mFrameIndex)))
                 mState->renderStats.performance.AddGpuSample(*gpuMs);
@@ -1980,6 +1975,7 @@ namespace engine {
             finalBatches.clear();
             shadowBatches.clear();
             const std::vector<RenderBatch> emptyCandidates;
+            const RigidBatchChanges emptyChanges;
             const auto& rigidCandidates = mSceneManager ? mSceneManager->PrepareRigidRenderCandidates() : emptyCandidates;
             if (mSceneManager) {
                 if (mState->render.hlodEnabled) {
@@ -2119,14 +2115,15 @@ namespace engine {
             const bool rayQueryActive = mRayQueryScene.Prepare(mWindow, mAllocator, mFrameIndex,
                 mCmdBuffers.size(), mRayQueryGeometry, rigidCandidates,
                 dlssActive ? mDlss.OutputExtent() : mSceneExtent, rayView,
-                profileProjection * sceneUniforms.camera, camPosWorld, mState->capabilities.rayQuery, requestDdgi);
+                profileProjection * sceneUniforms.camera, camPosWorld, mState->capabilities.rayQuery, requestDdgi,
+                mSceneManager ? mSceneManager->RigidChanges() : emptyChanges, mRayQueryGeneration);
             DdgiRenderer::Inputs ddgiInputs{};
             if (requestDdgi && rayQueryActive) {
                 ddgiInputs = {{mDepthBuffer.image, mDepthBuffer.view}, {mNormalImage.image, mNormalImage.view},
                     {mBrightImage.image, mBrightImage.view}, mDeferred.Albedo(), mDeferred.EmissiveMetallic(),
                     {mOffscreenImage.image, mOffscreenImage.view}, {mSsrOutputImage.image, mSsrOutputImage.view},
                     {mSsaoRawImage.image, mSsaoRawImage.view}, mDeferred.Material(),
-                    mIbl.irradianceMap.view, mSkyboxView.handle, mIbl.sampler.handle};
+                    skyViews.irradiance, skyViews.cube, skyViews.sampler};
             }
             const bool ddgiActive = mDdgi.Prepare(mWindow, mAllocator, mFrameIndex, mCmdBuffers.size(),
                 requestDdgi && rayQueryActive ? &mRayQueryScene : nullptr, mState->capabilities.rayQuery,
@@ -2135,8 +2132,13 @@ namespace engine {
             // Portal views have their own uniforms. Only defer the main view's
             // diffuse sky term once we know the replacement pass will run.
             const auto& probes = mState->render.ddgi;
-            const bool skyTakeover = ddgiActive && probes.skyMode == DdgiSkyMode::Ddgi && probes.skyContribution > 0.f;
-            sceneUniforms.ddgiSky = skyTakeover ? 1u : 0u;
+            const auto& screenGi = mState->render.ssgi;
+            const bool giEnabled = UsesScreenSpaceGi(mState->render) && defaultMode && !ddgiActive;
+            const bool probeSky = ddgiActive && probes.skyMode == DdgiSkyMode::Ddgi && probes.skyContribution > 0.f;
+            const bool screenSky = giEnabled && screenGi.SkyActive() && !screenGi.CascadeDebugActive() &&
+                sceneUniforms.iblEnabled && rayView == RayQueryView::Off;
+            sceneUniforms.deferredSky = probeSky ? 1.f :
+                screenSky ? std::clamp(screenGi.skyContribution, 0.f, 1.f) : 0.f;
             if (dlssActive) {
                 const auto mode = mState->camera.State().mode;
                 const auto crossing = mState->effects.portalShardCrossingSequence;
@@ -2149,18 +2151,19 @@ namespace engine {
                 mDlssCrossingSequence = crossing;
             }
             const bool temporalEnabled = mState->render.taaEnabled && defaultMode && !dlssActive;
-            const bool giEnabled = UsesScreenSpaceGi(mState->render) && defaultMode && !ddgiActive;
-            const bool indirectOnly = ddgiActive ? mDdgi.IndirectOnly() : giEnabled && mState->render.ssgi.DebugOnly();
-            const bool probeMarkers = ddgiActive && mState->render.ddgi.showProbes;
-            const bool nearGrid = ddgiActive && mState->render.ddgi.nearField;
+            const bool indirectOnly = ddgiActive ? mDdgi.IndirectOnly() : giEnabled && screenGi.DebugOnly();
+            const uint32_t probeMarkers = ddgiActive && probes.showProbes ? (probes.showInactive ? 2u : 1u) : 0u;
+            const bool nearGrid = ddgiActive && mState->capabilities.ddgi.nearCount != 0;
             const auto probeView = ddgiActive ? probes.DebugView() : 0u;
-            if (ddgiActive != mDdgiWasActive || probeMarkers != mDdgiHadMarkers || nearGrid != mDdgiHadNearGrid ||
-                probeView != mDdgiView || skyTakeover != mDdgiHadSky) {
+            // SSGI history alpha changes encoding when sky visibility is enabled.
+            const bool skyTakeover = probeSky || screenSky;
+            if (ddgiActive != mDdgiWasActive || probeMarkers != mDdgiMarkerMode || nearGrid != mDdgiHadNearGrid ||
+                probeView != mDdgiView || skyTakeover != mHadDeferredSky) {
                 mTemporalAa.ResetHistory();
                 mDdgiWasActive = ddgiActive;
                 mDdgiView = probeView;
-                mDdgiHadSky = skyTakeover;
-                mDdgiHadMarkers = probeMarkers;
+                mHadDeferredSky = skyTakeover;
+                mDdgiMarkerMode = probeMarkers;
                 mDdgiHadNearGrid = nearGrid;
             }
             const auto& volumeSettings = mState->render.volumetricLighting;
@@ -2203,7 +2206,7 @@ namespace engine {
             }
             // Visibility is a unitless fraction. Keep the output transfer
             // function but bypass the scene's exposure and tone curve.
-            const bool skyVisibility = probeView == 3u;
+            const bool skyVisibility = probeView == 3u || (giEnabled && screenGi.DebugView() == 3u);
             auto displayToneMapping = mState->render.toneMapping;
             if (skyVisibility) displayToneMapping.acesEnabled = false;
             const float manualExposure = skyVisibility ? 1.0f : mState->render.bloomExposure;
@@ -2319,7 +2322,7 @@ namespace engine {
             const AntiAliasingFrame antiAliasing{&mMsaa, temporalEnabled ? &mTemporalAa : nullptr, mFrameIndex, &temporalGeometry,
                 {portalTemporalEnabled[0] ? &mPortalTemporal[0] : nullptr, portalTemporalEnabled[1] ? &mPortalTemporal[1] : nullptr}};
             const ScreenSpaceGiFrame giFrame{mScreenSpaceGi, mTemporalAa, sceneUniforms, mState->render.ssgi,
-                mTemporalAa.FrameNumber(), mTemporalAa.HistoryValid()};
+                mTemporalAa.FrameNumber(), mTemporalAa.HistoryValid(), mSceneDescriptors};
             struct PortalTargetViews { ImageAndView color, bright, normal, depth; };
             std::array<PortalTargetViews, 4> portalTargets{};
             for (std::size_t i = 0; i < portalTargets.size(); ++i) {
@@ -2359,6 +2362,9 @@ namespace engine {
                 configuration.Add(restrictedPlayerView);
                 configuration.Add(settings.ssaoHalfResolution); configuration.Add(settings.bloomEnabled);
                 configuration.Add(giEnabled); configuration.Add(settings.ssgi.indirectOnly);
+                configuration.Add(screenSky); configuration.Add(screenGi.DebugView());
+                configuration.Add(screenGi.skyMode); configuration.Add(screenGi.skyIntensity);
+                configuration.Add(screenGi.skyContribution);
                 configuration.Add(rayView);
                 configuration.Add(ddgiActive);
                 if (ddgiActive) {
@@ -2367,8 +2373,10 @@ namespace engine {
                     configuration.Add(settings.ddgi.intensity); configuration.Add(settings.ddgi.visibilityPower);
                     configuration.Add(settings.ddgi.classification); configuration.Add(settings.ddgi.relocation);
                     configuration.Add(settings.ddgi.multiBounce); configuration.Add(settings.ddgi.feedback);
-                    configuration.Add(settings.ddgi.clearance); configuration.Add(settings.ddgi.showProbes);
-                    configuration.Add(settings.ddgi.nearField); configuration.Add(settings.ddgi.nearScale);
+                    configuration.Add(settings.ddgi.clearance);
+                    configuration.Add(probeMarkers); configuration.Add(mState->capabilities.ddgi.largeScene);
+                    configuration.Add(mState->capabilities.ddgi.emitterCount);
+                    configuration.Add(nearGrid); configuration.Add(settings.ddgi.nearScale);
                     configuration.Add(settings.ddgi.nearBudget); configuration.Add(settings.ddgi.fastResponse);
                     configuration.Add(settings.ddgi.adaptiveUpdates); configuration.Add(settings.ddgi.convergenceThreshold);
                     configuration.Add(settings.ddgi.rapidRelight); configuration.Add(mState->capabilities.ddgi.sleeping);
@@ -2416,6 +2424,8 @@ namespace engine {
                     configuration.Add(volumeSettings.anisotropy); configuration.Add(volumeSettings.maxDistance);
                     configuration.Add(volumeSettings.stepCount);
                 }
+                configuration.Text(mState->capabilities.skybox.activeAsset);
+                configuration.Add(settings.environment.backgroundEv);
                 configuration.Add(settings.environment.intensity); configuration.Add(settings.environment.diffuseIntensity);
                 configuration.Add(settings.environment.specularIntensity); configuration.Add(settings.environment.tint);
                 configuration.Add(settings.environment.saturation); configuration.Add(settings.environment.rotationDegrees);
@@ -2704,8 +2714,9 @@ namespace engine {
                 mShadowSkinnedPipe.handle,
                 mSkyboxPipe.handle,
                 mSkyboxPipeLayout.handle,
-                mSkyboxDescSet,
+                skyViews.sky,
                 mSkyboxVBO.buffer,
+                mState->render.environment.backgroundEv,
                 portalVisibleForFrame,
                 &portalSceneUniform,
                 &portalNestedViews,
@@ -2789,6 +2800,7 @@ namespace engine {
             vkDeviceWaitIdle(mWindow.device);
             mGpuTimer.Shutdown();
             mDdgi.Shutdown();
+            mSkyEnvironment.Shutdown();
             mRayQueryScene.Shutdown();
             mPassTimer.Shutdown(); mPassGraphs.clear();
             mScreenSpaceGi = {};
@@ -2962,6 +2974,7 @@ namespace engine {
 
         void SetState(RendererStateView* state) { this->mState = state; }
         const RenderSettings& GetRenderSettings() const { return mState->render; }
+        RenderSettings GetSaveRenderSettings() const { return SettingsForSave(mState->render, mState->capabilities.skybox); }
         void SetRenderSettings(const RenderSettings& settings) { mState->render = settings; }
         void SetAudioSystem(AudioSystem* audioSystem) {
             this->mAudioSystem = audioSystem;
@@ -3009,24 +3022,9 @@ namespace engine {
             ResetPerformanceHistory();
         }
 
-        void UpdateSceneDescriptorSkybox()
-        {
-            if (mSceneDescriptors == VK_NULL_HANDLE || mIbl.sampler.handle == VK_NULL_HANDLE) return;
-            VkDescriptorImageInfo images[3] = {
-                {mIbl.sampler.handle, mIbl.prefilteredEnvMap.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-                {mIbl.sampler.handle, mIbl.irradianceMap.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-                {mIbl.sampler.handle, mIbl.brdfLut.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}
-            };
-            VkWriteDescriptorSet writes[3]{};
-            for (uint32_t i = 0; i < 3; ++i) {
-                writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-                writes[i].dstSet = mSceneDescriptors;
-                writes[i].dstBinding = 2 + i;
-                writes[i].descriptorCount = 1;
-                writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-                writes[i].pImageInfo = &images[i];
-            }
-            vkUpdateDescriptorSets(mWindow.device, 3, writes, 0, nullptr);
+        SkyEnvironment::Bindings SkyBindings() const {
+            return {mCmdPool.handle, mSceneLayout.handle, mSkyboxDescLayout.handle,
+                mSceneUBO.buffer, mShadowSampler.handle, mShadowMap.mainArray.view};
         }
     private:
         void ResetEyeAdaptation() {
@@ -3986,224 +3984,28 @@ namespace engine {
 #include "MaterialResources.inl"
 
         // 【新增】：加载并初始化整个天空盒
-void InitSkybox() 
-{
-    // 1. 加载单张十字天空盒图片
-    stbi_set_flip_vertically_on_load(0);
-    int fullWidth, fullHeight, channels;
-#ifdef _WIN32
-    auto* file = _wfopen(mSkyboxPath.c_str(), L"rb");
-#else
-    auto* file = std::fopen(mSkyboxPath.c_str(), "rb");
-#endif
-    if (!file) throw std::runtime_error("Cannot open skybox " + mSkyboxPath.generic_string());
-    stbi_uc* pixels = stbi_load_from_file(file, &fullWidth, &fullHeight, &channels, STBI_rgb_alpha);
-    std::fclose(file);
-    if (!pixels || fullWidth % 4 || fullHeight % 3 || fullWidth / 4 != fullHeight / 3) {
-        stbi_image_free(pixels);
-        throw std::runtime_error("Expected a 4x3 cross skybox with square faces in " + mSkyboxPath.generic_string());
-    }
-
-    // 计算单个面的大小 (十字图是 4 列 3 行)
-    uint32_t faceW = fullWidth / 4;
-    uint32_t faceH = fullHeight / 3;
-    VkDeviceSize layerSize = faceW * faceH * 4;
-    VkDeviceSize imageSize = layerSize * 6;
-
-    // 2. 创建 Staging Buffer 并手工“切图”
-    lut::Buffer stgBuf = lut::create_buffer(mAllocator, imageSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
-    void* data;
-    vmaMapMemory(mAllocator.allocator, stgBuf.allocation, &data);
-    stbi_uc* dst = static_cast<stbi_uc*>(data);
-
-   
-
-// 定义 Vulkan 6个面在十字图中的 (列, 行) 坐标
-    // 顺序必须是: +X(右), -X(左), +Y(上), -Y(下), +Z(前), -Z(后)
-    struct FaceCoord { int col, row; };
-    FaceCoord coords[6] = {
-        {2, 1}, // Right
-        {0, 1}, // Left
-        {1, 0}, // Top
-        {1, 2}, // Bottom
-        {1, 1}, // Front
-        {3, 1}  // Back
-    };
-    // 逐个面、逐行拷贝像素
-    for (int i = 0; i < 6; i++) {
-        int startX = coords[i].col * faceW;
-        int startY = coords[i].row * faceH;
-        stbi_uc* faceDst = dst + (i * layerSize);
-
-        for (uint32_t y = 0; y < faceH; y++) {
-            stbi_uc* srcRow = pixels + ((startY + y) * fullWidth + startX) * 4;
-            stbi_uc* dstRow = faceDst + (y * faceW) * 4;
-            memcpy(dstRow, srcRow, faceW * 4);
+        void InitSkybox() {
+            constexpr float skyboxVertices[] = {
+                -1.0f,  1.0f, -1.0f,  -1.0f, -1.0f, -1.0f,   1.0f, -1.0f, -1.0f,
+                 1.0f, -1.0f, -1.0f,   1.0f,  1.0f, -1.0f,  -1.0f,  1.0f, -1.0f,
+                -1.0f, -1.0f,  1.0f,  -1.0f, -1.0f, -1.0f,  -1.0f,  1.0f, -1.0f,
+                -1.0f,  1.0f, -1.0f,  -1.0f,  1.0f,  1.0f,  -1.0f, -1.0f,  1.0f,
+                 1.0f, -1.0f, -1.0f,   1.0f, -1.0f,  1.0f,   1.0f,  1.0f,  1.0f,
+                 1.0f,  1.0f,  1.0f,   1.0f,  1.0f, -1.0f,   1.0f, -1.0f, -1.0f,
+                -1.0f, -1.0f,  1.0f,  -1.0f,  1.0f,  1.0f,   1.0f,  1.0f,  1.0f,
+                 1.0f,  1.0f,  1.0f,   1.0f, -1.0f,  1.0f,  -1.0f, -1.0f,  1.0f,
+                -1.0f,  1.0f, -1.0f,   1.0f,  1.0f, -1.0f,   1.0f,  1.0f,  1.0f,
+                 1.0f,  1.0f,  1.0f,  -1.0f,  1.0f,  1.0f,  -1.0f,  1.0f, -1.0f,
+                -1.0f, -1.0f, -1.0f,  -1.0f, -1.0f,  1.0f,   1.0f, -1.0f, -1.0f,
+                 1.0f, -1.0f, -1.0f,  -1.0f, -1.0f,  1.0f,   1.0f, -1.0f,  1.0f
+            };
+            lut::UploadBatch upload(mWindow, mCmdPool.handle, mAllocator);
+            mSkyboxVBO = upload.UploadBuffer(skyboxVertices, sizeof(skyboxVertices), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+            upload.Finish();
+            mSkyboxDescLayout = create_skybox_descriptor_layout(mWindow);
+            mSkyboxPipeLayout = create_skybox_pipeline_layout(mWindow, mSkyboxDescLayout.handle);
+            mSkyboxPipe = create_skybox_pipeline(mWindow, mSkyboxPipeLayout.handle, VK_FORMAT_R16G16B16A16_SFLOAT);
         }
-    }
-
-    vmaUnmapMemory(mAllocator.allocator, stgBuf.allocation);
-    stbi_image_free(pixels); // 释放原始图片内存
-
-    // ==========================================
-    // ⚠️ 注意：接下来的第 3 步创建 Image 时，
-    // imgInfo.extent 必须改成单个面的尺寸：
-    // imgInfo.extent = { faceW, faceH, 1 }; 
-    // ==========================================
-
-  // 3. 创建 Cube Image (必须带 VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT)
-    VkImageCreateInfo imgInfo{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
-    imgInfo.imageType = VK_IMAGE_TYPE_2D;
-    imgInfo.format = VK_FORMAT_R8G8B8A8_SRGB;
-
-    // 【致命修复】：把原来的 width 和 height 换成刚才算好的 faceW 和 faceH！
-    // 因为对于 Vulkan 的 Cube Image 来说，它需要知道的是【单个面】的尺寸！
-    imgInfo.extent = { faceW, faceH, 1 };
-
-    imgInfo.mipLevels = 1;
-    imgInfo.arrayLayers = 6;
-  
-    imgInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-    imgInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-    imgInfo.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    imgInfo.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
-
-    VmaAllocationCreateInfo allocInfo{ .usage = VMA_MEMORY_USAGE_GPU_ONLY };
-    VkImage rawImg; VmaAllocation rawAlloc;
-    vmaCreateImage(mAllocator.allocator, &imgInfo, &allocInfo, &rawImg, &rawAlloc, nullptr);
-    mSkyboxTex = lut::Image(mAllocator.allocator, rawImg, rawAlloc);
-
-    // 4. 录制命令拷贝数据
-    VkCommandBuffer cmd = lut::alloc_command_buffer(mWindow, mCmdPool.handle);
-    VkCommandBufferBeginInfo bi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
-    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(cmd, &bi);
-
-    // 【修复】：显式创建 Range 结构体
-    VkImageSubresourceRange range{};
-    range.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    range.baseMipLevel = 0;
-    range.levelCount = 1;
-    range.baseArrayLayer = 0;
-    range.layerCount = 6;
-
-    // 第一次屏障：UNDEFINED -> TRANSFER_DST
-    lut::image_barrier(cmd, mSkyboxTex.image,
-        VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, VK_IMAGE_LAYOUT_UNDEFINED,
-        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-        range);
-    
-    std::vector<VkBufferImageCopy> regions;
-    for (uint32_t i = 0; i < 6; i++) {
-        VkBufferImageCopy region{};
-        region.bufferOffset = layerSize * i;
-        region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        region.imageSubresource.baseArrayLayer = i;
-        region.imageSubresource.layerCount = 1;
-        region.imageExtent = imgInfo.extent;
-        regions.push_back(region);
-    }
-    vkCmdCopyBufferToImage(cmd, stgBuf.buffer, mSkyboxTex.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 6, regions.data());
-
-    // 第二次屏障：TRANSFER_DST -> SHADER_READ_ONLY
-    lut::image_barrier(cmd, mSkyboxTex.image,
-        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-        VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-        range);
-
-    vkEndCommandBuffer(cmd);
-
-    VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
-    si.commandBufferCount = 1; si.pCommandBuffers = &cmd;
-    vkQueueSubmit(mWindow.graphicsQueue, 1, &si, VK_NULL_HANDLE);
-    vkQueueWaitIdle(mWindow.graphicsQueue);
-
-    // 5. 创建 Cube ImageView
-    VkImageViewCreateInfo viewInfo{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
-    viewInfo.image = mSkyboxTex.image;
-    viewInfo.viewType = VK_IMAGE_VIEW_TYPE_CUBE; // 关键！
-    viewInfo.format = VK_FORMAT_R8G8B8A8_SRGB;
-    viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    viewInfo.subresourceRange.levelCount = 1;
-    viewInfo.subresourceRange.layerCount = 6;
-    VkImageView rawView;
-    vkCreateImageView(mWindow.device, &viewInfo, nullptr, &rawView);
-    mSkyboxView = lut::ImageView(mWindow.device, rawView);
-
-    // 6. 创建 1x1x1 的极简 VBO
-    float skyboxVertices[] = {
-        -1.0f,  1.0f, -1.0f,  -1.0f, -1.0f, -1.0f,   1.0f, -1.0f, -1.0f,
-         1.0f, -1.0f, -1.0f,   1.0f,  1.0f, -1.0f,  -1.0f,  1.0f, -1.0f,
-        -1.0f, -1.0f,  1.0f,  -1.0f, -1.0f, -1.0f,  -1.0f,  1.0f, -1.0f,
-        -1.0f,  1.0f, -1.0f,  -1.0f,  1.0f,  1.0f,  -1.0f, -1.0f,  1.0f,
-         1.0f, -1.0f, -1.0f,   1.0f, -1.0f,  1.0f,   1.0f,  1.0f,  1.0f,
-         1.0f,  1.0f,  1.0f,   1.0f,  1.0f, -1.0f,   1.0f, -1.0f, -1.0f,
-        -1.0f, -1.0f,  1.0f,  -1.0f,  1.0f,  1.0f,   1.0f,  1.0f,  1.0f,
-         1.0f,  1.0f,  1.0f,   1.0f, -1.0f,  1.0f,  -1.0f, -1.0f,  1.0f,
-        -1.0f,  1.0f, -1.0f,   1.0f,  1.0f, -1.0f,   1.0f,  1.0f,  1.0f,
-         1.0f,  1.0f,  1.0f,  -1.0f,  1.0f,  1.0f,  -1.0f,  1.0f, -1.0f,
-        -1.0f, -1.0f, -1.0f,  -1.0f, -1.0f,  1.0f,   1.0f, -1.0f, -1.0f,
-         1.0f, -1.0f, -1.0f,  -1.0f, -1.0f,  1.0f,   1.0f, -1.0f,  1.0f
-    };
-    VkDeviceSize vboSize = sizeof(skyboxVertices);
-
-    mSkyboxVBO = lut::create_buffer(mAllocator, vboSize, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
-    lut::Buffer stgVbo = lut::create_buffer(mAllocator, vboSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
-
-    void* vboData;
-    vmaMapMemory(mAllocator.allocator, stgVbo.allocation, &vboData);
-    memcpy(vboData, skyboxVertices, (size_t)vboSize);
-    vmaUnmapMemory(mAllocator.allocator, stgVbo.allocation);
-
-    // 【关键修复】：正式将顶点数据推送到 GPU
-    VkCommandBuffer cmdVbo = lut::alloc_command_buffer(mWindow, mCmdPool.handle);
-    VkCommandBufferBeginInfo biVbo{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
-    biVbo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(cmdVbo, &biVbo);
-
-    VkBufferCopy copyRegion{};
-    copyRegion.size = vboSize;
-    vkCmdCopyBuffer(cmdVbo, stgVbo.buffer, mSkyboxVBO.buffer, 1, &copyRegion);
-
-    lut::buffer_barrier(cmdVbo, mSkyboxVBO.buffer,
-        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-        VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT);
-
-    vkEndCommandBuffer(cmdVbo);
-
-    VkSubmitInfo siVbo{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
-    siVbo.commandBufferCount = 1;
-    siVbo.pCommandBuffers = &cmdVbo;
-    vkQueueSubmit(mWindow.graphicsQueue, 1, &siVbo, VK_NULL_HANDLE);
-    vkQueueWaitIdle(mWindow.graphicsQueue);
-    
-    // 7. 在 setup.cpp 中获取并调用 Layout 和 Pipeline (见下一步)
-    mSkyboxDescLayout = create_skybox_descriptor_layout(mWindow);
-    mSkyboxPipeLayout = create_skybox_pipeline_layout(mWindow, mSkyboxDescLayout.handle);
-    mSkyboxPipe = create_skybox_pipeline(mWindow, mSkyboxPipeLayout.handle, VK_FORMAT_R16G16B16A16_SFLOAT);
-
-    // 8. 填充描述符
-    mSkyboxDescSet = lut::alloc_desc_set(mWindow, mDescPool.handle, mSkyboxDescLayout.handle);
-    VkDescriptorBufferInfo uboInfo{ mSceneUBO.buffer, 0, VK_WHOLE_SIZE };
-// --- 修改为： ---
-    VkDescriptorImageInfo descImgInfo{ mDefaultSampler.handle, mSkyboxView.handle, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-
-    VkWriteDescriptorSet writes[2]{};
-    writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[0].dstSet = mSkyboxDescSet; writes[0].dstBinding = 0;
-    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    writes[0].descriptorCount = 1; writes[0].pBufferInfo = &uboInfo;
-
-    writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[1].dstSet = mSkyboxDescSet; writes[1].dstBinding = 1;
-    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    writes[1].descriptorCount = 1; 
-    writes[1].pImageInfo = &descImgInfo; // <--- 名字换成 descImgInfo！
-
-    vkUpdateDescriptorSets(mWindow.device, 2, writes, 0, nullptr);
-}
-
 
         void UploadSingleMesh(lut::UploadBatch& batch, const EngineMesh& mesh, uint32_t meshIdx,
                               VkBufferUsageFlags rayUsage) {
@@ -4298,8 +4100,8 @@ void InitSkybox()
         ScreenSpaceGi mScreenSpaceGi;
         RayQueryScene mRayQueryScene;
         DdgiRenderer mDdgi;
-        bool mDdgiWasActive{}, mDdgiHadSky{}, mDdgiHadMarkers{}, mDdgiHadNearGrid{};
-        std::uint32_t mDdgiView{};
+        bool mDdgiWasActive{}, mHadDeferredSky{}, mDdgiHadNearGrid{};
+        std::uint32_t mDdgiView{}, mDdgiMarkerMode{};
         SceneComposition mComposition;
         DlssPass mDlss;
         VkExtent2D mSceneExtent{}, mSceneOutputExtent{}, mDlssConfiguredOutput{};
@@ -4365,14 +4167,11 @@ void InitSkybox()
         // 天空盒资源 (Skybox Resources)
         // =========================================================
         std::filesystem::path    mSkyboxPath = "Assets/Skybox/StandardCubeMap.png";
-        lut::Image               mSkyboxTex;
-        lut::ImageView           mSkyboxView;
-        IblResources            mIbl;
+        SkyEnvironment           mSkyEnvironment;
         lut::Buffer              mSkyboxVBO;
         lut::DescriptorSetLayout mSkyboxDescLayout;
         lut::PipelineLayout      mSkyboxPipeLayout;
         lut::Pipeline            mSkyboxPipe;
-        VkDescriptorSet          mSkyboxDescSet = VK_NULL_HANDLE;
 
         lut::Pipeline mThumbnailAlphaPipe;
 

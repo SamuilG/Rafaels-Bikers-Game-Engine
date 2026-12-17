@@ -8,6 +8,7 @@ namespace engine {
 struct EditorState {
     RayQueryView rayQueryView = RayQueryView::Off;
     std::uint32_t ddgiResetSequence{};
+    std::uint32_t skyboxReloadSequence{};
     CameraController sceneCamera;
     EditorGizmoSettings gizmos;
     int renderMode = 0; // Stable IDs are defined in Renderer/RenderUtilities/ViewMode.hpp.

@@ -12,7 +12,7 @@
 
 通用工程的各个场景共用一份 `Assets/`。每个场景单独保存实体、层级、模型实例、材质参数、物理配置、灯光、相机、粒子和渲染设置。修改引用的资源文件会影响所有使用该资源的场景。
 
-打开 `Scenes/<文件名>.scene.json` 时，引擎优先用 `Assets/Skybox/<文件名>.png` 生成天空盒和 IBL，找不到时使用 `Assets/Skybox/StandardCubeMap.png`。环境图采用 4 列 3 行的十字布局，每个面为正方形。匹配依据是场景文件名，场景另存为新文件后，如需沿用专用环境图，请将它复制为与新文件对应的名称。
+每个场景可以在 **Render Settings → Environment / IBL → Skybox source** 选择[天空盒和 HDRI 环境](SkyEnvironment.md)。自动模式优先使用 `Assets/Skybox/<场景文件名>.png`，找不到时使用 `Assets/Skybox/StandardCubeMap.png`。如果另存场景会改变自动匹配结果，编辑器会将原天空资源路径写入新场景，两个场景仍可共用同一张图。
 
 | 文件（File）菜单 | 效果 |
 | --- | --- |

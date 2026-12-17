@@ -62,17 +62,20 @@ vec4 traceRay(vec3 origin, vec3 direction, mat3 viewRotation, ivec2 receiver,
                     uv = testUv;
                 } else nearHit = middle;
             }
-            if (-(origin.z + direction.z * farHit) - linearDepth(depth) > thickness ||
-                texelFetch(ssgiBright, pixel, 0).a > 1.5)
+            if (-(origin.z + direction.z * farHit) - linearDepth(depth) > thickness)
                 return vec4(0.0);
-            vec3 hitNormal = texelFetch(ssgiNormal, pixel, 0).xyz;
-            if (dot(hitNormal, hitNormal) < 0.25) return vec4(0.0);
-            float facing = dot(viewRotation * normalize(hitNormal), -direction);
+            // A dark surface or a back face can block the sky without
+            // contributing diffuse radiance. Fade uncertain boundary hits.
             float edge = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
-            float confidence = smoothstep(0.03, 0.2, facing) * smoothstep(0.0, 0.075, edge) *
+            float support = smoothstep(0.0, 0.075, edge) *
                 (1.0 - smoothstep(ssgi.radius * 0.65, ssgi.radius, farHit));
+            vec3 hitNormal = texelFetch(ssgiNormal, pixel, 0).xyz;
+            if (texelFetch(ssgiBright, pixel, 0).a > 1.5 || dot(hitNormal, hitNormal) < 0.25)
+                return vec4(0.0, 0.0, 0.0, screenSky() ? support : 0.0);
+            float facing = dot(viewRotation * normalize(hitNormal), -direction);
+            float confidence = smoothstep(0.03, 0.2, facing) * support;
             vec3 source = texelFetch(radianceSource, pixel, 0).rgb;
-            return vec4(source * confidence, confidence);
+            return vec4(source * confidence, screenSky() ? support : confidence);
         }
         previousDistance = distance;
     }
@@ -103,7 +106,7 @@ int traceBudget(ivec2 halfPixel, ivec2 pixel, vec4 guide, float depthSlope, int 
     vec4 motion = texelFetch(motionVectors, pixel, 0);
     if (motionPixelsSquared(motion) > ssgiStableSpeedSquared ||
         !reprojectGuide(historyGuide, pixel, guide, motion, 0.94, 0.015, previous) ||
-        texelFetch(previousSignal, previous, 0).a < 0.75) return limit;
+        historyTrust(texelFetch(previousSignal, previous, 0).a) < 0.75) return limit;
 
     // Derivatives cover the surrounding quad. Also test the direct neighbors
     // so the narrow edge of a surface can be seen on either side of that quad.
@@ -162,20 +165,22 @@ vec4 gatherSliceSide(vec3 position, vec3 normal, vec3 toEye, vec3 tangent,
         float distance = sqrt(distance2);
         vec3 direction = delta / distance;
         float receiving = dot(normal, direction);
-        // Portals occupy sectors like opaque geometry but never emit into GI.
-        if (receiving <= 0.0 || texelFetch(ssgiBright, pixel, 0).a > 1.5) continue;
-        vec3 sourceNormal = texelFetch(ssgiNormal, pixel, 0).xyz;
-        if (dot(sourceNormal, sourceNormal) < 0.25) continue;
-        float emitting = max(0.0, dot(normalize(viewRotation * sourceNormal), -direction));
-        if (emitting <= 0.0) continue;
-
+        if (receiving <= 0.0) continue;
         float edge = min(min(sampleUv.x, sampleUv.y), min(1.0 - sampleUv.x, 1.0 - sampleUv.y));
         // The slice azimuth integral divided by pi leaves a polar bin width of
         // pi/32. across/distance is sin(theta), the solid angle Jacobian.
-        float weight = float(bitCount(visible)) * (pi / 32.0) * (across / distance) * receiving *
-            smoothstep(0.03, 0.2, emitting) *
+        float blocked = float(bitCount(visible)) * (pi / 32.0) * (across / distance) * receiving *
             smoothstep(0.0, 0.05, edge) * (1.0 - smoothstep(ssgi.radius * 0.75, ssgi.radius, distance));
-        incident += vec4(texelFetch(radianceSource, pixel, 0).rgb * weight, weight);
+        if (screenSky()) incident.a += blocked;
+        // Portals occupy sectors like opaque geometry but never emit into GI.
+        if (texelFetch(ssgiBright, pixel, 0).a > 1.5) continue;
+        vec3 sourceNormal = texelFetch(ssgiNormal, pixel, 0).xyz;
+        if (dot(sourceNormal, sourceNormal) < 0.25) continue;
+        float emitting = dot(normalize(viewRotation * sourceNormal), -direction);
+        if (emitting <= 0.0) continue;
+        float weight = blocked * smoothstep(0.03, 0.2, emitting);
+        incident.rgb += texelFetch(radianceSource, pixel, 0).rgb * weight;
+        if (!screenSky()) incident.a += weight;
     }
     return incident;
 }
@@ -236,7 +241,7 @@ void main() {
     if (usesSlices()) {
         int fullSteps = max(4, int((ssgi.flags >> 16u) & 0xffu));
         int steps = traceBudget(halfPixel, pixel, guide, depthSlope, fullSteps);
-        float thickness = float(ssgi.flags >> 24u) * 0.1;
+        float thickness = float((ssgi.flags >> 24u) & 127u) * 0.1;
         indirect = gatherSlices(position.xyz / position.w, normal, uv, inverseProjection,
             rotation, pi * rotationNoise / float(directions), xi, directions, steps, fullSteps, thickness);
         return;

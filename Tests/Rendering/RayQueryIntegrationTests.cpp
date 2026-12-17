@@ -38,6 +38,42 @@ namespace engine {
 // The production viewport only needs color and sampled usage. Opt this test's
 // viewport into transfer source usage once the output resolution is stable.
 struct RayQueryTestAccess {
+    static auto LightingInputs(const RenderSystem& renderer) {
+        return renderer.mRayQueryScene.LightingInputs();
+    }
+
+    static auto UploadEmitterTest(RenderSystem& renderer) {
+        EngineModel model;
+        model.materials.resize(3);
+        for (auto& m : model.materials) {
+            m.fromGltf = true;
+            m.metallicFactor = 0;
+        }
+        model.materials[1].emissiveFactor = {0, 1, 0, 0};
+        model.materials[1].imported.emissiveStrength = 8.f;
+        model.materials[2].baseColorFactor = {0, 0, 0, 1};
+        model.meshes.resize(3);
+        auto quad = [&](uint32_t slot, float x, float halfSide) {
+            auto& m = model.meshes[slot];
+            m.materialIndex = slot;
+            const auto first = static_cast<uint32_t>(m.positions.size());
+            for (auto uv : {glm::vec2(-1,-1), glm::vec2(-1,1), glm::vec2(1,1), glm::vec2(1,-1)}) {
+                m.positions.emplace_back(x + halfSide * uv.x, 0.f, halfSide * uv.y);
+                m.normals.emplace_back(0, 1, 0);
+                m.texcoords.push_back(.5f + .5f * uv);
+                m.localAabbMin = glm::min(m.localAabbMin, m.positions.back());
+                m.localAabbMax = glm::max(m.localAabbMax, m.positions.back());
+            }
+            for (auto index : {0u, 1u, 2u, 0u, 2u, 3u}) m.indices.push_back(first + index);
+        };
+        quad(0, 0.f, 6.f);
+        // Disconnected light heads in one primitive, as in city imports.
+        quad(1, -2.f, .11f);
+        quad(1,  2.f, .11f);
+        quad(2, 0.f, .65f);
+        return renderer.UploadModelAsset("@runtime/ddgi-emitters", std::move(model));
+    }
+
     // Color Room normally uploads 14 separate buffers. Triplicate its geometry
     // to exercise the real shared-page uploader, without adding any entities.
     static auto UploadSharedPage(RenderSystem& renderer, const ModelAsset& source) {
@@ -448,6 +484,172 @@ void CheckNearField(UserState& state, glm::mat4& camera, const DdgiViews& single
         "Disabling the near grid did not restore the single-grid result");
     gi = original;
     std::cout << "PASS DDGI near field, scrolling, budget and single-grid restoration" << std::endl;
+}
+
+void CheckStaticEmitters(RenderSystem& renderer, SceneManager& scene, UserState& state, glm::mat4& camera,
+                         auto& capture) {
+    const auto saved = state.render.ddgi;
+    const auto eye = camera;
+    auto& gi = state.render.ddgi;
+    gi.multiBounce = false;
+    gi.hysteresis = 0;
+    gi.rapidRelight = false;
+    gi.skyMode = DdgiSkyMode::Ddgi;
+    gi.skyContribution = 1;
+    gi.skyIntensity = 0;
+    gi.intensity = 2;
+    gi.raysPerProbe = 32;
+    const auto page = RayQueryTestAccess::UploadEmitterTest(renderer);
+    scene.load_static_model(page->model, page->firstMesh, page->firstMaterial, RenderLayer::Default);
+    const glm::vec3 center(-8.f, 60.f, 0.f);
+    camera = glm::inverse(glm::lookAt(center + glm::vec3(0, 8, 1), center, glm::vec3(0, 1, 0)));
+    const auto at = [&](float x, float y) { return glm::translate(glm::mat4(1), center + glm::vec3(x, y, 0)); };
+    auto add = [&](uint32_t i, const glm::mat4& transform) {
+        auto e = scene.create_dynamic_entity(nullptr, page->firstMesh + i, page->firstMaterial + i, transform);
+        e.remove<DynamicObject>().add<StaticObject>();
+        return e;
+    };
+    auto floor = add(0, at(0, 0));
+    auto lamps = add(1, at(0, 2));
+    const auto& status = state.capabilities.ddgi;
+    const auto& graph = renderer.GetFrameGraph();
+    const auto both = capture("emitters-both", 4);
+    Require(status.largeScene && status.emitterCount >= 2 && HasPass(graph, "DDGI emitters"),
+        "Missing explicit city emitter resolve");
+    const auto count = status.emitterCount;
+    auto screen = add(2, at(-2.f, 1.6f));
+    const auto blocked = capture("emitters-blocked");
+    screen.destruct();
+    const auto restored = capture("emitters-restored");
+    std::cout << "DDGI unblocked delta=" << MeanDelta(both, restored) << std::endl;
+    Require(MeanDelta(both, restored) < 0.1, "Removing the blocker did not restore emitter lighting");
+    scene.set_local_transform(lamps, at(80, 2));
+    const auto moved = capture("emitters-moved");
+    Require(status.emitterCount == count && !RayQueryTestAccess::LightingInputs(renderer).layoutChanged,
+        "Moving static emitters lost their world-space samples");
+    scene.set_local_transform(lamps, at(0, 2));
+    const auto returned = capture("emitters-returned");
+    Require(MeanDelta(both, returned) < 0.1, "Returning static lights did not restore their illumination");
+    auto dark = MakeMaterialInstance(page->model.materials[1]);
+    dark.emissiveFactor = glm::vec3(0);
+    lamps.get_mut<MaterialComponent>().instance = dark;
+    lamps.modified<MaterialComponent>();
+    const auto off = capture("emitters-off");
+    Require(status.emitterCount + 2 == count && MeanDelta(moved, off) < 0.25,
+        "A moved or disabled light left illumination at its previous location");
+    auto green = [&](const Image& image, bool right) {
+        // Measure symmetric floor patches inside the projected shadow, clear
+        // of the blocker itself. The two light footprints overlap at x=0.
+        const auto receiver = center + glm::vec3(right ? 3.25f : -3.25f, 0, 1.25f);
+        const auto view = glm::inverse(camera) * glm::vec4(receiver, 1);
+        const float fov = glm::radians(renderer.RenderCameraState().cameraFov);
+        const float scale = (image.height * .5f) / (-view.z * std::tan(fov * .5f));
+        const int cx = int(image.width * .5f + view.x * scale), cy = int(image.height * .5f - view.y * scale);
+        const int radius = int(.4f * scale);
+        Require(radius > 0 && cx >= radius && cy >= radius && cx + radius < int(image.width) &&
+            cy + radius < int(image.height), "Emitter receiver outside the viewport");
+        double sum = 0;
+        for (int y = cy-radius; y < cy+radius; ++y) for (int x = cx-radius; x < cx+radius; ++x) {
+            const auto channel = 3 * (x + y * image.width) + 1;
+            sum += int(image.pixels[channel]) - int(off.pixels[channel]);
+        }
+        return sum / (4.0 * radius * radius);
+    };
+    const double left = green(both, false), right = green(both, true);
+    std::cout << "DDGI two emitters green gain " << left << " / " << right
+        << " blocked " << green(blocked,false) << " / " << green(blocked,true) << std::endl;
+    Require(std::min(left, right) > 1 && std::min(left, right) > 0.85 * std::max(left, right),
+        "Equal sub-cell emitters did not light both receivers evenly");
+    Require(green(blocked, false) < .2 * left && green(blocked, true) > .95 * right,
+        "Emitter visibility ignored the blocker or shadowed the other light");
+    lamps.destruct();
+    floor.destruct();
+    camera = eye;
+    gi = saved;
+}
+
+void CheckLargeScene(RenderSystem& renderer, SceneManager& scene, UserState& state, glm::mat4& camera,
+                     auto& tick, auto& capture) {
+    auto& gi = state.render.ddgi;
+    const auto original = gi;
+    const auto eye = camera;
+    const auto& stats = state.capabilities.ddgi;
+    const uint32_t count = gi.counts[0] * gi.counts[1] * gi.counts[2];
+    Require(gi.autoBounds && gi.adaptLargeScenes && !gi.nearField, "Unexpected large-scene defaults");
+
+    // Main has fewer than 50 batches. Extend it well beyond 128 m on both
+    // sides, with one high outlier, to exercise the robust vertical fit.
+    const auto source = scene.PrepareRigidRenderCandidates().front();
+    std::vector<flecs::entity> distant;
+    for (int i = 0; i < 50; ++i) {
+        const float x = (i < 25 ? -1.f : 1.f) * (250.f + 32.f * (i % 25));
+        const auto transform = glm::translate(glm::mat4(1), glm::vec3(x, i == 0 ? 600.f : 0.f, 0)) * source.transform;
+        distant.push_back(scene.create_dynamic_entity(nullptr, source.meshIndex, source.materialIndex, transform));
+    }
+    gi.indirectOnly = true;
+    ++state.editor.ddgiResetSequence;
+    const auto indirect = capture("large-indirect", 8u);
+    const float heightStep = stats.spacing[1];
+    Require(stats.largeScene && !gi.nearField && stats.nearCount == count && stats.nearValid == count &&
+        stats.valid == 2 * count && stats.nearUpdated && stats.updated == uint32_t(gi.probesPerFrame) &&
+        stats.statsReady && stats.rayCount && stats.rayCount <= stats.updated * gi.raysPerProbe,
+        "Automatic near grid missing or over budget");
+    Require(std::max(stats.spacing[0], stats.spacing[2]) > 8.f && heightStep > 0.f &&
+        std::all_of(stats.nearSpacing.begin(), stats.nearSpacing.end(), [](float v) { return v > 0.f && v <= 4.f; }),
+        "Large-scene local spacing was not capped");
+    Require(MeanRgb(indirect) > 1, "Distant geometry left nearby receivers without indirect light");
+
+    // A stationary camera in Leeds saw flashes while pickups rotated. Exercise
+    // both an irrelevant point-light rotation and continuous remote TLAS edits.
+    // With a single bounce the converged static receiver should stay unchanged.
+    const auto lampTransform = glm::translate(glm::mat4(1), glm::vec3(eye[3]) + glm::vec3(4, 0, 0));
+    auto lamp = scene.create_light_entity("DDGI test light", LightType::Point, {0, 1, 0}, 24.f, lampTransform, 18.f);
+    gi.multiBounce = false;
+    gi.skyMode = DdgiSkyMode::Ddgi;
+    gi.skyContribution = 0.65f;
+    gi.intensity = 2.f;
+    const auto settled = capture("large-green", 10u);
+    scene.set_local_transform(lamp, glm::rotate(lampTransform, 0.8f, glm::vec3(0, 1, 0)));
+    tick();
+    Require(!stats.responding, "Rotating a point light restarted global relighting");
+    const auto builds = state.capabilities.rayQuery.tlasBuilds;
+    const auto meshTable = RayQueryTestAccess::LightingInputs(renderer).meshes;
+    const auto remote = distant.front().get<LocalTransform>().matrix;
+    const auto sweep = (stats.probeCount + stats.updated - 1) / stats.updated;
+    double peak = 0;
+    for (uint32_t i = 0; i < 2 * sweep; ++i) {
+        auto moved = remote;
+        moved[3].y += float(i + 1) * 0.05f;
+        scene.set_local_transform(distant.front(), moved);
+        tick();
+        Require(stats.active && stats.updated && !stats.scrolled && stats.responding,
+            "Remote motion did not exercise DDGI placement and response");
+        const auto inputs = RayQueryTestAccess::LightingInputs(renderer);
+        Require(inputs.meshes == meshTable && !inputs.layoutChanged && !inputs.materialsChanged &&
+            inputs.moved.size() == 1 && inputs.moved.front()->entityId == distant.front().id(),
+            "Moving one prop invalidated the static ray geometry or material table");
+        peak = std::max(peak, MeanDelta(settled, RayQueryTestAccess::ReadViewport(renderer)));
+    }
+    std::cout << "DDGI stationary receiver peak RGB8 delta=" << peak << std::endl;
+    Require(state.capabilities.rayQuery.tlasBuilds > builds && peak < 0.1,
+        "Remote geometry changes caused stationary indirect light to flicker");
+    lamp.destruct();
+    const auto unlit = capture("large-green-off", 4u);
+    Require(MeanDelta(settled, unlit) > 0.1, "Large-scene probes missed an actual light change");
+    camera[3].x += 12.f;
+    tick();
+    Require(stats.scrolled && stats.scrolled < count, "Automatic near grid did not scroll with the camera");
+    camera = eye;
+    CheckStaticEmitters(renderer, scene, state, camera, capture);
+    gi.adaptLargeScenes = false;
+    tick();
+    Require(!stats.largeScene && !stats.emitterCount && !HasPass(renderer.GetFrameGraph(), "DDGI emitters") &&
+        !stats.nearCount && stats.probeCount == count && stats.spacing[1] > 4 * heightStep,
+        "Disabling adaptation did not restore the untrimmed single grid");
+    for (auto entity : distant) entity.destruct();
+    gi = original;
+    ++state.editor.ddgiResetSequence;
+    std::cout << "PASS DDGI large scene, indirect RGB8=" << MeanRgb(indirect) << std::endl;
 }
 
 void CheckProbePlacement(SceneManager& scene, UserState& state, glm::mat4& camera, auto& capture) {
@@ -899,6 +1101,98 @@ void CheckSkyLighting(RenderSystem& renderer, SceneManager& scene, UserState& st
     std::cout << "PASS DDGI sky takeover, visibility and fallback" << std::endl;
 }
 
+void CheckSsgiSky(RenderSystem& renderer, UserState& state, const fs::path& output, auto& tick) {
+    auto& render = state.render;
+    const auto original = render;
+    render.environment = EnvironmentLightingSettings{};
+    render.environment.ignoreSceneOverride = render.iblEnabled = true;
+    render.environment.diffuseIntensity = 0.18f;
+    render.bloomEnabled = render.volumetricLighting.enabled = render.ssrEnabled = false;
+    render.bloomExposure = 4.5f;
+    render.toneMapping = ToneMappingSettings{};
+    // Exercise SSGI both on its own and as the fallback for unavailable DDGI.
+    render.ddgi.enabled = !state.capabilities.rayQueryEnabled;
+    auto& gi = render.ssgi;
+    gi = ScreenSpaceGiSettings{};
+    gi.enabled = true;
+    gi.intensity = 0.f; // Isolate the diffuse environment hand-off from local bounce.
+    const auto& graph = renderer.GetFrameGraph();
+    auto capture = [&](const std::string& name = {}) {
+        for (int i = 0; i < 8; ++i) tick();
+        const bool cascades = gi.method == ScreenSpaceGiMethod::RadianceCascades;
+        Require(!state.capabilities.ddgi.active && !HasPass(graph, "DDGI composite") && graph.warnings.empty() &&
+            HasPass(graph, "SSGI upsample / HDR composition") && HasPass(graph, "SSGI ray trace") != cascades &&
+            HasPass(graph, "RC irradiance resolve") == cascades, "Incorrect SSGI sky rendering path");
+        auto image = RayQueryTestAccess::ReadViewport(renderer);
+        if (!name.empty()) Save(image, output / ("color-room-ssgi-sky-" + name + ".png"));
+        return image;
+    };
+    Require(gi.skyMode == SsgiSkyMode::LegacyIbl, "SSGI changed legacy sky defaults");
+    const auto legacy = capture("legacy");
+    const auto depth = RayQueryTestAccess::Read(renderer, true);
+    Require(depth.size() * 3 == legacy.pixels.size(), "SSGI depth and color resolution mismatch");
+    render.environment.diffuseIntensity = 0.f;
+    const auto noDiffuse = capture();
+    render.iblEnabled = false;
+    const auto noIbl = capture();
+    Require(MeanDelta(legacy, noDiffuse) > 0.1 && MeanDelta(noDiffuse, noIbl) > 0.01,
+        "Color Room needs both diffuse and specular IBL to test SSGI sky takeover");
+    render.environment.diffuseIntensity = 0.18f;
+    gi.skyMode = SsgiSkyMode::Ssgi;
+    for (auto method : {ScreenSpaceGiMethod::VisibilitySlices, ScreenSpaceGiMethod::RayMarch,
+                        ScreenSpaceGiMethod::RadianceCascades}) {
+        gi.method = method;
+        const std::string label = method == ScreenSpaceGiMethod::VisibilitySlices ? "slices" :
+            method == ScreenSpaceGiMethod::RayMarch ? "rays" : "cascades";
+        render.iblEnabled = true;
+        gi.skyContribution = 0.f;
+        Require(MeanDelta(legacy, capture()) < 0.5, "Zero SSGI sky contribution changed legacy lighting");
+        gi.skyContribution = 1.f;
+        gi.skyIntensity = 0.f;
+        Require(MeanDelta(noDiffuse, capture()) < 0.5,
+            "SSGI left legacy diffuse sky in the base pass or suppressed specular IBL");
+        gi.skyIntensity = 1.f;
+        const auto lit = capture(label + "-lit");
+        Require(MeanDelta(lit, legacy) > 0.1 && MeanRgb(lit) > MeanRgb(noDiffuse) + 0.1,
+            "SSGI did not replace legacy diffuse lighting with visible sky light");
+        gi.skyOnly = true;
+        const auto only = capture(label + "-only");
+        gi.intensity = ScreenSpaceGiSettings::kMaxIntensity;
+        const auto boosted = capture();
+        gi.intensity = 0.f;
+        Require(MeanRgb(only) > 0.1 && MeanDelta(only, boosted) < 0.5, "SSGI sky depends on local bounce strength");
+        render.iblEnabled = false;
+        Require(MeanRgb(capture()) < 0.5, "SSGI sky-only view ignored disabled IBL");
+        gi.skyOnly = false;
+        Require(MeanDelta(noIbl, capture()) < 0.5, "SSGI injected sky lighting with IBL disabled");
+        render.iblEnabled = true;
+        gi.skyOcclusion = true;
+        const auto visibility = capture(label + "-visibility");
+        gi.skyOcclusion = false;
+        unsigned low = 255, high = 0;
+        size_t background = 0;
+        double skyDelta = 0;
+        for (size_t i = 0; i < depth.size(); ++i) {
+            const auto p = i * 3;
+            if (std::bit_cast<float>(depth[i]) >= 1.f) {
+                ++background;
+                for (int c = 0; c < 3; ++c)
+                    skyDelta += std::abs(legacy.pixels[p + c] - lit.pixels[p + c]);
+                continue;
+            }
+            const unsigned v = visibility.pixels[p];
+            low = std::min(low, v);
+            high = std::max(high, v);
+        }
+        Require(background > 1000 && skyDelta / (3 * background) < 1, "SSGI changed the visible skybox");
+        Require(high > low + 8 && MeanDelta(visibility, only) > 1,
+            "SSGI visibility did not show a distinct occlusion signal on opaque surfaces");
+        std::cout << "PASS SSGI sky " << label << " legacy delta=" << MeanDelta(lit, legacy)
+            << " isolated RGB8=" << MeanRgb(only) << " visibility=" << low << ".." << high << std::endl;
+    }
+    render = original;
+}
+
 void CheckDdgi(RenderSystem& renderer, SceneManager& scene, UserState& state, glm::mat4& camera,
     const std::string& id, const fs::path& output, const Image& baseline, bool hardware, auto& tick) {
     auto& settings = state.render.ddgi;
@@ -991,6 +1285,7 @@ void CheckDdgi(RenderSystem& renderer, SceneManager& scene, UserState& state, gl
         CheckNearField(state, camera, singleGrid, graph, output / (id + "-ddgi-near-timings.csv"), tick, capture);
         CheckAdaptiveUpdates(renderer, scene, state, camera, id, output, singleGrid.late, tick);
         CheckSkyLighting(renderer, scene, state, id, output, tick, capture);
+        if (id == "main") CheckLargeScene(renderer, scene, state, camera, tick, capture);
         if (id == "color-room") {
             CheckOffscreenBounce(scene, state, camera, capture, tick, renderer, output);
             CheckProbePlacement(scene, state, camera, capture);
@@ -1043,10 +1338,48 @@ void CheckDdgi(RenderSystem& renderer, SceneManager& scene, UserState& state, gl
     std::cout << "PASS DDGI " << id << (hardware ? " hardware" : " fallback") << std::endl;
 }
 
+// Exercise material routing even on machines without hardware ray queries.
+void CheckEmitterMaterials() {
+    EngineModel model;
+    auto& source = model.materials.emplace_back();
+    source.fromGltf = true;
+    source.emissiveFactor = {0.f, .4f, 0.f, 0.f};
+    source.baseColorTexture = 0;
+    auto& mesh = model.meshes.emplace_back();
+    mesh.positions = {{0,0,0}, {.2f,0,0}, {0,0,.2f}};
+    mesh.indices = {0,1,2};
+    RenderBatch lamp{};
+    lamp.transform = glm::translate(glm::mat4(1), glm::vec3(-120, 5, 700));
+    lamp.isStatic = true;
+    const RenderBatch* batches[]{&lamp};
+    RayQueryGeometry geometry[1]{};
+    geometry[0].texcoords = 4;
+    const DdgiTexture textures[]{DdgiTexture(16*16, 0xff336699u)};
+    auto build = [&](bool large = true) { return BuildDdgiMaterials(batches, geometry, model, textures, large); };
+    auto ordinary = [](const DdgiMaterialData& table) {
+        return !table.emitterCount && table.texels[0] == 0 && table.materials[0].emission.g == .4f;
+    };
+    Require(ordinary(build(false)), "Small-grid emission must stay on the probe-hit path");
+    const auto sampled = build();
+    const auto first = sampled.materials[0].firstTexel;
+    Require(sampled.emitterCount == 1 && sampled.materials[0].emission.g == 0 &&
+        first && sampled.texels.at(2 * first) == 0xff336699u && sampled.texels[0] >= first + 256 &&
+        MovedDdgiEmitter(batches, model), "Dim emitter was missed, counted twice or corrupted the texture table");
+    lamp.isStatic = false;
+    Require(ordinary(build()) && !MovedDdgiEmitter(batches, model), "Dynamic glow invalidated the static index");
+    lamp.isStatic = true;
+    source.emissiveTexture = 0;
+    Require(ordinary(build()), "A texture mask was replaced with a uniform emitter");
+    source.emissiveTexture = -1;
+    lamp.transform = glm::scale(lamp.transform, glm::vec3(20));
+    Require(ordinary(build()), "A large area light was collapsed to a point");
+}
+
 int main(int argc, char** argv) try {
     const auto args = apps::CommandLinePaths(argc, argv);
     const auto output = fs::absolute(args.at(1));
     const bool hardware = args.at(2) == "hardware";
+    CheckEmitterMaterials();
     apps::UseRepositoryAssets(args.front());
     const auto project = ProjectDescriptor::Load("Projects/Sponza/Sponza.steerproj");
     Require(project.scenes.at(0).id == "main" && project.scenes.at(2).id == "color-room",
@@ -1093,6 +1426,10 @@ int main(int argc, char** argv) try {
             state.render.environment.diffuseIntensity = 0.24f;
             state.render.volumetricLighting.density = 0.007f;
             state.render.volumetricLighting.scatteringStrength = 0.42f;
+        } else {
+            // Keep Color Room below saturation for the two spacing captures.
+            state.render.environment.intensity = 0.57f;
+            state.render.environment.diffuseIntensity = 0.18f;
         }
         // The authored scene can opt into DDGI. Capture a known SSGI baseline first.
         state.render.ddgi = DdgiSettings{};
@@ -1113,6 +1450,10 @@ int main(int argc, char** argv) try {
             // Look down the atrium rather than at the floor.
             camera = glm::inverse(glm::lookAt(glm::vec3(-25.17f, 5, -2.57f),
                 glm::vec3(9.83f, 3, -3.07f), glm::vec3(0, 1, 0)));
+        } else {
+            // Keep the floor in the fine volume regardless of the saved editor pose.
+            const glm::vec3 eye(-3.4663f, 5.7572f, -5.3805f);
+            camera = glm::inverse(glm::lookAt(eye, eye + glm::vec3(0.6053f, -0.055f, -0.794f), glm::vec3(0, 1, 0)));
         }
         const auto& stats = state.capabilities.rayQuery;
         const auto& graph = renderer.GetFrameGraph();
@@ -1264,6 +1605,7 @@ int main(int argc, char** argv) try {
         Require(Difference(baseline, off) < 0.02, "Disabling the debug view changed the raster image");
         Require(!stats.instanceCount && !stats.bytes, "AS still reported after disabling the diagnostic");
         CheckDdgi(renderer, scene, state, camera, id, output, baseline, hardware, tick);
+        if (id == "color-room") CheckSsgiSky(renderer, state, output, tick);
         if (hardware && authoredGi.enabled) {
             const auto previous = state.render;
             state.render.environment = authoredEnvironment;

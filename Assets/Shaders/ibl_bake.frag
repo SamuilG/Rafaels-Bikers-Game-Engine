@@ -22,8 +22,21 @@ vec3 cubeDirection(vec2 uv, int face) {
     return normalize(vec3(-p.x, -p.y, -1.0));
 }
 
+// A direction sample covers about 1/(sampleCount * pdf) steradians.
+// Filtering over that footprint avoids missing small HDR highlights. The
+// image view clamps the result to mip 0 for legacy single-level cubemaps.
+float sampleLod(float pdf) {
+    float width = float(textureSize(uEnvironment, 0).x);
+    float texelArea = (4.0 * PBR_PI) / (6.0 * width * width);
+    float sampleArea = 1.0 / (float(pc.sampleCount) * max(pdf, 1e-8));
+    return max(0.0, 0.5 * log2(sampleArea / texelArea));
+}
+
 vec3 prefilter(vec3 N) {
-    if (pc.roughness < 0.0001) return textureLod(uEnvironment, N, 0.0).rgb;
+    if (pc.roughness < 0.0001) {
+        float ratio = float(textureSize(uEnvironment, 0).x) / pc.size;
+        return textureLod(uEnvironment, N, max(log2(ratio), 0.0)).rgb;
+    }
     vec3 sum = vec3(0.0);
     float weight = 0.0;
     float alpha = pbrAlpha(pc.roughness);
@@ -33,7 +46,9 @@ vec3 prefilter(vec3 N) {
         vec3 L = normalize(2.0 * dot(N, H) * H - N);
         float NoL = max(dot(N, L), 0.0);
         if (NoL > 0.0) {
-            sum += textureLod(uEnvironment, L, 0.0).rgb * NoL;
+            // N=V cancels NoH/VoH in the GGX reflection PDF.
+            float pdf = D_GGX(alpha, dot(N, H)) * 0.25;
+            sum += textureLod(uEnvironment, L, sampleLod(pdf)).rgb * NoL;
             weight += NoL;
         }
     }
@@ -49,8 +64,9 @@ vec3 diffuseConvolution(vec3 N) {
         vec2 xi = pbrHammersley(i, pc.sampleCount);
         float phi = 2.0 * PBR_PI * xi.x;
         float radius = sqrt(xi.y);
-        vec3 L = basis * vec3(radius * cos(phi), radius * sin(phi), sqrt(1.0 - xi.y));
-        sum += textureLod(uEnvironment, L, 0.0).rgb;
+        float NoL = sqrt(1.0 - xi.y);
+        vec3 L = basis * vec3(radius * cos(phi), radius * sin(phi), NoL);
+        sum += textureLod(uEnvironment, L, sampleLod(NoL / PBR_PI)).rgb;
     }
     return sum / float(pc.sampleCount);
 }
@@ -81,6 +97,7 @@ void main() {
         oColor = vec4(integrateDfg(max(uv.x, 0.0001), uv.y), 0.0, 1.0);
     } else {
         vec3 N = cubeDirection(uv, pc.face);
-        oColor = vec4(pc.mode == 0 ? prefilter(N) : diffuseConvolution(N), 1.0);
+        vec3 radiance = pc.mode == 0 ? prefilter(N) : diffuseConvolution(N);
+        oColor = vec4(clamp(radiance, 0.0, 65504.0), 1.0);
     }
 }

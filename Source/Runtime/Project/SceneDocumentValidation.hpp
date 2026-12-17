@@ -223,11 +223,11 @@ inline void ModelDependencies(const std::filesystem::path& file,
 } // namespace scene_document_detail
 
 // Pure validation is deliberately independent of Vulkan/Flecs and file IO.
-inline void ValidateSceneDocument(const nlohmann::json& document) {
+inline std::optional<RenderSettings> ValidateSceneDocument(const nlohmann::json& document) {
     using namespace scene_document_detail;
     Object(document, "root", {"schemaVersion", "models", "entities", "particles"});
     Integer(document["schemaVersion"], "schemaVersion", 1, 1);
-    (void)ReadSceneRenderSettings(document);
+    auto settings = ReadSceneRenderSettings(document);
     for (const auto* key : {"models", "entities", "particles"})
         if (!document[key].is_array() || document[key].size() > 100000) Invalid(key, "expected a bounded array");
     if (document["particles"].size() > 256) Invalid("particles", "at most 256 emitters are supported");
@@ -337,15 +337,18 @@ inline void ValidateSceneDocument(const nlohmann::json& document) {
         totalParticles += particle["count"].get<std::uint32_t>();
     }
     if (totalParticles > 4000000) Invalid("particles", "total particle capacity exceeds 4000000");
+    return settings;
 }
 
 inline void ValidateSceneDocumentAssets(const nlohmann::json& document,
     const std::filesystem::path& assetRoot) {
-    ValidateSceneDocument(document);
+    const auto settings = ValidateSceneDocument(document);
     namespace fs = std::filesystem;
     using namespace scene_document_detail;
     const auto root = fs::weakly_canonical(assetRoot);
     if (!fs::is_directory(root)) Invalid("assets", "Assets directory does not exist: " + root.string());
+    if (settings && !settings->environment.skyboxAsset.empty())
+        ResolveSkyboxAsset(root, settings->environment.skyboxAsset);
     const auto resource = [&](const Json& reference) {
         const auto source = Asset(reference, "asset");
         const auto suffix = fs::u8path(source).lexically_relative("Assets");

@@ -2,6 +2,7 @@
 #include "../../Rhi/vkimage.hpp"
 #include "../../Rhi/vkobject.hpp"
 #include <cstdint>
+#include <memory>
 
 struct IblResources {
     labut2::ImageWithView prefilteredEnvMap;
@@ -17,6 +18,31 @@ struct IblBakeSettings {
     std::uint32_t brdfSize = 128;
     std::uint32_t environmentSamples = 512;
     std::uint32_t brdfSamples = 1024;
+};
+
+// Render-thread job. The source image/view and command pool must stay valid
+// until Finish or destruction. Uploads on the graphics queue can precede it
+// directly, provided the source has a transfer -> fragment read barrier.
+class IblBakeJob {
+public:
+    IblBakeJob(const labut2::VulkanContext& context, const labut2::Allocator& allocator,
+        VkCommandPool commandPool, VkImageView sourceCube, bool bakeBrdf = false,
+        const char* shaderDirectory = "Assets/Shaders/spirv/", const IblBakeSettings& settings = {});
+    ~IblBakeJob();
+    IblBakeJob(IblBakeJob&&) noexcept;
+    IblBakeJob& operator=(IblBakeJob&&) noexcept;
+
+    // Advance by one cube face when the previous submission has completed.
+    bool Poll();
+    // Test for safe cancellation without scheduling another face.
+    bool CanDiscard() const;
+    // Wait only for this job if needed. When bakeBrdf is false, transfer
+    // the active environment's BRDF LUT into the result before publishing.
+    IblResources Finish();
+
+private:
+    struct State;
+    std::unique_ptr<State> state_;
 };
 
 // One-time graphics-queue bake, independent of the swapchain and frame size.

@@ -178,7 +178,7 @@ Json NewSceneDocument() {
 
 Json CaptureSceneDocument(SceneManager& scene, RenderSystem& renderer) {
     Json result{{"schemaVersion", 1}, {"models", Json::array()}, {"entities", Json::array()}, {"particles", Json::array()}};
-    result[kSceneRenderSettings] = SerializeRenderSettings(renderer.GetRenderSettings());
+    result[kSceneRenderSettings] = SerializeRenderSettings(renderer.GetSaveRenderSettings());
     std::vector<flecs::entity> entities;
     scene.get_world().each([&](flecs::entity entity, const LocalTransform&) {
         if (std::string(entity.name().c_str() ? entity.name().c_str() : "") != "Preview_Object") entities.push_back(entity);

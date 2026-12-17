@@ -162,7 +162,7 @@ void SceneComposition::ApplyHdrEffects(VkCommandBuffer cmd, bool backdrop, Frame
     if (ddgi) {
         ddgi->RecordComposite(cmd, output, backdrop, frameGraph);
     } else if (gi) {
-        gi->renderer.Record(cmd, output, gi->scene, gi->settings, gi->frame, gi->historyValid, backdrop, frameGraph);
+        gi->renderer.Record(cmd, output, gi->scene, gi->settings, gi->frame, gi->historyValid, backdrop, gi->sceneSet, frameGraph);
     } else {
         Fullscreen(cmd, 0, mHdrEffects.handle, output, VK_ATTACHMENT_LOAD_OP_DONT_CARE, backdrop ? 1.f : 0.f);
     }

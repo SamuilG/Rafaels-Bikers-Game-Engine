@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <vector>
 #include "MaterialInstance.hpp"
 #include <glm/glm.hpp>
 #include "../Renderer/RenderUtilities/frustum.hpp"
@@ -18,6 +19,7 @@ struct RenderBatch {
     std::uint32_t compoundBodyID = UINT32_MAX;
     bool castShadow = true;
     bool isSkinned = false;
+    bool isStatic = false;
     std::uint32_t boneBaseIndex = 0;
     std::uint64_t attachedEntityId = 0;
     glm::vec4 clipPlane = glm::vec4(0.0f);
@@ -27,3 +29,13 @@ struct RenderBatch {
     engine::RenderBounds bounds;
     std::optional<MaterialInstance> materialInstance;
 };
+
+namespace engine {
+// Delta from the preceding prepared rigid snapshot. Consumers that miss a
+// snapshot must refresh their cached slot mappings from the full batch list.
+struct RigidBatchChanges {
+    std::uint64_t sequence{};
+    bool layoutChanged{}, materialsChanged{};
+    std::vector<std::uint32_t> moved;
+};
+}

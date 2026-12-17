@@ -61,7 +61,7 @@ void main() {
             float changed = max(smoothstep(0.35, 0.85, delta), smoothstep(0.12, 0.5, abs(sky.a - previous.a)));
             weight = mix(weight, min(weight, 0.1), changed);
         }
-        sky = mix(sky, previous, weight);
+        if (!refreshSky()) sky = mix(sky, previous, weight);
         words[skyHistory(address)] = packIrradiance(sky.rgb, clamp(sky.a, 0.0, 1.0));
     }
     float depthBlend = blend;
@@ -106,6 +106,7 @@ void main() {
         if (response > 0.0)
             confidence = min(confidence, mix(12.0, 0.5, response));
     }
+    if (refreshLocal()) { blend = 0.0; confidence = 1.0; }
     probes[address].history = packIrradiance(mix(incoming, old.rgb, blend), confidence);
     probes[address].moments = mix(distanceMoments, oldDepth, depthBlend);
 }

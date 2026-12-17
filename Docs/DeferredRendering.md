@@ -162,8 +162,8 @@ and diagnostic views bypass the effect.
 
 Select **Deferred**, then enable **Screen Space Global Illumination (SSGI)**
 under **Render Settings > Rendering** in a Default viewport. It is off by
-default. **SSGI strength** (0–8, default 1) multiplies indirect diffuse
-radiance in HDR before tone mapping. **SSGI radius** (0.5–32, default 4) limits
+default. **SSGI strength** (0–8, default 1) scales local diffuse bounces
+in HDR before tone mapping. **SSGI radius** (0.5–32, default 4) limits
 the source distance in scene units.
 
 **Visibility slices** is the default method. It samples both sides of each
@@ -256,20 +256,46 @@ allocated on first use and retained for switching. Camera motion and AA jitter
 can change which surfaces are sampled. Very thin dividers can fall between
 visibility samples. The method cannot trace hidden or off-screen geometry.
 
-**Show SSGI only** displays the traced diffuse contribution before the usual
-exposure and tone mapping, with main-view transparency and Bloom excluded from
-that inspection. SSGI has its own temporal accumulation and works with TAA off.
+### Diffuse sky lighting
+
+Under **Screen Space Global Illumination (SSGI)**, switch **Sky Lighting Mode**
+from **Legacy IBL** (the default) to **SSGI**. Keep **Environment / IBL**
+enabled and its total and diffuse strengths above zero. All three SSGI methods
+support this mode without hardware ray queries. Active DDGI takes priority.
+When DDGI is off or unavailable, enabled SSGI uses its own sky settings.
+
+**Sky Contribution** blends between legacy diffuse IBL at 0 and full SSGI
+sky lighting at 1. **Sky Intensity** (0–8, default 1) scales only the SSGI
+share. Given the material's usual diffuse environment response, the composite
+multiplies it by `(1 - contribution) + contribution × visibility × intensity`
+before SSR and SSAO. Specular IBL, the sky background and remote Portal views
+keep their existing shading.
+
+Visibility comes from the angular coverage of the existing SSGI samples.
+The trace and filters carry it alongside local radiance in the alpha channel.
+Dark geometry can block the sky even when it emits no light. Directions with
+no screen-space evidence stay open, so occluders outside the view or beyond
+the sampling radius can leave interiors too bright.
+
+**Show Sky GI Only** isolates the SSGI sky share. **Sky Occlusion Debug**
+shows visible sky in white and full occlusion in black. **Show SSGI only**
+includes local bounces and the SSGI sky share. These temporary views exclude
+main-view transparency and Bloom. RC diagnostic views take priority.
+
+### Local bounces and history
 
 When enabled, Deferred Lighting writes a separate HDR radiance source. It contains
-shadowed direct diffuse, diffuse IBL reflected by the surface, and emission.
+shadowed direct diffuse, the remaining legacy diffuse IBL share, and emission.
 The source is weighted by the emitter's visible coverage.
-This lets a red wall lit by the sky transfer color onto the floor even outside
-a spotlight's beam. Specular highlights and previously accumulated GI are
+With legacy IBL a red wall lit by the sky can transfer color onto the floor.
+At full takeover, SSGI evaluates the sky once on the receiver. Specular
+highlights and previously accumulated GI are
 excluded from the source. The final HDR pass uses the same SSR and SSAO base
 with the effect on or off, then adds the local diffuse bounce with the receiver's
 material response. Samples with no visible source contribute zero.
 
-Rigid and skinned motion vectors are shared with TAA. Changing the SSGI sampling
+SSGI has its own temporal accumulation and works with TAA off. Rigid and
+skinned motion vectors are shared with TAA. Changing the SSGI sampling
 method or its settings invalidates the GI history. The history uses previous
 depth, normals and local radiance bounds to reject or constrain history.
 Each of the four history taps is validated independently. Reprojection and

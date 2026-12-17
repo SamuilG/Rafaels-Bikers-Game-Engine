@@ -276,7 +276,7 @@ vec3 environmentLayers(vec3 N, vec3 V, vec3 base, float metal, float roughness,
 #ifdef PBR_GBUFFER
         // Defer only front-side diffuse. Back transmission, sheen and coat
         // still require the layer maps and normals available here.
-        if (uScene.ddgiSky != 0u) diffuse = vec3(0);
+        if (uScene.deferredSky > 0.0) diffuse = vec3(0);
 #endif
         if (layers.diffuseFraction > 0.0) {
             vec3 back = environmentColor(textureLod(uDiffuseEnvironment,

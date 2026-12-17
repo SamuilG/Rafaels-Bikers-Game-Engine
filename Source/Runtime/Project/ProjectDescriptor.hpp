@@ -10,6 +10,7 @@
 #include "ThirdParty/json/json.hpp"
 #include "SceneSnapshotValidation.hpp"
 #include "SceneDocumentValidation.hpp"
+#include "SkyboxAsset.hpp"
 
 namespace engine {
 

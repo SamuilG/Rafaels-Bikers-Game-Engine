@@ -1,15 +1,18 @@
-layout(set = 0, binding = 0) uniform sampler2D ssgiDepth;
-layout(set = 0, binding = 1) uniform sampler2D ssgiNormal;
-layout(set = 0, binding = 2) uniform sampler2D ssgiBright;
+#ifndef SSGI_SET
+#define SSGI_SET 0
+#endif
+layout(set = SSGI_SET, binding = 0) uniform sampler2D ssgiDepth;
+layout(set = SSGI_SET, binding = 1) uniform sampler2D ssgiNormal;
+layout(set = SSGI_SET, binding = 2) uniform sampler2D ssgiBright;
 
 layout(push_constant) uniform SsgiParameters {
     mat4 projection;
     vec4 viewAxes[3];
     float radius;
     float strength;
-    uint frame;
+    uint frame; // Composite reuses this as the debug selector.
     // Bits 0–4: history, backdrop, indirect only, visibility slices, adaptive steps.
-    // Bits 8–15: ray or slice count, 16–23: slice steps, 24–31: slice thickness in tenths.
+    // Bits 8–15: ray or slice count, 16–23: slice steps, 24–30: thickness or RC view, 31: sky.
     uint flags;
 } ssgi;
 
@@ -21,8 +24,20 @@ bool usesRc() { return (ssgi.flags & ssgiRadianceCascades) != 0u; }
 bool usesSlices() { return (ssgi.flags & ssgiVisibilitySlices) != 0u; }
 int sampleCount() { return int((ssgi.flags >> 8u) & 0xffu); }
 bool adaptiveSampling() { return (ssgi.flags & ssgiAdaptiveSteps) != 0u; }
-int rcDebugView() { return usesRc() ? int(ssgi.flags >> 24) : 0; }
+bool screenSky() { return (ssgi.flags & 0x80000000u) != 0u; }
+int rcDebugView() { return usesRc() ? int((ssgi.flags >> 24) & 127u) : 0; }
 int rcSpacing(int level) { return ((ssgi.flags & 64u) != 0u ? 8 : 4) << level; }
+
+// The adaptive trace normally owns the history alpha channel. With sky
+// enabled, keep its five confidence levels in disjoint ranges [0,1]..[8,9].
+// Decode before interpolation so angular coverage never mixes with confidence.
+float historyTrust(float a) {
+    return screenSky() ? floor(a * 0.5) * 0.25 : a;
+}
+vec4 historyLight(vec4 value) {
+    if (screenSky() && adaptiveSampling()) value.a = mod(value.a, 2.0);
+    return value;
+}
 
 ivec2 ssgiSize() { return textureSize(ssgiDepth, 0); }
 ivec2 ssgiFullPixel(ivec2 halfPixel) { return min(halfPixel * 2 + 1, ssgiSize() - 1); }

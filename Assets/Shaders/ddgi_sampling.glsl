@@ -34,9 +34,11 @@ vec2 moments(uint id, vec3 direction) {
 
 vec4 gatherLevel(vec3 world, vec3 n, vec3 cells, bool detail, out vec4 sky, out float coverage) {
     vec3 upper = vec3(grid.counts.xyz) - 1.0;
-    vec3 spacing = grid.spacing.xyz * (detail ? grid.fine.w : 1.0);
+    vec3 spacing = levelSpacing(detail);
     vec3 localN = gridVector(n) / spacing;
     float normalStep = 1.0 / length(localN);
+    // On a city-wide grid a fractional-cell bias can cross a whole building.
+    if (largeScene()) normalStep = min(normalStep, grid.basis.w);
     float bias = grid.settings.y * normalStep;
     vec3 biased = world + n * bias;
     vec3 q = clamp(cells + localN * bias, vec3(0), upper);
@@ -54,9 +56,9 @@ vec4 gatherLevel(vec3 world, vec3 n, vec3 cells, bool detail, out vec4 sky, out 
         vec3 tri = mix(1.0 - f, f, vec3(corner));
         float weight = tri.x * tri.y * tri.z;
         float state = probeState(id);
-        // A classified or occluded cell is not a hole in the atlas. In
-        // particular, a fully dark surface must not regain unoccluded IBL.
-        if (state != 0.0) initialized += weight;
+        // Dormant corners far from geometry on a sparse outdoor grid have
+        // no sky estimate. Never use the brightness itself as a validity test.
+        if (state > 0.0 || (!largeScene() && state < 0.0)) initialized += weight;
         if (state <= 0.0) continue;
         vec3 probe = worldVector((detail ? grid.fine.xyz : grid.origin.xyz) + spacing * vec3(coord)) + probeOffset(id);
         vec3 delta = biased - probe;
@@ -102,14 +104,14 @@ vec3 gatherIrradiance(vec3 world, vec3 n, bool allowDetail, out vec4 sky, out fl
     float border = min(edge.x, min(edge.y, edge.z));
     float fade = grid.basis.z > 0.5 ? smoothstep(-1.1, -grid.basis.z, border)
                                     : smoothstep(-grid.basis.z, 0.0, border);
-    if (fade <= 0.0) return vec3(0.0);
+    if (fade <= 0.0 && !(largeScene() && allowDetail)) return vec3(0.0);
     vec4 local = vec4(0.0);
     vec4 localSky = vec4(0);
     float localCoverage = 0.0;
     // The coarse level never reads the camera-following level during feedback.
     // Move the blend envelope continuously while the atlas snaps by whole cells.
     if (allowDetail && grid.fine.w > 0.0) {
-        vec3 q = (p - grid.fine.xyz) / (grid.spacing.xyz * grid.fine.w);
+        vec3 q = (p - grid.fine.xyz) / levelSpacing(true);
         vec3 relative = q - grid.blendCenter.xyz;
         vec3 distanceToEdge = min(relative, upper - relative);
         vec3 blend = smoothstep(vec3(0.0), min(vec3(1.75), upper * 0.5), distanceToEdge);
@@ -117,14 +119,26 @@ vec3 gatherIrradiance(vec3 world, vec3 n, bool allowDetail, out vec4 sky, out fl
         if (weight > 0.0) {
             local = gatherLevel(world, n, q, true, localSky, localCoverage);
             local.a *= weight;
-            if (local.a >= 0.9999 && (!traceSky() || localCoverage >= 0.9999)) {
+            // The fine grid can follow a receiver above the robust height
+            // range of the large fixed grid, including an elevated track.
+            if (fade <= 0.0 || (local.a >= 0.9999 && (!traceSky() || localCoverage >= 0.9999))) {
                 sky = localSky;
-                coverage = fade * localCoverage;
-                return fade * local.rgb;
+                float gain = largeScene() ? local.a : fade;
+                coverage = gain * localCoverage;
+                return gain * local.rgb;
             }
         }
     }
+    if (fade <= 0.0) return vec3(0);
     vec4 coarse = gatherLevel(world, n, cells, false, sky, coverage);
+    if (largeScene()) {
+        float fixedWeight = fade * (1.0 - local.a);
+        float fixedSky = coverage * fixedWeight;
+        float detailSky = localCoverage * local.a;
+        coverage = fixedSky + detailSky;
+        sky = (sky * fixedSky + localSky * detailSky) / max(coverage, 1e-6);
+        return coarse.rgb * fixedWeight + local.rgb * local.a;
+    }
     sky = mix(sky, localSky, local.a);
     // Newly scrolled near cells can borrow a complete coarse sky solution.
     // They must never bring back unoccluded IBL on an indoor receiver.

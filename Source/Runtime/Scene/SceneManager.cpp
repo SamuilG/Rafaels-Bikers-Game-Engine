@@ -791,6 +791,11 @@ namespace engine {
     }
 
     const std::vector<RenderBatch>& SceneManager::PrepareRigidRenderCandidates() {
+        auto& changes = mRigidSnapshot.changes;
+        ++changes.sequence;
+        changes.layoutChanged = mRigidSnapshot.meshesChanged;
+        changes.materialsChanged = false;
+        changes.moved.clear();
         ExtractRigid(mRigidSnapshot.batches, true, &mRigidSnapshot);
         if (mRigidSnapshot.staticChanged) ++mStaticDrawRevision;
         return mRigidSnapshot.batches;
@@ -833,6 +838,14 @@ namespace engine {
                 }
                 cache->staticSlots[slot] = staticTable;
                 cache->fading[slot] = fade != 1.f;
+                // Reuse the comparisons above for all rigid instances, including
+                // animated props that don't invalidate the static draw cache.
+                auto& changes = cache->changes;
+                changes.layoutChanged |= batch.entityId != id || batch.meshIndex != mesh.meshIndex ||
+                    batch.materialIndex != material.materialIndex;
+                // The DDGI surface table also classifies stationary emitters.
+                changes.materialsChanged |= materialChanged || retagged;
+                if (moved && !changes.layoutChanged) changes.moved.push_back(static_cast<uint32_t>(slot));
                 // Fade and HLOD changes affect only this frame's selection.
                 staticChanged |= retagged || (staticTable && (moved || materialChanged));
                 hlodChanged |= retagged;
@@ -843,6 +856,7 @@ namespace engine {
             batch.meshIndex = mesh.meshIndex;
             batch.materialIndex = material.materialIndex;
             batch.materialInstance = material.instance;
+            batch.isStatic = staticTable;
             batch.transform = transform.matrix;
             batch.ditherFade = fade;
             batch.entityId = id;
@@ -859,6 +873,7 @@ namespace engine {
             cache->staticSlots.resize(count);
             cache->fading.resize(count);
             cache->staticChanged = staticChanged || reordered || cache->meshesChanged;
+            cache->changes.layoutChanged |= reordered;
             if (reordered || hlodChanged || cache->meshesChanged) ++cache->revision;
             cache->meshesChanged = false;
             cache->index.Update(candidates, reordered);

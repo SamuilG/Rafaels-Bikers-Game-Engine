@@ -9,6 +9,7 @@
 #include "../Scene/GameScene.hpp"
 
 #include "../UserState/UserState.hpp"
+#include "ThirdParty/json/json.hpp"
 
 namespace engine {
     class PhysicsSystem;
@@ -39,8 +40,8 @@ namespace engine {
     private:
         void ReportProgress(float progress, std::string_view stage) const;
         bool ReloadCurrentScene();
-        void InitializeScene(bool restoreRenderSettings);
-        void ApplySceneWorkspace(bool restoreRenderSettings);
+        void InitializeScene(bool restoreRenderSettings, const nlohmann::json* startupDocument = nullptr);
+        void ApplySceneWorkspace(bool restoreRenderSettings, const nlohmann::json* startupDocument);
         void InitializeCameraDefaults();
         void RefreshGameCameraEntity();
         std::string StartEditorPlay();

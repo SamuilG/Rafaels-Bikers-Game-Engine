@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <optional>
 #include <array>
+#include <string>
 #include "FramePerformance.hpp"
 #include "ModelResourceStatistics.hpp"
 #include "RayQuerySettings.hpp"
@@ -21,6 +22,8 @@ constexpr const char* SuperResolutionLabel(SuperResolution mode) {
     }
 }
 struct EnvironmentLightingSettings {
+    static constexpr float kMinBackgroundEv = -8.0f;
+    static constexpr float kMaxBackgroundEv = 8.0f;
     float intensity = 1.0f;
     float diffuseIntensity = 0.42f;
     float specularIntensity = 0.12f;
@@ -28,6 +31,8 @@ struct EnvironmentLightingSettings {
     float saturation = 1.0f;
     float rotationDegrees = 0.0f;
     bool ignoreSceneOverride = false;
+    float backgroundEv = 0.0f; // Visible sky only. Does not scale IBL or probe lighting.
+    std::string skyboxAsset; // UTF-8 relative to Assets. Empty uses the scene filename convention.
     bool operator==(const EnvironmentLightingSettings&) const = default;
 };
 struct ToneMappingSettings {
@@ -76,6 +81,7 @@ struct GtaoSettings {
     bool operator==(const GtaoSettings&) const = default;
 };
 enum class ScreenSpaceGiMethod : uint32_t { VisibilitySlices, RayMarch, RadianceCascades };
+enum class SsgiSkyMode : uint32_t { LegacyIbl, Ssgi };
 
 struct RadianceCascadeSettings {
     static constexpr int kMinCascadeCount = 1;
@@ -125,8 +131,30 @@ struct ScreenSpaceGiSettings {
     int sliceSteps = 12;
     float thickness = 1.0f;
     RadianceCascadeSettings rc;
+    SsgiSkyMode skyMode = SsgiSkyMode::LegacyIbl;
+    float skyIntensity = 1.0f;
+    float skyContribution = 1.0f;
+    // Sky diagnostics are transient, like the cascade debug view.
+    bool skyOnly = false;
+    bool skyOcclusion = false;
+
+    bool SkyActive() const {
+        return skyMode == SsgiSkyMode::Ssgi && skyContribution > 0.0f;
+    }
+    bool CascadeDebugActive() const {
+        return method == ScreenSpaceGiMethod::RadianceCascades && rc.debugView != 0;
+    }
+    uint32_t DebugView() const {
+        // Cascade diagnostics have their own shader selector and take priority.
+        if (CascadeDebugActive()) return 0u;
+        if (SkyActive()) {
+            if (skyOcclusion) return 3u;
+            if (skyOnly) return 2u;
+        }
+        return indirectOnly ? 1u : 0u;
+    }
     bool DebugOnly() const {
-        return indirectOnly || (method == ScreenSpaceGiMethod::RadianceCascades && rc.debugView != 0);
+        return CascadeDebugActive() || DebugView() != 0;
     }
     bool operator==(const ScreenSpaceGiSettings&) const = default;
 };
@@ -199,10 +227,23 @@ inline bool UsesScreenSpaceGi(const RenderSettings& settings) {
 inline uint32_t RequestedSceneSamples(const RenderSettings& settings) {
     return settings.path == RenderPath::Deferred ? 1u : settings.msaaSamples;
 }
+struct SkyboxStatus {
+    std::string activeAsset; // Actual source relative to Assets, including automatic selections.
+    std::string error;
+    bool loading = false;
+    std::string activeSelection; // Empty if the published sky uses automatic lookup.
+};
+inline RenderSettings SettingsForSave(RenderSettings settings, const SkyboxStatus& skybox) {
+    // The requested source can still fail to decode or upload. Save the last
+    // published sky while keeping the pending choice in the live editor.
+    if (skybox.loading) settings.environment.skyboxAsset = skybox.activeSelection;
+    return settings;
+}
 struct RenderCapabilities {
     bool rayQueryEnabled = false;
     RayQueryStatistics rayQuery;
     DdgiStatus ddgi;
+    SkyboxStatus skybox;
     uint32_t msaaSampleCounts = 1; // Bit mask of supported sample counts (1, 2, 4, 8).
     uint32_t activeMsaaSamples = 1;
     bool gpuTimestampsSupported = false;

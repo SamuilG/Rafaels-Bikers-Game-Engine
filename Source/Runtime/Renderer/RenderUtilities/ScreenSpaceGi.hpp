@@ -14,6 +14,7 @@ public:
     struct Inputs {
         ImageAndView depth, normal, bright, albedo, emissiveMetallic, motion, color, ssr, ssao, material;
         const SsrDepthHierarchy* hierarchy{};
+        VkDescriptorSetLayout sceneLayout{};
     };
 
     bool NeedsConfigure(VkExtent2D, const Inputs&, const ScreenSpaceGiSettings&) const;
@@ -22,7 +23,7 @@ public:
     ImageAndView RadianceSource() const { return {mSource.image, mSource.view}; }
     // The input depth is depth-read-only; all other inputs are shader-read-only.
     void Record(VkCommandBuffer, const ImageAndView& output, const glsl::SceneUniform&,
-        const ScreenSpaceGiSettings&, uint32_t frame, bool historyValid, bool editorBackdrop, FrameGraph*);
+        const ScreenSpaceGiSettings&, uint32_t frame, bool historyValid, bool editorBackdrop, VkDescriptorSet sceneSet, FrameGraph*);
 
 private:
     struct History {
@@ -35,7 +36,7 @@ private:
         VkDescriptorSet trace{}, resolve{};
     };
     void Draw(VkCommandBuffer, VkPipeline, VkDescriptorSet, VkExtent2D, std::span<const ImageAndView>,
-        const void* parameters) const;
+        const void* parameters, VkDescriptorSet sceneSet = VK_NULL_HANDLE) const;
 
     Inputs mInputs{};
     VkExtent2D mExtent{}, mHalfExtent{};
@@ -44,8 +45,8 @@ private:
     std::array<History, 2> mHistory;
     std::array<Cascade, RadianceCascadeSettings::kMaxCascadeCount> mCascades;
     int mCascadeCount{}, mProbeSpacing{}, mBaseDirections{};
-    labut2::DescriptorSetLayout mSetLayout;
-    labut2::PipelineLayout mLayout;
+    labut2::DescriptorSetLayout mSetLayout, mCompositeSetLayout;
+    labut2::PipelineLayout mLayout, mCompositeLayout;
     labut2::Pipeline mTrace, mTemporal, mSpatial, mComposite;
     labut2::Pipeline mRcTrace, mRcResolve;
     labut2::Sampler mSampler;
@@ -60,5 +61,6 @@ struct ScreenSpaceGiFrame {
     const ScreenSpaceGiSettings& settings;
     uint32_t frame;
     bool historyValid;
+    VkDescriptorSet sceneSet;
 };
 }

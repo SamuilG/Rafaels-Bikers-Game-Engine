@@ -20,6 +20,12 @@
 
 namespace engine {
 
+    static nlohmann::json ReadSceneFile(const std::string& path) {
+        std::ifstream input(std::filesystem::u8path(path));
+        if (!input) throw std::runtime_error("Cannot open scene document: " + path);
+        return nlohmann::json::parse(input);
+    }
+
     struct Application::EditorPlaySession {
         UserState savedState;
         PhysicsSystem* editorPhysics = nullptr;
@@ -66,8 +72,17 @@ namespace engine {
         renderSystem = AddSystem<RenderSystem>(Running, sceneManager);
         renderSystem->SetState(&mRendererState);
         renderSystem->ConfigureHost(mOptions.editorAvailable, mOptions.showEditorInitially, mOptions.runtimeUiEnabled);
-        if (mOptions.genericScene)
+        // Use the authored sky for the first bake. Reuse this same document
+        // when populating the world so even large scenes are parsed only once.
+        nlohmann::json startupDocument;
+        if (mOptions.genericScene) {
             renderSystem->SetSkyboxPath(SceneSkyboxPath("Assets", std::filesystem::u8path(mOptions.sceneSnapshotPath)));
+            if (!mOptions.sceneSnapshotPath.empty()) {
+                startupDocument = ReadSceneFile(mOptions.sceneSnapshotPath);
+                if (const auto settings = ValidateSceneDocument(startupDocument))
+                    mState.render.environment.skyboxAsset = settings->environment.skyboxAsset;
+            }
+        }
         renderSystem->set_animation_system(animationSystem);
 		renderSystem->SetAudioSystem(audioSystem);
         
@@ -123,7 +138,7 @@ namespace engine {
 
 
         ReportProgress(0.82f, "Loading level...");
-        InitializeScene(true);
+        InitializeScene(true, startupDocument.is_null() ? nullptr : &startupDocument);
         if (runtimeUiController) runtimeUiController->SyncGameFlowUi();
         ReportProgress(1.0f, "Ready");
         } catch (...) {
@@ -244,28 +259,28 @@ namespace engine {
         }
     }
 
-    void Application::InitializeScene(bool restoreRenderSettings) {
+    void Application::InitializeScene(bool restoreRenderSettings, const nlohmann::json* startupDocument) {
         const bool gameplay = mOptions.genericScene && mOptions.createRuntimeScene &&
             (!mOptions.editingProject || mEditorPlaySession);
         InitializeCameraDefaults();
         if (gameplay) {
             // Scene documents require a fresh world. Runtime actors are never
             // captured into the editable document, including after a restart.
-            ApplySceneWorkspace(restoreRenderSettings);
+            ApplySceneWorkspace(restoreRenderSettings, startupDocument);
             ApplyGameCameraEdits(sceneManager->get_world(), mState.camera, mState.player.State());
         }
         m_currentScene = gameplay ? mOptions.createRuntimeScene() : mOptions.createScene();
         if (!m_currentScene) throw std::runtime_error("The application scene factory returned null.");
         m_currentScene->Init(renderSystem, sceneManager, physicsSystem, inputSystem,
             eventSystem, &mGameplayState, animationSystem, audioSystem);
-        if (!gameplay) ApplySceneWorkspace(restoreRenderSettings);
+        if (!gameplay) ApplySceneWorkspace(restoreRenderSettings, startupDocument);
         sceneManager->Update(0.0f);
         if (mOptions.editingProject) m_currentScene->RefreshEditorCameraPreview();
         RefreshGameCameraEntity();
         animationSystem->Update(0.0f);
     }
 
-    void Application::ApplySceneWorkspace(bool restoreRenderSettings) {
+    void Application::ApplySceneWorkspace(bool restoreRenderSettings, const nlohmann::json* startupDocument) {
         EnsureGameCameraEntity(sceneManager->get_world(), mState.camera);
         if (mEditorPlaySession) {
             ApplyEditorSceneToPlay();
@@ -277,12 +292,13 @@ namespace engine {
         const std::string documentPath = mOptions.genericScene && mOptions.editingProject &&
             !project.snapshotFile.empty() ? project.snapshotFile : mOptions.sceneSnapshotPath;
         if (mOptions.genericScene && !documentPath.empty()) {
-            std::ifstream input(std::filesystem::u8path(documentPath));
-            if (!input) throw std::runtime_error("Cannot open scene document: " + documentPath);
             nlohmann::json document;
-            input >> document;
-            ValidateSceneDocument(document);
-            InstantiateSceneDocument(document, *sceneManager, *renderSystem, restoreRenderSettings);
+            if (!startupDocument || documentPath != mOptions.sceneSnapshotPath) {
+                document = ReadSceneFile(documentPath);
+                ValidateSceneDocument(document);
+                startupDocument = &document;
+            }
+            InstantiateSceneDocument(*startupDocument, *sceneManager, *renderSystem, restoreRenderSettings);
         } else if (!documentPath.empty() && std::filesystem::exists(std::filesystem::u8path(documentPath))) {
             if (!EngineUi::LoadProject(sceneManager, renderSystem, documentPath, restoreRenderSettings))
                 throw std::runtime_error("Cannot load project scene snapshot: " + documentPath);

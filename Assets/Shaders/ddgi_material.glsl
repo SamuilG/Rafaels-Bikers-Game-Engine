@@ -8,7 +8,6 @@ struct DdgiMaterial {
 };
 
 layout(std430, set = 0, binding = 4) readonly buffer DdgiMaterials { DdgiMaterial ddgiMaterials[]; };
-layout(std430, set = 0, binding = 5) readonly buffer DdgiTexels { uvec2 ddgiTexels[]; };
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer DdgiUv { float v[]; };
 
 vec2 ddgiReadUv(DdgiUv stream, uint i) {

@@ -8,6 +8,7 @@
 #include "../../Rhi/vulkan_window.hpp"
 #include "../../Scene/RenderBatch.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <unordered_map>
 #include <vector>
@@ -59,19 +60,21 @@ struct MeshData {
 };
 static_assert(sizeof(Parameters) == 96 && sizeof(MeshData) == 32);
 
-struct InstanceKey {
-    std::uint64_t generation, entity;
-    std::uint32_t mesh, material;
-    glm::mat4 transform;
-    bool operator==(const InstanceKey&) const = default;
-};
-
 bool ValidTransform(const glm::mat4& m) {
     for (int col = 0; col < 4; ++col)
         for (int row = 0; row < 4; ++row)
             if (!std::isfinite(m[col][row])) return false;
     const float det = glm::determinant(glm::mat3(m));
     return std::isfinite(det) && det != 0.0f;
+}
+
+VkTransformMatrixKHR InstanceTransform(const glm::mat4& transform) {
+    // Vulkan takes three row vectors. GLM indexes matrices by column.
+    VkTransformMatrixKHR result;
+    for (int row = 0; row < 3; ++row)
+        for (int col = 0; col < 4; ++col)
+            result.matrix[row][col] = transform[col][row];
+    return result;
 }
 
 struct Acceleration {
@@ -81,12 +84,16 @@ struct Acceleration {
     VkDeviceSize bytes{};
 };
 
-struct World {
-    std::vector<InstanceKey> keys;
+// Transform updates share immutable geometry with all in-flight frames.
+struct MeshTable {
     std::unordered_map<std::uint64_t, std::shared_ptr<Acceleration>> bottom;
-    Acceleration top;
     lut::Buffer meshes;
     std::uint64_t triangles{}, bytes{};
+};
+
+struct World {
+    std::shared_ptr<const MeshTable> table;
+    Acceleration top;
 };
 
 struct BuildJob {
@@ -104,12 +111,15 @@ struct BuildJob {
         return info;
     }
     VkAccelerationStructureKHR destination{};
+    VkDeviceSize scratchOffset{};
 };
 
 // Build inputs and scratch live only until the submitting frame's fence signals.
 struct Build {
+    static constexpr std::size_t kBatchSize = 256;
+    static constexpr VkDeviceSize kScratchBudget = 16 * 1024 * 1024;
     lut::Buffer instances, scratch;
-    VkDeviceSize maxScratch{};
+    VkDeviceSize alignment{}, usedScratch{}, maxScratch{};
     VkDeviceAddress scratchAddress{};
     std::vector<BuildJob> jobs;
 
@@ -118,7 +128,14 @@ struct Build {
         VkAccelerationStructureBuildSizesInfoKHR sizes{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
         vkGetAccelerationStructureBuildSizesKHR(device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
             &info, &job.range.primitiveCount, &sizes);
-        maxScratch = std::max(maxScratch, sizes.buildScratchSize);
+        // Independent BLAS builds can run together when their scratch ranges
+        // are disjoint. The TLAS always starts a new batch after all BLAS.
+        const auto next = (usedScratch + alignment - 1) & ~(alignment - 1);
+        if (info.type == VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR &&
+            next + sizes.buildScratchSize <= kScratchBudget)
+            job.scratchOffset = next;
+        usedScratch = job.scratchOffset + sizes.buildScratchSize;
+        maxScratch = std::max(maxScratch, usedScratch);
         result.bytes = sizes.accelerationStructureSize;
         result.storage = lut::create_buffer(allocator, result.bytes, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
             VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, 0, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
@@ -137,15 +154,21 @@ struct Build {
 
     void Record(VkCommandBuffer cmd, FrameGraphCapture& graph) const {
         if (jobs.size() > 1) graph.Pass("Ray Query build BLAS", "Ray Query");
-        for (const auto& job : jobs) {
-            auto info = job.Info();
-            if (info.type == VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR)
+        std::array<VkAccelerationStructureBuildGeometryInfoKHR, kBatchSize> infos;
+        std::array<const VkAccelerationStructureBuildRangeInfoKHR*, kBatchSize> ranges;
+        for (std::size_t i = 0; i < jobs.size();) {
+            if (jobs[i].geometry.geometryType == VK_GEOMETRY_TYPE_INSTANCES_KHR)
                 graph.Pass("Ray Query build TLAS", "Ray Query");
-            info.scratchData.deviceAddress = scratchAddress;
-            const auto* range = &job.range;
-            vkCmdBuildAccelerationStructuresKHR(cmd, 1, &info, &range);
-            // One aligned scratch range is shared by every build. Publish the BLAS
-            // for future TLAS builds as well as the final traversal on this queue.
+            std::uint32_t count = 0;
+            do {
+                const auto& job = jobs[i++];
+                infos[count] = job.Info();
+                infos[count].scratchData.deviceAddress = scratchAddress + job.scratchOffset;
+                ranges[count++] = &job.range;
+            } while (i < jobs.size() && count < kBatchSize && jobs[i].scratchOffset != 0);
+            vkCmdBuildAccelerationStructuresKHR(cmd, count, infos.data(), ranges.data());
+            // Protect scratch reuse and publish completed structures before
+            // any dependent TLAS build or ray traversal on the same queue.
             Barrier(cmd, kBuild, kRead | kWrite, kBuild | kCompute, kRead | kWrite);
         }
     }
@@ -170,13 +193,21 @@ struct RayQueryScene::Impl {
     lut::DescriptorPool pool;
     std::vector<Frame> frames;
     std::shared_ptr<World> current;
-    std::vector<InstanceKey> keys;
+    // CPU template only. Each submitted TLAS gets its own instance upload.
+    std::vector<VkAccelerationStructureInstanceKHR> instances;
+    std::vector<std::uint32_t> instanceIndices;
+    const RenderBatch* source{};
+    std::uint64_t sequence{}, geometryRevision{};
+    bool layoutChanged{}, materialsChanged{};
     std::size_t slot{};
-    std::vector<const RenderBatch*> batches;
+    std::vector<const RenderBatch*> batches, moved;
     Parameters params{};
     std::string failure;
 
     void Initialize(const lut::VulkanWindow&, std::size_t count);
+    void UpdateInstances(std::span<const RayQueryGeometry>, std::span<const RenderBatch>,
+        const RigidBatchChanges&, std::uint64_t revision);
+    std::shared_ptr<MeshTable> CreateMeshTable(VkDevice, const lut::Allocator&, std::span<const RayQueryGeometry>, Build&);
     std::shared_ptr<World> CreateWorld(VkDevice, const lut::Allocator&, std::span<const RayQueryGeometry>, Build&);
     void Bind(VkDevice, const lut::Allocator&, Frame&, VkExtent2D);
 };
@@ -241,28 +272,67 @@ void RayQueryScene::Impl::Initialize(const lut::VulkanWindow& window, std::size_
     frames = std::move(pending);
 }
 
-std::shared_ptr<World> RayQueryScene::Impl::CreateWorld(VkDevice device, const lut::Allocator& allocator,
-    std::span<const RayQueryGeometry> geometry, Build& build) {
-    if (keys.size() > limits.maxInstanceCount || keys.size() > (1u << 24) ||
-        keys.size() * sizeof(MeshData) > maxStorage)
-        throw lut::Error("Ray Query instance limit exceeded");
-
-    auto world = std::make_shared<World>();
-    world->keys = keys;
-    // Keep hidden meshes warm only while their original upload generation exists.
-    if (current) {
-        for (const auto& mesh : geometry) {
-            if (const auto it = current->bottom.find(mesh.generation); it != current->bottom.end())
-                world->bottom.emplace(it->first, it->second);
+void RayQueryScene::Impl::UpdateInstances(std::span<const RayQueryGeometry> geometry,
+    std::span<const RenderBatch> candidates, const RigidBatchChanges& changes, std::uint64_t revision) {
+    layoutChanged = !current || changes.layoutChanged || sequence + 1 != changes.sequence ||
+        revision != geometryRevision || source != candidates.data() || candidates.size() != instanceIndices.size();
+    source = candidates.data();
+    sequence = changes.sequence;
+    geometryRevision = revision;
+    moved.clear();
+    if (!layoutChanged) {
+        for (const auto slot : changes.moved) {
+            const auto& batch = candidates[slot];
+            const auto index = instanceIndices[slot];
+            // A singular transform entering or leaving the ray scene changes
+            // the compact instance indices used for mesh and material lookup.
+            if (index == UINT32_MAX || !ValidTransform(batch.transform)) {
+                layoutChanged = true;
+                break;
+            }
+            instances[index].transform = InstanceTransform(batch.transform);
+            moved.push_back(&batch);
         }
     }
-    std::vector<VkAccelerationStructureInstanceKHR> instances;
+    materialsChanged = layoutChanged || changes.materialsChanged;
+    if (!layoutChanged) return;
+
+    moved.clear();
+    batches.clear();
+    batches.reserve(candidates.size());
+    instanceIndices.assign(candidates.size(), UINT32_MAX);
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        const auto& batch = candidates[i];
+        if (batch.isSkinned || batch.isPortalClone || batch.meshIndex >= geometry.size() ||
+            !geometry[batch.meshIndex].generation || !ValidTransform(batch.transform)) continue;
+        instanceIndices[i] = static_cast<std::uint32_t>(batches.size());
+        batches.push_back(&batch);
+    }
+}
+
+std::shared_ptr<MeshTable> RayQueryScene::Impl::CreateMeshTable(VkDevice device, const lut::Allocator& allocator,
+    std::span<const RayQueryGeometry> geometry, Build& build) {
+    if (batches.size() > limits.maxInstanceCount || batches.size() > (1u << 24) ||
+        batches.size() * sizeof(MeshData) > maxStorage)
+        throw lut::Error("Ray Query instance limit exceeded");
+
+    auto table = std::make_shared<MeshTable>();
+    table->bottom.reserve(std::min(batches.size(), geometry.size()));
+    // Keep hidden meshes warm only while their original upload generation exists.
+    if (current) {
+        const auto& previous = current->table->bottom;
+        for (const auto& mesh : geometry) {
+            if (const auto it = previous.find(mesh.generation); it != previous.end())
+                table->bottom.emplace(it->first, it->second);
+        }
+    }
     std::vector<MeshData> meshes;
-    instances.reserve(keys.size());
-    meshes.reserve(keys.size());
-    for (const auto& key : keys) {
-        const auto& input = geometry[key.mesh];
-        auto& bottom = world->bottom[key.generation];
+    instances.clear();
+    instances.reserve(batches.size());
+    meshes.reserve(batches.size());
+    for (const auto* batch : batches) {
+        const auto& input = geometry[batch->meshIndex];
+        auto& bottom = table->bottom[input.generation];
         if (!bottom) {
             BuildJob job;
             job.geometry.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
@@ -282,23 +352,29 @@ std::shared_ptr<World> RayQueryScene::Impl::CreateWorld(VkDevice device, const l
             build.Add(device, allocator, *bottom, job);
         }
         VkAccelerationStructureInstanceKHR instance{};
-        // Vulkan takes three row vectors. GLM indexes matrices by column.
-        for (int row = 0; row < 3; ++row)
-            for (int col = 0; col < 4; ++col)
-                instance.transform.matrix[row][col] = key.transform[col][row];
+        instance.transform = InstanceTransform(batch->transform);
         instance.instanceCustomIndex = static_cast<std::uint32_t>(meshes.size());
         instance.mask = 0xff;
         instance.accelerationStructureReference = bottom->address;
         instances.push_back(instance);
-        meshes.push_back({input.positions, input.indices, key.entity, key.material, 0});
-        world->triangles += input.indexCount / 3;
+        meshes.push_back({input.positions, input.indices, batch->entityId, batch->materialIndex, 0});
+        table->triangles += input.indexCount / 3;
     }
     constexpr auto hostWrite = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
     const auto meshBytes = meshes.size() * sizeof(MeshData);
-    world->meshes = lut::create_buffer(allocator, meshBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, hostWrite);
-    Check(vmaCopyMemoryToAllocation(allocator.allocator, meshes.data(), world->meshes.allocation,
+    table->meshes = lut::create_buffer(allocator, meshBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, hostWrite);
+    Check(vmaCopyMemoryToAllocation(allocator.allocator, meshes.data(), table->meshes.allocation,
         0, meshBytes), "mesh table upload");
+    for (const auto& entry : table->bottom) table->bytes += entry.second->bytes;
+    return table;
+}
 
+std::shared_ptr<World> RayQueryScene::Impl::CreateWorld(VkDevice device, const lut::Allocator& allocator,
+    std::span<const RayQueryGeometry> geometry, Build& build) {
+    auto world = std::make_shared<World>();
+    build.alignment = limits.minAccelerationStructureScratchOffsetAlignment;
+    world->table = layoutChanged ? CreateMeshTable(device, allocator, geometry, build) : current->table;
+    constexpr auto hostWrite = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
     // Inline VkAccelerationStructureInstanceKHR arrays need a 16-byte device address.
     const auto instanceBytes = instances.size() * sizeof(VkAccelerationStructureInstanceKHR);
     build.instances = lut::create_buffer(allocator, instanceBytes + 15, VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
@@ -314,10 +390,8 @@ std::shared_ptr<World> RayQueryScene::Impl::CreateWorld(VkDevice device, const l
     data.data.deviceAddress = base + offset;
     top.range.primitiveCount = static_cast<std::uint32_t>(instances.size());
     build.Add(device, allocator, world->top, top);
-    world->bytes = world->top.bytes;
-    for (const auto& entry : world->bottom) world->bytes += entry.second->bytes;
 
-    const VkDeviceSize alignment = limits.minAccelerationStructureScratchOffsetAlignment;
+    const auto alignment = build.alignment;
     build.scratch = lut::create_buffer(allocator, build.maxScratch + alignment,
         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, 0, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
     build.scratchAddress = (Address(device, build.scratch) + alignment - 1) & ~(alignment - 1);
@@ -337,7 +411,7 @@ void RayQueryScene::Impl::Bind(VkDevice device, const lut::Allocator& allocator,
     VkWriteDescriptorSetAccelerationStructureKHR top{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
     top.accelerationStructureCount = 1;
     top.pAccelerationStructures = &current->top.object.handle;
-    const VkDescriptorBufferInfo meshes{current->meshes.buffer, 0, VK_WHOLE_SIZE};
+    const VkDescriptorBufferInfo meshes{current->table->meshes.buffer, 0, VK_WHOLE_SIZE};
     const VkDescriptorBufferInfo pixels{frame.pixels.buffer, 0, VK_WHOLE_SIZE};
     const VkWriteDescriptorSet writes[]{
         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, &top, frame.set, 0, 0, 1, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR},
@@ -361,7 +435,8 @@ void RayQueryScene::Invalidate() {
 bool RayQueryScene::Prepare(const lut::VulkanWindow& window, const lut::Allocator& allocator,
     std::size_t slot, std::size_t frameCount, std::span<const RayQueryGeometry> geometry,
     std::span<const RenderBatch> candidates, VkExtent2D extent, RayQueryView mode,
-    const glm::mat4& viewProjection, glm::vec3 eye, RayQueryStatistics& stats, bool forLighting) {
+    const glm::mat4& viewProjection, glm::vec3 eye, RayQueryStatistics& stats, bool forLighting,
+    const RigidBatchChanges& changes, std::uint64_t geometryRevision) {
     const auto releaseSlot = [&] {
         if (!mImpl || slot >= mImpl->frames.size()) return;
         auto& frame = mImpl->frames[slot];
@@ -397,26 +472,15 @@ bool RayQueryScene::Prepare(const lut::VulkanWindow& window, const lut::Allocato
         impl.slot = slot;
         auto& frame = impl.frames.at(slot);
         frame.build.reset();
-        impl.keys.clear();
-        impl.batches.clear();
-        impl.keys.reserve(candidates.size());
-        for (const auto& batch : candidates) {
-            if (batch.isSkinned || batch.isPortalClone || batch.meshIndex >= geometry.size() ||
-                !geometry[batch.meshIndex].generation || !ValidTransform(batch.transform)) {
-                ++stats.skippedCount;
-                continue;
-            }
-            impl.keys.push_back({geometry[batch.meshIndex].generation, batch.entityId,
-                batch.meshIndex, batch.materialIndex, batch.transform});
-            impl.batches.push_back(&batch);
-        }
-        if (impl.keys.empty()) {
+        impl.UpdateInstances(geometry, candidates, changes, geometryRevision);
+        stats.skippedCount = static_cast<std::uint32_t>(candidates.size() - impl.batches.size());
+        if (impl.batches.empty()) {
             Invalidate();
             releaseSlot();
             stats.message = "No eligible rigid meshes.";
             return false;
         }
-        if (!impl.current || impl.current->keys != impl.keys) {
+        if (impl.layoutChanged || !impl.moved.empty()) {
             frame.build = std::make_unique<Build>();
             impl.current = impl.CreateWorld(window.device, allocator, geometry, *frame.build);
         }
@@ -430,10 +494,11 @@ bool RayQueryScene::Prepare(const lut::VulkanWindow& window, const lut::Allocato
         impl.params = {glm::inverse(viewProjection), glm::vec4(eye, 1.0f),
             {extent.width, extent.height, static_cast<std::uint32_t>(mode), 0}};
         stats.active = true;
-        stats.blasCount = static_cast<std::uint32_t>(impl.current->bottom.size());
-        stats.instanceCount = static_cast<std::uint32_t>(impl.keys.size());
-        stats.triangleCount = impl.current->triangles;
-        stats.bytes = impl.current->bytes;
+        const auto& table = *impl.current->table;
+        stats.blasCount = static_cast<std::uint32_t>(table.bottom.size());
+        stats.instanceCount = static_cast<std::uint32_t>(impl.batches.size());
+        stats.triangleCount = table.triangles;
+        stats.bytes = table.bytes + impl.current->top.bytes;
         if (frame.build) {
             stats.blasBuilds += frame.build->jobs.size() - 1;
             ++stats.tlasBuilds;
@@ -449,7 +514,8 @@ bool RayQueryScene::Prepare(const lut::VulkanWindow& window, const lut::Allocato
 }
 
 RayQueryScene::Inputs RayQueryScene::LightingInputs() const {
-    return {mImpl->current->top.object.handle, mImpl->current->meshes.buffer, mImpl->batches};
+    return {mImpl->current->top.object.handle, mImpl->current->table->meshes.buffer, mImpl->batches,
+        mImpl->moved, mImpl->layoutChanged, mImpl->materialsChanged};
 }
 
 bool RayQueryScene::DebugView() const { return mImpl->params.info.z != 0; }

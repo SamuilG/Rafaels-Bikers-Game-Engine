@@ -1,11 +1,12 @@
-# DDGI phase 6 · Diffuse sky lighting
+# DDGI · Large scenes and diffuse sky lighting
 
 Choose **Deferred**, leave the viewport in **Default** shading and set
 **Ray Query diagnostics → Ray view** to **Off**. In **Render Settings → Rendering**,
 enable **DDGI (world-space probes)**. Use **Show DDGI only** to inspect the
 indirect contribution. DDGI defaults to off. The editor saves lighting
 settings with the scene and keeps **Show probe markers** local to the viewport.
-Enable **Camera-following near grid** for higher probe density near the viewer.
+Large scenes automatically use a second, denser grid. For other scenes enable
+**Camera-following near grid** for more detail near the viewer.
 Disable **Adaptive probe updates** and **Rapid relight** for phase 4 behavior.
 To compare with phase 3, leave the near grid off and disable **Fast response**.
 For a phase 2 comparison, disable **Relocate probes**, **Classify probes**
@@ -15,6 +16,76 @@ DDGI replaces the screen-space diffuse bounce while active. The engine keeps
 the selected SSGI method and settings for immediate fallback. SSR, AO, specular
 IBL and direct lighting retain their existing roles. Turning DDGI off restores
 SSGI if it was enabled.
+
+## Large outdoor scenes
+
+With **Fit grid to scene** and **Adapt to large scenes** on, the renderer checks
+the original scene bounds. A span over 128 world units and a probe step over
+8 units on any axis trigger the following changes. Manual volumes and smaller
+scenes keep their previous behavior.
+
+* The fixed grid keeps the full horizontal footprint. To keep a single tower
+  from spreading every row into empty air, the renderer sorts mesh bounds by
+  bottom and top independently and trims the outer 2% at each end of the
+  height range. It leaves a guard cell where the original bounds permit.
+  With fewer than 50 valid bounds it retains the full height.
+* The near grid follows the camera with a step of
+  `min(fixed step, 8) × Near spacing` on each axis. The default gives at most
+  4 units. The panel shows the actual spacing of each grid. The two grids
+  share the existing update budget and use separate atlas slots.
+* As the camera crosses horizontal cells, nearby mesh bounds guide the height
+  of the near grid. This keeps probes close to streets while looking down from
+  above. The near grid can also shade an elevated surface beyond the fixed
+  grid. A distant isolated tower above both volumes receives the ordinary
+  diffuse IBL fallback when IBL is enabled. Long lighting rays still use the
+  original scene extent.
+* Placement limits each survey to 1.5 cells along its fastest-changing grid
+  axis. This prevents a long horizontal spacing from keeping distant probes
+  active high above a road. The receiver normal bias uses a step of at most
+  8 units, giving a maximum offset of 1.6 units at default bias.
+* Each probe keeps its ray directions across sweeps, including when the near
+  grid scrolls past it. Other grids rotate the directions between sweeps.
+  Geometry, visibility and lighting are still traced on scheduled updates.
+* **Sampled static emitters** counts compact regions of emissive geometry
+  that receive explicit visibility samples. This can exceed the number of
+  draw calls because a single mesh can contain many separated lamp heads.
+
+Disable **Adapt to large scenes** to restore the original automatic fit and
+manual near-grid toggle. Use **Clear DDGI history** after major geometry edits.
+
+Both Bikers levels retain SSGI at startup. When enabling DDGI with the supplied
+scene settings, **DDGI strength** is 2, **Sky Lighting Mode** is DDGI and
+**Sky Contribution** is 0.65. This lets shaded streets receive indirect sky
+light even when the directional light is off. Keep IBL on and allow several
+sweeps to settle. In **Show DDGI only** the sky background is black. For a
+matched lit reference keep DDGI enabled and set both **DDGI strength** and
+**Sky Contribution** to zero. This preserves the legacy diffuse IBL baseline.
+
+### Streetlights and small emitters
+
+At a spacing of several meters a small signal lens can fall between every
+probe ray. A single lucky hit can instead light most of a cell. On adapted
+large grids, the renderer samples compact static sources explicitly at the
+visible surface and at secondary hits. This keeps the light attached to its
+source when the near grid scrolls. **DDGI strength** scales the local result.
+**Multi-bounce** and **Feedback** control its subsequent reflections.
+
+The renderer groups nearby triangle centers within each static instance and
+uses world-space area and material emission to approximate each group with
+a disk. It uses a centroid visibility ray and a short transition at the
+source to account for closed bulbs and housings. This approximation can
+soften shadows near the fixture. The influence fades with distance and ends
+within 16 world units. A world-space hash grid lists the overlapping sources
+in each 8-unit cell. Material or layout changes and moving a static emitter
+rebuild this index. Moving ordinary props only changes the visibility query
+scene. Explicitly sampled emission is removed from that instance's probe-hit
+term to avoid counting the same source twice.
+
+Moving objects, emission textures, meshes with triangle edges over 2 units,
+and meshes that require more than 512 groups per instance keep ordinary
+probe-hit sampling. Very small features in these materials can still be
+missed. Manual volumes, smaller scenes and scenes with large-scene adaptation
+disabled keep the original probe sampling for all sources.
 
 ## Choosing the diffuse sky source
 
@@ -58,14 +129,16 @@ Changing the environment rotation, radiance clamp or geometry wakes the grid.
 | Rays per probe | 64 | Uniform sphere samples per update. Secondary shadow rays depend on visible lights. |
 | Probes per frame | 256 | Upper bound on updated probes. A coprime stride distributes updates across the volume. |
 | Fit grid to scene | On | Fits rigid geometry and tries the dominant mesh's yaw if that reduces the horizontal footprint by at least 10%. Manual center and size use world axes. |
+| Adapt to large scenes | On | Fits the vertical range and enables a dense near grid when automatic spacing is too large. |
 | DDGI strength | 1 | Scales local bounced light independently of the dedicated sky cache. |
 | Relocate probes | On | Tries to move embedded or near-surface probes into open space. |
 | Surface clearance | 0.12 | Target clearance in units of the smallest axis spacing, adjustable from 0.02 to 0.35. |
 | Classify probes | On | Skips lighting rays and shading for probes inside solids or far from any detected surface. |
 | Multiple diffuse bounces | On | Adds indirect lighting from the last filtered probe atlas at diffuse ray hits. |
 | Bounce feedback | 0.50 | Scales the returned diffuse light. Zero gives a single bounce. Maximum 0.85. |
-| Show probe markers | Off | Depth-tested markers. Cyan means active, orange relocated, red inactive and gray pending. White rims identify the near grid. |
-| Camera-following near grid | Off | Adds a scrolling grid inside the fixed grid. Both share the ray budget. |
+| Show probe markers | Off | Depth-tested markers. Cyan means active and orange relocated. White rims identify the near grid. |
+| Include inactive and pending probes | Off | Adds red inactive and gray pending slots to the viewport. Both marker controls are temporary. |
+| Camera-following near grid | Off | Manually adds a scrolling grid when large-scene adaptation is inactive. Both grids share the ray budget. |
 | Near spacing | 0.50 | Fraction of fixed-grid spacing, adjustable from 0.20 to 0.80. Smaller values concentrate probes closer to the eye. |
 | Near budget share | 0.50 | Fraction of scheduled updates for the near grid, adjustable from 0.20 to 0.80. Unused capacity on a small grid goes to the other grid. |
 | Fast response | On | Reduces reliance on old lighting or depth in affected directions during a scene change. |
@@ -80,16 +153,26 @@ Changing the environment rotation, radiance clamp or geometry wakes the grid.
 The default budget visits 1,536 probes in six frames with up to 16,384 primary
 rays per frame. At an even split the two grids visit 128 probes each per frame
 and need 12 frames for a full sweep of 3,072 cells. The default near grid adds
-about 2.27 MiB of probe data. A processed cell may be inactive. Placement costs at most 52
+about 2.27 MiB of probe data. Inactive cells still take a turn in the update
+queue but skip lighting rays. Placement costs at most 52
 extra rays per scheduled cell, or 13,312 per frame at the default budget.
 Static scenes reuse placement after the first sweep. A moving rigid object
 can trigger placement work every frame. The editor reads GPU counters a few
 frames later and excludes shadow rays from both ray counts. The memory figure
 covers the probe atlas, 16 bytes of placement data per cell, counters, ray
-scratch, frame uniforms and hit materials. The acceleration
+scratch, frame uniforms, hit materials and the optional emitter index. The acceleration
 structures, raster targets and resources retained by earlier submissions are
 separate. The probe update budget is independent of viewport size. The final
 gather scales with the internal render resolution.
+
+When measuring DDGI, separate startup from continuous updates. The first
+active frame builds mesh acceleration structures. A wait for that work can
+appear several frames later when the renderer reuses a frame slot. During
+play, moving rigid objects still require a TLAS build. Include **Ray Query
+build TLAS** in the GPU cost and compare CPU frame work with pass profiling
+off. The probe budget only affects probe passes. Measure **DDGI emitters**
+and **DDGI composite** separately. Both depend on the internal viewport size
+and still run as needed when the probe atlas is sleeping.
 
 **Clear DDGI history** also refits automatic bounds. Use it after changing the
 size of the scene. The base grid stays fixed while the camera or a rigid prop moves.
@@ -100,7 +183,8 @@ history. Switching placement, near-grid or bounce modes resets the full volume.
 ## Scrolling and convergence
 
 The near grid uses the same orientation as the fixed grid. Its center snaps
-to whole cells with a small dead band and stays within the fixed bounds.
+to whole cells with a small dead band. The original scene bounds guide the
+large-scene grid. Other near grids stay within the fixed bounds.
 Camera rotation leaves both grids in place. A toroidal index maps logical
 coordinates to persistent atlas slots. On translation, a compute pass retires
 only the incoming slabs before any shading reads them. A stable partition
@@ -116,7 +200,11 @@ The per-frame update budget applies across both levels. Blending and the
 extra atlas still have a cost, especially at high viewport resolution.
 
 Fast response tracks changes in light parameters, environment, hit materials
-and the ray scene. For one sweep of the slower grid after the last change, the
+and the ray scene. Rotation of a point light and specular-only edits leave
+diffuse history alone. On a large grid, moving a local light or aiming a
+spotlight wakes updates while preserving history throughout the city.
+Changing light color, intensity or range still triggers fast response.
+For one sweep of the slower grid after the last change, the
 integrator compares new and historical colors per direction. Strong changes
 reduce the lighting history weight. Geometry changes use a variance-aware
 distance test so a displaced surface can update its visibility more quickly.
@@ -169,10 +257,10 @@ trail and can temporarily reduce indirect light after large changes.
    Try the nearest exit or retreat from a nearby front face. Reject exterior
    moves through a second surface and offsets longer than 0.45 in grid units.
    Validate a candidate position with a second survey. The two surveys have
-   a range of 1.5 cell diagonals. With classification enabled, a probe still
+   a range of 1.5 cell diagonals outside large-scene mode. With classification enabled, a probe still
    inside or with no nearby hits sleeps until the next placement check.
-2. **DDGI trace** skips inactive probes. A
-   Fibonacci distribution rotates per probe and sweep. Hits use interpolated
+2. **DDGI trace** skips inactive probes. A Fibonacci distribution rotates per
+   probe, with additional rotation per sweep outside adapted large scenes. Hits use interpolated
    UVs, 16 × 16 linear material samples and per-entity overrides. Direct lighting
    uses directional, point and spot lights with visibility rays. In legacy
    mode hits can also reflect diffuse IBL or emit light and misses return zero.
@@ -193,16 +281,23 @@ trail and can temporarily reduce indirect light after large changes.
    visibility in both directions. The unfiltered history stays separate.
    The optional sky planes share the same directions, distance moments and
    spatial weights. Alpha stores direct sky visibility without bounced light.
-4. **DDGI composite** reconstructs world position from the current jittered
+4. **DDGI emitters** reuses the ray scratch after integration and readback.
+   When the index is populated, the pass evaluates nearby emitters using
+   the current G-buffer and the full rigid ray scene, including offscreen
+   blockers. It computes one sample per 2–6 pixels on each axis depending
+   on viewport height. Sky-only views and zero strength skip this pass.
+5. **DDGI composite** reconstructs world position from the current jittered
    G-buffer. It blends the eight cell corners using trilinear, receiver-facing
-   and variance-based visibility weights. The result is multiplied by the
+   and variance-based visibility weights. It reconstructs the optional emitter
+   term with four depth- and normal-weighted taps. The result is multiplied by the
    receiver's diffuse response and combined with the existing HDR scene before
    transparency and tone mapping. Optional probe markers draw in this pass.
    During sky takeover the main opaque lighting pass defers the front diffuse
    environment lobe to this composite. It blends the sky cache with the legacy
    irradiance cube once, before screen-space AO. The first fixed sweep keeps
    legacy diffuse lighting and the second fades in the probe sky. Uncovered
-   surfaces retain IBL. A dark, classified cell remains dark. A newly scrolled
+   surfaces retain IBL. Large scenes derive sky coverage from active corners,
+   including fully dark samples. Inactive corners lack a sky estimate. A newly scrolled
    near cell uses the fixed grid while its history fills in.
 
 This implementation uses up to two grids for the main Deferred viewport. Forward
@@ -224,6 +319,15 @@ nonzero feedback, convergence, marker visibility, live slider edits, a moving
 wall with embedded probes, offscreen red and blue emission, a small update
 budget, manual bounds, history reset, SSGI restoration and a separate
 process with `STEER_DISABLE_RAY_QUERY=1`.
+The large-scene case adds distant meshes and an isolated height outlier.
+It checks the fixed and near spacing, scrolling, the shared ray budget and
+the return to the original grid after opting out. It also measures the
+stationary view under a green point light while a remote mesh moves for
+two sweeps, then checks that removing the light changes the image.
+The emitter test uses two small lights in a single mesh and compares symmetric
+floor patches. A blocker must darken just one patch. Moving the lights, returning
+them and editing their emission exercise index invalidation. A CPU test covers
+dim emission, texture offsets and routing to ordinary probe hits.
 Captures and per-pass GPU timestamps are under
 `Intermediate/Diagnostics/ray-query-integration/hardware/`.
 Compare `*-ddgi-sky-authored-legacy.png` with the corresponding `ddgi`,
@@ -236,6 +340,8 @@ invariance of the visibility view, dual-grid sleep and wake, and grid fallback.
 The Color Room test temporarily removes and restores the ceiling in memory and
 checks sky visibility on the same part of the floor.
 
+The Color Room benchmark fixes the camera, environment intensity at 0.57
+and diffuse intensity at 0.18 to keep the spacing comparison reproducible.
 The Main benchmark fixes diffuse IBL at 0.24, volumetric density at 0.007 and
 scattering strength at 0.42 for comparisons with earlier runs. For scenes
 with DDGI enabled, the `authored` and `authored-base` captures instead use the

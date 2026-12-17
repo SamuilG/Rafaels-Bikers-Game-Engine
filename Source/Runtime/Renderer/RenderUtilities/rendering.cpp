@@ -206,6 +206,7 @@ void record_commands(
 	VkPipelineLayout skyboxPipeLayout,
 	VkDescriptorSet skyboxDescSet,
 	VkBuffer skyboxVBO,
+	float backgroundEv,
 	bool aPortalEnabled,
 	glsl::SceneUniform const* aPortalSceneUniform,
 	PortalNestedViews const* aPortalNestedViews,
@@ -1522,6 +1523,7 @@ void record_commands(
 			vkCmdSetViewport(aCmdBuff, 0, 1, &portalVp);
 			vkCmdSetScissor(aCmdBuff, 0, 1, &portalScissor);
 			vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, skyboxPipeLayout, 0, 1, &skyboxDescSet, 0, nullptr);
+			vkCmdPushConstants(aCmdBuff, skyboxPipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(backgroundEv), &backgroundEv);
 			VkDeviceSize offsets[1] = { 0 };
 			vkCmdBindVertexBuffers(aCmdBuff, 0, 1, &skyboxVBO, offsets);
 			vkCmdDraw(aCmdBuff, 36, 1, 0, 0);
@@ -1933,6 +1935,7 @@ void record_commands(
 
 			// 缁戝畾澶╃┖鐩掔殑绠＄嚎甯冨眬鍜屾弿杩扮锛屽崰鐢?Set 0
 			vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, skyboxPipeLayout, 0, 1, &skyboxDescSet, 0, nullptr);
+			vkCmdPushConstants(aCmdBuff, skyboxPipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(backgroundEv), &backgroundEv);
 			VkDeviceSize offsets[1] = { 0 };
 			vkCmdBindVertexBuffers(aCmdBuff, 0, 1, &skyboxVBO, offsets);
 

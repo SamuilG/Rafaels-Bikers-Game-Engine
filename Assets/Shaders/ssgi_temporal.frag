@@ -12,7 +12,7 @@ layout(location = 1) out vec4 guide;
 // GI history samples lie on full-resolution pixels 1, 3, 5, ... . Rounding
 // projected UVs to 2x2 blocks shifts the history by a whole texel under +0.5
 // pixel jitter. Interpolate about the actual centers and validate each tap.
-float sampleHistory(ivec2 pixel, vec4 motion, vec4 surface, out vec4 signal) {
+float sampleHistory(ivec2 pixel, vec4 motion, vec4 surface, out vec4 signal, out float trust) {
     vec2 size = vec2(ssgiSize());
     vec2 p = vec2(pixel) + motion.xy * size;
     if (!(motion.w >= 0.5 && motion.z > 0.0) ||
@@ -22,6 +22,7 @@ float sampleHistory(ivec2 pixel, vec4 motion, vec4 surface, out vec4 signal) {
     vec2 f = fract(grid);
     float tolerance = max(0.035, motion.z * 0.025);
     vec4 sum = vec4(0.0);
+    trust = 0.0;
     float support = 0.0;
     for (int y = 0; y <= 1; ++y) for (int x = 0; x <= 1; ++x) {
         vec2 bilinear = mix(1.0 - f, f, vec2(x, y));
@@ -31,10 +32,13 @@ float sampleHistory(ivec2 pixel, vec4 motion, vec4 surface, out vec4 signal) {
         vec4 old = texelFetch(historyGuide, tap, 0);
         if (old.w <= 0.0 || dot(surface.xyz, old.xyz) < 0.85 ||
             abs(motion.z - old.w) > tolerance) continue;
-        sum += texelFetch(history, tap, 0) * w;
+        vec4 stored = texelFetch(history, tap, 0);
+        sum += historyLight(stored) * w;
+        trust += historyTrust(stored.a) * w;
         support += w;
     }
     signal = sum / max(support, 1e-5);
+    trust /= max(support, 1e-5);
     return smoothstep(0.0, 0.5, support);
 }
 
@@ -47,13 +51,14 @@ void main() {
     resolved = current;
     if (rcDebugView() != 0) return;
     bool adaptive = adaptiveSampling();
-    if (adaptive) resolved.a = 0.0;
+    if (adaptive && !screenSky()) resolved.a = 0.0;
     if (guide.w <= 0.0 || (ssgi.flags & ssgiHistoryValid) == 0u) return;
 
     vec4 motion = texelFetch(motionVectors, pixel, 0);
     vec4 previousSignal;
     if (usesRc() && ssgi.viewAxes[1].w <= 0.0) return;
-    float confidence = sampleHistory(pixel, motion, guide, previousSignal);
+    float previousTrust;
+    float confidence = sampleHistory(pixel, motion, guide, previousSignal, previousTrust);
     if (confidence <= 0.0) return;
 
     vec4 low = current;
@@ -116,7 +121,8 @@ void main() {
         // visible geometry and quickly restores the full trace budget.
         vec3 correction = abs(previousSignal.rgb - previousValue.rgb);
         bool agrees = all(lessThanEqual(correction, vec3(0.005) + high.rgb * 0.15));
-        resolved.a = speedSquared <= ssgiStableSpeedSquared
-            ? clamp(previousSignal.a + (agrees ? 0.25 : -0.5), 0.0, 1.0) : 0.0;
+        float trust = speedSquared <= ssgiStableSpeedSquared
+            ? clamp(previousTrust + (agrees ? 0.25 : -0.5), 0.0, 1.0) : 0.0;
+        resolved.a = screenSky() ? 2.0 * round(4.0 * trust) + clamp(resolved.a, 0.0, 1.0) : trust;
     }
 }

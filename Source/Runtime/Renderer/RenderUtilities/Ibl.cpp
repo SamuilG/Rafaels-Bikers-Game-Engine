@@ -6,6 +6,7 @@
 #include <array>
 #include <bit>
 #include <filesystem>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -103,7 +104,7 @@ lut::Pipeline makePipeline(const lut::VulkanContext& context, VkPipelineLayout l
     return lut::Pipeline(context.device, pipeline);
 }
 
-void barrier(VkCommandBuffer command, VkImage image, uint32_t levels, uint32_t layers, bool ready) {
+void barrier(VkCommandBuffer command, VkImage image, uint32_t levels, uint32_t face, bool ready) {
     VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     b.oldLayout = ready ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
     b.newLayout = ready ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -111,23 +112,81 @@ void barrier(VkCommandBuffer command, VkImage image, uint32_t levels, uint32_t l
     b.dstAccessMask = ready ? VK_ACCESS_SHADER_READ_BIT : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     b.image = image;
-    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, layers};
+    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, face, 1};
     vkCmdPipelineBarrier(command, ready ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
         // The diffuse environment is sampled by both PBR fragments and DDGI compute.
         ready ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
 }
 }
 
-IblResources create_ibl_resources(const labut2::VulkanContext& context, const labut2::Allocator& allocator,
-    VkCommandPool commandPool, VkImageView sourceCube, const char* shaderDirectory, const IblBakeSettings& settings) {
-    if (!sourceCube || !std::has_single_bit(settings.prefilterSize) || !settings.irradianceSize || !settings.brdfSize ||
-        !settings.environmentSamples || !settings.brdfSamples)
-        throw labut2::Error("Invalid IBL bake settings or source cubemap");
+struct IblBakeJob::State {
+    VkDevice device{};
+    VkQueue queue{};
+    VkCommandPool commandPool{};
+    std::array<VkCommandBuffer, 6> commands{};
+    std::uint32_t submitted = 0;
+    bool inFlight = false;
+    labut2::Fence fence;
     IblResources result;
+    labut2::DescriptorSetLayout descriptorLayout;
+    labut2::PipelineLayout pipelineLayout;
+    labut2::Pipeline pipeline;
+    labut2::DescriptorPool pool;
+    std::vector<labut2::ImageView> faceViews;
+
+    ~State() {
+        // A superseded job may be destroyed before all faces are submitted.
+        if (inFlight) vkWaitForFences(device, 1, &fence.handle, VK_TRUE, UINT64_MAX);
+        if (commands.front()) vkFreeCommandBuffers(device, commandPool, uint32_t(commands.size()), commands.data());
+    }
+
+    bool CompletedSubmission(bool wait) {
+        if (!inFlight) return true;
+        const auto status = wait ? vkWaitForFences(device, 1, &fence.handle, VK_TRUE, UINT64_MAX)
+                                 : vkGetFenceStatus(device, fence.handle);
+        if (status == VK_NOT_READY) return false;
+        check(status, "IBL completion");
+        inFlight = false;
+        return true;
+    }
+
+    bool Advance(bool wait) {
+        do {
+            if (!CompletedSubmission(wait)) return false;
+            if (submitted == commands.size()) return true;
+            if (submitted) check(vkResetFences(device, 1, &fence.handle), "IBL fence reset");
+            VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+            // During hot reload, leave room for a frame between faces. The
+            // synchronous startup path can submit all remaining work at once.
+            submit.commandBufferCount = wait ? uint32_t(commands.size()) - submitted : 1u;
+            submit.pCommandBuffers = commands.data() + submitted;
+            check(vkQueueSubmit(queue, 1, &submit, fence.handle), "IBL submission");
+            inFlight = true;
+            submitted += submit.commandBufferCount;
+        } while (wait);
+        return false;
+    }
+};
+
+IblBakeJob::~IblBakeJob() = default;
+IblBakeJob::IblBakeJob(IblBakeJob&&) noexcept = default;
+IblBakeJob& IblBakeJob::operator=(IblBakeJob&&) noexcept = default;
+
+IblBakeJob::IblBakeJob(const labut2::VulkanContext& context, const labut2::Allocator& allocator,
+    VkCommandPool commandPool, VkImageView sourceCube, bool bakeBrdf, const char* shaderDirectory,
+    const IblBakeSettings& settings) : state_(std::make_unique<State>()) {
+    if (!sourceCube || !std::has_single_bit(settings.prefilterSize) || !settings.irradianceSize ||
+        !settings.environmentSamples || (bakeBrdf && (!settings.brdfSize || !settings.brdfSamples)))
+        throw labut2::Error("Invalid IBL bake settings or source cubemap");
+    auto& state = *state_;
+    state.device = context.device;
+    state.queue = context.graphicsQueue;
+    state.commandPool = commandPool;
+    auto& result = state.result;
     result.prefilteredMipLevels = std::bit_width(settings.prefilterSize);
     result.prefilteredEnvMap = makeImage(context, allocator, settings.prefilterSize, result.prefilteredMipLevels, true);
     result.irradianceMap = makeImage(context, allocator, settings.irradianceSize, 1, true);
-    result.brdfLut = makeImage(context, allocator, settings.brdfSize, 1, false);
+    if (bakeBrdf) result.brdfLut = makeImage(context, allocator, settings.brdfSize, 1, false);
 
     VkSamplerCreateInfo samplerInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     samplerInfo.magFilter = samplerInfo.minFilter = VK_FILTER_LINEAR;
@@ -144,7 +203,7 @@ IblResources create_ibl_resources(const labut2::VulkanContext& context, const la
     descriptorInfo.pBindings = &binding;
     VkDescriptorSetLayout rawLayout{};
     check(vkCreateDescriptorSetLayout(context.device, &descriptorInfo, nullptr, &rawLayout), "IBL descriptor layout");
-    labut2::DescriptorSetLayout descriptorLayout(context.device, rawLayout);
+    state.descriptorLayout = labut2::DescriptorSetLayout(context.device, rawLayout);
     struct BakeParams { int32_t face, mode; float roughness; uint32_t sampleCount; float size; };
     static_assert(sizeof(BakeParams) == 20);
     VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(BakeParams)};
@@ -155,8 +214,8 @@ IblResources create_ibl_resources(const labut2::VulkanContext& context, const la
     layoutInfo.pPushConstantRanges = &push;
     VkPipelineLayout rawPipelineLayout{};
     check(vkCreatePipelineLayout(context.device, &layoutInfo, nullptr, &rawPipelineLayout), "IBL pipeline layout");
-    labut2::PipelineLayout pipelineLayout(context.device, rawPipelineLayout);
-    auto pipeline = makePipeline(context, rawPipelineLayout, shaderDirectory);
+    state.pipelineLayout = labut2::PipelineLayout(context.device, rawPipelineLayout);
+    state.pipeline = makePipeline(context, rawPipelineLayout, shaderDirectory);
     VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
     VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     poolInfo.maxSets = 1;
@@ -164,7 +223,7 @@ IblResources create_ibl_resources(const labut2::VulkanContext& context, const la
     poolInfo.pPoolSizes = &poolSize;
     VkDescriptorPool rawPool{};
     check(vkCreateDescriptorPool(context.device, &poolInfo, nullptr, &rawPool), "IBL descriptor pool");
-    labut2::DescriptorPool pool(context.device, rawPool);
+    state.pool = labut2::DescriptorPool(context.device, rawPool);
     VkDescriptorSetAllocateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     setInfo.descriptorPool = rawPool;
     setInfo.descriptorSetCount = 1;
@@ -180,28 +239,27 @@ IblResources create_ibl_resources(const labut2::VulkanContext& context, const la
     vkUpdateDescriptorSets(context.device, 1, &write, 0, nullptr);
 
     // Keep per-face attachment views alive until the submitted bake completes.
-    std::vector<labut2::ImageView> faceViews;
-    faceViews.reserve(result.prefilteredMipLevels * 6 + 7);
-    struct CommandOwner {
-        VkDevice device; VkCommandPool pool; VkCommandBuffer command{};
-        ~CommandOwner() { if (command) vkFreeCommandBuffers(device, pool, 1, &command); }
-    } owner{context.device, commandPool};
+    state.faceViews.reserve(result.prefilteredMipLevels * 6 + 7);
+    VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    VkFence fence{};
+    check(vkCreateFence(context.device, &fenceInfo, nullptr, &fence), "IBL fence");
+    state.fence = labut2::Fence(context.device, fence);
     VkCommandBufferAllocateInfo commandInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     commandInfo.commandPool = commandPool;
     commandInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    commandInfo.commandBufferCount = 1;
-    check(vkAllocateCommandBuffers(context.device, &commandInfo, &owner.command), "IBL command buffer");
-    VkCommandBuffer command = owner.command;
+    commandInfo.commandBufferCount = uint32_t(state.commands.size());
+    check(vkAllocateCommandBuffers(context.device, &commandInfo, state.commands.data()), "IBL command buffers");
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    check(vkBeginCommandBuffer(command, &begin), "IBL recording");
-    vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.handle);
-    vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, rawPipelineLayout, 0, 1, &set, 0, nullptr);
-    auto bake = [&](const labut2::ImageWithView& image, uint32_t size, uint32_t levels, int32_t mode, uint32_t layers, uint32_t samples) {
-        barrier(command, image.image, levels, layers, false);
-        for (uint32_t mip = 0; mip < levels; ++mip) {
-            uint32_t extent = std::max(size >> mip, 1u);
-            for (uint32_t face = 0; face < layers; ++face) {
+    for (uint32_t face = 0; face < state.commands.size(); ++face) {
+        VkCommandBuffer command = state.commands[face];
+        check(vkBeginCommandBuffer(command, &begin), "IBL recording");
+        vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, state.pipeline.handle);
+        vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, rawPipelineLayout, 0, 1, &set, 0, nullptr);
+        auto bake = [&](const labut2::ImageWithView& image, uint32_t size, uint32_t levels, int32_t mode, uint32_t samples) {
+            barrier(command, image.image, levels, face, false);
+            for (uint32_t mip = 0; mip < levels; ++mip) {
+                uint32_t extent = std::max(size >> mip, 1u);
                 VkImageViewCreateInfo viewInfo{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
                 viewInfo.image = image.image;
                 viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
@@ -209,7 +267,7 @@ IblResources create_ibl_resources(const labut2::VulkanContext& context, const la
                 viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, mip, 1, face, 1};
                 VkImageView view{};
                 check(vkCreateImageView(context.device, &viewInfo, nullptr, &view), "IBL attachment view");
-                faceViews.emplace_back(context.device, view);
+                state.faceViews.emplace_back(context.device, view);
                 VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
                 attachment.imageView = view;
                 attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -230,17 +288,34 @@ IblResources create_ibl_resources(const labut2::VulkanContext& context, const la
                 vkCmdDraw(command, 3, 1, 0, 0);
                 vkCmdEndRendering(command);
             }
-        }
-        barrier(command, image.image, levels, layers, true);
-    };
-    bake(result.prefilteredEnvMap, settings.prefilterSize, result.prefilteredMipLevels, 0, 6, settings.environmentSamples);
-    bake(result.irradianceMap, settings.irradianceSize, 1, 1, 6, settings.environmentSamples);
-    bake(result.brdfLut, settings.brdfSize, 1, 2, 1, settings.brdfSamples);
-    check(vkEndCommandBuffer(command), "IBL recording end");
-    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    submit.commandBufferCount = 1;
-    submit.pCommandBuffers = &command;
-    check(vkQueueSubmit(context.graphicsQueue, 1, &submit, VK_NULL_HANDLE), "IBL submission");
-    check(vkQueueWaitIdle(context.graphicsQueue), "IBL completion");
+            barrier(command, image.image, levels, face, true);
+        };
+        bake(result.prefilteredEnvMap, settings.prefilterSize, result.prefilteredMipLevels, 0, settings.environmentSamples);
+        bake(result.irradianceMap, settings.irradianceSize, 1, 1, settings.environmentSamples);
+        if (bakeBrdf && face == 0) bake(result.brdfLut, settings.brdfSize, 1, 2, settings.brdfSamples);
+        check(vkEndCommandBuffer(command), "IBL recording end");
+    }
+    state.Advance(false);
+}
+
+bool IblBakeJob::Poll() {
+    if (!state_) throw labut2::Error("IBL job already consumed");
+    return state_->Advance(false);
+}
+
+bool IblBakeJob::CanDiscard() const {
+    return !state_ || state_->CompletedSubmission(false);
+}
+
+IblResources IblBakeJob::Finish() {
+    if (!state_) throw labut2::Error("IBL job already consumed");
+    state_->Advance(true);
+    auto result = std::move(state_->result);
+    state_.reset();
     return result;
+}
+
+IblResources create_ibl_resources(const labut2::VulkanContext& context, const labut2::Allocator& allocator,
+    VkCommandPool commandPool, VkImageView sourceCube, const char* shaderDirectory, const IblBakeSettings& settings) {
+    return IblBakeJob(context, allocator, commandPool, sourceCube, true, shaderDirectory, settings).Finish();
 }

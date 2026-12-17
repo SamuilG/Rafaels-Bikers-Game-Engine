@@ -22,7 +22,12 @@ The SSGI, SSR and lighting settings are independent of this diagnostic.
   Reusing a released mesh slot cannot alias the previous upload. A top-level
   acceleration structure (TLAS) holds one instance per eligible render batch.
   Camera movement and changing between active views reuse the structures.
-  Rigid transform or visibility changes refresh the instance list and TLAS.
+  The rigid snapshot records changed slots while comparing live entity data.
+  For transform-only updates the renderer patches those matrices in the CPU
+  instance array and uploads a private copy for the new TLAS. In-flight frames
+  share the immutable BLAS lookup and mesh buffer. Material overrides update
+  the DDGI hit table independently. Changes to mesh uploads, visibility, slot
+  order or eligibility and gaps in the snapshot sequence trigger a full refresh.
 - Meshes are two-sided, solid triangles, including alpha masks. Skinned geometry,
   portal clones and procedural surfaces outside the rigid mesh stream are excluded.
   Rays have a range of 5,000 world units. This phase does not shade hit materials,
@@ -32,6 +37,10 @@ The SSGI, SSR and lighting settings are independent of this diagnostic.
   addresses during upload. The first active frame creates the pipelines and builds
   the acceleration structures. With DDGI and diagnostics off there are no build or trace
   passes. In-flight frames release their references after the corresponding fences.
+- Independent BLAS builds use disjoint, aligned scratch ranges. Each build
+  call handles up to 256 meshes within a 16 MiB scratch budget. A single
+  larger build gets the space it needs. A barrier protects scratch reuse
+  between batches. The TLAS builds separately after the final BLAS batch.
 - **AS memory** counts the current TLAS and cached BLAS storage only. Additional
   allocations include build scratch, instance data, descriptors and a packed
   four-byte output per viewport pixel per frame slot. The frame graph reports

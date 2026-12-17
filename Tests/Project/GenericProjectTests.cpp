@@ -102,6 +102,14 @@ static void ValidateDocuments() {
     bad([](Json& j) { j[kSceneRenderSettings]["gtaoThickness"] = 1; }, "accepted an out-of-range GTAO thickness");
     bad([](Json& j) { j[kSceneRenderSettings]["gtaoMaxRadiusPixels"] = 257; }, "accepted an out-of-range GTAO screen radius");
     bad([](Json& j) { j[kSceneRenderSettings]["ssgi"]["method"] = 3; }, "accepted an unknown GI method");
+    bad([](Json& j) { j[kSceneRenderSettings]["ssgi"]["skyMode"] = -1; }, "accepted negative SSGI sky mode");
+    bad([](Json& j) { j[kSceneRenderSettings]["ssgi"]["skyMode"] = 2; }, "accepted unknown SSGI sky mode");
+    bad([](Json& j) { j[kSceneRenderSettings]["ssgi"]["skyMode"] = "1"; }, "accepted string SSGI sky mode");
+    bad([](Json& j) { j[kSceneRenderSettings]["ssgi"]["skyIntensity"] = -0.01; }, "accepted negative SSGI sky intensity");
+    bad([](Json& j) { j[kSceneRenderSettings]["ssgi"]["skyIntensity"] = 8.01; }, "accepted excessive SSGI sky intensity");
+    bad([](Json& j) { j[kSceneRenderSettings]["ssgi"]["skyContribution"] = false; }, "accepted boolean SSGI sky contribution");
+    bad([](Json& j) { j[kSceneRenderSettings]["ssgi"]["skyContribution"] = -0.01; }, "accepted negative SSGI sky contribution");
+    bad([](Json& j) { j[kSceneRenderSettings]["ssgi"]["skyContribution"] = 1.01; }, "accepted excessive SSGI sky contribution");
     bad([](Json& j) { j[kSceneRenderSettings]["ssgi"]["rc"]["cascadeCount"] = 0; }, "accepted an empty cascade chain");
     bad([](Json& j) { j[kSceneRenderSettings]["ssgi"]["rc"]["cascadeCount"] = 6; }, "accepted too many cascades");
     bad([](Json& j) { j[kSceneRenderSettings]["ssgi"]["rc"]["probeSpacing"] = 6; }, "accepted unsupported probe spacing");
@@ -119,6 +127,7 @@ static void ValidateDocuments() {
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["hysteresis"] = 1; }, "accepted frozen DDGI history");
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["center"] = {0, 1}; }, "accepted a malformed DDGI center");
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["size"] = {10, 0, 4}; }, "accepted a zero DDGI volume");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["adaptLargeScenes"] = 1; }, "accepted numeric large-scene adaptation");
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["relocation"] = "false"; }, "accepted string DDGI relocation");
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["classification"] = 0; }, "accepted numeric DDGI classification");
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["multiBounce"] = 1; }, "accepted numeric DDGI multi-bounce");
@@ -148,6 +157,12 @@ static void ValidateDocuments() {
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["skyRadianceClamp"] = 0; }, "accepted zero sky radiance clamp");
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["skyRadianceClamp"] = 101; }, "accepted excessive sky radiance clamp");
     bad([](Json& j) { j[kSceneRenderSettings]["environment"]["tint"] = {1, 1}; }, "accepted a malformed IBL tint");
+    bad([](Json& j) { j[kSceneRenderSettings]["environment"]["backgroundEv"] = 8.1; }, "accepted high background EV");
+    bad([](Json& j) { j[kSceneRenderSettings]["environment"]["backgroundEv"] = -8.1; }, "accepted low background EV");
+    bad([](Json& j) { j[kSceneRenderSettings]["environment"]["skyboxAsset"] = 1; }, "accepted numeric skybox path");
+    for (const auto* path : {"../sky.png", "/sky.png", "D:/sky.hdr", "Skybox/../a.png", "Skybox/./a.png",
+            "Skybox//a.jpg", "Skybox\\a.hdr", "Assets/Skybox/a.jpeg", "Skybox/a.txt", "Skybox/a:sky.png"})
+        bad([&](Json& j) { j[kSceneRenderSettings]["environment"]["skyboxAsset"] = path; }, "accepted invalid skybox path");
     bad([](Json& j) { j[kSceneRenderSettings]["volumetricLighting"]["anisotropy"] = 1; },
         "accepted out-of-range volumetric scattering anisotropy");
     bad([](Json& j) { j[kSceneRenderSettings]["volumetricLighting"]["stepCount"] = 16.5; },
@@ -155,6 +170,11 @@ static void ValidateDocuments() {
     auto legacyRendering = valid;
     legacyRendering[kSceneRenderSettings] = {{"bloomExposure", 1.0}};
     const auto legacySettings = ReadSceneRenderSettings(legacyRendering);
+    Require(legacySettings && legacySettings->environment.backgroundEv == 0 &&
+        legacySettings->environment.skyboxAsset.empty(), "legacy scenes changed sky brightness or automatic selection");
+    const auto legacyEnvironment = SerializeRenderSettings(*legacySettings).at("environment");
+    Require(!legacyEnvironment.contains("skyboxAsset") && !legacyEnvironment.contains("backgroundEv"),
+        "default sky settings changed the existing serialized format");
     Require(legacySettings && legacySettings->gpuInstancingEnabled, "Existing scenes should enable rigid instancing by default");
     auto direct = *legacySettings;
     Require(direct.hlodEnabled && direct.hlodPixelError == 2.0f, "Existing scenes should use default spatial HLOD");
@@ -185,7 +205,7 @@ static void ValidateDocuments() {
     Require(partialDdgi.ddgi.relocation && partialDdgi.ddgi.classification && partialDdgi.ddgi.multiBounce &&
         partialDdgi.ddgi.feedback == 0.5f && partialDdgi.ddgi.clearance == 0.12f && !partialDdgi.ddgi.showProbes,
         "existing DDGI scenes must use the default placement and feedback settings");
-    Require(!partialDdgi.ddgi.nearField && partialDdgi.ddgi.nearScale == 0.5f &&
+    Require(partialDdgi.ddgi.adaptLargeScenes && !partialDdgi.ddgi.nearField && partialDdgi.ddgi.nearScale == 0.5f &&
         partialDdgi.ddgi.nearBudget == 0.5f && partialDdgi.ddgi.fastResponse,
         "existing DDGI scenes must default to one grid with fast response");
     Require(partialDdgi.ddgi.adaptiveUpdates && partialDdgi.ddgi.convergenceThreshold == 0.025f &&
@@ -219,6 +239,18 @@ static void ValidateDocuments() {
     const auto rc = DeserializeRenderSettings({{"ssgi", {{"method", 2}, {"rc", {{"cascadeCount", 1}}}}}}).ssgi;
     Require(rc.method == ScreenSpaceGiMethod::RadianceCascades && rc.rc == RadianceCascadeSettings{.cascadeCount = 1},
         "partial RC configuration lost its defaults");
+    for (const auto& gi : {slices, march, rc}) {
+        Require(gi.skyMode == SsgiSkyMode::LegacyIbl && gi.skyIntensity == 1.f && gi.skyContribution == 1.f &&
+            !gi.SkyActive() && !gi.DebugOnly(), "existing SSGI scenes must preserve legacy diffuse IBL");
+    }
+    for (bool upper : {false, true}) {
+        const auto sky = DeserializeRenderSettings({{"ssgi", {{"skyMode", 1}, {"skyIntensity", upper ? 8 : 0},
+            {"skyContribution", upper ? 1 : 0}}}});
+        Require(sky.ssgi.skyMode == SsgiSkyMode::Ssgi && sky.ssgi.SkyActive() == upper &&
+            sky.ssgi.skyIntensity == (upper ? 8.f : 0.f) && sky.ssgi.skyContribution == (upper ? 1.f : 0.f) &&
+            DeserializeRenderSettings(SerializeRenderSettings(sky)).ssgi == sky.ssgi,
+            "SSGI sky settings must preserve both endpoints");
+    }
     Require(legacySettings && legacySettings->shadowMapResolution == 4096, "legacy scenes must retain 4096 shadow maps");
     Require(ValidatedShadowMapResolution(0) == 4096 && ValidatedShadowMapResolution(8192) == 4096,
         "unsupported runtime shadow map sizes must fall back to 4096");
@@ -317,6 +349,57 @@ static void ValidateDocuments() {
     std::puts("PASS scene schema: identity, hierarchy, matrix, camera and resource-reference validation");
 }
 
+static void SkyboxAssets() {
+    Fixture fixture;
+    const auto assets = fixture.root / "source/Assets";
+    const auto file = fixture.root / "saved/Sky.steerproj";
+    Write(assets / "Skybox/StandardCubeMap.png", "default");
+    Write(assets / "Skybox/Main.png", "main");
+    const auto source = fixture.root / fs::u8path("external/清晨.HDR");
+    Write(source, "hdr fixture for resource path tests");
+    const auto imported = asset_import::ImportFile(source, assets, assets / "Skybox");
+    const std::string asset = "Skybox/清晨.HDR";
+    Require(ResolveSkyboxAsset(assets, asset) == fs::canonical(imported), "HDR import failed to resolve a Unicode name");
+    for (const auto* path : {"a.HDR", "a.pNg", "a.Jpg", "a.JPEG"}) ValidateSkyboxAsset(path);
+    auto document = Document();
+    RenderSettings settings;
+    settings.environment.backgroundEv = -1.75f;
+    document[kSceneRenderSettings] = SerializeRenderSettings(settings);
+    const auto project = project_storage::Save(file, assets, document);
+    const auto [copy, pinned] = project_storage::SaveSceneAs(project, project.assetRoot, "main", "Sky copy", document);
+    const auto copied = copy.ReadScene(copy.scenes.back().id);
+    Require(pinned == "Skybox/Main.png" && ReadSceneRenderSettings(copied)->environment.skyboxAsset == pinned &&
+        copy.ReadScene("main") == document, "Save Scene As lost the filename-based sky or edited the original");
+    settings.environment.skyboxAsset = asset;
+    SkyboxStatus status{"Skybox/Main.png", {}, true, {}};
+    const auto pending = SettingsForSave(settings, status);
+    Require(pending.environment.skyboxAsset.empty() && pending.environment.backgroundEv == -1.75f &&
+        settings.environment.skyboxAsset == asset, "pending selection changed the saved automatic sky or the live selection");
+    status.activeSelection = status.activeAsset;
+    Require(SettingsForSave(settings, status).environment.skyboxAsset == status.activeAsset,
+        "pending selection replaced a published explicit sky");
+    status.loading = false;
+    Require(SettingsForSave(settings, status) == settings, "published skybox was not saved");
+    document[kSceneRenderSettings] = SerializeRenderSettings(settings);
+    const auto [explicitCopy, unchanged] = project_storage::SaveSceneAs(copy, copy.assetRoot, "main", "Dawn", document);
+    const auto id = explicitCopy.scenes.back().id;
+    Require(unchanged.empty() && ReadSceneRenderSettings(explicitCopy.ReadScene(id)) == settings,
+        "Save Scene As changed an explicit HDR environment or EV");
+    const auto exported = project_storage::Save(fixture.root / "saved/Export.steerproj", explicitCopy.assetRoot,
+        document, &explicitCopy, id);
+    Require(Read(ResolveSkyboxAsset(exported.assetRoot, asset)) == Read(source) &&
+        ReadSceneRenderSettings(exported.ReadScene(id)) == settings, "Save Project As did not package an explicit skybox");
+    const auto path = ResolveSkyboxAsset(exported.assetRoot, asset);
+    Write(path, "");
+    Reject([&] { exported.ReadScene(id); }, "accepted empty skybox");
+    fs::remove(path);
+    Reject([&] { exported.ReadScene(id); }, "accepted missing skybox");
+    std::error_code error;
+    fs::create_symlink(source, path, error);
+    if (!error) Reject([&] { exported.ReadScene(id); }, "accepted skybox symlink outside the project");
+    std::puts("PASS skybox assets: relative paths, HDR import, EV, legacy scene copy, explicit binding, relocation and preflight");
+}
+
 static void SaveRoundTrip() {
     Fixture fixture;
     const auto source = fixture.root / "source/Assets";
@@ -336,31 +419,53 @@ static void SaveRoundTrip() {
     settings.ssgi.method = ScreenSpaceGiMethod::RadianceCascades;
     settings.ssgi.rc = {.cascadeCount = 5, .probeSpacing = 8, .baseDirections = 16, .steps = 16,
         .intervalScale = 4.0f, .thickness = 0.05f, .temporalWeight = 0.95f};
+    settings.ssgi.skyMode = SsgiSkyMode::Ssgi;
+    settings.ssgi.skyIntensity = 1.25f;
+    settings.ssgi.skyContribution = 0.7f;
     settings.ddgi = {.enabled = true, .indirectOnly = true, .intensity = 1.5f, .counts = {24, 10, 14},
         .raysPerProbe = 96, .probesPerFrame = 512, .hysteresis = 0.75f, .normalBias = 0.1f,
-        .visibilityPower = 4.0f, .radianceClamp = 16.0f, .autoBounds = false,
+        .visibilityPower = 4.0f, .radianceClamp = 16.0f, .autoBounds = false, .adaptLargeScenes = false,
         .center = {-2.25f, 7.5f, 0.75f}, .size = {18.5f, 12.0f, 14.75f},
         .relocation = false, .classification = false, .multiBounce = false, .feedback = 0.0f, .clearance = 0.35f,
         .nearField = true, .nearScale = 0.8f, .nearBudget = 0.2f, .fastResponse = false,
         .adaptiveUpdates = false, .convergenceThreshold = 0.015f, .rapidRelight = false,
         .skyMode = DdgiSkyMode::Ddgi, .skyIntensity = 1.75f, .skyContribution = 0.65f, .skyRadianceClamp = 5.5f};
     auto diagnostics = settings;
-    diagnostics.ddgi.showProbes = true;
+    diagnostics.ddgi.showProbes = diagnostics.ddgi.showInactive = true;
     Require(diagnostics.ddgi.DebugView() == 1, "DDGI isolation did not select the indirect view");
     diagnostics.ddgi.skyOnly = true;
     Require(diagnostics.ddgi.DebugView() == 2, "DDGI sky isolation did not select the sky view");
     diagnostics.ddgi.skyOcclusion = true;
     Require(diagnostics.ddgi.DebugView() == 3, "DDGI sky visibility did not select the occlusion view");
     const auto snapshot = SerializeRenderSettings(diagnostics);
-    Require(!snapshot.at("ddgi").contains("showProbes") && !snapshot.at("ddgi").contains("skyOnly") &&
+    Require(!snapshot.at("ddgi").contains("showProbes") && !snapshot.at("ddgi").contains("showInactive") &&
+        !snapshot.at("ddgi").contains("skyOnly") &&
         !snapshot.at("ddgi").contains("skyOcclusion") && DeserializeRenderSettings(snapshot).ddgi == settings.ddgi,
         "DDGI probe markers and sky diagnostics must stay out of saved scenes");
     diagnostics.ddgi.skyMode = DdgiSkyMode::LegacyIbl;
     diagnostics.ddgi.indirectOnly = false;
     Require(diagnostics.ddgi.DebugView() == 0, "legacy IBL retained DDGI sky diagnostics");
     diagnostics.ddgi = settings.ddgi;
+    diagnostics.ssgi.indirectOnly = true;
+    Require(diagnostics.ssgi.DebugView() == 1 && diagnostics.ssgi.DebugOnly(), "missing SSGI indirect view");
+    diagnostics.ssgi.indirectOnly = false;
+    diagnostics.ssgi.skyOnly = true;
+    Require(diagnostics.ssgi.DebugView() == 2 && diagnostics.ssgi.DebugOnly(), "missing SSGI sky view");
+    diagnostics.ssgi.skyOcclusion = true;
+    Require(diagnostics.ssgi.DebugView() == 3 && diagnostics.ssgi.DebugOnly(), "missing SSGI sky visibility view");
+    const auto skySnapshot = SerializeRenderSettings(diagnostics);
+    Require(!skySnapshot.at("ssgi").contains("skyOnly") && !skySnapshot.at("ssgi").contains("skyOcclusion") &&
+        DeserializeRenderSettings(skySnapshot).ssgi == settings.ssgi, "saved transient SSGI diagnostics");
+    diagnostics.ssgi.skyMode = SsgiSkyMode::LegacyIbl;
+    Require(!diagnostics.ssgi.DebugOnly(), "legacy IBL retained SSGI sky diagnostics");
+    diagnostics.ssgi.skyMode = SsgiSkyMode::Ssgi;
+    diagnostics.ssgi.skyContribution = 0.f;
+    Require(!diagnostics.ssgi.DebugOnly(), "zero sky contribution retained SSGI sky diagnostics");
+    diagnostics.ssgi.skyContribution = settings.ssgi.skyContribution;
     diagnostics.ssgi.rc.debugView = 3;
     diagnostics.ssgi.rc.debugCascade = 2;
+    Require(diagnostics.ssgi.DebugView() == 0 && diagnostics.ssgi.DebugOnly(), "sky view overrode RC diagnostics");
+    diagnostics.ssgi.skyOcclusion = diagnostics.ssgi.skyOnly = false;
     Require(diagnostics.ssgi.DebugOnly() && SerializeRenderSettings(diagnostics) == SerializeRenderSettings(settings),
         "RC diagnostics must be active only during inspection and omitted from scene files");
     diagnostics.ssgi.method = ScreenSpaceGiMethod::VisibilitySlices;
@@ -739,7 +844,7 @@ static void RecentProjectHistory() {
 }
 
 int main() try {
-    ValidateDocuments(); SaveRoundTrip(); ResourcePreflight(); FailurePreservesFiles();
+    ValidateDocuments(); SkyboxAssets(); SaveRoundTrip(); ResourcePreflight(); FailurePreservesFiles();
     MultipleScenesRoundTrip(); MultipleSceneFailures();
     ImportExternalAssets();
     RecentProjectHistory();

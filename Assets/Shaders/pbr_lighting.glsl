@@ -134,15 +134,15 @@ vec3 evaluatePbr(vec3 baseColor, float metalness, float roughness, float ao, vec
         vec3 kD_env = pbrDiffuseIblWeight(fresnel, metalness, roughness, NoV);
         vec3 LambientDiffuse = ambientIrradiance * baseColor * kD_env;
 #ifdef PBR_DEFERRED_LIGHTING
-        // The DDGI composite supplies the complete blended diffuse sky term.
+        // The active GI composite supplies the complete blended diffuse sky term.
         // Leave specular IBL here for the split-sum response and SSR correction.
-        if (uScene.ddgiSky != 0u) LambientDiffuse = vec3(0.0);
+        if (uScene.deferredSky > 0.0) LambientDiffuse = vec3(0.0);
 #endif
 #ifdef PBR_GI_SOURCE
-        // Sky-lit surfaces can bounce light even in direct shadow. Use the
-        // diffuse response without the viewing-angle term or IBL reflections.
+        // Only the remaining legacy sky can illuminate the source unoccluded.
+        // Visibility at the receiver is evaluated later by SSGI.
         giSource += ambientIrradiance * baseColor * (1.0 - F0) * (1.0 - metalness) *
-            max(uScene.iblParams.y, 0.0) * ao * max(uScene.iblParams.x, 0.0);
+            max(uScene.iblParams.y, 0.0) * ao * max(uScene.iblParams.x, 0.0) * (1.0 - uScene.deferredSky);
 #endif
         vec3 R = reflect(-V, N);
         vec3 prefiltered = pbrSampleSpecularEnvironment(R, roughness);

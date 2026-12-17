@@ -5,12 +5,12 @@
 #extension GL_EXT_buffer_reference_uvec2 : require
 #define DDGI_SKY_WRITE
 #include "ddgi_common.glsl"
+#include "ddgi_emitters.glsl"
 #include "ddgi_material.glsl"
 #include "ddgi_sampling.glsl"
 #include "environment.glsl"
 
 layout(local_size_x = 64) in;
-layout(set = 0, binding = 0) uniform accelerationStructureEXT world;
 struct Mesh { uvec2 positions, indices, entity; uint material, padding; };
 layout(std430, set = 0, binding = 1) readonly buffer MeshData { Mesh meshes[]; };
 layout(std430, set = 0, binding = 2) writeonly buffer RayData { DdgiRay rays[]; };
@@ -25,9 +25,12 @@ vec3 positionAt(Positions positions, uint index) {
 }
 
 vec3 rayDirection(uint probe, uint slot, uint index) {
-    // Rotate a Fibonacci sphere per probe and sweep, independent of the viewer.
+    // Compact static emitters have a separate visibility estimator. Keep
+    // directions stable for the remaining city hits (e.g. textured signs)
+    // so a rare hit cannot flash across a whole cell between sweeps.
     uint sweep = fineProbe(probe) ? (nearUpdate(slot) >> 16u)
         : grid.work.z + (grid.work.x + slot) / gridSize();
+    if (largeScene()) sweep = 0u;
     float phase = fract(float(probe) * 0.75487767 + float(sweep % 128u) * 0.61803399);
     float offset = fract(float(probe) * 0.56984029 + float(sweep % 128u) * 0.41421356);
     float z = 1.0 - 2.0 * (float(index) + offset) / float(grid.counts.w);
@@ -36,27 +39,21 @@ vec3 rayDirection(uint probe, uint slot, uint index) {
     return vec3(r * cos(a), z, r * sin(a));
 }
 
-bool occluded(vec3 point, vec3 toLight, float distance) {
-    rayQueryEXT shadow;
-    rayQueryInitializeEXT(shadow, world, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT,
-        0xff, point, 0.001, toLight, distance);
-    while (rayQueryProceedEXT(shadow)) {}
-    return rayQueryGetIntersectionTypeEXT(shadow, true) != gl_RayQueryCommittedIntersectionNoneEXT;
-}
-
 vec3 outgoing(vec3 point, vec3 n, vec3 diffuse, vec3 emission, bool detail,
               out vec3 bounce, out vec3 skyBounce) {
     bounce = vec3(0.0);
     skyBounce = vec3(0.0);
     vec3 radiance = emission;
     if (!any(greaterThan(diffuse, vec3(0.0)))) return radiance;
+    if (grid.feedback.x > 0.0)
+        radiance += diffuse * grid.feedback.x * ddgiEmitters(point, n);
     // Only read the previous filtered atlas. Integration starts after this
     // entire dispatch and never feeds a freshly traced ray back into itself.
-    if (grid.feedback.x > 0.0) {
+    if (grid.feedback.x > 0.0 && !refreshLocal()) {
         vec4 sky;
         float coverage;
         bounce = diffuse * grid.feedback.x * gatherIrradiance(point, n, detail, sky, coverage);
-        if (traceSky()) skyBounce = diffuse * grid.feedback.x * sky.rgb * coverage;
+        if (traceSky() && !refreshSky()) skyBounce = diffuse * grid.feedback.x * sky.rgb * coverage;
         radiance += bounce;
     }
     // The engine's diffuse environment cube already stores irradiance / pi.
@@ -78,7 +75,7 @@ vec3 outgoing(vec3 point, vec3 n, vec3 diffuse, vec3 emission, bool detail,
             float angle = dot(-l, normalize(light.direction.xyz));
             factor *= clamp((angle - light.params.y) / max(0.00001, light.params.x - light.params.y), 0.0, 1.0);
         }
-        if (factor <= 0.0 || occluded(point + n * 0.002, l, sun ? max(grid.origin.w, grid.sky.w) : d - 0.001)) continue;
+        if (factor <= 0.0 || ddgiOccluded(point + n * 0.002, l, sun ? max(grid.origin.w, grid.sky.w) : d - 0.001)) continue;
         radiance += light.color.rgb * diffuse * (factor * 0.318309886);
     }
     return radiance;
@@ -93,7 +90,7 @@ void main() {
         vec3 dir = rayDirection(probe, slot, i);
         rayQueryEXT ray;
         float reach = max(grid.origin.w, grid.sky.w);
-        rayQueryInitializeEXT(ray, world, gl_RayFlagsOpaqueEXT, 0xff, origin, 0.001, dir, reach);
+        rayQueryInitializeEXT(ray, ddgiWorld, gl_RayFlagsOpaqueEXT, 0xff, origin, 0.001, dir, reach);
         while (rayQueryProceedEXT(ray)) {}
         vec3 L = vec3(0.0);
         vec3 sky = vec3(0);

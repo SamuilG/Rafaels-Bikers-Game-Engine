@@ -196,6 +196,7 @@ namespace engine {
         // Valid until the next Prepare call or scene teardown. Portal and
         // shadow passes read the same unmodified source snapshot.
         const std::vector<RenderBatch>& PrepareRigidRenderCandidates();
+        const RigidBatchChanges& RigidChanges() const { return mRigidSnapshot.changes; }
         uint64_t StaticDrawRevision() const { return mStaticDrawRevision; }
         std::span<const uint8_t> StaticSlots() const { return mRigidSnapshot.staticSlots; }
         std::span<const uint8_t> FadingSlots() const { return mRigidSnapshot.fading; }
@@ -287,6 +288,7 @@ namespace engine {
         HlodSelection mHlod;
         uint64_t mStaticDrawRevision = 1;
         struct RigidSnapshot {
+            RigidBatchChanges changes;
             std::vector<uint8_t> staticSlots, fading;
             bool staticChanged = false;
             std::vector<RenderBatch> batches;

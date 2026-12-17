@@ -14,6 +14,7 @@ constexpr VkFormat kFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr uint32_t kBindingCount = 15;
 constexpr uint32_t kAdaptiveSteps = 16u;
 constexpr uint32_t kRadianceCascades = 32u;
+constexpr uint32_t kSkyVisibility = 1u << 31;
 using Rc = engine::RadianceCascadeSettings;
 int CascadeCount(const Rc& rc) { return std::clamp(rc.cascadeCount, Rc::kMinCascadeCount, Rc::kMaxCascadeCount); }
 int ProbeSpacing(const Rc& rc) { return rc.probeSpacing == 8 ? 8 : 4; }
@@ -71,7 +72,7 @@ void ScreenSpaceGi::Configure(const lut::VulkanWindow& window, const lut::Alloca
         for (uint32_t i = 0; i < bindings.size(); ++i)
             bindings[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
         VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        setInfo.bindingCount = uint32_t(bindings.size());
+        setInfo.bindingCount = 8; // Trace, resolve and filtering use slots 0..7.
         setInfo.pBindings = bindings.data();
         VkDescriptorSetLayout setLayout{};
         Check(vkCreateDescriptorSetLayout(window.device, &setInfo, nullptr, &setLayout), "SSGI descriptor layout");
@@ -89,7 +90,24 @@ void ScreenSpaceGi::Configure(const lut::VulkanWindow& window, const lut::Alloca
         mTrace = CreateFullscreenEffectPipeline(window, layout, "Assets/Shaders/spirv/ssgi_trace.frag.spv", kFormat);
         mTemporal = CreateFullscreenEffectPipeline(window, layout, "Assets/Shaders/spirv/ssgi_temporal.frag.spv", kFormat, 15, 2);
         mSpatial = CreateFullscreenEffectPipeline(window, layout, "Assets/Shaders/spirv/ssgi_spatial.frag.spv", kFormat);
-        mComposite = CreateFullscreenEffectPipeline(window, layout, "Assets/Shaders/spirv/ssgi_composite.frag.spv", kFormat);
+        // Use the currently published scene set for diffuse IBL, including
+        // live sky replacements. Only eleven screen textures are needed here,
+        // keeping the total below Vulkan's minimum limit of sixteen samplers.
+        std::array<VkDescriptorSetLayoutBinding, 11> compositeBindings{};
+        std::copy_n(bindings.begin(), 3, compositeBindings.begin());
+        std::copy(bindings.begin() + 7, bindings.end(), compositeBindings.begin() + 3);
+        setInfo.bindingCount = uint32_t(compositeBindings.size());
+        setInfo.pBindings = compositeBindings.data();
+        VkDescriptorSetLayout compositeSet{};
+        Check(vkCreateDescriptorSetLayout(window.device, &setInfo, nullptr, &compositeSet), "SSGI composite descriptors");
+        mCompositeSetLayout = lut::DescriptorSetLayout(window.device, compositeSet);
+        const VkDescriptorSetLayout layouts[]{inputs.sceneLayout, compositeSet};
+        layoutInfo.setLayoutCount = 2;
+        layoutInfo.pSetLayouts = layouts;
+        VkPipelineLayout compositeLayout{};
+        Check(vkCreatePipelineLayout(window.device, &layoutInfo, nullptr, &compositeLayout), "SSGI composite layout");
+        mCompositeLayout = lut::PipelineLayout(window.device, compositeLayout);
+        mComposite = CreateFullscreenEffectPipeline(window, compositeLayout, "Assets/Shaders/spirv/ssgi_composite.frag.spv", kFormat);
 
         VkSamplerCreateInfo samplerInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
         samplerInfo.magFilter = samplerInfo.minFilter = VK_FILTER_NEAREST;
@@ -133,7 +151,7 @@ void ScreenSpaceGi::Configure(const lut::VulkanWindow& window, const lut::Alloca
     constexpr uint32_t historySets = 2 * 4;
     constexpr uint32_t maxSets = historySets + 2 * Rc::kMaxCascadeCount;
     const uint32_t setCount = historySets + 2 * uint32_t(mCascadeCount);
-    const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, setCount * kBindingCount};
+    const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, (setCount - 2) * 8 + 2 * 11};
     VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     poolInfo.maxSets = setCount;
     poolInfo.poolSizeCount = 1;
@@ -143,6 +161,7 @@ void ScreenSpaceGi::Configure(const lut::VulkanWindow& window, const lut::Alloca
     mPool = lut::DescriptorPool(window.device, pool);
     std::array<VkDescriptorSetLayout, maxSets> layouts;
     layouts.fill(mSetLayout.handle);
+    layouts[3] = layouts[7] = mCompositeSetLayout.handle;
     VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     allocate.descriptorPool = pool;
     allocate.descriptorSetCount = setCount;
@@ -202,7 +221,7 @@ void ScreenSpaceGi::Configure(const lut::VulkanWindow& window, const lut::Alloca
 }
 
 void ScreenSpaceGi::Draw(VkCommandBuffer cmd, VkPipeline pipeline, VkDescriptorSet set, VkExtent2D extent,
-    std::span<const ImageAndView> targets, const void* parameters) const {
+    std::span<const ImageAndView> targets, const void* parameters, VkDescriptorSet sceneSet) const {
     std::array<VkRenderingAttachmentInfo, 2> attachments{};
     for (size_t i = 0; i < targets.size(); ++i) {
         attachments[i] = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
@@ -222,14 +241,18 @@ void ScreenSpaceGi::Draw(VkCommandBuffer cmd, VkPipeline pipeline, VkDescriptorS
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mLayout.handle, 0, 1, &set, 0, nullptr);
-    vkCmdPushConstants(cmd, mLayout.handle, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Parameters), parameters);
+    const auto layout = sceneSet ? mCompositeLayout.handle : mLayout.handle;
+    const VkDescriptorSet sets[]{sceneSet, set};
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0,
+        sceneSet ? 2u : 1u, sceneSet ? sets : &set, 0, nullptr);
+    vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Parameters), parameters);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRendering(cmd);
 }
 
 void ScreenSpaceGi::Record(VkCommandBuffer cmd, const ImageAndView& output, const glsl::SceneUniform& scene,
-    const ScreenSpaceGiSettings& settings, uint32_t frame, bool historyValid, bool editorBackdrop, FrameGraph* frameGraph) {
+    const ScreenSpaceGiSettings& settings, uint32_t frame, bool historyValid, bool editorBackdrop,
+    VkDescriptorSet sceneSet, FrameGraph* frameGraph) {
     FrameGraphCapture graph(frameGraph);
     using Access = FrameGraph::Access;
     historyValid &= mHistoryLayoutsReady && frame != 0;
@@ -262,6 +285,7 @@ void ScreenSpaceGi::Record(VkCommandBuffer cmd, const ImageAndView& output, cons
         // Use the same flag for shader confidence and Frame Graph reads.
         if (rays >= 8u) samplingFlags |= kAdaptiveSteps;
     }
+    if (scene.deferredSky > 0.f) samplingFlags |= kSkyVisibility;
     Parameters parameters{scene.projection, {scene.camera[0], scene.camera[1], scene.camera[2]},
         std::clamp(settings.radius, 0.5f, ScreenSpaceGiSettings::kMaxRadius),
         std::clamp(settings.intensity, 0.0f, ScreenSpaceGiSettings::kMaxIntensity), frame,
@@ -360,6 +384,9 @@ void ScreenSpaceGi::Record(VkCommandBuffer cmd, const ImageAndView& output, cons
         mInputs.material.image})
         graph.Use(image, Access::Sample);
     graph.Use(output.image, Access::Color);
-    Draw(cmd, mComposite.handle, current.composite, mExtent, std::array{output}, &parameters);
+    // The composite no longer needs cascade intervals or the sequence index.
+    parameters.viewAxes[0].w = std::clamp(settings.skyIntensity, 0.f, ScreenSpaceGiSettings::kMaxIntensity);
+    parameters.frame = settings.DebugView();
+    Draw(cmd, mComposite.handle, current.composite, mExtent, std::array{output}, &parameters, sceneSet);
 }
 }

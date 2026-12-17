@@ -86,6 +86,14 @@ void main() {
         oColor = vec4(clamp(radiance, 0.0, 65504.0) * albedo.a, albedo.a);
         oSceneMask = vec4(1.0,0.0,0.0,1.0);
 #ifdef PBR_GI_SOURCE
+        // Layered surfaces already omitted front-side ambient in the G-buffer.
+        // Include its legacy share in the bounce source just like ordinary PBR.
+        if (uScene.deferredSky > 0.0 && uScene.deferredSky < 1.0 && uScene.iblEnabled == 1u) {
+            vec3 dir = environmentDirection(normalize(normal.xyz), uScene.iblParams.w);
+            vec3 env = environmentColor(textureLod(uDiffuseEnvironment, dir, 0.0).rgb, uScene.environmentTint);
+            diffuse += env * albedo.rgb * (normal.a * uScene.iblParams.x * uScene.iblParams.y *
+                (1.0 - uScene.deferredSky));
+        }
         oGiSource = vec4(clamp(diffuse * albedo.a, 0.0, 65504.0), 1.0);
 #endif
         return;

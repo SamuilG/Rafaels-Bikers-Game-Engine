@@ -10,7 +10,8 @@ namespace {
 struct Image { VkImage image; VkImageView view; };
 struct Scene {
     glm::mat4 camera{1}, projection{1}, projCam{1}; glm::vec4 cameraPos{0,0,3,1}, lights[64]{}, lightPos{}, lightColor{};
-    uint32_t lightCount{}, renderMode{}, iblEnabled{}, pad{};
+    uint32_t lightCount{}, renderMode{}, iblEnabled{};
+    float deferredSky{};
     glm::mat4 lightVP[4]{glm::mat4(1),glm::mat4(1),glm::mat4(1),glm::mat4(1)};
     glm::vec4 cascadeSplits{10,20,40,0}, clip{};
     glsl::EnvironmentParameters environment;
@@ -1197,11 +1198,13 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
     VK_CHECK(vkCreatePipelineLayout(device, &layoutInfo, nullptr, &rawLayout));
     labut2::PipelineLayout layout(device, rawLayout);
 
-    VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, uint32_t(bindings.size())};
+    const VkDescriptorPoolSize poolSizes[]{
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, uint32_t(bindings.size()) + 1},
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1}};
     VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    poolInfo.maxSets = 1;
-    poolInfo.poolSizeCount = 1;
-    poolInfo.pPoolSizes = &poolSize;
+    poolInfo.maxSets = 2;
+    poolInfo.poolSizeCount = uint32_t(std::size(poolSizes));
+    poolInfo.pPoolSizes = poolSizes;
     VkDescriptorPool rawPool{};
     VK_CHECK(vkCreateDescriptorPool(device, &poolInfo, nullptr, &rawPool));
     labut2::DescriptorPool pool(device, rawPool);
@@ -1246,14 +1249,47 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
     auto trace = pipeline("ssgi_trace.frag.spv");
     auto temporal = pipeline("ssgi_temporal.frag.spv", 2);
     auto spatial = pipeline("ssgi_spatial.frag.spv");
-    auto compose = pipeline("ssgi_composite.frag.spv");
+    // The SSGI composite samples the same diffuse cube as the PBR scene.
+    auto giSceneLayout = TestSetLayout(device, {3}, true);
+    const VkDescriptorSetLayout giLayouts[]{giSceneLayout.handle, rawSetLayout};
+    layoutInfo.setLayoutCount = 2;
+    layoutInfo.pSetLayouts = giLayouts;
+    VkPipelineLayout giLayout{};
+    VK_CHECK(vkCreatePipelineLayout(device, &layoutInfo, nullptr, &giLayout));
+    labut2::PipelineLayout giLayoutOwner(device, giLayout);
+    VkDescriptorSet giScene{};
+    allocate.pSetLayouts = giLayouts;
+    VK_CHECK(vkAllocateDescriptorSets(device, &allocate, &giScene));
+    Scene giUniform;
+    giUniform.iblEnabled = 1;
+    auto setSkyWeight = [&](float weight) {
+        giUniform.deferredSky = weight;
+        const auto& buffer = gpu.Buffer(sizeof(giUniform), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &giUniform);
+        const VkDescriptorBufferInfo info{buffer.buffer, 0, sizeof(giUniform)};
+        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        write.dstSet = giScene;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        write.pBufferInfo = &info;
+        vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+    };
+    setSkyWeight(1.f);
+    auto& giCube = gpu.Image(1, VK_FORMAT_R32G32B32A32_SFLOAT, 6, true);
+    std::array<Pixel, 6> giFaces;
+    giFaces.fill(Pixel{1,.5f,.25f,1});
+    gpu.Upload(giCube.image, 1, 6, giFaces.data(), sizeof(giFaces));
+    bindImage(giScene, 3, {giCube.image, giCube.view});
+    auto compose = gpu.Pipeline(giLayout, false, false, false, false, false, false, false,
+        "ssgi_composite.frag.spv");
+    const VkDescriptorSet giSets[]{giScene, set};
 
     auto draw = [&](VkPipeline pipe, uint32_t extent, std::initializer_list<Image> targets,
         VkPipelineLayout layout = VK_NULL_HANDLE, std::span<const VkDescriptorSet> sets = {},
         const void* pushData = nullptr, uint32_t pushBytes = 0) {
         if (!layout) {
-            layout = rawLayout;
-            sets = {&set, 1};
+            layout = pipe == compose.handle ? giLayout : rawLayout;
+            if (pipe == compose.handle) sets = giSets;
+            else sets = {&set, 1};
             pushData = &parameters;
             pushBytes = sizeof(parameters);
         }
@@ -1290,6 +1326,46 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
         peak = std::max(peak, pixel[0]);
     }
     Require(peak > .5f, "SSGI did not transfer emissive light to the receiver");
+    // Hold the sky constant and vary only the angular coverage stored in
+    // history. Confidence must not darken the sky once adaptive tracing starts.
+    {
+        const auto saved = parameters;
+        parameters.flags = (1u << 31) | 16u | 4u;
+        parameters.frame = 2;
+        parameters.axes[0].w = 1.f;
+        const auto skyAt = [&](float alpha) {
+            const std::vector<Pixel> signal(half * half, Pixel{2, 1, 0, alpha});
+            gpu.Upload(previousSignal.image, half, 1, signal.data(), signal.size() * sizeof(Pixel));
+            bind(6, previousSignal);
+            draw(spatial.handle, half, {filtered});
+            draw(compose.handle, size, {output});
+            return gpu.Read(output.image, size)[size + 1];
+        };
+        const auto open = skyAt(0.f);
+        const auto partial = skyAt(8.5f); // Full trust, half the hemisphere blocked.
+        const auto closed = skyAt(1.f);
+        Require(std::abs(open[0] - 0.8f * .96f * .75f) < .002f &&
+            std::abs(partial[0] - open[0] * 0.5f) < .002f && std::abs(partial[1] - partial[0] * 0.5f) < .002f &&
+            closed[0] == 0.f, "SSGI sky did not preserve diffuse response, irradiance color and angular coverage");
+        setSkyWeight(.5f);
+        const auto skyOnly = skyAt(8.5f);
+        parameters.flags &= ~4u;
+        parameters.frame = 0;
+        parameters.strength = 0.f;
+        const auto mixed = skyAt(8.5f);
+        parameters.axes[0].w = 0.f;
+        const auto legacyShare = skyAt(8.5f);
+        // Half legacy plus half of the half-visible sky, followed by 0.5 SSAO.
+        Require(std::abs(skyOnly[0] - .25f * open[0]) < .002f &&
+            std::abs(mixed[0] - (1.5f + .75f * open[0]) * .5f) < .002f &&
+            std::abs(legacyShare[0] - (1.5f + .5f * open[0]) * .5f) < .002f,
+            "SSGI sky blend double-counted diffuse IBL or scaled the legacy share");
+        setSkyWeight(1.f);
+        gpu.Upload(previousSignal.image, half, 1, prior.data(), prior.size() * sizeof(Pixel));
+        parameters = saved;
+        finish();
+        std::cout << "PASS SSGI sky visibility independent of adaptive confidence, partial takeover and SSAO\n";
+    }
     // Red F0 = .25 (6.25 times the legacy .04), with the same incident light.
     bind(14, texture({.75f,6.25f,0,0}));
     draw(compose.handle, size, {output});

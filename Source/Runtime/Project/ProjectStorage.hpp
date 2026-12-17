@@ -312,6 +312,23 @@ inline ProjectDescriptor AddScene(const ProjectDescriptor& current, const fs::pa
     return detail::Commit(current.filePath, activeAssets, &current, detail::Change::Add, name, scene);
 }
 
+// Save Scene As changes the filename without reopening the world. If the
+// original relied on a filename match, pin that resource in the new scene.
+// New Scene and ordinary saves keep their automatic lookup behavior.
+inline std::pair<ProjectDescriptor, std::string> SaveSceneAs(const ProjectDescriptor& current,
+    const fs::path& activeAssets, const std::string& originalId, const std::string& name, const nlohmann::json& scene) {
+    const auto settings = ReadSceneRenderSettings(scene);
+    const auto skybox = SceneSkyboxPath(activeAssets, current.Scene(originalId).path);
+    if ((!settings || settings->environment.skyboxAsset.empty()) &&
+        skybox != SceneSkyboxPath(activeAssets, detail::AllocateScene(current, name).path)) {
+        auto copy = scene;
+        auto asset = ProjectPathText(skybox.lexically_relative(activeAssets));
+        copy[kSceneRenderSettings]["environment"]["skyboxAsset"] = asset;
+        return {AddScene(current, activeAssets, name, copy), std::move(asset)};
+    }
+    return {AddScene(current, activeAssets, name, scene), std::string{}};
+}
+
 inline ProjectDescriptor SetStartupScene(const ProjectDescriptor& current, const std::string& id) {
     return detail::Commit(current.filePath, current.assetRoot, &current, detail::Change::Startup, id, {});
 }

@@ -1854975,13 +1854975,61 @@
     "bloomEnabled": true,
     "bloomExposure": 4.5,
     "bloomStrength": 1.2799999713897705,
+    "clusterLodEnabled": true,
+    "clusterLodPixelError": 0.25,
+    "clusterStreamBudgetMiB": 40,
+    "clusterStreamingEnabled": true,
+    "ddgi": {
+      "adaptLargeScenes": true,
+      "adaptiveUpdates": true,
+      "autoBounds": true,
+      "center": [
+        0.0,
+        4.0,
+        0.0
+      ],
+      "classification": true,
+      "clearance": 0.11999999731779099,
+      "convergenceThreshold": 0.02500000037252903,
+      "counts": [
+        16,
+        8,
+        12
+      ],
+      "enabled": true,
+      "fastResponse": true,
+      "feedback": 0.5,
+      "hysteresis": 0.8999999761581421,
+      "indirectOnly": false,
+      "intensity": 5.429999828338623,
+      "multiBounce": true,
+      "nearBudget": 0.5,
+      "nearField": false,
+      "nearScale": 0.5,
+      "normalBias": 0.20000000298023224,
+      "probesPerFrame": 256,
+      "radianceClamp": 12.0,
+      "rapidRelight": true,
+      "raysPerProbe": 64,
+      "relocation": true,
+      "size": [
+        24.0,
+        10.0,
+        20.0
+      ],
+      "skyContribution": 0.6499999761581421,
+      "skyIntensity": 1.0,
+      "skyMode": 1,
+      "skyRadianceClamp": 10.0,
+      "visibilityPower": 3.0
+    },
     "environment": {
-      "diffuseIntensity": 0.17000000178813934,
+      "diffuseIntensity": 0.11999999731779099,
       "ignoreSceneOverride": false,
       "intensity": 1.0,
       "rotationDegrees": 0.0,
       "saturation": 1.0,
-      "specularIntensity": 0.11999999731779099,
+      "specularIntensity": 0.09000000357627869,
       "tint": [
         1.0,
         1.0,
@@ -1854990,6 +1855038,7 @@
     },
     "frustumCullingEnabled": true,
     "frustumCullingPadding": 0.5,
+    "gpuDrivenEnabled": true,
     "gpuInstancingEnabled": true,
     "gtaoBias": 0.014999999664723873,
     "gtaoMaxRadiusPixels": 96.0,
@@ -1855037,7 +1855086,7 @@
       "thickness": 1.0
     },
     "ssrEnabled": true,
-    "superResolution": 2,
+    "superResolution": 1,
     "taaEnabled": false,
     "taaHistoryWeight": 0.8999999761581421,
     "toneMapping": {
@@ -1855052,10 +1855101,10 @@
     },
     "volumetricLighting": {
       "anisotropy": 0.3499999940395355,
-      "density": 0.014999999664723873,
+      "density": 0.008999999612569809,
       "enabled": true,
       "maxDistance": 40.0,
-      "scatteringStrength": 1.0,
+      "scatteringStrength": 0.0,
       "stepCount": 16
     },
     "vsyncEnabled": false

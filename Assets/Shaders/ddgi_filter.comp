@@ -66,10 +66,10 @@ void main() {
     vec4 sky = vec4(0.0);
     if (traceSky()) sky = readIrradiance(words[skyHistory(address)]);
     for (uint k = 0u; k < 6u; ++k) {
-        if (confidence[k] <= 0.0) continue;
+        if (refreshLocal() || confidence[k] <= 0.0) continue;
         vec3 rgb = readIrradiance(probes[neighbor[k] * 64u + lane].history).rgb;
         sum += vec4(rgb, 1.0) * confidence[k];
-        if (traceSky())
+        if (traceSky() && !refreshSky())
             sky += readIrradiance(words[skyHistory(neighbor[k] * 64u + lane)]) * confidence[k];
     }
     // Keep raw temporal history separate from the filtered lighting used by ray hits.
@@ -77,7 +77,7 @@ void main() {
     vec2 delta = vec2(0);
     if (grid.ring.w != 0) delta = difference(readIrradiance(probes[address].filtered).rgb, filtered);
     if (traceSky()) {
-        sky /= sum.w;
+        if (!refreshSky()) sky /= sum.w;
         if (grid.ring.w != 0) {
             vec2 skyDelta = difference(readIrradiance(words[skyFiltered(address)]).rgb, sky.rgb);
             if (skyDelta.x * delta.y > delta.x * skyDelta.y) delta = skyDelta;

@@ -18,6 +18,7 @@ constexpr auto kVertex = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
 constexpr auto kCopy = VK_PIPELINE_STAGE_2_COPY_BIT;
 constexpr auto kClear = VK_PIPELINE_STAGE_2_CLEAR_BIT;
 constexpr VkShaderStageFlags kGraphics = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+constexpr VkShaderStageFlags kPushStages = kGraphics | VK_SHADER_STAGE_COMPUTE_BIT;
 constexpr auto kRead = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
 constexpr auto kWrite = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
 constexpr auto kStorage = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -105,24 +106,44 @@ lut::Buffer Upload(const lut::Allocator& allocator, const std::vector<T>& values
     return buffer;
 }
 
-struct MaterialKey {
-    std::uint64_t generation;
-    std::uint32_t material;
-    std::optional<MaterialInstance> edit;
-    bool operator==(const MaterialKey&) const = default;
-};
-
 struct Materials {
-    std::vector<MaterialKey> keys;
     lut::Buffer entries, texels;
     VkDeviceSize bytes{};
+    std::uint32_t emitterCount{};
+    bool sampleEmitters{};
 };
 
 struct Grid {
     glm::vec3 origin, spacing;
     glm::uvec3 counts;
     glm::vec2 axis;
+    glm::vec3 sceneMin, sceneMax;
+    bool large;
     bool operator==(const Grid&) const = default;
+};
+
+// Beyond this spacing a single cell can straddle an entire street. Keep
+// the broad field for distant receivers and apply nearScale to this limit.
+constexpr float kLocalSpacing = 8.f;
+// Lowering probe counts alone should not opt a room into a second volume.
+constexpr float kLargeExtent = 128.f;
+
+// Compute the 2nd and 98th percentile independently so tall isolated
+// meshes cannot stretch every column. Below 50 samples keep both extrema.
+struct HeightSamples {
+    std::vector<float> bottoms, tops;
+    void Add(const RenderBounds& box) {
+        bottoms.push_back(box.center.y - box.halfExtent.y);
+        tops.push_back(box.center.y + box.halfExtent.y);
+    }
+    glm::vec2 Range() {
+        const auto trim = bottoms.size() / 50;
+        const auto lower = bottoms.begin() + trim;
+        const auto upper = tops.end() - 1 - trim;
+        std::nth_element(bottoms.begin(), lower, bottoms.end());
+        std::nth_element(tops.begin(), upper, tops.end());
+        return {*lower, *upper};
+    }
 };
 
 Grid Fit(const DdgiSettings& settings, std::span<const RenderBatch* const> batches, const EngineModel& model) {
@@ -177,8 +198,25 @@ Grid Fit(const DdgiSettings& settings, std::span<const RenderBatch* const> batch
     }
     // Leave extra room for the thickness of the outermost walls in automatic mode.
     const float margin = settings.autoBounds ? 0.8f : 0.5f;
-    const glm::vec3 spacing = size / (glm::vec3(counts) - 1.f + 2.f * margin);
-    return {center - size * 0.5f + spacing * margin, spacing, counts, axis};
+    const auto span = glm::vec3(counts) - 1.f + 2.f * margin;
+    const auto sceneMin = center - size * 0.5f, sceneMax = center + size * 0.5f;
+    const bool large = settings.autoBounds && settings.adaptLargeScenes &&
+        glm::any(glm::greaterThan(size, glm::vec3(kLargeExtent))) &&
+        glm::any(glm::greaterThan(size / span, glm::vec3(kLocalSpacing)));
+    auto lo = sceneMin, hi = sceneMax;
+    if (large) {
+        // Keep one guard cell at either end and retain the original bounds
+        // for the moving grid and long rays. Fit already found a valid box.
+        HeightSamples heights;
+        for (const auto* batch : batches)
+            if (batch->bounds.Valid()) heights.Add(batch->bounds);
+        const auto range = heights.Range();
+        const float guard = std::max(kLocalSpacing, (range.y - range.x) / std::max(1.f, span.y - 2.f));
+        lo.y = std::max(lo.y, range.x - guard);
+        hi.y = std::min(hi.y, range.y + guard);
+    }
+    const glm::vec3 spacing = (large ? hi - lo : size) / span;
+    return {lo + spacing * margin, spacing, counts, axis, sceneMin, sceneMax, large};
 }
 
 // Physical slots remain stable for the overlapping part of a moving volume.
@@ -190,25 +228,67 @@ struct NearGrid {
     std::vector<std::uint32_t> order;
     std::vector<std::uint8_t> samples;
     std::uint32_t cursor{}, valid{};
+    glm::vec2 localHeight{};
+
+    // Refit only when entering a new horizontal column. Use nearby bounds,
+    // not the highest point anywhere in the level, when looking down from
+    // outside the scene. Ignore city-wide merged meshes spanning many floors.
+    void FitHeight(std::span<const RenderBatch* const> batches, const Grid& grid,
+                   glm::vec3 center, glm::vec3 radius) {
+        const auto axis = grid.axis;
+        const glm::vec2 worldCenter(axis.x * center.x - axis.y * center.z,
+            axis.y * center.x + axis.x * center.z);
+        const auto a = glm::abs(axis);
+        const glm::vec2 extent(a.x * radius.x + a.y * radius.z, a.y * radius.x + a.x * radius.z);
+        HeightSamples heights;
+        for (const auto* batch : batches) {
+            const auto& b = batch->bounds;
+            if (!b.Valid() || std::abs(b.center.x - worldCenter.x) > b.halfExtent.x + extent.x ||
+                std::abs(b.center.z - worldCenter.y) > b.halfExtent.z + extent.y) continue;
+            if (b.halfExtent.y > radius.y && b.halfExtent.x > 2 * extent.x && b.halfExtent.z > 2 * extent.y)
+                continue;
+            heights.Add(b);
+        }
+        localHeight = heights.bottoms.empty() ? glm::vec2(grid.sceneMin.y, grid.sceneMax.y) : heights.Range();
+    }
 
     void Locate(Parameters& params, const Grid& grid, glm::vec3 eye, float newScale,
-                  std::uint32_t stride, bool reset, DdgiStatus& status) {
+                  std::uint32_t stride, bool reset, DdgiStatus& status, std::span<const RenderBatch* const> batches) {
         const auto n = params.revision.w;
         const glm::ivec3 dims(grid.counts);
-        const auto spacing = grid.spacing * newScale;
+        const auto spacing = (grid.large ? glm::min(grid.spacing, glm::vec3(kLocalSpacing)) : grid.spacing) * newScale;
+        status.nearSpacing = {spacing.x, spacing.y, spacing.z};
         const auto halfSpan = (glm::vec3(grid.counts) - 1.f) * 0.5f;
         const auto center = grid.origin + grid.spacing * halfSpan;
         const glm::vec3 camera(glm::dot(glm::vec2(eye.x, eye.z), grid.axis), eye.y,
             eye.z * grid.axis.x - eye.x * grid.axis.y);
-        const auto limit = glm::floor((halfSpan + params.basis.z) * (1.f / newScale - 1.f));
-        const auto continuous = glm::clamp((camera - center) / spacing, -limit, limit);
-        glm::ivec3 next(glm::round(continuous));
         const bool rescale = scale != newScale;
-        if (!reset && !rescale) {
-            // Avoid repeatedly swapping a slab when hovering near a snap plane.
-            for (int a = 0; a < 3; ++a)
-                if (std::abs(continuous[a] - offset[a]) < 0.6f) next[a] = offset[a];
+        // Avoid repeatedly swapping a slab when hovering near a snap plane.
+        const auto snap = [&](float cell, int previous) {
+            return !reset && !rescale && std::abs(cell - previous) < 0.6f ? previous : int(std::round(cell));
+        };
+        glm::vec3 continuous;
+        if (grid.large) {
+            // Include the ground and boundary walls in the interior of the
+            // blend envelope. A snapped last row must not cut off the floor.
+            const auto inset = glm::max(halfSpan - 1.75f, glm::vec3(0)) * spacing;
+            const auto mid = (grid.sceneMin + grid.sceneMax) * 0.5f;
+            const auto target = glm::clamp(camera, glm::min(mid, grid.sceneMin + inset),
+                glm::max(mid, grid.sceneMax - inset));
+            continuous = (target - center) / spacing;
+            const int x = snap(continuous.x, offset.x), z = snap(continuous.z, offset.z);
+            if (reset || rescale || x != offset.x || z != offset.z)
+                FitHeight(batches, grid, center + glm::vec3(x, 0, z) * spacing, halfSpan * spacing);
+            const float middle = (localHeight.x + localHeight.y) * 0.5f;
+            const float height = std::clamp(target.y, std::min(middle, localHeight.x + inset.y),
+                std::max(middle, localHeight.y - inset.y));
+            continuous.y = (height - center.y) / spacing.y;
+        } else {
+            const auto limit = glm::floor((halfSpan + params.basis.z) * (1.f / newScale - 1.f));
+            continuous = glm::clamp((camera - center) / spacing, -limit, limit);
         }
+        glm::ivec3 next;
+        for (int a = 0; a < 3; ++a) next[a] = snap(continuous[a], offset[a]);
         const auto movement = rescale ? dims : next - offset;
         offset = next;
         scale = newScale;
@@ -260,18 +340,32 @@ struct LightingState {
     std::uint32_t count{};
     GpuLight lights[16]{};
     glsl::EnvironmentParameters environment{};
-    bool Update(const Parameters& params) {
-        bool changed = count != params.work.w ||
-            environment.scalesRotation != params.environment.scalesRotation ||
-            environment.tintSaturation != params.environment.tintSaturation;
-        environment = params.environment;
+    struct Changes {
+        bool source{}, localMotion{};
+    };
+    Changes Update(const Parameters& params) {
+        auto diffuse = params.environment;
+        diffuse.scalesRotation.z = 0.f; // Specular IBL.
+        Changes changed;
+        changed.source = count != params.work.w ||
+            environment.scalesRotation != diffuse.scalesRotation ||
+            environment.tintSaturation != diffuse.tintSaturation;
+        environment = diffuse;
         count = params.work.w;
         for (std::uint32_t i = 0; i < count; ++i) {
             const auto& source = params.lights[i];
             auto& old = lights[i];
-            if (source.position != old.position || source.color != old.color ||
-                source.direction != old.direction || glm::vec2(source.params) != glm::vec2(old.params))
-                changed = true;
+            const bool sun = source.position.w == float(LightType::Directional);
+            const bool spot = source.position.w == float(LightType::Spot);
+            // A point light on a rotating pickup has no angular falloff.
+            // Only spotlights use the orientation and cone angles in the trace.
+            if (source.color != old.color || source.position.w != old.position.w ||
+                (sun ? source.position != old.position : source.direction.w != old.direction.w) ||
+                (spot && glm::vec2(source.params) != glm::vec2(old.params)))
+                changed.source = true;
+            if ((!sun && source.position != old.position) ||
+                (spot && glm::vec3(source.direction) != glm::vec3(old.direction)))
+                changed.localMotion = true;
             old = source;
         }
         return changed;
@@ -317,7 +411,7 @@ struct Convergence {
 
     void CheckInputs(DdgiSettings next, VkImageView environment, bool dirty) {
         // Receiver-only controls do not change any cached lighting.
-        next.showProbes = next.indirectOnly = false;
+        next.showProbes = next.showInactive = next.indirectOnly = false;
         next.skyOnly = next.skyOcclusion = false;
         next.skyIntensity = 1.f; // Applied only at the receiver.
         next.intensity = 1.f;
@@ -344,6 +438,7 @@ struct Volume {
     NearGrid detail;
     LightingState lighting;
     std::uint32_t lightFrames{}, geometryFrames{}, relightFrames{};
+    std::uint32_t skyRefreshFixed{}, skyRefreshNear{};
     Convergence convergence;
     Counters lastStats{};
     VkImageView skybox{};
@@ -364,7 +459,7 @@ struct Frame {
 struct Pipelines {
     lut::DescriptorSetLayout bindings;
     lut::PipelineLayout layout;
-    lut::Pipeline scroll, placement, trace, integrate, filter, composite, markers;
+    lut::Pipeline scroll, placement, trace, integrate, filter, emitters, composite, markers;
     lut::Sampler sampler;
     lut::DescriptorPool pool;
     VkDeviceSize maxStorage{};
@@ -387,10 +482,11 @@ Pipelines::Pipelines(const lut::VulkanWindow& window, const lut::Allocator& allo
     std::array<VkDescriptorSetLayoutBinding, 19> entries{};
     entries[0] = {0, kAs, 1, cs};
     for (std::uint32_t i = 1; i <= 5; ++i)
-        entries[i] = {i, kStorage, 1, VkShaderStageFlags(i == 3 ? cs | fs : cs)};
+        entries[i] = {i, kStorage, 1, VkShaderStageFlags(i == 2 || i == 3 ? cs | fs : cs)};
     entries[6] = {6, kUniform, 1, cs | kGraphics};
     entries[7] = {7, kTexture, 1, cs | fs};
-    for (std::uint32_t i = 8; i < 17; ++i) entries[i] = {i, kTexture, 1, fs};
+    for (std::uint32_t i = 8; i < 17; ++i)
+        entries[i] = {i, kTexture, 1, VkShaderStageFlags(i <= 9 ? cs | fs : fs)};
     entries[17] = {17, kStorage, 1, cs | kGraphics};
     entries[18] = {18, kTexture, 1, cs};
     VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
@@ -400,7 +496,7 @@ Pipelines::Pipelines(const lut::VulkanWindow& window, const lut::Allocator& allo
     Check(vkCreateDescriptorSetLayout(device, &setInfo, nullptr, &setLayout), "bindings");
     bindings = lut::DescriptorSetLayout(device, setLayout);
 
-    const VkPushConstantRange range{kGraphics, 0, sizeof(Composite)};
+    const VkPushConstantRange range{kPushStages, 0, sizeof(Composite)};
     VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     layoutInfo.setLayoutCount = 1;
     layoutInfo.pSetLayouts = &setLayout;
@@ -414,6 +510,7 @@ Pipelines::Pipelines(const lut::VulkanWindow& window, const lut::Allocator& allo
     trace = Compute(device, rawLayout, "Assets/Shaders/spirv/ddgi_trace.comp.spv");
     integrate = Compute(device, rawLayout, "Assets/Shaders/spirv/ddgi_integrate.comp.spv");
     filter = Compute(device, rawLayout, "Assets/Shaders/spirv/ddgi_filter.comp.spv");
+    emitters = Compute(device, rawLayout, "Assets/Shaders/spirv/ddgi_emitters.comp.spv");
     composite = CreateFullscreenEffectPipeline(window, rawLayout, "Assets/Shaders/spirv/ddgi_composite.frag.spv",
         VK_FORMAT_R16G16B16A16_SFLOAT);
     markers = CreateFullscreenEffectPipeline(window, rawLayout, "Assets/Shaders/spirv/ddgi_probes.frag.spv",
@@ -492,7 +589,6 @@ struct DdgiRenderer::Impl {
     std::unique_ptr<Pipelines> pipelines;
     std::shared_ptr<Materials> materials;
     std::shared_ptr<Volume> volume;
-    std::vector<MaterialKey> keys;
     std::string failure;
     Inputs inputs{};
     VkExtent2D extent{};
@@ -500,10 +596,10 @@ struct DdgiRenderer::Impl {
     glm::mat4 viewProjection{};
     glm::vec4 feedback{};
     std::uint64_t statsEpoch{};
-    bool showProbes{};
+    bool showProbes{}, showInactive{};
     std::size_t slot{};
     std::uint32_t updateCount{}, resetSequence{};
-    bool autoBounds{};
+    bool autoBounds{}, adaptLargeScenes{};
     bool clear{}, scroll{};
 };
 
@@ -520,10 +616,11 @@ void DdgiRenderer::Invalidate() {
 
 bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator& allocator,
     std::size_t slot, std::size_t frameCount, const RayQueryScene* rayScene, const RayQueryStatistics& rayStats,
-    const DdgiSettings& settings, std::uint32_t resetSequence, const glsl::SceneUniform& scene,
+    const DdgiSettings& requested, std::uint32_t resetSequence, const glsl::SceneUniform& scene,
     VkExtent2D extent, const Inputs& inputs, std::span<const RayQueryGeometry> geometry,
     const EngineModel& model, std::span<const DdgiTexture> textures, DdgiStatus& status) {
     status = {};
+    auto settings = requested;
     // RenderSystem has waited for this frame's fence. Older submissions retain
     // their own bindings, volume and material tables across edits and resizes.
     if (mImpl && mImpl->pipelines) {
@@ -548,27 +645,36 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         auto& pipelines = *state.pipelines;
         auto& frame = pipelines.frames.at(slot);
         const auto rays = rayScene->LightingInputs();
-        state.keys.clear();
-        state.keys.reserve(rays.batches.size());
-        for (const auto* batch : rays.batches)
-            state.keys.push_back({geometry[batch->meshIndex].generation, batch->materialIndex, batch->materialInstance});
-        const bool materialChange = !state.materials || state.materials->keys != state.keys;
-        if (materialChange) {
-            const auto data = BuildDdgiMaterials(rays.batches, geometry, model, textures);
-            auto materials = std::make_shared<Materials>();
-            materials->keys = state.keys;
-            materials->entries = Upload(allocator, data.materials, pipelines.maxStorage);
-            materials->texels = Upload(allocator, data.texels, pipelines.maxStorage);
-            materials->bytes = data.materials.size() * sizeof(DdgiMaterial) + data.texels.size() * sizeof(std::uint32_t);
-            state.materials = std::move(materials);
-        }
 
         // A moving prop at an extremity must not drag the entire cache with it.
         // Refit on scene activation, grid edits or an explicit history reset.
         const bool refit = !state.volume || !settings.autoBounds || !state.autoBounds ||
+            state.adaptLargeScenes != settings.adaptLargeScenes ||
             state.resetSequence != resetSequence || (state.volume->grid.counts !=
                 glm::uvec3(settings.counts[0], settings.counts[1], settings.counts[2]));
         const auto grid = refit ? Fit(settings, rays.batches, model) : state.volume->grid;
+        status.largeScene = grid.large;
+        // Dynamic props can move every frame. Only an edited static emitter
+        // changes the world-space light index without changing a material.
+        const bool materialChange = !state.materials || rays.materialsChanged ||
+            state.materials->sampleEmitters != grid.large || (grid.large && MovedDdgiEmitter(rays.moved, model));
+        if (materialChange) {
+            auto data = BuildDdgiMaterials(rays.batches, geometry, model, textures, grid.large);
+            // Fall back to ordinary ray hits if the optional index alone
+            // would push an otherwise supported material table over the limit.
+            if (data.emitterCount && data.texels.size() > pipelines.maxStorage / sizeof(std::uint32_t))
+                data = BuildDdgiMaterials(rays.batches, geometry, model, textures);
+            auto materials = std::make_shared<Materials>();
+            materials->entries = Upload(allocator, data.materials, pipelines.maxStorage);
+            materials->texels = Upload(allocator, data.texels, pipelines.maxStorage);
+            materials->bytes = data.materials.size() * sizeof(DdgiMaterial) + data.texels.size() * sizeof(std::uint32_t);
+            materials->emitterCount = data.emitterCount;
+            materials->sampleEmitters = grid.large;
+            state.materials = std::move(materials);
+        }
+        status.emitterCount = state.materials->emitterCount;
+        status.spacing = {grid.spacing.x, grid.spacing.y, grid.spacing.z};
+        settings.nearField = settings.nearField || grid.large;
         const std::uint32_t layerCount = grid.counts.x * grid.counts.y * grid.counts.z;
         const std::uint32_t count = layerCount * (settings.nearField ? 2u : 1u);
         const std::uint32_t perProbe = std::clamp(settings.raysPerProbe, DdgiSettings::kMinRays, DdgiSettings::kMaxRays);
@@ -588,20 +694,28 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         const bool skyEnabled = skyBlend > 0.f;
         const float skyClamp = std::clamp(settings.skyRadianceClamp,
             DdgiSettings::kMinRadianceClamp, DdgiSettings::kMaxRadianceClamp);
-        const VkDeviceSize rayBytes = VkDeviceSize(perProbe) * state.updateCount * 32;
+        // The emitter resolve runs after integration and counter readback.
+        // Reuse the ray scratch instead of a separate image and descriptor.
+        // Cap the cost of visibility queries on high resolution viewports.
+        const auto step = std::clamp((extent.height + 299u) / 300u, 2u, 6u);
+        const auto width = (extent.width + step - 1) / step;
+        const auto height = (extent.height + step - 1) / step;
+        const VkDeviceSize emitterBytes = status.emitterCount ? VkDeviceSize(width) * height * 16 : 0;
+        const VkDeviceSize traceBytes = VkDeviceSize(perProbe) * state.updateCount * 32;
+        const auto rayBytes = std::max(traceBytes, emitterBytes);
+        const auto placementBytes = sizeof(Counters) + VkDeviceSize(count) * 16 +
+            (skyEnabled ? VkDeviceSize(count) * 64 * 16 + traceBytes / 4 : 0);
         const bool allocate = !state.volume || state.volume->count != count ||
             state.volume->grid.counts != grid.counts || state.volume->rayBytes < rayBytes ||
+            state.volume->placementBytes < placementBytes ||
             state.volume->skyEnabled != skyEnabled;
         if (allocate) {
             auto volume = std::make_shared<Volume>();
             volume->count = count;
             volume->probeBytes = VkDeviceSize(count) * 64 * 24; // 3 pairs per octahedral texel
             volume->rayBytes = rayBytes;
-            volume->placementBytes = sizeof(Counters) + VkDeviceSize(count) * 16;
+            volume->placementBytes = placementBytes;
             volume->skyEnabled = skyEnabled;
-            // Binding 17 keeps placement first, then two RGBA16F sky planes
-            // and one RGBA16F value per ray. Legacy pays no extra atlas cost.
-            if (skyEnabled) volume->placementBytes += VkDeviceSize(count) * 64 * 16 + rayBytes / 4;
             if (volume->probeBytes > pipelines.maxStorage || rayBytes > pipelines.maxStorage ||
                 volume->placementBytes > pipelines.maxStorage)
                 throw lut::Error("DDGI volume exceeds storage buffer limit");
@@ -642,27 +756,34 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         }
         state.feedback = feedback;
         state.showProbes = settings.showProbes;
+        state.showInactive = settings.showInactive;
         volume.grid = grid;
         state.autoBounds = settings.autoBounds;
+        state.adaptLargeScenes = settings.adaptLargeScenes;
         state.resetSequence = resetSequence;
         state.slot = slot;
         state.inputs = inputs;
         state.extent = extent;
-        state.composite.flags = {settings.DebugView(), 0, 0, 0};
+        const bool resolveEmitters = status.emitterCount && settings.intensity > 0 && settings.DebugView() < 2;
+        state.composite.flags = {settings.DebugView(), 0, resolveEmitters ? step : 0u, width};
 
         Parameters params{};
-        params.origin = glm::vec4(grid.origin, std::max(1.f, glm::length(grid.spacing * glm::vec3(grid.counts))));
+        const auto traceSpan = grid.large ? grid.sceneMax - grid.sceneMin : grid.spacing * glm::vec3(grid.counts);
+        params.origin = glm::vec4(grid.origin, std::max(1.f, glm::length(traceSpan)));
         if (skyEnabled && (state.clear || geometryChange)) {
             // A small manual volume may lie entirely under a much larger roof.
             // A miss is sky only after the ray has cleared all rigid bounds.
             const auto c = grid.origin + 0.5f * grid.spacing * (glm::vec3(grid.counts) - 1.f);
             const glm::vec3 center(grid.axis.x*c.x - grid.axis.y*c.z, c.y, grid.axis.y*c.x + grid.axis.x*c.z);
-            float reach = 0.f;
-            for (const auto* batch : rays.batches) {
+            // Grow the conservative range for moving props. Refit it from
+            // scratch on a new grid or a change to the set of rigid meshes.
+            const bool refitRange = state.clear || rays.layoutChanged;
+            if (refitRange) volume.skyDistance = params.origin.w;
+            for (const auto* batch : refitRange ? rays.batches : rays.moved) {
                 const auto& box = batch->bounds;
-                if (box.Valid()) reach = std::max(reach, glm::distance(center, box.center) + glm::length(box.halfExtent));
+                if (box.Valid()) volume.skyDistance = std::max(volume.skyDistance,
+                    params.origin.w + (glm::distance(center, box.center) + glm::length(box.halfExtent)));
             }
-            volume.skyDistance = params.origin.w + reach;
         }
         params.sky = {skyBlend, std::clamp(settings.skyIntensity, 0.f, DdgiSettings::kMaxIntensity),
             skyClamp, volume.skyDistance};
@@ -674,22 +795,40 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         params.settings = {std::clamp(settings.hysteresis, 0.f, 0.99f), std::clamp(settings.normalBias, 0.f, 0.5f),
             std::clamp(settings.visibilityPower, 1.f, 6.f), std::clamp(settings.intensity, 0.f, 8.f)};
         params.environment = scene.environment;
-        params.basis = glm::vec4(grid.axis, settings.autoBounds ? 0.8f : 0.5f, 0.f);
+        params.basis = glm::vec4(grid.axis, settings.autoBounds ? 0.8f : 0.5f, grid.large ? kLocalSpacing : 0.f);
         params.feedback = feedback;
         params.revision = {volume.placementRevision, 0, fixedUpdates, layerCount};
         if (settings.nearField) {
             const auto scale = std::clamp(settings.nearScale, DdgiSettings::kMinNearScale, DdgiSettings::kMaxNearScale);
-            volume.detail.Locate(params, grid, glm::vec3(scene.cameraPos), scale, volume.stride, state.clear, status);
+            volume.detail.Locate(params, grid, glm::vec3(scene.cameraPos), scale, volume.stride, state.clear, status, rays.batches);
         }
         state.scroll = status.scrolled != 0;
         if (!scene.iblEnabled) params.environment.scalesRotation.x = 0.f;
         std::copy_n(scene.lights, lights, params.lights);
-        const bool skyChange = skyEnabled && (volume.skybox != inputs.skybox ||
-            volume.skyClamp != skyClamp || volume.skyContribution != skyBlend);
+        // Each published environment owns a fresh cube view. On replacement,
+        // visit each layer once without mixing the previous sky into new samples.
+        // Retain visibility and keep displaying unvisited cells during the sweep.
+        const bool replaced = volume.skybox && volume.skybox != inputs.skybox;
+        if (state.clear || replaced) {
+            volume.skyRefreshFixed = state.clear ? 0u : layerCount;
+            volume.skyRefreshNear = settings.nearField ? volume.skyRefreshFixed : 0u;
+        }
+        if (volume.skyRefreshFixed || volume.skyRefreshNear) {
+            params.revision.y |= 4u;
+            volume.skyRefreshFixed -= std::min(volume.skyRefreshFixed, fixedUpdates);
+            volume.skyRefreshNear -= std::min(volume.skyRefreshNear, status.nearUpdated);
+            status.responding = true;
+        }
+        const bool skyChange = replaced || (skyEnabled && (volume.skyClamp != skyClamp ||
+            volume.skyContribution != skyBlend));
         volume.skybox = inputs.skybox;
         volume.skyClamp = skyClamp;
         volume.skyContribution = skyBlend;
-        const bool lightChange = volume.lighting.Update(params) || materialChange || skyChange;
+        const auto lighting = volume.lighting.Update(params);
+        // A moving headlamp still wakes the scheduler. On a city grid it
+        // shouldn't restart global history rejection on every frame.
+        const bool lightChange = lighting.source || materialChange || skyChange ||
+            (!grid.large && lighting.localMotion);
         const auto slowest = settings.nearField ? std::min(fixedUpdates, status.nearUpdated) : fixedUpdates;
         const auto sweepFrames = (layerCount + slowest - 1u) / slowest;
         if (state.clear || !settings.fastResponse) {
@@ -709,7 +848,7 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         }
         auto& convergence = volume.convergence;
         convergence.CheckInputs(settings, inputs.irradiance,
-            state.clear || lightChange || geometryChange || state.scroll);
+            state.clear || lightChange || lighting.localMotion || geometryChange || state.scroll);
         // The frame fence has signaled. Changes invalidate stale measurements,
         // including ones queued by earlier submissions of this same volume.
         Readback result;
@@ -828,6 +967,23 @@ void DdgiRenderer::RecordComposite(VkCommandBuffer cmd, const ImageAndView& outp
     const auto& pipes = *state.pipelines;
     const auto& frame = pipes.frames[state.slot];
     FrameGraphCapture graph(frameGraph);
+    state.composite.flags.y = backdrop ? 1u : 0u;
+    vkCmdPushConstants(cmd, pipes.layout.handle, kPushStages, 0, sizeof(Composite), &state.composite);
+    if (const auto step = state.composite.flags.z) {
+        // Resolve every frame, even when a converged probe atlas is sleeping.
+        const VkExtent2D size{state.composite.flags.w, (state.extent.height + step - 1) / step};
+        graph.Pass("DDGI emitters", "DDGI");
+        graph.Viewport(size);
+        graph.Use(state.inputs.depth.image, FrameGraph::Access::Sample);
+        graph.Use(state.inputs.normal.image, FrameGraph::Access::Sample);
+        Barrier(cmd, kCompute | kFragment | kCopy | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT |
+            VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+            VK_ACCESS_2_MEMORY_WRITE_BIT, kCompute, kWrite | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipes.emitters.handle);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipes.layout.handle, 0, 1, &frame.set, 0, nullptr);
+        vkCmdDispatch(cmd, (size.width + 7) / 8, (size.height + 7) / 8, 1);
+        Barrier(cmd, kCompute, kWrite, kFragment, kRead);
+    }
     graph.Pass("DDGI composite", "DDGI");
     graph.Viewport(state.extent);
     for (const auto& input : Images(state.inputs)) graph.Use(input.image, FrameGraph::Access::Sample);
@@ -848,13 +1004,11 @@ void DdgiRenderer::RecordComposite(VkCommandBuffer cmd, const ImageAndView& outp
     vkCmdSetScissor(cmd, 0, 1, &pass.renderArea);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipes.composite.handle);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipes.layout.handle, 0, 1, &frame.set, 0, nullptr);
-    state.composite.flags.y = backdrop ? 1u : 0u;
-    vkCmdPushConstants(cmd, pipes.layout.handle, kGraphics, 0, sizeof(Composite), &state.composite);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     if (state.showProbes) {
-        const Composite markers{state.viewProjection, {0, 0, state.extent.width, state.extent.height}};
+        const Composite markers{state.viewProjection, {state.showInactive ? 1u : 0u, 0, state.extent.width, state.extent.height}};
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipes.markers.handle);
-        vkCmdPushConstants(cmd, pipes.layout.handle, kGraphics, 0, sizeof(markers), &markers);
+        vkCmdPushConstants(cmd, pipes.layout.handle, kPushStages, 0, sizeof(markers), &markers);
         vkCmdDraw(cmd, 6, state.volume->count, 0, 0);
     }
     vkCmdEndRendering(cmd);

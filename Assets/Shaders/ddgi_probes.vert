@@ -14,6 +14,11 @@ const vec2 corners[6] = vec2[6](
 
 void main() {
     uint id = uint(gl_InstanceIndex);
+    float state = probeState(id);
+    if (state <= 0.0 && pc.flags.x == 0u) {
+        gl_Position = vec4(0, 0, -1, 1);
+        return;
+    }
     vec4 center = pc.viewProjection * vec4(probePosition(id), 1.0);
     disc = corners[gl_VertexIndex];
     vec2 viewport = vec2(pc.flags.zw);
@@ -26,7 +31,6 @@ void main() {
     gl_Position.xy += disc * (2.0 * radius / viewport) * center.w;
 
     // Scene-linear colors keep the state hues distinct after exposure and ACES.
-    float state = probeState(id);
     if (state < 0.0) tint = vec3(0.40, 0.008, 0.006);
     else if (state == 0.0) tint = vec3(0.075);
     else if (length(probeOffset(id)) > 1e-5) tint = vec3(0.40, 0.085, 0.002);

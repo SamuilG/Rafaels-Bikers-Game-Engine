@@ -29,11 +29,15 @@ static_assert(sizeof(DdgiMaterial) == 48 && offsetof(DdgiMaterial, texcoords) ==
 
 struct DdgiMaterialData {
     std::vector<DdgiMaterial> materials;
+    // uvec2 zero points to the optional spatial index after the texture maps.
     std::vector<std::uint32_t> texels;
+    std::uint32_t emitterCount{};
 };
+
+bool MovedDdgiEmitter(std::span<const RenderBatch* const> moved, const EngineModel& model);
 
 DdgiMaterialData BuildDdgiMaterials(std::span<const RenderBatch* const> batches,
     std::span<const RayQueryGeometry> geometry, const EngineModel& model,
-    std::span<const DdgiTexture> textures);
+    std::span<const DdgiTexture> textures, bool sampleEmitters = false);
 
 } // namespace engine
