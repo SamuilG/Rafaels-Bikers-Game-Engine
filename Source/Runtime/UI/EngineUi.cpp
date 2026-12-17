@@ -1796,6 +1796,19 @@ namespace engine {
             if (ImGui::Checkbox(_SL("Day / night cycle"), &sky.animateTime) && !sky.animateTime && status.dynamicSky)
                 sky.timeHours = std::clamp(status.solarTime, 0.f, limits::kMaxHours);
             ImGui::SetItemTooltip("%s", _SL("Scenes save the start time. Turn the cycle off to keep the current time."));
+            if (sky.animateTime) {
+                ImGui::Checkbox(_SL("Adjust cycle speed"), &sky.overrideCycleSpeed);
+                ImGui::SetItemTooltip("%s", _SL("Turn off to restore the original day length without changing the current time."));
+                if (sky.overrideCycleSpeed) {
+                    // Shorter days run faster, so the fastest setting is on the right.
+                    ImGui::SliderFloat(_SL("Cycle speed"), &sky.overrideDayLengthSeconds, limits::kMaxDayLength,
+                        limits::kMinDayLength, _SL("%.1f s/day"), clamp | ImGuiSliderFlags_Logarithmic);
+                    ImGui::SetItemTooltip("%s", _SL("Drag right to speed up. At maximum speed, 24 hours pass in 7 seconds."));
+                } else {
+                    ImGui::SliderFloat(_SL("Day length"), &sky.dayLengthSeconds, limits::kMinDayLength,
+                        limits::kMaxDayLength, "%.0f s", clamp | ImGuiSliderFlags_Logarithmic);
+                }
+            }
             ImGui::SliderFloat(sky.animateTime ? _SL("Start time") : _SL("Solar time"), &sky.timeHours,
                 0.f, limits::kMaxHours, "%.2f h", clamp);
             constexpr const char* presets[] = {"00:00", "06:00", "12:00", "18:00"};
@@ -1806,9 +1819,6 @@ namespace engine {
                     sky.animateTime = false;
                 }
             }
-            if (sky.animateTime)
-                ImGui::SliderFloat(_SL("Day length"), &sky.dayLengthSeconds, limits::kMinDayLength,
-                    limits::kMaxDayLength, "%.0f s", clamp | ImGuiSliderFlags_Logarithmic);
             if (ImGui::TreeNode(_SL("Sun path"))) {
                 ImGui::SliderFloat(_SL("Latitude"), &sky.latitude, -limits::kMaxLatitude, limits::kMaxLatitude, "%.1f deg", clamp);
                 ImGui::SliderInt(_SL("Day of year"), &sky.dayOfYear, 1, limits::kMaxDayOfYear, "%d", clamp);

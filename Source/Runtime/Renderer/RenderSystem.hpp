@@ -2451,6 +2451,7 @@ namespace engine {
                 if (sky.enabled) {
                     configuration.Add(sky.useTimeOfDay); configuration.Add(sky.animateTime); configuration.Add(sky.clouds);
                     configuration.Add(sky.timeHours); configuration.Add(sky.dayLengthSeconds); configuration.Add(sky.latitude);
+                    configuration.Add(sky.overrideCycleSpeed); configuration.Add(sky.overrideDayLengthSeconds);
                     configuration.Add(sky.northDegrees); configuration.Add(sky.dayOfYear); configuration.Add(sky.sunIntensity);
                     configuration.Add(sky.rayleigh); configuration.Add(sky.mie); configuration.Add(sky.ozone);
                     configuration.Add(sky.cloudCoverage); configuration.Add(sky.cloudDensity); configuration.Add(sky.cloudHeight);

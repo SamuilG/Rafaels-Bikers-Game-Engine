@@ -420,7 +420,8 @@ static void AtmosphereAssets() {
     Require(partial.environment.atmosphere == expected, "a partial atmosphere did not inherit defaults");
     for (const auto& invalid : std::vector<Json>{
             false, Json::array(), {{"enabled", 1}}, {{"useTimeOfDay", "false"}}, {{"animateTime", 0}},
-            {{"clouds", nullptr}}, {{"timeHours", -0.1}}, {{"timeHours", 24.1}}, {{"dayLengthSeconds", 9}},
+            {{"clouds", nullptr}}, {{"timeHours", -0.1}}, {{"timeHours", 24.1}}, {{"dayLengthSeconds", 6.99}},
+            {{"overrideCycleSpeed", 1}}, {{"overrideDayLengthSeconds", 6.99}}, {{"overrideDayLengthSeconds", 86401}},
             {{"dayLengthSeconds", 86401}}, {{"latitude", 91}}, {{"northDegrees", -181}}, {{"dayOfYear", 0}},
             {{"dayOfYear", 366}}, {{"dayOfYear", 1.5}}, {{"sunIntensity", -1}}, {{"rayleigh", 0}},
             {{"mie", 5.01}}, {{"ozone", -0.01}}, {{"cloudCoverage", 1.01}}, {{"cloudDensity", -1}},
@@ -438,6 +439,12 @@ static void AtmosphereAssets() {
     a.useTimeOfDay = a.animateTime = true;
     a.clouds = false;
     a.timeHours = 17.375f;
+    a.dayLengthSeconds = 7.f;
+    a.overrideDayLengthSeconds = 21.5f;
+    Require(DeserializeRenderSettings(SerializeRenderSettings(settings)) == settings,
+        "disabled speed override lost its saved length or rejected a seven-second day");
+    a.overrideCycleSpeed = true;
+    a.overrideDayLengthSeconds = 7.f;
     a.dayLengthSeconds = 86400.f;
     a.latitude = -90.f;
     a.northDegrees = 180.f;

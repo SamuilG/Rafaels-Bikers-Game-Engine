@@ -170,9 +170,11 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
             sky->Boolean("enabled", a.enabled);
             sky->Boolean("useTimeOfDay", a.useTimeOfDay);
             sky->Boolean("animateTime", a.animateTime);
+            sky->Boolean("overrideCycleSpeed", a.overrideCycleSpeed);
             sky->Boolean("clouds", a.clouds);
             sky->Number("timeHours", a.timeHours, 0.f, limits::kMaxHours);
             sky->Number("dayLengthSeconds", a.dayLengthSeconds, limits::kMinDayLength, limits::kMaxDayLength);
+            sky->Number("overrideDayLengthSeconds", a.overrideDayLengthSeconds, limits::kMinDayLength, limits::kMaxDayLength);
             sky->Number("latitude", a.latitude, -limits::kMaxLatitude, limits::kMaxLatitude);
             sky->Number("northDegrees", a.northDegrees, -limits::kMaxAngle, limits::kMaxAngle);
             sky->Number("dayOfYear", a.dayOfYear, 1, limits::kMaxDayOfYear);
@@ -378,6 +380,11 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
             {"cloudCoverage", a.cloudCoverage}, {"cloudDensity", a.cloudDensity}, {"cloudHeight", a.cloudHeight},
             {"windSpeed", a.windSpeed}, {"windDegrees", a.windDegrees}, {"cloudShadow", a.cloudShadow}
         };
+        if (a.overrideCycleSpeed || a.overrideDayLengthSeconds != AtmosphereSettings{}.overrideDayLengthSeconds) {
+            auto& atmosphere = value["environment"]["atmosphere"];
+            atmosphere["overrideCycleSpeed"] = a.overrideCycleSpeed;
+            atmosphere["overrideDayLengthSeconds"] = a.overrideDayLengthSeconds;
+        }
     }
     // Keep the original SSGI document shape for scenes using all legacy defaults.
     constexpr ScreenSpaceGiSettings defaults{};

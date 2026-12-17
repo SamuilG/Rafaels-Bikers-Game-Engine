@@ -88,6 +88,33 @@ static void TestAtmosphereClock() {
     std::puts("PASS atmosphere clock, manual sun, wind, midnight and play transitions");
 }
 
+static void TestCycleSpeed() {
+    AtmosphereClock clock;
+    AtmosphereSettings settings;
+    settings.enabled = settings.useTimeOfDay = settings.animateTime = true;
+    settings.timeHours = 17.f;
+    settings.dayLengthSeconds = 120.f;
+    const auto step = [&](float dt) { clock.Advance(settings, dt, {}, {}, false); };
+    step(5.f);
+    Near(float(clock.hour), 18.f, "legacy cycle speed");
+    settings.overrideCycleSpeed = true;
+    for (int i = 0; i < 210; ++i) step(1.f / 60.f);
+    Near(float(clock.hour), 6.f, "3.5 seconds must advance 12 hours across midnight");
+    for (int i = 0; i < 105; ++i) step(1.f / 30.f);
+    Near(float(clock.hour), 18.f, "one day in seven seconds at varying frame rates");
+    settings.overrideDayLengthSeconds = 42.f;
+    step(3.5f);
+    Near(float(clock.hour), 20.f, "speed edits advance from the current time");
+    settings.overrideCycleSpeed = false;
+    step(5.f);
+    Near(float(clock.hour), 21.f, "disabling override restores the original speed");
+    settings.overrideCycleSpeed = true;
+    settings.overrideDayLengthSeconds = 1.f;
+    step(1.75f);
+    Near(float(clock.hour), 3.f, "runtime must limit the fastest cycle to seven seconds");
+    std::puts("PASS seven-second day, adjustable cycle speed and continuous restoration");
+}
+
 static void TestSkyCaptureThresholds() {
     AtmosphereSettings settings;
     settings.enabled = true;
@@ -220,6 +247,7 @@ static void TestDirectionalCasterVolume() {
 int main() {
     TestSolarLighting();
     TestAtmosphereClock();
+    TestCycleSpeed();
     TestSkyCaptureThresholds();
     TestAtmosphereSun();
     TestDirectionalCasterVolume();

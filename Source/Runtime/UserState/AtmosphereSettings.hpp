@@ -4,7 +4,7 @@ namespace engine {
 // The inspector and scene reader accept the same physical and authoring ranges.
 namespace atmosphere_limits {
 inline constexpr float kMaxHours = 24.f;
-inline constexpr float kMinDayLength = 10.f, kMaxDayLength = 86400.f;
+inline constexpr float kMinDayLength = 7.f, kMaxDayLength = 86400.f;
 inline constexpr float kMaxLatitude = 90.f, kMaxAngle = 180.f;
 inline constexpr int kMaxDayOfYear = 365;
 inline constexpr float kMaxSunIntensity = 30.f;
@@ -20,9 +20,11 @@ struct AtmosphereSettings {
     bool enabled = false;
     bool useTimeOfDay = false;
     bool animateTime = false;
+    bool overrideCycleSpeed = false;
     bool clouds = true;
     float timeHours = 14.f;
     float dayLengthSeconds = 600.f;
+    float overrideDayLengthSeconds = atmosphere_limits::kMinDayLength;
     float latitude = 53.8f;
     float northDegrees = 0.f;
     int dayOfYear = 172;

@@ -415,6 +415,18 @@ int main(int argc, char** argv) try {
     Require(status.solarTime > 0.f && status.solarTime < 0.2f && status.sunElevation < 0.f &&
         renderer.GetSaveRenderSettings().environment.atmosphere.timeHours == 23.99f && clear.b > night.b + 20,
         "Clock crossing midnight changed authored time or left the sun up");
+    const float start = status.solarTime;
+    atmosphere.overrideCycleSpeed = true;
+    for (int i = 0; i < 70; ++i) tick(.05f);
+    Require(std::abs(status.solarTime - start - 12.f) < .001f && status.sunElevation > 35.f,
+        "Fast cycle did not move the sun through half a day in 3.5 seconds");
+    for (int i = 0; i < 70; ++i) tick(.05f);
+    Require(std::abs(status.solarTime - start) < .001f && status.sunElevation < 0.f,
+        "Fast cycle did not complete a day in seven seconds");
+    atmosphere.overrideCycleSpeed = false;
+    tick(.05f);
+    Require(std::abs(status.solarTime - start - .01f) < .001f, "Restoring day length reset the sun");
+    std::cout << "PASS seven-second solar cycle and live speed switching" << std::endl;
     // Above the room and free of clouds, both discs must be centred on the
     // same world direction used by the CPU light and published environment.
     atmosphere.animateTime = atmosphere.clouds = false;

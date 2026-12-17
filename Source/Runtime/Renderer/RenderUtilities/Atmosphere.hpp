@@ -67,7 +67,11 @@ struct AtmosphereClock {
         advancing = settings.useTimeOfDay && settings.animateTime;
         if (!advancing || settings.timeHours != startHour) hour = startHour = settings.timeHours;
         if (dt > 0.f && std::isfinite(dt)) {
-            if (advancing) hour = std::fmod(hour + dt * 24.0 / settings.dayLengthSeconds, 24.0);
+            if (advancing) {
+                const float seconds = settings.overrideCycleSpeed ? settings.overrideDayLengthSeconds : settings.dayLengthSeconds;
+                const float duration = glm::clamp(seconds, atmosphere_limits::kMinDayLength, atmosphere_limits::kMaxDayLength);
+                hour = std::fmod(hour + dt * 24.0 / duration, 24.0);
+            }
             if (settings.clouds) {
                 const double heading = glm::radians(double(settings.windDegrees));
                 wind += glm::dvec2(std::cos(heading), std::sin(heading)) * (double(dt) * settings.windSpeed);
