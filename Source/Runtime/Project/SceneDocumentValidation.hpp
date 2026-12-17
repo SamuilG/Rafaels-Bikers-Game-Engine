@@ -347,7 +347,9 @@ inline void ValidateSceneDocumentAssets(const nlohmann::json& document,
     using namespace scene_document_detail;
     const auto root = fs::weakly_canonical(assetRoot);
     if (!fs::is_directory(root)) Invalid("assets", "Assets directory does not exist: " + root.string());
-    if (settings && !settings->environment.skyboxAsset.empty())
+    // A remembered image is optional while the atmosphere supplies the sky.
+    // DeserializeRenderSettings still checks its path before it can be reused.
+    if (settings && !settings->environment.atmosphere.enabled && !settings->environment.skyboxAsset.empty())
         ResolveSkyboxAsset(root, settings->environment.skyboxAsset);
     const auto resource = [&](const Json& reference) {
         const auto source = Asset(reference, "asset");

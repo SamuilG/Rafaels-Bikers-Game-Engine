@@ -94,7 +94,7 @@ on the actual skybox, coordinated IBL/sky rotation, ACES bypass and all five cur
 coefficients. The material tests use the production 32-byte uniform and compare
 HDR and thumbnail emission, AO strength, dielectric IOR, specular texture alpha,
 sRGB tint, direct and IBL grazing response, and pure metals. The PBR scene UBO
-is 2224 bytes and the composite push constants are 48 bytes.
+is 2288 bytes and the composite push constants are 48 bytes.
 Bloom readbacks verify color preservation, the threshold and soft knee, the HDR
 clamp, coverage, Forward screen effects, extreme highlights, odd extents, and
 normalized filtering for both uniform and localized inputs. Temporal tests

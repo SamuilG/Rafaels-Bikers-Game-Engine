@@ -2,6 +2,7 @@
 
 #include "../../Rhi/vulkan_context.hpp"
 #include "../../Rhi/allocator.hpp"
+#include "Atmosphere.hpp"
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -9,8 +10,10 @@
 
 namespace engine {
 struct SkyboxStatus;
+struct EnvironmentLightingSettings;
 
-// The visible sky, scene IBL and DDGI always read the same published environment.
+// IBL and DDGI share a complete published environment. The visible atmosphere
+// and direct sun can advance while the next lighting snapshot is filtered.
 class SkyEnvironment {
 public:
     struct Bindings {
@@ -24,15 +27,16 @@ public:
         VkDescriptorSet scene, sky;
         VkImageView cube, irradiance;
         VkSampler sampler;
+        AtmosphereData skySnapshot{};
     };
 
     SkyEnvironment();
     ~SkyEnvironment();
     void Initialize(const labut2::VulkanContext&, const labut2::Allocator&, const Bindings&,
-        const std::filesystem::path& fallback, const std::string& asset, SkyboxStatus&);
+        const std::filesystem::path& fallback, const std::string& asset, SkyboxStatus&, const SkyCapture& initial = {});
     // Call after retiring a frame slot, before recording any view of the new frame.
-    bool Update(const Bindings&, const std::filesystem::path& fallback, std::string& asset,
-        std::uint32_t reload, std::uint64_t submitted, std::uint64_t completed, SkyboxStatus&);
+    bool Update(const Bindings&, const std::filesystem::path& fallback, EnvironmentLightingSettings& settings,
+        std::uint32_t reload, std::uint64_t submitted, std::uint64_t completed, SkyboxStatus&, const SkyCapture& live);
     Views Current() const;
     void Shutdown();
 private:

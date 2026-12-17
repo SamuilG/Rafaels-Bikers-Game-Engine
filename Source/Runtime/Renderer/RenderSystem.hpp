@@ -21,6 +21,7 @@
 #include "RenderUtilities/RayQueryScene.hpp"
 #include "RenderUtilities/DdgiRenderer.hpp"
 #include "RenderUtilities/SkyEnvironment.hpp"
+#include "RenderUtilities/AtmosphereLighting.hpp"
 #include "RenderUtilities/SsrDepthHierarchy.hpp"
 #include "RenderUtilities/DlssPass.hpp"
 #include "RenderUtilities/SceneComposition.hpp"
@@ -839,7 +840,8 @@ namespace engine {
             InitSkybox();
             ReportInitProgress(0.46f, "Precomputing GGX environment lighting...");
             mSkyEnvironment.Initialize(mWindow, mAllocator, SkyBindings(), mSkyboxPath,
-                mState->render.environment.skyboxAsset, mState->capabilities.skybox);
+                mState->render.environment.skyboxAsset, mState->capabilities.skybox,
+                mAtmosphereClock.Advance(mState->render.environment.atmosphere, 0.f, {}, {}, IsEditorPlaying()));
             mSceneDescriptors = mSkyEnvironment.Current().scene;
             ReportInitProgress(0.56f, "Binding scene descriptors...");
             // ==========================================
@@ -1535,16 +1537,6 @@ namespace engine {
                 mModelFrameSubmissions.resize(mCmdBuffers.size(), 0);
             mGpuStatic.Retire(mFrameIndex);
             mCompletedModelSubmission = std::max(mCompletedModelSubmission, mModelFrameSubmissions[mFrameIndex]);
-            if (mSkyEnvironment.Update(SkyBindings(), mSkyboxPath, mState->render.environment.skyboxAsset,
-                mState->editor.skyboxReloadSequence, mLastModelSubmission, mCompletedModelSubmission,
-                mState->capabilities.skybox)) {
-                mSceneDescriptors = mSkyEnvironment.Current().scene;
-                mTemporalAa.ResetHistory();
-                for (auto& portal : mPortalTemporal) portal.ResetHistory();
-                mBloom.ResetHistory();
-                ResetEyeAdaptation();
-            }
-            const auto skyViews = mSkyEnvironment.Current();
             CollectModelResources();
             if (const auto gpuMs = mGpuTimer.ConsumeCompleted(static_cast<uint32_t>(mFrameIndex)))
                 mState->renderStats.performance.AddGpuSample(*gpuMs);
@@ -1789,7 +1781,34 @@ namespace engine {
                 ? ProjectPortalAperture(mPortal2SurfaceTransform, sceneUniforms) : std::nullopt;
             const auto headlightId = restrictedPlayerView && mSceneManager && !mRestrictedHeadlightPath.empty()
                 ? mSceneManager->find_entity(mRestrictedHeadlightPath.c_str()).id() : uint64_t{0};
-            const auto lighting = mSceneManager ? mSceneManager->GetLightingData(headlightId) : SceneLightingData{};
+            auto lighting = mSceneManager ? mSceneManager->GetLightingData(headlightId) : SceneLightingData{};
+            auto& environment = mState->render.environment;
+            auto& skyStatus = mState->capabilities.skybox;
+            const bool skyPaused = (mEditorPlayController && mEditorPlayController->IsPaused()) ||
+                mState->frame.flowState == GameFlowState::Paused;
+            const auto liveSky = mAtmosphereClock.Advance(environment.atmosphere, skyPaused ? 0.f : dt,
+                lighting.directional.entityId ? glm::vec3(lighting.directional.light.position) : glm::vec3(0.f),
+                camPosWorld, IsEditorPlaying());
+            const bool wasDynamic = mSkyEnvironment.Current().skySnapshot.sun.w > 0.f;
+            if (mSkyEnvironment.Update(SkyBindings(), mSkyboxPath, environment, mState->editor.skyboxReloadSequence,
+                mLastModelSubmission, mCompletedModelSubmission, skyStatus, liveSky)) {
+                mSceneDescriptors = mSkyEnvironment.Current().scene;
+                // A new filtered snapshot of a running sky is continuous motion.
+                if (!wasDynamic || !skyStatus.dynamicSky) {
+                    mTemporalAa.ResetHistory();
+                    for (auto& portal : mPortalTemporal) portal.ResetHistory();
+                    mBloom.ResetHistory();
+                    ResetEyeAdaptation();
+                }
+            }
+            const auto skyViews = mSkyEnvironment.Current();
+            if (skyStatus.dynamicSky) {
+                sceneUniforms.atmosphere = liveSky.Dynamic() ? liveSky.atmosphere : skyViews.skySnapshot;
+                sceneUniforms.environment.scalesRotation.w = 0.f;
+                ApplyAtmosphereSun(lighting, sceneUniforms.atmosphere);
+                skyStatus.solarTime = float(mAtmosphereClock.hour);
+                skyStatus.sunElevation = glm::degrees(std::asin(glm::clamp(sceneUniforms.atmosphere.sun.y, -1.f, 1.f)));
+            }
             sceneUniforms.lightCount = static_cast<uint32_t>(std::min(lighting.lights.size(), std::size(sceneUniforms.lights)));
             std::copy_n(lighting.lights.begin(), sceneUniforms.lightCount, sceneUniforms.lights);
             // --- 【新增】：为车头灯计算独有的 Shadow 矩阵，并塞进第 4 个槽位 (索引 3) ---
@@ -2123,7 +2142,7 @@ namespace engine {
                     {mBrightImage.image, mBrightImage.view}, mDeferred.Albedo(), mDeferred.EmissiveMetallic(),
                     {mOffscreenImage.image, mOffscreenImage.view}, {mSsrOutputImage.image, mSsrOutputImage.view},
                     {mSsaoRawImage.image, mSsaoRawImage.view}, mDeferred.Material(),
-                    skyViews.irradiance, skyViews.cube, skyViews.sampler};
+                    skyViews.irradiance, skyViews.cube, skyViews.sampler, skyViews.skySnapshot};
             }
             const bool ddgiActive = mDdgi.Prepare(mWindow, mAllocator, mFrameIndex, mCmdBuffers.size(),
                 requestDdgi && rayQueryActive ? &mRayQueryScene : nullptr, mState->capabilities.rayQuery,
@@ -2425,6 +2444,16 @@ namespace engine {
                     configuration.Add(volumeSettings.stepCount);
                 }
                 configuration.Text(mState->capabilities.skybox.activeAsset);
+                const auto& sky = settings.environment.atmosphere;
+                configuration.Add(sky.enabled);
+                if (sky.enabled) {
+                    configuration.Add(sky.useTimeOfDay); configuration.Add(sky.animateTime); configuration.Add(sky.clouds);
+                    configuration.Add(sky.timeHours); configuration.Add(sky.dayLengthSeconds); configuration.Add(sky.latitude);
+                    configuration.Add(sky.northDegrees); configuration.Add(sky.dayOfYear); configuration.Add(sky.sunIntensity);
+                    configuration.Add(sky.rayleigh); configuration.Add(sky.mie); configuration.Add(sky.ozone);
+                    configuration.Add(sky.cloudCoverage); configuration.Add(sky.cloudDensity); configuration.Add(sky.cloudHeight);
+                    configuration.Add(sky.windSpeed); configuration.Add(sky.windDegrees); configuration.Add(sky.cloudShadow);
+                }
                 configuration.Add(settings.environment.backgroundEv);
                 configuration.Add(settings.environment.intensity); configuration.Add(settings.environment.diffuseIntensity);
                 configuration.Add(settings.environment.specularIntensity); configuration.Add(settings.environment.tint);
@@ -4167,6 +4196,7 @@ namespace engine {
         // 天空盒资源 (Skybox Resources)
         // =========================================================
         std::filesystem::path    mSkyboxPath = "Assets/Skybox/StandardCubeMap.png";
+        AtmosphereClock          mAtmosphereClock;
         SkyEnvironment           mSkyEnvironment;
         lut::Buffer              mSkyboxVBO;
         lut::DescriptorSetLayout mSkyboxDescLayout;

@@ -173,7 +173,8 @@ static void ValidateDocuments() {
     Require(legacySettings && legacySettings->environment.backgroundEv == 0 &&
         legacySettings->environment.skyboxAsset.empty(), "legacy scenes changed sky brightness or automatic selection");
     const auto legacyEnvironment = SerializeRenderSettings(*legacySettings).at("environment");
-    Require(!legacyEnvironment.contains("skyboxAsset") && !legacyEnvironment.contains("backgroundEv"),
+    Require(!legacyEnvironment.contains("skyboxAsset") && !legacyEnvironment.contains("backgroundEv") &&
+        !legacyEnvironment.contains("atmosphere") && !legacySettings->environment.atmosphere.enabled,
         "default sky settings changed the existing serialized format");
     Require(legacySettings && legacySettings->gpuInstancingEnabled, "Existing scenes should enable rigid instancing by default");
     auto direct = *legacySettings;
@@ -398,6 +399,76 @@ static void SkyboxAssets() {
     fs::create_symlink(source, path, error);
     if (!error) Reject([&] { exported.ReadScene(id); }, "accepted skybox symlink outside the project");
     std::puts("PASS skybox assets: relative paths, HDR import, EV, legacy scene copy, explicit binding, relocation and preflight");
+}
+
+static void AtmosphereAssets() {
+    const auto partial = DeserializeRenderSettings({{"environment", {{"atmosphere", {{"enabled", true}}}}}});
+    AtmosphereSettings expected;
+    expected.enabled = true;
+    Require(partial.environment.atmosphere == expected, "a partial atmosphere did not inherit defaults");
+    for (const auto& invalid : std::vector<Json>{
+            false, Json::array(), {{"enabled", 1}}, {{"useTimeOfDay", "false"}}, {{"animateTime", 0}},
+            {{"clouds", nullptr}}, {{"timeHours", -0.1}}, {{"timeHours", 24.1}}, {{"dayLengthSeconds", 9}},
+            {{"dayLengthSeconds", 86401}}, {{"latitude", 91}}, {{"northDegrees", -181}}, {{"dayOfYear", 0}},
+            {{"dayOfYear", 366}}, {{"dayOfYear", 1.5}}, {{"sunIntensity", -1}}, {{"rayleigh", 0}},
+            {{"mie", 5.01}}, {{"ozone", -0.01}}, {{"cloudCoverage", 1.01}}, {{"cloudDensity", -1}},
+            {{"cloudHeight", 199}}, {{"windSpeed", 151}}, {{"windDegrees", 181}}, {{"cloudShadow", -0.1}},
+            {{"sunIntensity", std::numeric_limits<double>::infinity()}}}) {
+        Reject([&] { DeserializeRenderSettings({{"environment", {{"atmosphere", invalid}}}}); },
+            "accepted invalid atmosphere settings");
+    }
+    Fixture fixture;
+    const auto assets = fixture.root / "source/Assets";
+    Write(assets / "Skybox/Main.png", "unused scene sky");
+    auto settings = partial;
+    settings.environment.skyboxAsset = "Skybox/Optional.hdr";
+    auto& a = settings.environment.atmosphere;
+    a.useTimeOfDay = a.animateTime = true;
+    a.clouds = false;
+    a.timeHours = 17.375f;
+    a.dayLengthSeconds = 86400.f;
+    a.latitude = -90.f;
+    a.northDegrees = 180.f;
+    a.dayOfYear = 365;
+    a.sunIntensity = 30.f;
+    a.rayleigh = 0.1f;
+    a.mie = 5.f;
+    a.ozone = 0.f;
+    a.cloudCoverage = 0.9f;
+    a.cloudDensity = 4.f;
+    a.cloudHeight = 200.f;
+    a.windSpeed = 0.f;
+    a.windDegrees = -180.f;
+    a.cloudShadow = 1.f;
+    SkyboxStatus status{};
+    status.dynamicSky = status.updatingIbl = true;
+    status.solarTime = 22.f;
+    auto scene = Document();
+    scene[kSceneRenderSettings] = SerializeRenderSettings(SettingsForSave(settings, status));
+    auto project = project_storage::Save(fixture.root / "saved/Solar.steerproj", assets, scene);
+    Require(ReadSceneRenderSettings(project.ReadScene("main")) == settings,
+        "project round trip lost atmosphere settings or saved the advancing clock");
+    const auto [copy, pinned] = project_storage::SaveSceneAs(project, project.assetRoot, "main", "Sunrise", scene);
+    Require(pinned.empty() && ReadSceneRenderSettings(copy.ReadScene(copy.scenes.back().id)) == settings,
+        "Save Scene As changed the atmosphere or its remembered image");
+    auto noImage = scene;
+    noImage[kSceneRenderSettings] = SerializeRenderSettings(partial);
+    const auto [other, image] = project_storage::SaveSceneAs(copy, copy.assetRoot, "main", "Noon", noImage);
+    Require(image.empty() && ReadSceneRenderSettings(other.ReadScene(other.scenes.back().id)) == partial,
+        "Save Scene As assigned an unrelated scene image to the physical atmosphere");
+    scene[kSceneRenderSettings]["environment"]["skyboxAsset"] = "../outside.hdr";
+    Reject([&] { ValidateSceneDocumentAssets(scene, assets); }, "unsafe remembered sky path accepted");
+    a.enabled = false;
+    status.loading = true;
+    status.activeSelection = "Skybox/Main.png";
+    const auto pending = SettingsForSave(settings, status);
+    Require(pending.environment.atmosphere.enabled && pending.environment.skyboxAsset == status.activeSelection &&
+        !a.enabled && pending.environment.atmosphere.timeHours == a.timeHours,
+        "an image pending upload replaced the active atmosphere when saving");
+    scene[kSceneRenderSettings] = SerializeRenderSettings(settings);
+    Require(ReadSceneRenderSettings(scene) == settings, "image mode forgot the atmosphere controls");
+    Reject([&] { ValidateSceneDocumentAssets(scene, assets); }, "missing sky image accepted in image mode");
+    std::puts("PASS atmosphere: solar clock, cloud settings, bounds, optional images and saved project");
 }
 
 static void SaveRoundTrip() {
@@ -844,7 +915,7 @@ static void RecentProjectHistory() {
 }
 
 int main() try {
-    ValidateDocuments(); SkyboxAssets(); SaveRoundTrip(); ResourcePreflight(); FailurePreservesFiles();
+    ValidateDocuments(); SkyboxAssets(); AtmosphereAssets(); SaveRoundTrip(); ResourcePreflight(); FailurePreservesFiles();
     MultipleScenesRoundTrip(); MultipleSceneFailures();
     ImportExternalAssets();
     RecentProjectHistory();

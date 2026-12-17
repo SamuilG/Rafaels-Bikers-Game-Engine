@@ -163,6 +163,29 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
             EnvironmentLightingSettings::kMinBackgroundEv, EnvironmentLightingSettings::kMaxBackgroundEv);
         environment->String("skyboxAsset", env.skyboxAsset);
         if (!env.skyboxAsset.empty()) ValidateSkyboxAsset(env.skyboxAsset);
+        if (const auto sky = environment->Object("atmosphere")) {
+            namespace limits = atmosphere_limits;
+            auto& a = env.atmosphere;
+            sky->Boolean("enabled", a.enabled);
+            sky->Boolean("useTimeOfDay", a.useTimeOfDay);
+            sky->Boolean("animateTime", a.animateTime);
+            sky->Boolean("clouds", a.clouds);
+            sky->Number("timeHours", a.timeHours, 0.f, limits::kMaxHours);
+            sky->Number("dayLengthSeconds", a.dayLengthSeconds, limits::kMinDayLength, limits::kMaxDayLength);
+            sky->Number("latitude", a.latitude, -limits::kMaxLatitude, limits::kMaxLatitude);
+            sky->Number("northDegrees", a.northDegrees, -limits::kMaxAngle, limits::kMaxAngle);
+            sky->Number("dayOfYear", a.dayOfYear, 1, limits::kMaxDayOfYear);
+            sky->Number("sunIntensity", a.sunIntensity, 0.f, limits::kMaxSunIntensity);
+            sky->Number("rayleigh", a.rayleigh, limits::kMinRayleigh, limits::kMaxRayleigh);
+            sky->Number("mie", a.mie, 0.f, limits::kMaxMie);
+            sky->Number("ozone", a.ozone, 0.f, limits::kMaxOzone);
+            sky->Number("cloudCoverage", a.cloudCoverage, 0.f, 1.f);
+            sky->Number("cloudDensity", a.cloudDensity, 0.f, limits::kMaxCloudDensity);
+            sky->Number("cloudHeight", a.cloudHeight, limits::kMinCloudHeight, limits::kMaxCloudHeight);
+            sky->Number("windSpeed", a.windSpeed, 0.f, limits::kMaxWindSpeed);
+            sky->Number("windDegrees", a.windDegrees, -limits::kMaxAngle, limits::kMaxAngle);
+            sky->Number("cloudShadow", a.cloudShadow, 0.f, 1.f);
+        }
     }
     if (const auto toneMapping = root.Object("toneMapping")) {
         toneMapping->Boolean("acesEnabled", settings.toneMapping.acesEnabled);
@@ -342,6 +365,17 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
     // Leave the original document shape unchanged for legacy environments.
     if (env.backgroundEv != 0.0f) value["environment"]["backgroundEv"] = env.backgroundEv;
     if (!env.skyboxAsset.empty()) value["environment"]["skyboxAsset"] = env.skyboxAsset;
+    // Retain authored sun and weather settings when the user switches back to an image.
+    if (const auto& a = env.atmosphere; a != AtmosphereSettings{}) {
+        value["environment"]["atmosphere"] = {
+            {"enabled", a.enabled}, {"useTimeOfDay", a.useTimeOfDay}, {"animateTime", a.animateTime},
+            {"clouds", a.clouds}, {"timeHours", a.timeHours}, {"dayLengthSeconds", a.dayLengthSeconds},
+            {"latitude", a.latitude}, {"northDegrees", a.northDegrees}, {"dayOfYear", a.dayOfYear},
+            {"sunIntensity", a.sunIntensity}, {"rayleigh", a.rayleigh}, {"mie", a.mie}, {"ozone", a.ozone},
+            {"cloudCoverage", a.cloudCoverage}, {"cloudDensity", a.cloudDensity}, {"cloudHeight", a.cloudHeight},
+            {"windSpeed", a.windSpeed}, {"windDegrees", a.windDegrees}, {"cloudShadow", a.cloudShadow}
+        };
+    }
     // Keep the original SSGI document shape for scenes using all legacy defaults.
     constexpr ScreenSpaceGiSettings defaults{};
     if (gi.skyMode != defaults.skyMode || gi.skyIntensity != defaults.skyIntensity ||

@@ -57,13 +57,15 @@ struct alignas(16) Parameters {
     GpuLight lights[16];
     glm::uvec4 nearWork[DdgiSettings::kMaxBudget / 4];
     glm::vec4 sky, eye;
+    AtmosphereData atmosphere;
 };
 struct Composite {
     glm::mat4 inverseVP;
     glm::uvec4 flags;
 };
 static_assert(offsetof(Parameters, lights) == 224 && offsetof(Parameters, nearWork) == 1248 &&
-    offsetof(Parameters, sky) == 5344 && sizeof(Parameters) == 5376 && sizeof(Composite) == 80);
+    offsetof(Parameters, sky) == 5344 && offsetof(Parameters, atmosphere) == 5376 &&
+    sizeof(Parameters) == 5440 && sizeof(Composite) == 80);
 static_assert(DdgiSettings::kMaxCount * DdgiSettings::kMaxCount * DdgiSettings::kMaxCount * 2 <= 65536);
 struct Counters {
     std::uint32_t relocated, inactive, rays, placementRays;
@@ -334,14 +336,29 @@ struct NearGrid {
     }
 };
 
+// The live sun advances every frame, while diffuse IBL and sky misses follow
+// completed captures. Compare each to its own previous sample, never to one
+// another. Reserve history rejection for cuts and large lighting edits.
+bool ContinuousSky(const AtmosphereData& a, const AtmosphereData& b) {
+    return a.sun.w > 0.f && b.sun.w > 0.f &&
+        glm::dot(glm::vec3(a.sun), glm::vec3(b.sun)) > 0.7071f && // Less than 45 degrees.
+        glm::all(glm::lessThan(glm::abs(a.scattering - b.scattering), glm::vec4(1.f))) &&
+        std::abs(a.clouds.x - b.clouds.x) < 0.4f && std::abs(a.clouds.y - b.clouds.y) < 1.f;
+}
+
+bool CastsCloudShadows(const AtmosphereData& a) {
+    return a.sun.y > 0.f && a.clouds.x > 0.f && a.clouds.y > 0.f && a.clouds.w > 0.f;
+}
+
 // Ignore camera matrices, raster shadow assignments and specular-only edits.
 // Only the light inputs actually used by the diffuse trace can trigger a response.
 struct LightingState {
     std::uint32_t count{};
     GpuLight lights[16]{};
     glsl::EnvironmentParameters environment{};
+    AtmosphereData atmosphere{};
     struct Changes {
-        bool source{}, localMotion{};
+        bool source{}, localMotion{}, skyMotion{};
     };
     Changes Update(const Parameters& params) {
         auto diffuse = params.environment;
@@ -357,6 +374,21 @@ struct LightingState {
             auto& old = lights[i];
             const bool sun = source.position.w == float(LightType::Directional);
             const bool spot = source.position.w == float(LightType::Spot);
+            if (i == 0 && sun && old.position.w == source.position.w &&
+                (atmosphere.sun.w > 0.f || params.atmosphere.sun.w > 0.f)) {
+                const auto& next = params.atmosphere;
+                const bool shadows = (CastsCloudShadows(atmosphere) || CastsCloudShadows(next)) &&
+                    (atmosphere.clouds != next.clouds || glm::vec2(atmosphere.wind) != glm::vec2(next.wind));
+                if ((source.color.w > 0.f || old.color.w > 0.f) &&
+                    (source.color != old.color || source.position != old.position || shadows ||
+                        next.sun.w != atmosphere.sun.w)) {
+                    if (ContinuousSky(atmosphere, next) && std::abs(source.color.w - old.color.w) < 1.f)
+                        changed.skyMotion = true;
+                    else changed.source = true;
+                }
+                old = source;
+                continue;
+            }
             // A point light on a rotating pickup has no angular falloff.
             // Only spotlights use the orientation and cone angles in the trace.
             if (source.color != old.color || source.position.w != old.position.w ||
@@ -368,6 +400,7 @@ struct LightingState {
                 changed.localMotion = true;
             old = source;
         }
+        atmosphere = params.atmosphere;
         return changed;
     }
 };
@@ -376,7 +409,6 @@ struct LightingState {
 // or a high near-grid budget cannot mask changes in the other layer.
 struct Convergence {
     DdgiSettings inputs{};
-    VkImageView irradiance{};
     std::uint64_t epoch{};
     struct Layer {
         double sum{};
@@ -409,17 +441,16 @@ struct Convergence {
         sleeping = sweeps >= 12 && stable >= 3 && warm;
     }
 
-    void CheckInputs(DdgiSettings next, VkImageView environment, bool dirty) {
+    void CheckInputs(DdgiSettings next, bool dirty) {
         // Receiver-only controls do not change any cached lighting.
         next.showProbes = next.showInactive = next.indirectOnly = false;
         next.skyOnly = next.skyOcclusion = false;
         next.skyIntensity = 1.f; // Applied only at the receiver.
         next.intensity = 1.f;
         if (!next.nearField) next.nearScale = next.nearBudget = 0.f;
-        if (!dirty && inputs == next && irradiance == environment) return;
+        if (!dirty && inputs == next) return;
         ++epoch;
         inputs = next;
-        irradiance = environment;
         frames = sweeps = stable = 0;
         retained = 1.f;
         layers[0] = layers[1] = {};
@@ -437,11 +468,12 @@ struct Volume {
     std::uint64_t tlasBuilds{};
     NearGrid detail;
     LightingState lighting;
-    std::uint32_t lightFrames{}, geometryFrames{}, relightFrames{};
+    std::uint32_t lightFrames{}, geometryFrames{}, relightFrames{}, skyMotionFrames{};
     std::uint32_t skyRefreshFixed{}, skyRefreshNear{};
     Convergence convergence;
     Counters lastStats{};
-    VkImageView skybox{};
+    VkImageView skybox{}, irradiance{};
+    AtmosphereData skySnapshot{};
     bool skyEnabled{};
     float skyDistance{}, skyContribution{}, skyClamp{};
 };
@@ -788,6 +820,7 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         params.sky = {skyBlend, std::clamp(settings.skyIntensity, 0.f, DdgiSettings::kMaxIntensity),
             skyClamp, volume.skyDistance};
         params.eye = scene.cameraPos;
+        params.atmosphere = scene.atmosphere;
         params.spacing = glm::vec4(grid.spacing, std::clamp(settings.radianceClamp, 0.1f, 100.f));
         params.counts = glm::uvec4(grid.counts, perProbe);
         const auto lights = std::min(scene.lightCount, 16u);
@@ -805,11 +838,12 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         state.scroll = status.scrolled != 0;
         if (!scene.iblEnabled) params.environment.scalesRotation.x = 0.f;
         std::copy_n(scene.lights, lights, params.lights);
-        // Each published environment owns a fresh cube view. On replacement,
-        // visit each layer once without mixing the previous sky into new samples.
+        // HDRI replacements and discontinuous procedural edits visit each layer
+        // once without mixing the previous sky into new samples.
         // Retain visibility and keep displaying unvisited cells during the sweep.
-        const bool replaced = volume.skybox && volume.skybox != inputs.skybox;
-        if (state.clear || replaced) {
+        const bool replaced = volume.skybox && (volume.skybox != inputs.skybox || volume.irradiance != inputs.irradiance);
+        const bool skyCut = replaced && !ContinuousSky(volume.skySnapshot, inputs.skySnapshot);
+        if (state.clear || skyCut) {
             volume.skyRefreshFixed = state.clear ? 0u : layerCount;
             volume.skyRefreshNear = settings.nearField ? volume.skyRefreshFixed : 0u;
         }
@@ -819,12 +853,15 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
             volume.skyRefreshNear -= std::min(volume.skyRefreshNear, status.nearUpdated);
             status.responding = true;
         }
-        const bool skyChange = replaced || (skyEnabled && (volume.skyClamp != skyClamp ||
+        const bool skyChange = skyCut || (skyEnabled && (volume.skyClamp != skyClamp ||
             volume.skyContribution != skyBlend));
         volume.skybox = inputs.skybox;
+        volume.irradiance = inputs.irradiance;
+        volume.skySnapshot = inputs.skySnapshot;
         volume.skyClamp = skyClamp;
         volume.skyContribution = skyBlend;
         const auto lighting = volume.lighting.Update(params);
+        const bool skyMotion = lighting.skyMotion || (replaced && !skyCut);
         // A moving headlamp still wakes the scheduler. On a city grid it
         // shouldn't restart global history rejection on every frame.
         const bool lightChange = lighting.source || materialChange || skyChange ||
@@ -832,12 +869,14 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         const auto slowest = settings.nearField ? std::min(fixedUpdates, status.nearUpdated) : fixedUpdates;
         const auto sweepFrames = (layerCount + slowest - 1u) / slowest;
         if (state.clear || !settings.fastResponse) {
-            volume.lightFrames = volume.geometryFrames = volume.relightFrames = 0;
+            volume.lightFrames = volume.geometryFrames = volume.relightFrames = volume.skyMotionFrames = 0;
         } else {
             if (lightChange) volume.lightFrames = sweepFrames;
             if (geometryChange) volume.geometryFrames = sweepFrames;
+            if (skyMotion) volume.skyMotionFrames = sweepFrames;
             if (volume.lightFrames) { params.revision.y |= 1u; --volume.lightFrames; }
             if (volume.geometryFrames) { params.revision.y |= 2u; --volume.geometryFrames; }
+            if (volume.skyMotionFrames) { params.revision.y |= 8u; --volume.skyMotionFrames; }
             if (!settings.rapidRelight) volume.relightFrames = 0;
             else if (lightChange) volume.relightFrames = 3 * sweepFrames;
             if (volume.relightFrames) {
@@ -847,7 +886,7 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
             status.responding = params.revision.y != 0 || params.shift.w != 0;
         }
         auto& convergence = volume.convergence;
-        convergence.CheckInputs(settings, inputs.irradiance,
+        convergence.CheckInputs(settings,
             state.clear || lightChange || lighting.localMotion || geometryChange || state.scroll);
         // The frame fence has signaled. Changes invalidate stale measurements,
         // including ones queued by earlier submissions of this same volume.
@@ -859,6 +898,13 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
             status.statsReady = true;
             if (frame.measured && frame.driftEpoch == convergence.epoch && !convergence.sleeping)
                 convergence.Observe(result, frame.measured, fixedUpdates, sweepFrames);
+        }
+        // Preserve full-sweep measurements even during continuous animation.
+        // Resuming sleep requires fresh stable sweeps after the last change.
+        if (skyMotion) {
+            convergence.stable = 0;
+            convergence.retained = 1.f;
+            convergence.sleeping = false;
         }
         status.driftReady = convergence.sweeps != 0;
         status.drift = convergence.drift;

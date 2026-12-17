@@ -75,6 +75,8 @@ vec3 evaluatePbr(vec3 baseColor, float metalness, float roughness, float ao, vec
         float VdotH = max(dot(V, H), 0.0);
 
         float currentShadow = (light.params.w == 1.0) ? shadow : 1.0;
+        if (i == 0u && light.position.w == 0.0 && uScene.atmosphere.sun.w > 0.0)
+            currentShadow *= cloudSunVisibility(uScene.atmosphere, v2fPos);
         vec3 Li = light.color.rgb * light.color.a * attenuation * currentShadow;
 
         // --- 物理 BRDF ---

@@ -76,6 +76,7 @@ vec3 outgoing(vec3 point, vec3 n, vec3 diffuse, vec3 emission, bool detail,
             factor *= clamp((angle - light.params.y) / max(0.00001, light.params.x - light.params.y), 0.0, 1.0);
         }
         if (factor <= 0.0 || ddgiOccluded(point + n * 0.002, l, sun ? max(grid.origin.w, grid.sky.w) : d - 0.001)) continue;
+        if (sun && i == 0u) factor *= cloudSunVisibility(grid.atmosphere, point);
         radiance += light.color.rgb * diffuse * (factor * 0.318309886);
     }
     return radiance;

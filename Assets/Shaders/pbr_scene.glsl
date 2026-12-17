@@ -1,5 +1,6 @@
 #ifndef STEER_PBR_SCENE_GLSL
 #define STEER_PBR_SCENE_GLSL
+#include "sky_clouds.glsl"
 struct GpuLight {
     vec4 position;  // xyz: position/direction, w: type (0:Dir, 1:Point, 2:Spot)
     vec4 color;     // rgb: color, a: intensity
@@ -33,6 +34,7 @@ layout( scalar, set = 0, binding = 0 ) uniform UScene
     vec4 checkpointCenterAndRadius;
     vec4 checkpointShape;
     layout(offset = 2208) vec4 occlusionTargetAndRadius;
+    layout(offset = 2224) AtmosphereData atmosphere;
 } uScene;
 
 layout( set = 0, binding = 1 ) uniform sampler2DArrayShadow uShadowMap;

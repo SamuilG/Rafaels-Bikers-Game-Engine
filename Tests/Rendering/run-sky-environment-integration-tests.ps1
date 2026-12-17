@@ -63,8 +63,8 @@ if ($LASTEXITCODE -ne 0) {
 $run = Join-Path $outputDirectory ([Guid]::NewGuid().ToString('N'))
 $previousDisable = $env:STEER_DISABLE_RAY_QUERY
 try {
-    foreach ($mode in @('hardware', 'fallback', 'sponza')) {
-        $env:STEER_DISABLE_RAY_QUERY = if ($mode -eq 'fallback') { '1' } else { $null }
+    foreach ($mode in @('hardware', 'fallback', 'procedural', 'sponza')) {
+        $env:STEER_DISABLE_RAY_QUERY = if ($mode -in @('fallback', 'procedural')) { '1' } else { $null }
         $output = Join-Path $run $mode
         New-Item -ItemType Directory -Force -Path $output | Out-Null
         $stdout = Join-Path $output 'results.txt'

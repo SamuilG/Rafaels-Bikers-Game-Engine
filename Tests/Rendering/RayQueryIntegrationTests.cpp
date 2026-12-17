@@ -1083,6 +1083,39 @@ void CheckSkyLighting(RenderSystem& renderer, SceneManager& scene, UserState& st
         "Rotating the sky did not wake both grids");
     render.environment.rotationDegrees = 0;
     gi.skyIntensity = 1;
+    if (id == "color-room") {
+        // A stationary procedural sky should settle just like a static HDRI.
+        // Advance authored time manually so this works with the zero-dt test clock.
+        auto& atmosphere = render.environment.atmosphere;
+        const auto& sky = state.capabilities.skybox;
+        atmosphere.enabled = atmosphere.useTimeOfDay = true;
+        atmosphere.windSpeed = 0.f;
+        atmosphere.timeHours = 12.f;
+        for (unsigned i = 0; i < 600; ++i) {
+            tick();
+            if (sky.dynamicSky && !sky.updatingIbl && status.sleeping) break;
+        }
+        Require(sky.dynamicSky && !sky.updatingIbl && status.sleeping && status.driftReady,
+            "A stationary procedural sky did not settle");
+        atmosphere.cloudShadow = 0.25f;
+        tick();
+        Require(!status.sleeping && status.updated && status.nearUpdated && status.responding,
+            "Changing only cloud shadows did not wake both DDGI layers");
+        for (unsigned i = 0; i < 48; ++i) {
+            atmosphere.timeHours += 0.003f;
+            tick();
+            Require(!status.sleeping && status.updated && status.nearUpdated && !status.placementRays &&
+                status.valid == status.probeCount && status.driftReady && std::isfinite(status.drift) &&
+                graph.warnings.empty(), "Moving the sun discarded DDGI history or stalled the probe update");
+        }
+        atmosphere = AtmosphereSettings{};
+        for (unsigned i = 0; i < 600; ++i) {
+            tick();
+            if (!sky.dynamicSky && !sky.updatingIbl && !sky.loading) break;
+        }
+        Require(!sky.dynamicSky && !sky.updatingIbl && !sky.loading && sky.error.empty(),
+            "Restoring the HDRI failed after dynamic DDGI");
+    }
     gi.nearField = gi.adaptiveUpdates = gi.skyOnly = false;
     if (id == "color-room") CheckSkyRoof(scene, state, capture);
 

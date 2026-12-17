@@ -117,6 +117,29 @@ void barrier(VkCommandBuffer command, VkImage image, uint32_t levels, uint32_t f
         // The diffuse environment is sampled by both PBR fragments and DDGI compute.
         ready ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
 }
+
+struct BakeParams { int32_t face, mode; float roughness; uint32_t sampleCount; float size; };
+static_assert(sizeof(BakeParams) == 20);
+}
+
+IblBakePipeline::IblBakePipeline(const labut2::VulkanContext& context, const char* shaderDirectory) {
+    VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo descriptorInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    descriptorInfo.bindingCount = 1;
+    descriptorInfo.pBindings = &binding;
+    VkDescriptorSetLayout rawLayout{};
+    check(vkCreateDescriptorSetLayout(context.device, &descriptorInfo, nullptr, &rawLayout), "IBL descriptor layout");
+    descriptorLayout = labut2::DescriptorSetLayout(context.device, rawLayout);
+    VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(BakeParams)};
+    VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    layoutInfo.setLayoutCount = 1;
+    layoutInfo.pSetLayouts = &rawLayout;
+    layoutInfo.pushConstantRangeCount = 1;
+    layoutInfo.pPushConstantRanges = &push;
+    VkPipelineLayout rawPipelineLayout{};
+    check(vkCreatePipelineLayout(context.device, &layoutInfo, nullptr, &rawPipelineLayout), "IBL pipeline layout");
+    pipelineLayout = labut2::PipelineLayout(context.device, rawPipelineLayout);
+    pipeline = makePipeline(context, rawPipelineLayout, shaderDirectory);
 }
 
 struct IblBakeJob::State {
@@ -128,9 +151,7 @@ struct IblBakeJob::State {
     bool inFlight = false;
     labut2::Fence fence;
     IblResources result;
-    labut2::DescriptorSetLayout descriptorLayout;
-    labut2::PipelineLayout pipelineLayout;
-    labut2::Pipeline pipeline;
+    std::shared_ptr<const IblBakePipeline> program;
     labut2::DescriptorPool pool;
     std::vector<labut2::ImageView> faceViews;
 
@@ -174,8 +195,13 @@ IblBakeJob& IblBakeJob::operator=(IblBakeJob&&) noexcept = default;
 
 IblBakeJob::IblBakeJob(const labut2::VulkanContext& context, const labut2::Allocator& allocator,
     VkCommandPool commandPool, VkImageView sourceCube, bool bakeBrdf, const char* shaderDirectory,
-    const IblBakeSettings& settings) : state_(std::make_unique<State>()) {
-    if (!sourceCube || !std::has_single_bit(settings.prefilterSize) || !settings.irradianceSize ||
+    const IblBakeSettings& settings) : IblBakeJob(context, allocator, commandPool, sourceCube, bakeBrdf,
+        std::make_shared<IblBakePipeline>(context, shaderDirectory), settings) {}
+
+IblBakeJob::IblBakeJob(const labut2::VulkanContext& context, const labut2::Allocator& allocator,
+    VkCommandPool commandPool, VkImageView sourceCube, bool bakeBrdf,
+    std::shared_ptr<const IblBakePipeline> pipeline, const IblBakeSettings& settings) : state_(std::make_unique<State>()) {
+    if (!pipeline || !sourceCube || !std::has_single_bit(settings.prefilterSize) || !settings.irradianceSize ||
         !settings.environmentSamples || (bakeBrdf && (!settings.brdfSize || !settings.brdfSamples)))
         throw labut2::Error("Invalid IBL bake settings or source cubemap");
     auto& state = *state_;
@@ -197,25 +223,9 @@ IblBakeJob::IblBakeJob(const labut2::VulkanContext& context, const labut2::Alloc
     check(vkCreateSampler(context.device, &samplerInfo, nullptr, &sampler), "IBL sampler");
     result.sampler = labut2::Sampler(context.device, sampler);
 
-    VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
-    VkDescriptorSetLayoutCreateInfo descriptorInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    descriptorInfo.bindingCount = 1;
-    descriptorInfo.pBindings = &binding;
-    VkDescriptorSetLayout rawLayout{};
-    check(vkCreateDescriptorSetLayout(context.device, &descriptorInfo, nullptr, &rawLayout), "IBL descriptor layout");
-    state.descriptorLayout = labut2::DescriptorSetLayout(context.device, rawLayout);
-    struct BakeParams { int32_t face, mode; float roughness; uint32_t sampleCount; float size; };
-    static_assert(sizeof(BakeParams) == 20);
-    VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(BakeParams)};
-    VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    layoutInfo.setLayoutCount = 1;
-    layoutInfo.pSetLayouts = &rawLayout;
-    layoutInfo.pushConstantRangeCount = 1;
-    layoutInfo.pPushConstantRanges = &push;
-    VkPipelineLayout rawPipelineLayout{};
-    check(vkCreatePipelineLayout(context.device, &layoutInfo, nullptr, &rawPipelineLayout), "IBL pipeline layout");
-    state.pipelineLayout = labut2::PipelineLayout(context.device, rawPipelineLayout);
-    state.pipeline = makePipeline(context, rawPipelineLayout, shaderDirectory);
+    state.program = std::move(pipeline);
+    const auto rawLayout = state.program->descriptorLayout.handle;
+    const auto rawPipelineLayout = state.program->pipelineLayout.handle;
     VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
     VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     poolInfo.maxSets = 1;
@@ -254,7 +264,7 @@ IblBakeJob::IblBakeJob(const labut2::VulkanContext& context, const labut2::Alloc
     for (uint32_t face = 0; face < state.commands.size(); ++face) {
         VkCommandBuffer command = state.commands[face];
         check(vkBeginCommandBuffer(command, &begin), "IBL recording");
-        vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, state.pipeline.handle);
+        vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, state.program->pipeline.handle);
         vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, rawPipelineLayout, 0, 1, &set, 0, nullptr);
         auto bake = [&](const labut2::ImageWithView& image, uint32_t size, uint32_t levels, int32_t mode, uint32_t samples) {
             barrier(command, image.image, levels, face, false);

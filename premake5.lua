@@ -408,13 +408,13 @@ workspace "EngineWorkspace"
                 "glslc --target-env=vulkan1.3 \"%{file.abspath}\" -o \"%{wks.location}/Assets/Shaders/spirv/%{file.name}.spv\""
             }
         filter "files:Assets/Shaders/ddgi_trace.comp"
-            buildinputs { "Assets/Shaders/ddgi_common.glsl", "Assets/Shaders/ddgi_material.glsl", "Assets/Shaders/ddgi_emitters.glsl", "Assets/Shaders/ddgi_sampling.glsl", "Assets/Shaders/environment.glsl" }
+            buildinputs { "Assets/Shaders/ddgi_common.glsl", "Assets/Shaders/sky_clouds.glsl", "Assets/Shaders/ddgi_material.glsl", "Assets/Shaders/ddgi_emitters.glsl", "Assets/Shaders/ddgi_sampling.glsl", "Assets/Shaders/environment.glsl" }
         filter "files:Assets/Shaders/ddgi_integrate.comp or files:Assets/Shaders/ddgi_filter.comp or files:Assets/Shaders/ddgi_placement.comp or files:Assets/Shaders/ddgi_probes.vert or files:Assets/Shaders/ddgi_scroll.comp"
-            buildinputs { "Assets/Shaders/ddgi_common.glsl" }
+            buildinputs { "Assets/Shaders/ddgi_common.glsl", "Assets/Shaders/sky_clouds.glsl" }
         filter "files:Assets/Shaders/ddgi_emitters.comp"
-            buildinputs { "Assets/Shaders/ddgi_common.glsl", "Assets/Shaders/ddgi_emitters.glsl" }
+            buildinputs { "Assets/Shaders/ddgi_common.glsl", "Assets/Shaders/sky_clouds.glsl", "Assets/Shaders/ddgi_emitters.glsl", "Assets/Shaders/ddgi_receivers.glsl" }
         filter "files:Assets/Shaders/ddgi_composite.frag"
-            buildinputs { "Assets/Shaders/ddgi_common.glsl", "Assets/Shaders/ddgi_sampling.glsl", "Assets/Shaders/deferred_screen_effects.glsl", "Assets/Shaders/pbr_common.glsl", "Assets/Shaders/environment.glsl" }
+            buildinputs { "Assets/Shaders/ddgi_common.glsl", "Assets/Shaders/sky_clouds.glsl", "Assets/Shaders/ddgi_receivers.glsl", "Assets/Shaders/ddgi_sampling.glsl", "Assets/Shaders/deferred_screen_effects.glsl", "Assets/Shaders/pbr_common.glsl", "Assets/Shaders/environment.glsl" }
         filter "files:Assets/Shaders/debug_mip.frag or files:Assets/Shaders/debug_depth.frag or files:Assets/Shaders/debug_deriv.frag or files:Assets/Shaders/overdraw.frag or files:Assets/Shaders/debug_albedo.frag or files:Assets/Shaders/debug_shadow.frag or files:Assets/Shaders/debug_wireframe.frag or files:Assets/Shaders/restricted_player_depth.frag"
             buildinputs { "Assets/Shaders/debug_common.glsl" }
         filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/debug_shadow.frag"
@@ -422,7 +422,7 @@ workspace "EngineWorkspace"
         filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/ibl_bake.frag or files:Assets/Shaders/ssgi_composite.frag"
             buildinputs { "Assets/Shaders/pbr_common.glsl" }
         filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/gbuffer.frag or files:Assets/Shaders/transparent.frag or files:Assets/Shaders/deferred_lighting.frag or files:Assets/Shaders/deferred_gi_lighting.frag"
-            buildinputs { "Assets/Shaders/pbr_common.glsl", "Assets/Shaders/pbr_scene.glsl",
+            buildinputs { "Assets/Shaders/pbr_common.glsl", "Assets/Shaders/pbr_scene.glsl", "Assets/Shaders/sky_clouds.glsl",
                 "Assets/Shaders/pbr_fragment.glsl", "Assets/Shaders/pbr_lighting.glsl", "Assets/Shaders/pbr_specular_ibl.glsl",
                 "Assets/Shaders/pbr_layers.glsl", "Assets/Shaders/pbr_optics.glsl",
                 "Assets/Shaders/shadow_sampling.glsl", "Assets/Shaders/environment.glsl",
@@ -440,11 +440,11 @@ workspace "EngineWorkspace"
         filter "files:Assets/Shaders/scene_effects.frag or files:Assets/Shaders/ssgi_composite.frag"
             buildinputs { "Assets/Shaders/deferred_screen_effects.glsl" }
         filter "files:Assets/Shaders/volumetric_integrate.frag or files:Assets/Shaders/volumetric_composite.frag or files:Assets/Shaders/volumetric_portal_composite.frag"
-            buildinputs { "Assets/Shaders/volumetric_common.glsl", "Assets/Shaders/pbr_scene.glsl" }
+            buildinputs { "Assets/Shaders/volumetric_common.glsl", "Assets/Shaders/pbr_scene.glsl", "Assets/Shaders/sky_clouds.glsl" }
         filter "files:Assets/Shaders/ssr.frag or files:Assets/Shaders/ssr_deferred.frag"
             buildinputs { "Assets/Shaders/ssr_trace.glsl" }
         filter "files:Assets/Shaders/ssr_deferred.frag"
-            buildinputs { "Assets/Shaders/pbr_specular_ibl.glsl", "Assets/Shaders/pbr_scene.glsl",
+            buildinputs { "Assets/Shaders/pbr_specular_ibl.glsl", "Assets/Shaders/pbr_scene.glsl", "Assets/Shaders/sky_clouds.glsl",
                 "Assets/Shaders/pbr_common.glsl", "Assets/Shaders/environment.glsl" }
         filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/composite.frag or files:Assets/Shaders/speed_postprocess.frag or files:Assets/Shaders/portal_ground_wave.frag or files:Assets/Shaders/scan_overlay.frag or files:Assets/Shaders/restricted_player_view.frag or files:Assets/Shaders/scene_scan_capture.comp"
             buildinputs { "Assets/Shaders/tonemap.glsl" }
@@ -465,6 +465,8 @@ workspace "EngineWorkspace"
             buildinputs { "Assets/Shaders/portal_wave_mask.glsl" }
         filter "files:Assets/Shaders/portal.frag or files:Assets/Shaders/portal_backface.frag or files:Assets/Shaders/portal_backface.vert or files:Assets/Shaders/portal_backface_depth.frag"
             buildinputs { "Assets/Shaders/portal_aperture.glsl" }
+        filter "files:Assets/Shaders/skybox.frag or files:Assets/Shaders/atmosphere_cube.comp"
+            buildinputs { "Assets/Shaders/atmosphere.glsl", "Assets/Shaders/sky_clouds.glsl" }
         filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/skybox.frag"
             buildinputs { "Assets/Shaders/environment.glsl" }
         filter "files:Assets/Shaders/taa_motion.vert or files:Assets/Shaders/taa_motion_skinned.vert or files:Assets/Shaders/taa_motion_static.vert"

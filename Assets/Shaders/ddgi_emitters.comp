@@ -3,28 +3,41 @@
 #extension GL_EXT_ray_query : require
 #include "ddgi_common.glsl"
 #include "ddgi_emitters.glsl"
+#include "ddgi_receivers.glsl"
 
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(std430, set = 0, binding = 2) writeonly buffer ReceiverData { uvec4 receivers[]; };
 layout(set = 0, binding = 8) uniform sampler2D depthMap;
 layout(set = 0, binding = 9) uniform sampler2D normals;
-layout(push_constant) uniform Camera { mat4 inverseVP; uvec4 flags; } pc;
 
 void main() {
-    uvec2 size = textureSize(depthMap, 0);
-    uvec2 cell = gl_GlobalInvocationID.xy;
-    uint stepSize = pc.flags.z;
-    if (any(greaterThanEqual(cell * stepSize, size))) return;
-    ivec2 pixel = ivec2(min(cell * stepSize + stepSize / 2u, size - 1u));
+    ivec2 size = textureSize(depthMap, 0);
+    ivec2 cell = ivec2(gl_GlobalInvocationID.xy);
+    int stepSize = int(pc.flags.z);
+    ReceiverRows rows = receiverRows(float(size.y), stepSize);
+    int sx = receiverStepX(rows, cell.y, stepSize);
+    if (cell.y * stepSize >= size.y || cell.x * sx >= size.x) return;
+    float row = clamp(receiverPixelY(rows, float(cell.y)), 0.0, float(size.y - 1));
+    ivec2 pixel = ivec2(min(cell.x * sx + sx / 2, size.x - 1), int(row + 0.5));
     float z = texelFetch(depthMap, pixel, 0).r;
     vec3 n = texelFetch(normals, pixel, 0).xyz;
     uvec4 sampleData = uvec4(0);
     if (z < 1.0 && dot(n,n) > 0.25) {
         vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
+        // Reconstruct the fractional sample on the same receiver. Snapping
+        // back to integer depth here would reintroduce the camera jitter.
+        float offset = row - float(pixel.y);
+        int adj = clamp(pixel.y + (offset < 0.0 ? -1 : 1), 0, size.y - 1);
+        float dz = texelFetch(depthMap, ivec2(pixel.x, adj), 0).r - z;
+        float invDepth = pc.inverseVP[2].w * z + pc.inverseVP[3].w;
+        if (abs(pc.inverseVP[2].w * dz) < 0.2 * invDepth) {
+            uv.y += offset / float(size.y);
+            z += abs(offset) * dz;
+        }
         vec4 p = pc.inverseVP * vec4(uv * 2.0 - 1.0, z, 1.0);
         n = normalize(n);
         vec3 light = ddgiEmitters(p.xyz / p.w, n);
         sampleData = uvec4(packIrradiance(light, 1.0), floatBitsToUint(p.w), packSnorm4x8(vec4(n, 0.0)));
     }
-    receivers[cell.y * pc.flags.w + cell.x] = sampleData;
+    receivers[cell.y * int(pc.flags.w) + cell.x] = sampleData;
 }

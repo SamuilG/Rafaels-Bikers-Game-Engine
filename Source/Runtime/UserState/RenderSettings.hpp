@@ -9,6 +9,7 @@
 #include "DdgiSettings.hpp"
 #include "SceneScannerSettings.hpp"
 #include "ShadowMapResolution.hpp"
+#include "AtmosphereSettings.hpp"
 
 namespace engine {
 enum class RenderPath : uint32_t { Forward, Deferred };
@@ -33,6 +34,7 @@ struct EnvironmentLightingSettings {
     bool ignoreSceneOverride = false;
     float backgroundEv = 0.0f; // Visible sky only. Does not scale IBL or probe lighting.
     std::string skyboxAsset; // UTF-8 relative to Assets. Empty uses the scene filename convention.
+    AtmosphereSettings atmosphere;
     bool operator==(const EnvironmentLightingSettings&) const = default;
 };
 struct ToneMappingSettings {
@@ -232,11 +234,16 @@ struct SkyboxStatus {
     std::string error;
     bool loading = false;
     std::string activeSelection; // Empty if the published sky uses automatic lookup.
+    float solarTime{}, sunElevation{};
+    bool dynamicSky{}, updatingIbl{};
 };
 inline RenderSettings SettingsForSave(RenderSettings settings, const SkyboxStatus& skybox) {
     // The requested source can still fail to decode or upload. Save the last
     // published sky while keeping the pending choice in the live editor.
-    if (skybox.loading) settings.environment.skyboxAsset = skybox.activeSelection;
+    if (skybox.loading) {
+        settings.environment.skyboxAsset = skybox.activeSelection;
+        settings.environment.atmosphere.enabled = skybox.dynamicSky;
+    }
     return settings;
 }
 struct RenderCapabilities {

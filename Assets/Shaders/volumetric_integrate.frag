@@ -97,6 +97,10 @@ vec3 integrateSun(VolumeRay ray, int stepCount, float sampleOffset) {
     if (lightDirectionLength <= 0.0 || !any(greaterThan(lightRadiance, vec3(0.0))))
         return vec3(0.0);
 
+    // One sample per ray at cloud scale, in addition to the per-step CSM.
+    if (uScene.atmosphere.sun.w > 0.0)
+        lightRadiance *= cloudSunVisibility(uScene.atmosphere, fog.cameraPosition.xyz +
+            ray.direction * (ray.start + 0.5 * volumeRayLength(ray)));
     vec3 towardLight = uScene.lightPos.xyz / lightDirectionLength;
     float cosine = clamp(dot(ray.direction, towardLight), -1.0, 1.0);
     float phase = phaseHenyeyGreenstein(cosine, fog.medium.z);

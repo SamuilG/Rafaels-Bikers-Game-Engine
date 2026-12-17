@@ -16,6 +16,7 @@ public:
         ImageAndView depth, normal, mask, albedo, emission, scene, ssr, ao, material;
         VkImageView irradiance, skybox;
         VkSampler environmentSampler;
+        AtmosphereData skySnapshot{}; // Published cube, which can lag the live sun.
     };
     DdgiRenderer();
     ~DdgiRenderer();

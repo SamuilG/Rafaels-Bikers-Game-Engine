@@ -1,3 +1,4 @@
+#include "Runtime/Renderer/RenderUtilities/AtmosphereLighting.hpp"
 #include "Runtime/Scene/SceneLighting.hpp"
 #include "Runtime/Scene/LightSerialization.hpp"
 #include "Runtime/Project/SceneSnapshotValidation.hpp"
@@ -5,6 +6,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 
 using namespace engine;
 static void Require(bool ok, const char* message) { if (!ok) { std::fprintf(stderr, "FAIL: %s\n", message); std::exit(1); } }
@@ -14,6 +16,172 @@ static void Finite(const ShadowData& shadow) {
     for (const auto& m : shadow.lightVP) for (int c = 0; c < 4; ++c) for (int r = 0; r < 4; ++r)
         Require(std::isfinite(m[c][r]), "cascade matrix remains finite");
 }
+static void TestSolarLighting() {
+    AtmosphereSettings settings;
+    settings.latitude = 0;
+    settings.dayOfYear = 81;
+    SameVector(SolarDirection(settings, 6), {1, 0, 0}, "equinox sunrise in the east");
+    SameVector(SolarDirection(settings, 12), {0, 1, 0}, "equatorial noon at zenith");
+    SameVector(SolarDirection(settings, 18), {-1, 0, 0}, "equinox sunset in the west");
+    SameVector(SolarDirection(settings, 0), {0, -1, 0}, "equatorial midnight below the horizon");
+    settings.northDegrees = 90;
+    SameVector(SolarDirection(settings, 6), {0, 0, -1}, "map heading rotates sunrise");
+    settings.northDegrees = 0;
+    settings.latitude = 53.8f;
+    settings.dayOfYear = 172;
+    const auto summer = SolarDirection(settings, 12);
+    settings.dayOfYear = 355;
+    const auto winter = SolarDirection(settings, 12);
+    Require(summer.z < 0 && winter.z < 0 && std::abs(glm::degrees(std::asin(summer.y)) - 59.64f) < .1f &&
+        std::abs(glm::degrees(std::asin(winter.y)) - 12.76f) < .1f, "Leeds noon elevation and seasonal tilt");
+
+    AtmosphereData sky;
+    sky.sun = {0, 1, 0, 1};
+    SameVector(SolarTransmission(sky), {1, 1, 1}, "zero optical thickness transmits the full beam");
+    sky.scattering = glm::vec4(1.f);
+    const auto overhead = SolarTransmission(sky);
+    sky.sun = {1, 0, 0, 1};
+    const auto horizon = SolarTransmission(sky);
+    Require(glm::all(glm::lessThan(overhead, glm::vec3(1))) && glm::all(glm::lessThan(horizon, overhead)) &&
+        horizon.r > horizon.g && horizon.g > horizon.b && horizon.b >= 0, "horizon sunlight attenuates and reddens");
+    std::puts("PASS solar direction, seasons, north heading and spectral transmission");
+}
+
+static void TestAtmosphereClock() {
+    AtmosphereClock clock;
+    AtmosphereSettings settings;
+    settings.animateTime = true;
+    settings.timeHours = 23;
+    settings.dayLengthSeconds = 24;
+    settings.windDegrees = 90;
+    settings.windSpeed = 3;
+    const auto step = [&](float dt, bool play = false) {
+        return clock.Advance(settings, dt, {0, 3, 4}, {11, 22, 33}, play);
+    };
+    Require(!step(2).Dynamic(), "disabled atmosphere leaves HDRI active");
+    settings.enabled = true;
+    const auto manual = step(0);
+    Require(manual.Dynamic() && !clock.advancing && manual.eye == glm::vec4(11, 22, 33, 1),
+        "manual sun mode retains camera position and ignores animation");
+    SameVector(manual.atmosphere.sun, {0, .6f, .8f}, "manual light direction is normalized");
+    SameVector(clock.Advance(settings, 0, {}, {}, false).atmosphere.sun, SolarDirection(settings, 23),
+        "missing main light falls back to solar time");
+    settings.useTimeOfDay = true;
+    const auto wrapped = step(2);
+    Require(clock.advancing && clock.hour == 1, "animated clock wraps midnight");
+    SameVector(wrapped.atmosphere.sun, SolarDirection(settings, 1), "solar time overrides manual light");
+    SameVector(wrapped.atmosphere.wind, {0, 6, 0}, "wind displacement follows heading and elapsed time");
+    for (float dt : {-1.f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()})
+        Require(step(dt).atmosphere.wind == wrapped.atmosphere.wind && clock.hour == 1,
+            "invalid frame time cannot contaminate the clock");
+    settings.timeHours = 9;
+    Require(step(0).atmosphere.wind == wrapped.atmosphere.wind && clock.hour == 9, "paused clock accepts time edits");
+    settings.clouds = false;
+    const auto clear = step(1);
+    Require(clear.atmosphere.clouds.y == 0 && clear.atmosphere.wind == wrapped.atmosphere.wind && clock.hour == 10,
+        "clear sky pauses cloud motion independently");
+    Require(step(0, true).atmosphere.wind == glm::vec4(0) && clock.hour == 9, "play starts from authored settings");
+    step(1, true);
+    Require(step(0).Dynamic() && clock.hour == 9, "leaving play restores editor time");
+    settings.enabled = false;
+    Require(!step(0).Dynamic() && !clock.advancing && clock.hour == 0, "disabling clears the runtime clock");
+    std::puts("PASS atmosphere clock, manual sun, wind, midnight and play transitions");
+}
+
+static void TestSkyCaptureThresholds() {
+    AtmosphereSettings settings;
+    settings.enabled = true;
+    auto baked = AtmosphereClock{}.Advance(settings, 0, {0, 1, 0}, {}, false);
+    auto live = baked;
+    const auto update = [&] { return NeedsSkyCapture(baked, live, true); };
+    Require(!update() && NeedsSkyCapture({}, live, false), "only a mode change needs the first capture");
+    live.atmosphere.sun = glm::vec4(glm::normalize(glm::vec3(.011f, 1, 0)), 1);
+    Require(!update() && NeedsSkyCapture(baked, live, false), "manual edits bypass the animated daytime threshold");
+    live.atmosphere.sun = glm::vec4(glm::normalize(glm::vec3(.013f, 1, 0)), 1);
+    Require(update(), "accumulated daylight motion refreshes IBL");
+    baked.atmosphere.sun = {1, 0, 0, 1};
+    live.atmosphere.sun = glm::vec4(glm::normalize(glm::vec3(1, .002f, 0)), 1);
+    Require(!update(), "tiny twilight motion reuses the previous capture");
+    live.atmosphere.sun = glm::vec4(glm::normalize(glm::vec3(1, .004f, 0)), 1);
+    Require(update(), "twilight refreshes sooner than daytime");
+    live = baked;
+    live.atmosphere.clouds.w = 0;
+    live.eye.x = 30;
+    live.atmosphere.wind.x = 13;
+    Require(!update(), "shadow-only changes and 17m of relative cloud motion reuse the capture");
+    live.eye.x = 31;
+    Require(update(), "18m of relative cloud motion refreshes the capture");
+    live = baked;
+    live.eye.y = 13;
+    Require(update(), "cloudy sky responds to camera altitude");
+    live.atmosphere.clouds.y = 0;
+    Require(update(), "disabling clouds requires a new capture");
+    baked.atmosphere.clouds.y = 0;
+    live.atmosphere.wind.z = 1000;
+    live.eye.y = 80;
+    Require(!update(), "clear sky ignores wind and small altitude changes");
+    live.eye.y = 81;
+    Require(update(), "clear sky refreshes beyond its altitude threshold");
+    live = baked;
+    live.atmosphere.scattering.x += .01f;
+    Require(update(), "scattering edits refresh stationary skies");
+    std::puts("PASS sky capture thresholds for daylight, twilight, clouds, camera altitude and scattering");
+}
+
+static void TestAtmosphereSun() {
+    LightComponent primary, fill, spot;
+    primary.type = fill.type = LightType::Directional;
+    primary.primaryDirectional = true;
+    primary.specularMultiplier = .25f;
+    primary.intensity = 0;
+    spot.type = LightType::Spot;
+    const glm::mat4 world(1);
+    auto frame = BuildSceneLighting({{7, "Sun", world, primary}, {2, "Fill", world, fill}, {3, "Spot", world, spot}});
+    const auto original = frame;
+    ApplyAtmosphereSun(frame, {});
+    Require(frame.lights.front().color == original.lights.front().color && !frame.directional.castsShadows,
+        "HDRI mode preserves the authored primary");
+    AtmosphereSettings settings;
+    settings.enabled = true;
+    settings.sunIntensity = 5;
+    const auto noon = AtmosphereClock{}.Advance(settings, 0, {0, 1, 0}, {}, false).atmosphere;
+    ApplyAtmosphereSun(frame, noon);
+    const auto& sun = frame.lights.front();
+    Require(frame.directional.entityId == 7 && frame.directional.castsShadows && sun.params.w == 1 &&
+        sun.params.z == .25f && sun.color.w == 5 && frame.lights.size() == 3 && frame.LightMask(3) == 4 &&
+        frame.lights[1].position == original.lights[1].position && frame.lights[2].params.w == 2,
+        "solar power restores zero-power primary shadow ownership without changing fill or spotlight");
+    SameVector(sun.position, {0, 1, 0}, "sun points toward the sky");
+    SameVector(sun.direction, {0, -1, 0}, "shadow rays point away from the sun");
+    SameVector(sun.color, SolarTransmission(noon), "primary receives atmospheric extinction");
+    auto twilight = noon;
+    twilight.sun = {1, 0, 0, 1};
+    ApplyAtmosphereSun(frame, twilight);
+    Near(sun.color.w, 2.5f, "horizon smoothly fades the direct beam");
+    twilight.sun = {0, -1, 0, 1};
+    ApplyAtmosphereSun(frame, twilight);
+    Require(!frame.directional.castsShadows && sun.params.w == 0 && sun.color.w == 0, "night disables sun shadows");
+    primary.castsShadows = false;
+    auto disabled = BuildSceneLighting({{7, "Sun", world, primary}});
+    ApplyAtmosphereSun(disabled, noon);
+    Require(!disabled.directional.castsShadows && disabled.lights[0].params.w == 0, "respect authored shadow switch");
+    auto empty = BuildSceneLighting({});
+    ApplyAtmosphereSun(empty, noon);
+    Require(empty.lights.size() == 1 && !empty.directional.entityId && empty.directional.castsShadows &&
+        empty.lights[0].position == glm::vec4(0, 1, 0, 0), "empty scene gets a temporary sun");
+    auto local = BuildSceneLighting({{3, "Spot", world, spot}});
+    ApplyAtmosphereSun(local, noon);
+    Require(local.lights.size() == 2 && local.LightMask(3) == 2 && local.lights[1].params.w == 2,
+        "temporary sun shifts the spotlight mask and preserves shadow ownership");
+    std::vector<SceneLightCandidate> many;
+    for (uint32_t i = 1; i <= MAX_LIGHTS; ++i) many.push_back({i, "Spot", world, spot});
+    auto full = BuildSceneLighting(many);
+    ApplyAtmosphereSun(full, noon);
+    Require(full.lights.size() == MAX_LIGHTS && full.LightMask(1) == 1 && full.LightMask(MAX_LIGHTS) == (1u << (MAX_LIGHTS - 1)) &&
+        full.lights.front().params.w == 2, "temporary sun cannot evict authored lights at capacity");
+    std::puts("PASS atmosphere primary substitution, shadow ownership, temporary sun and light budget");
+}
+
 static void TestDirectionalCasterVolume() {
     const glm::mat4 view(1.0f);
     const auto projection = glm::perspectiveRH_ZO(glm::radians(90.0f), 1.0f, 0.1f, 1000.0f);
@@ -50,6 +218,10 @@ static void TestDirectionalCasterVolume() {
     }
 }
 int main() {
+    TestSolarLighting();
+    TestAtmosphereClock();
+    TestSkyCaptureThresholds();
+    TestAtmosphereSun();
     TestDirectionalCasterVolume();
     LightComponent sun;
     sun.type = LightType::Directional; sun.range = 0; sun.primaryDirectional = true;

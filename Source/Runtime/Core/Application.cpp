@@ -80,7 +80,7 @@ namespace engine {
             if (!mOptions.sceneSnapshotPath.empty()) {
                 startupDocument = ReadSceneFile(mOptions.sceneSnapshotPath);
                 if (const auto settings = ValidateSceneDocument(startupDocument))
-                    mState.render.environment.skyboxAsset = settings->environment.skyboxAsset;
+                    mState.render.environment = settings->environment;
             }
         }
         renderSystem->set_animation_system(animationSystem);

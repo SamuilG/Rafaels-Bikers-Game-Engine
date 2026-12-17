@@ -50,23 +50,28 @@ void main() {
     vec2 distanceMoments = moments.xy / max(moments.z, 0.00001);
     // A new probe takes its first sample directly. Ramp history up during warmup.
     float blend = min(grid.settings.x, old.w / (1.0 + old.w));
+    // A moving sun, cloud shadow or new procedural capture should track
+    // faster without rejecting bounce history or destabilizing visibility.
+    bool skyMotion = (grid.revision.y & 8u) != 0u;
+    bool changedScene = (grid.revision.y & 7u) != 0u;
+    float depthBlend = blend;
+    if (skyMotion) blend = min(blend, 0.70);
     if (traceSky()) {
         // RGB contains direct and bounced sky radiance. Alpha counts direct
         // visibility only, using the very same cosine-weighted directions.
         vec4 sky = skySum / max(sum.w, 0.00001);
         vec4 previous = readIrradiance(words[skyHistory(address)]);
         float weight = blend;
-        if (grid.revision.y != 0u && old.w > 0.0) {
+        if (changedScene && old.w > 0.0) {
             float delta = largest(abs(sky.rgb - previous.rgb)) / (0.01 + largest(max(sky.rgb, previous.rgb)));
             float changed = max(smoothstep(0.35, 0.85, delta), smoothstep(0.12, 0.5, abs(sky.a - previous.a)));
             weight = mix(weight, min(weight, 0.1), changed);
         }
-        if (!refreshSky()) sky = mix(sky, previous, weight);
+        if (!refreshSky()) sky = mix(sky, previous, vec4(vec3(weight), changedScene ? weight : depthBlend));
         words[skyHistory(address)] = packIrradiance(sky.rgb, clamp(sky.a, 0.0, 1.0));
     }
-    float depthBlend = blend;
     float confidence = min(128.0, old.w + 1.0);
-    if ((grid.revision.y != 0u || grid.shift.w > 0) && old.w > 0.0) {
+    if ((changedScene || grid.shift.w > 0) && old.w > 0.0) {
         float motion = 0.0;
         if ((grid.revision.y & 2u) != 0u) {
             // A mixed-depth direction beside an edge naturally varies between
@@ -75,7 +80,7 @@ void main() {
                 sqrt(max(0.0, distanceMoments.y - distanceMoments.x * distanceMoments.x));
             float displacement = abs(oldDepth.x - distanceMoments.x) - 0.5 * sigma;
             motion = smoothstep(0.04, 0.22, displacement / maxDepth);
-            depthBlend = mix(blend, min(blend, 0.06), motion);
+            depthBlend = mix(depthBlend, min(depthBlend, 0.06), motion);
         }
         // Include hue changes at constant brightness. The floor limits noise
         // amplification in dark corners. Lighting edits leave visibility alone.

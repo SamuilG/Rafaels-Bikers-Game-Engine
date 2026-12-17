@@ -1,3 +1,5 @@
+#include "sky_clouds.glsl"
+
 // Shared std140 layout with DdgiRenderer.cpp. All positions and directions are world space.
 struct DdgiLight { vec4 position, color, direction, params; };
 layout(std140, set = 0, binding = 6) uniform DdgiFrame {
@@ -19,6 +21,7 @@ layout(std140, set = 0, binding = 6) uniform DdgiFrame {
     uvec4 nearWork[256]; // low 16 bits physical id, next 7 bits sample rotation
     vec4 sky;          // takeover fraction, intensity, source clamp, scene trace distance
     vec4 eye;
+    AtmosphereData atmosphere;
 } grid;
 
 // The sign of the checked placement revision identifies dormant probes.

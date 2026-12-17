@@ -6,6 +6,7 @@
 #include "deferred_screen_effects.glsl"
 
 #include "ddgi_sampling.glsl"
+#include "ddgi_receivers.glsl"
 layout(std430, set = 0, binding = 2) readonly buffer ReceiverData { uvec4 receivers[]; };
 layout(set = 0, binding = 7) uniform samplerCube irradianceMap;
 layout(set = 0, binding = 8) uniform sampler2D depthMap;
@@ -17,27 +18,30 @@ layout(set = 0, binding = 13) uniform sampler2D sceneColor;
 layout(set = 0, binding = 14) uniform sampler2D ssr;
 layout(set = 0, binding = 15) uniform sampler2D ssao;
 layout(set = 0, binding = 16) uniform sampler2D gMaterial;
-layout(push_constant) uniform Camera { mat4 inverseVP; uvec4 flags; } pc;
 layout(location = 0) out vec4 color;
 
 // Reconstruct irradiance before applying full-resolution albedo and material
 // response. Reject silhouettes and differently oriented surfaces.
 vec3 emitterLight(ivec2 pixel, float invDepth, vec3 n) {
     int stepSize = int(pc.flags.z);
-    ivec2 last = (textureSize(depthMap, 0) - 1) / stepSize;
-    vec2 cell = vec2(pixel - stepSize / 2) / float(stepSize);
-    ivec2 first = ivec2(floor(cell));
-    vec2 f = fract(cell);
+    ivec2 size = textureSize(depthMap, 0);
+    ReceiverRows rows = receiverRows(float(size.y), stepSize);
+    float row = receiverIndexY(rows, float(pixel.y));
     vec4 sum = vec4(0);
-    for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) {
-        ivec2 q = clamp(first + ivec2(x,y), ivec2(0), last);
-        uvec4 s = receivers[q.y * int(pc.flags.w) + q.x];
-        float dz = abs(uintBitsToFloat(s.z) - invDepth);
-        float angle = dot(n, unpackSnorm4x8(s.w).xyz);
-        vec2 w = 1.0 - abs(vec2(x,y) - f);
-        float weight = w.x * w.y * smoothstep(0.4, 0.95, angle)
-            * (1.0 - smoothstep(0.01, 0.05, dz / max(invDepth, 1e-6)));
-        sum += readIrradiance(s.xy) * weight;
+    for (int y = 0; y < 2; ++y) {
+        int iy = clamp(int(floor(row)) + y, 0, (size.y - 1) / stepSize);
+        int sx = receiverStepX(rows, iy, stepSize);
+        float col = float(pixel.x - sx / 2) / float(sx);
+        for (int x = 0; x < 2; ++x) {
+            int ix = clamp(int(floor(col)) + x, 0, (size.x - 1) / sx);
+            uvec4 s = receivers[iy * int(pc.flags.w) + ix];
+            float dz = abs(uintBitsToFloat(s.z) - invDepth);
+            float angle = dot(n, unpackSnorm4x8(s.w).xyz);
+            vec2 w = 1.0 - abs(vec2(x,y) - fract(vec2(col, row)));
+            float weight = w.x * w.y * smoothstep(0.4, 0.95, angle)
+                * (1.0 - smoothstep(0.01, 0.05, dz / max(invDepth, 1e-6)));
+            sum += readIrradiance(s.xy) * weight;
+        }
     }
     return sum.rgb / max(sum.w, 0.05);
 }

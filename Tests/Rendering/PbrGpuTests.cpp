@@ -69,12 +69,13 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
         glsl::CheckpointDustMotion checkpointDust;
         glm::vec4 portalViewport{0.0f};
         glm::vec4 occlusionTargetAndRadius{0.0f};
+        glm::vec4 atmosphere[4]{};
     } scene;
     struct Object {
         glm::mat4 transform{1}; glm::vec4 base{1}, emissive{0,0,0,1}; float metallic = 1, roughness = 1, cutoff = 0, pad = 0; glm::vec4 clip{};
     } object;
     static_assert(offsetof(Scene, environment) == 1568 && offsetof(Scene, occlusionTargetAndRadius) == 2208 &&
-        sizeof(Scene) == 2224 && sizeof(Object) == 128);
+        offsetof(Scene, atmosphere) == 2224 && sizeof(Scene) == 2288 && sizeof(Object) == 128);
     const VkBuffer ubo = gpu.Buffer(sizeof(scene),VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,&scene).buffer;
     // All draws finish before their uniform storage is reused.
     auto updateScene = [&]() { auto it = std::find_if(gpu.buffers.begin(),gpu.buffers.end(),[&](auto& b) { return b.buffer == ubo; }); void* p{}; VK_CHECK(vmaMapMemory(gpu.allocator.allocator,it->allocation,&p)); std::memcpy(p,&scene,sizeof(scene)); vmaFlushAllocation(gpu.allocator.allocator,it->allocation,0,sizeof(scene)); vmaUnmapMemory(gpu.allocator.allocator,it->allocation); };
@@ -533,6 +534,36 @@ void TestShading(Gpu& gpu, const IblResources& ibl, bool whiteEnvironment = true
     scene.directionalShadowRaster.z = 0; updateScene();
     const auto noPrimaryShadow = draw(hdrPipeline.handle,pbrLayout.handle,&object,sizeof(object),true);
     Near(noPrimaryShadow[0], noPrimaryShadow[2], .002f, "disabled primary shadows preserve both direct lights");
+    {
+        // Isolate the red sun, green point light and blue secondary directional
+        // in one HDR readback. The cloud deck is dense enough to block the sun.
+        scene.lightCount = 3;
+        scene.lights[0] = {0,.6f,.8f,0};
+        scene.lights[8] = {0,0,2,1}; scene.lights[9] = {0,1,0,1}; scene.lights[10].w = 8;
+        scene.lights[11].z = 1;
+        const auto sample = [&](float strength, float density = 4.f, float enabled = 1.f) {
+            scene.atmosphere[0] = glm::vec4(glm::vec3(scene.lights[0]), enabled);
+            scene.atmosphere[2] = {1, density, 1800, strength};
+            updateScene();
+            return draw(hdrPipeline.handle, pbrLayout.handle, &object, sizeof(object), true);
+        };
+        const auto clear = sample(1, 4, 0);
+        Require(clear[0] > .1f && clear[1] > .1f && clear[2] > .1f, "All three cloud-shadow controls are lit");
+        const auto overcast = sample(1);
+        const auto partial = sample(.5f);
+        Require(overcast[0] < clear[0] * .1f, "Dense clouds attenuate the primary sun");
+        Near(partial[0], .5f * (clear[0] + overcast[0]), .002f, "Cloud shadow strength blends direct sunlight");
+        for (const auto& lit : {overcast, partial}) {
+            Near(lit[1], clear[1], .001f, "Cloud shadows leave point lights unchanged");
+            Near(lit[2], clear[2], .001f, "Cloud shadows leave secondary directional lights unchanged");
+        }
+        Near(sample(0)[0], clear[0], .001f, "Disabling cloud shadows restores the sun");
+        Near(sample(1, 0)[0], clear[0], .001f, "Disabling clouds restores the sun");
+        scene.directionalShadowRaster.z = 1;
+        Near(sample(.5f)[0], .5f * partial[0], .002f, "Cloud and cascade shadow visibility multiply");
+        std::cout << "[PASS] PBR sun under clear, half-strength and dense cloud shadows: "
+            << clear[0] << ", " << partial[0] << ", " << overcast[0] << ".\n";
+    }
     scene = beforeDirectional; object = beforeDirectionalObject; updateScene();
     bindImage(sceneSet, 1, shadowView, rawShadow);
     std::cout << "[PASS] Primary sun shadow ownership and live shadow strength/enable controls in production PBR.\n";

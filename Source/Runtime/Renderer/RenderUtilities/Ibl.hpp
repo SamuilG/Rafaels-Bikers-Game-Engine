@@ -20,6 +20,17 @@ struct IblBakeSettings {
     std::uint32_t brdfSamples = 1024;
 };
 
+// Share immutable Vulkan state across sky captures. Descriptors, face views
+// and synchronization remain owned by each job.
+struct IblBakePipeline {
+    labut2::DescriptorSetLayout descriptorLayout;
+    labut2::PipelineLayout pipelineLayout;
+    labut2::Pipeline pipeline;
+
+    explicit IblBakePipeline(const labut2::VulkanContext& context,
+        const char* shaderDirectory = "Assets/Shaders/spirv/");
+};
+
 // Render-thread job. The source image/view and command pool must stay valid
 // until Finish or destruction. Uploads on the graphics queue can precede it
 // directly, provided the source has a transfer -> fragment read barrier.
@@ -28,6 +39,9 @@ public:
     IblBakeJob(const labut2::VulkanContext& context, const labut2::Allocator& allocator,
         VkCommandPool commandPool, VkImageView sourceCube, bool bakeBrdf = false,
         const char* shaderDirectory = "Assets/Shaders/spirv/", const IblBakeSettings& settings = {});
+    IblBakeJob(const labut2::VulkanContext& context, const labut2::Allocator& allocator,
+        VkCommandPool commandPool, VkImageView sourceCube, bool bakeBrdf,
+        std::shared_ptr<const IblBakePipeline> pipeline, const IblBakeSettings& settings);
     ~IblBakeJob();
     IblBakeJob(IblBakeJob&&) noexcept;
     IblBakeJob& operator=(IblBakeJob&&) noexcept;

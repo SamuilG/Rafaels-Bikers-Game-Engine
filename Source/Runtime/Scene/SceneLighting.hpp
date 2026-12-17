@@ -17,6 +17,8 @@ struct SceneLightingData {
     std::vector<GpuLight> lights;
     DirectionalLightState directional;
     std::array<uint64_t, MAX_LIGHTS> lightEntityIds{};
+    // Preserve the authored shadow switch even if the static light is at zero power.
+    bool primaryShadowEnabled = true;
 
     uint32_t LightMask(uint64_t entityId) const {
         const auto found = std::find(lightEntityIds.begin(), lightEntityIds.end(), entityId);
@@ -41,6 +43,7 @@ inline SceneLightingData BuildSceneLighting(std::vector<SceneLightCandidate> can
     }
     SceneLightingData result;
     if (primary) {
+        result.primaryShadowEnabled = primary->light.castsShadows;
         result.directional = {primary->id, MakeGpuLight(primary->light, primary->world),
             primary->light.shadow, primary->light.castsShadows && primary->light.intensity > 0};
         result.directional.light.params.w = result.directional.castsShadows ? 1.0f : 0.0f;

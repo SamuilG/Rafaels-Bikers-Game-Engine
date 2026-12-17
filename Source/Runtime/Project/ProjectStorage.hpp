@@ -318,6 +318,8 @@ inline ProjectDescriptor AddScene(const ProjectDescriptor& current, const fs::pa
 inline std::pair<ProjectDescriptor, std::string> SaveSceneAs(const ProjectDescriptor& current,
     const fs::path& activeAssets, const std::string& originalId, const std::string& name, const nlohmann::json& scene) {
     const auto settings = ReadSceneRenderSettings(scene);
+    if (settings && settings->environment.atmosphere.enabled)
+        return {AddScene(current, activeAssets, name, scene), std::string{}};
     const auto skybox = SceneSkyboxPath(activeAssets, current.Scene(originalId).path);
     if ((!settings || settings->environment.skyboxAsset.empty()) &&
         skybox != SceneSkyboxPath(activeAssets, detail::AllocateScene(current, name).path)) {

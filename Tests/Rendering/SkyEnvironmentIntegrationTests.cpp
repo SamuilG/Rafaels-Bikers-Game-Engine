@@ -35,7 +35,7 @@ struct RayQueryTestAccess {
 
     // The production RGBA16F composite already supports transfer reads. This
     // avoids modifying the viewport or its descriptors during a hot swap.
-    static glm::dvec3 Capture(const RenderSystem& renderer, const char* name) {
+    static glm::dvec3 Capture(const RenderSystem& renderer, const char* name, glm::dvec3* center = nullptr) {
         const auto& window = renderer.mWindow;
         const auto& allocator = renderer.mAllocator;
         const auto image = renderer.mCompositeOutputImage.image;
@@ -87,6 +87,10 @@ struct RayQueryTestAccess {
             }
         }
         Require(stbi_write_png(name, int(size.width), int(size.height), 3, rgb.data(), 0), "Write capture");
+        if (center) {
+            const size_t i = 3 * (size_t(size.height / 2) * size.width + size.width / 2);
+            *center = glm::dvec3(rgb[i], rgb[i + 1], rgb[i + 2]);
+        }
         total /= double(count);
         std::cout << name << " mean RGB8 " << total.r << " " << total.g << " " << total.b << std::endl;
         return total;
@@ -117,6 +121,7 @@ int main(int argc, char** argv) try {
     const auto args = apps::CommandLinePaths(argc, argv);
     const auto output = fs::absolute(args.at(1));
     const bool sponza = args.at(2) == "sponza";
+    const bool procedural = args.at(2) == "procedural";
     const bool hardware = sponza || args.at(2) == "hardware";
     apps::UseRepositoryAssets(args.front());
     const auto project = ProjectDescriptor::Load("Projects/Sponza/Sponza.steerproj");
@@ -137,10 +142,12 @@ int main(int argc, char** argv) try {
             fs::copy_file(project.assetRoot / name, fs::path("Assets") / name);
     } else {
         fs::copy_file(project.assetRoot / "Models/ColorRoom.glb", "Assets/Models/ColorRoom.glb");
-        WriteHdr(0);
-        WritePng("Assets/Skybox/Green.png", 1);
-        WritePng("Assets/Skybox/ColorRoom.png", 2);
-        std::ofstream("Assets/Skybox/Broken.hdr", std::ios::binary) << "not an image";
+        if (!procedural) {
+            WriteHdr(0);
+            WritePng("Assets/Skybox/Green.png", 1);
+            WritePng("Assets/Skybox/ColorRoom.png", 2);
+            std::ofstream("Assets/Skybox/Broken.hdr", std::ios::binary) << "not an image";
+        }
     }
 
     constexpr auto live = "Skybox/Live.hdr";
@@ -153,6 +160,7 @@ int main(int argc, char** argv) try {
     const auto& status = state.capabilities.skybox;
     const auto& probes = state.capabilities.ddgi;
     asset = live;
+    render.environment.atmosphere.enabled = procedural;
     render.path = RenderPath::Deferred;
     render.vsyncEnabled = render.particlesEnabled = render.ssgi.enabled = render.taaEnabled = false;
     render.ssaoEnabled = render.ssrEnabled = render.volumetricLighting.enabled = render.bloomEnabled = false;
@@ -195,22 +203,47 @@ int main(int argc, char** argv) try {
     renderer.SetFrameGraphProfiling(true);
     InstantiateSceneDocument(document, scene, renderer, false);
     Require(state.capabilities.rayQueryEnabled == hardware, "Unexpected ray query capability");
-    Require(status.activeAsset == (sponza ? "Skybox/StandardCubeMap.png" : live) &&
+    Require(status.activeAsset == (procedural ? "Atmosphere" : sponza ? "Skybox/StandardCubeMap.png" : live) &&
         !status.loading && status.error.empty(), "Wrong startup sky");
 
     const glm::vec3 eye(-3.4663f, 5.7572f, -5.3805f);
     const auto room = glm::inverse(glm::lookAt(eye, eye + glm::vec3(0.6053f, -0.055f, -0.794f), glm::vec3(0,1,0)));
     const auto exterior = glm::inverse(glm::lookAt(glm::vec3(0,100,0), glm::vec3(0,105,1), glm::vec3(0,1,0)));
     auto camera = room;
-    auto tick = [&] {
+    auto tick = [&](float dt = 0.f) {
         glfwPollEvents();
         scene.Update(0);
         state.camera.RequestFree();
         Require(state.camera.SetFreeTransform(camera), "Set camera");
-        renderer.Update(0);
+        renderer.Update(dt);
         Require(running && renderer.GetFrameGraph().warnings.empty(), "Frame graph or renderer failure");
     };
     auto views = [&] { return RayQueryTestAccess::Views(renderer); };
+    auto& atmosphere = render.environment.atmosphere;
+    auto settleSky = [&] {
+        for (int i = 0; i < 360; ++i) {
+            tick();
+            Require(status.error.empty(), "Atmosphere filtering failed");
+            if (status.dynamicSky && !status.updatingIbl && (!hardware || probes.sleeping)) return;
+        }
+        throw std::runtime_error("Atmosphere or probe update did not settle");
+    };
+    if (procedural) {
+        Require(status.dynamicSky && fs::is_empty("Assets/Skybox"), "Expected image-free startup");
+        settleSky();
+        const auto sun = scene.GetLightingData().directional;
+        Require(sun.entityId != 0 && glm::length(glm::vec3(views().skySnapshot.sun - sun.light.position)) < 1.e-4f,
+            "Atmosphere did not follow the authored directional light");
+        atmosphere.enabled = false;
+        tick();
+        for (int i = 0; i < 90 && status.loading; ++i) tick();
+        Require(status.dynamicSky && !status.loading && atmosphere.enabled && !status.error.empty(),
+            "Missing file did not restore the procedural sky");
+        std::cout << "PASS image-free atmosphere startup, primary light tracking and rollback" << std::endl;
+        renderer.Shutdown();
+        scene.Shutdown();
+        return 0;
+    }
     if (sponza) {
         const glm::vec3 pos(-20.5f, 3.5f, -2.5f);
         camera = glm::inverse(glm::lookAt(pos, pos + glm::vec3(1.f, .62f, .16f), glm::vec3(0,1,0)));
@@ -224,6 +257,48 @@ int main(int argc, char** argv) try {
         Require(base.b > dim.b && probes.sleeping && SameViews(initial, views()),
             "Sponza background exposure did not preserve the cached environment");
         std::cout << "PASS Sponza default PNG and background EV with converged probes" << std::endl;
+        render.environment.backgroundEv = 0.f;
+        atmosphere.enabled = atmosphere.useTimeOfDay = true;
+        atmosphere.dayOfYear = 172;
+        atmosphere.northDegrees = -57.f;
+        atmosphere.windSpeed = 0.f;
+        atmosphere.timeHours = 10.5f;
+        atmosphere.cloudCoverage = .33f;
+        camera = glm::inverse(glm::lookAt(pos, pos + glm::vec3(1.f, .18f, .12f), glm::vec3(0,1,0)));
+        settleSky();
+        const auto day = RayQueryTestAccess::Capture(renderer, "sponza-day.png");
+        Require(status.sunElevation > 20 && !SameViews(initial, views()), "Missing morning sun or IBL");
+        atmosphere.timeHours = 19.9f;
+        settleSky();
+        RayQueryTestAccess::Capture(renderer, "sponza-evening.png");
+        atmosphere.timeHours = 0.f;
+        settleSky();
+        const auto night = RayQueryTestAccess::Capture(renderer, "sponza-night.png");
+        Require(status.sunElevation < 0 && day.r > night.r + 1 && day.b > night.b + 1,
+            "Sponza did not darken at night");
+        std::cout << "PASS Sponza morning, evening and night with converged DDGI" << std::endl;
+        // The courtyard has very little visible sky. Check the unobstructed
+        // sky separately, at the project's exposure, including the moon.
+        const glm::vec3 roof(-16.f, 36.f, 0.f);
+        auto skyView = [&](float hour, const char* file) {
+            atmosphere.timeHours = hour;
+            auto d = SolarDirection(atmosphere, hour);
+            if (d.y < 0.f) d = -d;
+            d.y = .48f;
+            camera = glm::inverse(glm::lookAt(roof, roof + d, glm::vec3(0,1,0)));
+            settleSky();
+            return RayQueryTestAccess::Capture(renderer, file);
+        };
+        const auto dusk = skyView(20.12f, "sunset.png");
+        const auto moon = skyView(0.f, "moon.png");
+        Require(dusk.r > dusk.b && moon.b > moon.r, "Dusk and moonlight lost their color contrast");
+        const auto nightViews = views();
+        render.environment.backgroundEv = 2.f;
+        for (int i = 0; i < 12; ++i) tick();
+        const auto brighter = RayQueryTestAccess::Capture(renderer, "moon-plus2.png");
+        Require(brighter.b > moon.b && SameViews(nightViews, views()) && probes.sleeping,
+            "Atmospheric background EV changed lighting or failed to brighten the night sky");
+        std::cout << "PASS atmospheric dusk and moonlight, independent background exposure" << std::endl;
         renderer.Shutdown();
         scene.Shutdown();
         return 0;
@@ -306,6 +381,59 @@ int main(int argc, char** argv) try {
     change(live);
     expectColor("reloaded-hdr.png", 1);
     std::cout << "PASS coalesced selections, default sky, visible background and same-path reload" << std::endl;
+    camera = glm::inverse(glm::lookAt(glm::vec3(0,100,0), glm::vec3(1,100.35f,0), glm::vec3(0,1,0)));
+    render.ddgi.skyOnly = false;
+    atmosphere.enabled = atmosphere.useTimeOfDay = true;
+    atmosphere.windSpeed = 0.f;
+    atmosphere.dayOfYear = 81;
+    atmosphere.timeHours = 12.f;
+    atmosphere.clouds = false;
+    settleSky();
+    const auto clear = RayQueryTestAccess::Capture(renderer, "clear.png");
+    Require(clear.b > clear.r && status.sunElevation > 35, "Expected blue sky at midday");
+    const auto noon = views();
+    for (int i = 0; i < 12; ++i) tick();
+    Require(!status.updatingIbl && SameViews(noon, views()), "Static sky should reuse filtered maps");
+    atmosphere.clouds = true;
+    settleSky();
+    const auto cloudy = RayQueryTestAccess::Capture(renderer, "clouds.png");
+    Require(glm::length(cloudy - clear) > 1.0 && !SameViews(noon, views()), "Cloud layer had no effect");
+    atmosphere.windSpeed = 40.f;
+    const auto still = views();
+    for (int i = 0; i < 12; ++i) tick(.05f);
+    settleSky();
+    Require(!SameViews(still, views()) && glm::length(views().skySnapshot.wind) >= 18.f, "Wind did not refresh IBL");
+    atmosphere.timeHours = 6.3f;
+    settleSky();
+    RayQueryTestAccess::Capture(renderer, "sunrise.png");
+    atmosphere.timeHours = 23.99f;
+    atmosphere.animateTime = true;
+    atmosphere.dayLengthSeconds = 120.f;
+    for (int i = 0; i < 12; ++i) tick(.05f);
+    settleSky();
+    const auto night = RayQueryTestAccess::Capture(renderer, "night.png");
+    Require(status.solarTime > 0.f && status.solarTime < 0.2f && status.sunElevation < 0.f &&
+        renderer.GetSaveRenderSettings().environment.atmosphere.timeHours == 23.99f && clear.b > night.b + 20,
+        "Clock crossing midnight changed authored time or left the sun up");
+    // Above the room and free of clouds, both discs must be centred on the
+    // same world direction used by the CPU light and published environment.
+    atmosphere.animateTime = atmosphere.clouds = false;
+    for (const float hour : {0.f, 12.f}) {
+        atmosphere.timeHours = hour;
+        const auto sun = SolarDirection(atmosphere, hour);
+        const auto eyeAboveRoom = glm::vec3(0.f, 100.f, 0.f);
+        camera = glm::inverse(glm::lookAt(eyeAboveRoom, eyeAboveRoom + (hour ? sun : -sun), glm::vec3(0,1,0)));
+        settleSky();
+        glm::dvec3 center;
+        const auto mean = RayQueryTestAccess::Capture(renderer, hour ? "solar-disc.png" : "lunar-disc.png", &center);
+        Require(center.r > mean.r + 50 && glm::length(glm::vec3(views().skySnapshot.sun) - sun) < 1.e-4f,
+            "Visible disc did not match the CPU and IBL sun direction");
+    }
+    atmosphere.enabled = false;
+    for (int i = 0; i < 180 && status.dynamicSky; ++i) tick();
+    Require(!status.dynamicSky && !status.loading && status.activeAsset == live && status.error.empty(),
+        "Could not switch from atmosphere back to file");
+    std::cout << "PASS physical sky, advection, midnight and HDR restoration" << std::endl;
     renderer.Shutdown();
     scene.Shutdown();
     return 0;

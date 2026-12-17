@@ -1,4 +1,5 @@
 #pragma once
+#include "Atmosphere.hpp"
 
 #include <volk/volk.h>
 #include "../../Rhi/vulkan_window.hpp"
@@ -80,11 +81,13 @@ namespace glsl {
 		CheckpointDustMotion checkpointDust;
 		glm::vec4 portalViewport{0.0f};
 		glm::vec4 occlusionTargetAndRadius{0.0f}; // world position and radius at target depth
+        engine::AtmosphereData atmosphere{};
 	};
     static_assert(offsetof(SceneUniform, environment) == 1568 && offsetof(SceneUniform, directionalShadow) == 1600 &&
         offsetof(SceneUniform, checkpointWave) == 1632 && offsetof(SceneUniform, checkpointDust) == 1664 &&
         offsetof(CheckpointDustMotion, history) == 16 && offsetof(SceneUniform, portalViewport) == 2192 &&
-        offsetof(SceneUniform, occlusionTargetAndRadius) == 2208 && sizeof(SceneUniform) == 2224);
+        offsetof(SceneUniform, occlusionTargetAndRadius) == 2208 && offsetof(SceneUniform, atmosphere) == 2224 &&
+        sizeof(SceneUniform) == 2288);
 }
 
 namespace cfg

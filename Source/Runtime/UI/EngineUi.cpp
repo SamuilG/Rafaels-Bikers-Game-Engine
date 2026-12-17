@@ -1766,12 +1766,92 @@ namespace engine {
         if (ImGui::Button(_SL("Reset Radiance Cascades"))) rc = RC{};
     }
 
+    static void DrawAtmosphereSettings(AtmosphereSettings& sky, const SkyboxStatus& status) {
+        namespace limits = atmosphere_limits;
+        constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
+        ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.46f);
+        ImGui::Checkbox(_SL("Use solar clock"), &sky.useTimeOfDay);
+        ImGui::SetItemTooltip("%s", _SL("Use local solar time, date and latitude to drive the sun. Turn off to follow an existing primary directional light."));
+        if (status.dynamicSky) {
+            if (sky.useTimeOfDay) {
+                const int minutes = static_cast<int>(std::round(status.solarTime * 60.f)) % 1440;
+                ImGui::Text(_SL("Solar %02d:%02d"), minutes / 60, minutes % 60);
+                ImGui::SameLine();
+            }
+            ImGui::Text(_SL("Elevation %.1f deg"), status.sunElevation);
+        }
+        if (sky.useTimeOfDay) {
+            if (ImGui::Checkbox(_SL("Day / night cycle"), &sky.animateTime) && !sky.animateTime && status.dynamicSky)
+                sky.timeHours = std::clamp(status.solarTime, 0.f, limits::kMaxHours);
+            ImGui::SetItemTooltip("%s", _SL("Scenes save the start time. Turn the cycle off to keep the current time."));
+            ImGui::SliderFloat(sky.animateTime ? _SL("Start time") : _SL("Solar time"), &sky.timeHours,
+                0.f, limits::kMaxHours, "%.2f h", clamp);
+            constexpr const char* presets[] = {"00:00", "06:00", "12:00", "18:00"};
+            for (int i = 0; i < IM_ARRAYSIZE(presets); ++i) {
+                if (i) ImGui::SameLine();
+                if (ImGui::SmallButton(presets[i])) {
+                    sky.timeHours = 6.f * i;
+                    sky.animateTime = false;
+                }
+            }
+            if (sky.animateTime)
+                ImGui::SliderFloat(_SL("Day length"), &sky.dayLengthSeconds, limits::kMinDayLength,
+                    limits::kMaxDayLength, "%.0f s", clamp | ImGuiSliderFlags_Logarithmic);
+            if (ImGui::TreeNode(_SL("Sun path"))) {
+                ImGui::SliderFloat(_SL("Latitude"), &sky.latitude, -limits::kMaxLatitude, limits::kMaxLatitude, "%.1f deg", clamp);
+                ImGui::SliderInt(_SL("Day of year"), &sky.dayOfYear, 1, limits::kMaxDayOfYear, "%d", clamp);
+                ImGui::SetItemTooltip("%s", _SL("Day 1 is January 1. Day 172 is near the June solstice."));
+                ImGui::SliderFloat(_SL("North rotation"), &sky.northDegrees, -limits::kMaxAngle, limits::kMaxAngle, "%.1f deg", clamp);
+                ImGui::SetItemTooltip("%s", _SL("At 0 degrees north is +Z. At 90 degrees north is +X."));
+                ImGui::TreePop();
+            }
+        }
+        ImGui::SliderFloat(_SL("Sun intensity"), &sky.sunIntensity, 0.f, limits::kMaxSunIntensity, "%.2f", clamp);
+        ImGui::SetItemTooltip("%s", _SL("The atmosphere sets the primary light's color and intensity without editing the light entity."));
+        if (ImGui::TreeNode(_SL("Atmospheric scattering"))) {
+            ImGui::SliderFloat(_SL("Rayleigh"), &sky.rayleigh, limits::kMinRayleigh, limits::kMaxRayleigh, "%.2f", clamp);
+            ImGui::SetItemTooltip("%s", _SL("Molecules scatter blue light more strongly, warming the sun near the horizon."));
+            ImGui::SliderFloat(_SL("Mie"), &sky.mie, 0.f, limits::kMaxMie, "%.2f", clamp);
+            ImGui::SetItemTooltip("%s", _SL("Aerosols add haze and a glow around the sun."));
+            ImGui::SliderFloat(_SL("Ozone"), &sky.ozone, 0.f, limits::kMaxOzone, "%.2f", clamp);
+            ImGui::SetItemTooltip("%s", _SL("Ozone absorption affects sky colors most at low sun angles."));
+            ImGui::TreePop();
+        }
+        ImGui::Checkbox(_SL("Clouds"), &sky.clouds);
+        if (sky.clouds && ImGui::TreeNodeEx(_SL("Clouds and shadows"), ImGuiTreeNodeFlags_DefaultOpen)) {
+            ImGui::SliderFloat(_SL("Cloud cover"), &sky.cloudCoverage, 0.f, 1.f, "%.2f", clamp);
+            ImGui::SliderFloat(_SL("Cloud density"), &sky.cloudDensity, 0.f, limits::kMaxCloudDensity, "%.2f", clamp);
+            ImGui::SliderFloat(_SL("Cloud height"), &sky.cloudHeight, limits::kMinCloudHeight, limits::kMaxCloudHeight, "%.0f m", clamp);
+            ImGui::SliderFloat(_SL("Wind speed"), &sky.windSpeed, 0.f, limits::kMaxWindSpeed, "%.1f m/s", clamp);
+            ImGui::SetItemTooltip("%s", _SL("Set wind speed to zero to stop cloud motion."));
+            ImGui::SliderFloat(_SL("Wind direction"), &sky.windDegrees, -limits::kMaxAngle, limits::kMaxAngle, "%.1f deg", clamp);
+            ImGui::SetItemTooltip("%s", _SL("Clouds move toward +X at 0 degrees and +Z at 90 degrees."));
+            ImGui::SliderFloat(_SL("Cloud shadows"), &sky.cloudShadow, 0.f, 1.f, "%.2f", clamp);
+            ImGui::TreePop();
+        }
+        ImGui::PopItemWidth();
+        if (ImGui::Button(_SL("Reset atmosphere"))) {
+            sky = AtmosphereSettings{};
+            sky.enabled = true;
+        }
+        if (status.updatingIbl) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", _SL("Updating IBL..."));
+        }
+    }
+
     static void DrawSkyboxSettings(EnvironmentLightingSettings& env, EditorState& editor, const SkyboxStatus& status) {
         ImGui::PushID("EnvironmentSkybox");
         ImGui::TextUnformatted(_SL("Skybox source"));
         const char* automatic = _SL("Automatic (scene default)");
+        const char* physical = _SL("Physical atmosphere");
+        const char* imageLabel = env.skyboxAsset.empty() ? automatic : env.skyboxAsset.c_str();
+        const auto selectImage = [&](const std::string& image) {
+            env.skyboxAsset = image;
+            env.atmosphere.enabled = false;
+        };
         ImGui::SetNextItemWidth(-1.0f);
-        if (ImGui::BeginCombo("##SkyboxAsset", env.skyboxAsset.empty() ? automatic : env.skyboxAsset.c_str(),
+        if (ImGui::BeginCombo("##SkyboxAsset", env.atmosphere.enabled ? physical : imageLabel,
             ImGuiComboFlags_HeightLarge)) {
             // The project mount can change between invocations. Enumerate only
             // on open, so large asset trees do not incur per-frame file IO.
@@ -1794,37 +1874,43 @@ namespace engine {
                     return first != second ? first : a < b;
                 });
             }
+            if (ImGui::Selectable(physical, env.atmosphere.enabled)) env.atmosphere.enabled = true;
+            if (ImGui::Selectable(automatic, !env.atmosphere.enabled && env.skyboxAsset.empty())) selectImage({});
+            ImGui::Separator();
             filter.Draw(_SL("Filter"), ImGui::GetContentRegionAvail().x * 0.7f);
-            if (ImGui::Selectable(automatic, env.skyboxAsset.empty())) env.skyboxAsset.clear();
             if (error) ImGui::TextWrapped("%s", _SL("Could not list all images under Assets."));
             if (images.empty()) ImGui::TextWrapped("%s", _SL("Import a 2:1 panorama or 4x3 cross in Assets."));
             for (const auto& image : images) {
                 if (!filter.PassFilter(image.c_str())) continue;
-                if (ImGui::Selectable(image.c_str(), image == env.skyboxAsset)) env.skyboxAsset = image;
+                if (ImGui::Selectable(image.c_str(), !env.atmosphere.enabled && image == env.skyboxAsset)) selectImage(image);
                 ImGui::SetItemTooltip("%s", image.c_str());
             }
             ImGui::EndCombo();
         }
         if (ImGui::BeginDragDropTarget()) {
             if (const auto* payload = ImGui::AcceptDragDropPayload("SKYBOX_ASSET"))
-                env.skyboxAsset = static_cast<const char*>(payload->Data);
+                selectImage(static_cast<const char*>(payload->Data));
             ImGui::EndDragDropTarget();
         }
-        ImGui::SetItemTooltip("%s", _SL("Choose or drop a 2:1 panorama or 4x3 cross. Use Assets > Import Files for HDR, PNG and JPEG images."));
-        if (!status.activeAsset.empty()) ImGui::TextWrapped(_SL("Active sky  %s"), status.activeAsset.c_str());
-        if (status.loading) ImGui::TextWrapped(_SL("Loading  %s"), env.skyboxAsset.empty() ? automatic : env.skyboxAsset.c_str());
+        ImGui::SetItemTooltip("%s", _SL("Choose a physical atmosphere or drop a 2:1 panorama or 4x3 cross. Use Assets > Import Files for HDR, PNG and JPEG images."));
+        if (!status.dynamicSky && !status.activeAsset.empty()) ImGui::TextWrapped(_SL("Active sky  %s"), status.activeAsset.c_str());
+        if (status.loading && !env.atmosphere.enabled) ImGui::TextWrapped(_SL("Loading  %s"), env.skyboxAsset.empty() ? automatic : env.skyboxAsset.c_str());
         if (!status.error.empty()) {
             ImGui::PushStyleColor(ImGuiCol_Text, editor_theme::Color(editor_theme::kError));
             ImGui::TextWrapped(_SL("Skybox load failed. %s"), status.error.c_str());
             ImGui::PopStyleColor();
         }
-        ImGui::BeginDisabled(status.loading);
-        if (ImGui::Button(_SL("Reload skybox"))) ++editor.skyboxReloadSequence;
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        ImGui::BeginDisabled(env.skyboxAsset.empty());
-        if (ImGui::Button(_SL("Use scene default"))) env.skyboxAsset.clear();
-        ImGui::EndDisabled();
+        if (env.atmosphere.enabled) {
+            DrawAtmosphereSettings(env.atmosphere, status);
+        } else {
+            ImGui::BeginDisabled(status.loading);
+            if (ImGui::Button(_SL("Reload skybox"))) ++editor.skyboxReloadSequence;
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::BeginDisabled(env.skyboxAsset.empty());
+            if (ImGui::Button(_SL("Use scene default"))) env.skyboxAsset.clear();
+            ImGui::EndDisabled();
+        }
         if (editor.editorViewportBackdrop && editor.renderMode == 0)
             ImGui::Checkbox(_SL("Show Viewport Skybox"), &editor.editorViewportSkybox);
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
@@ -2309,10 +2395,11 @@ namespace engine {
             }
             ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
             ImGui::SliderFloat(_SL("Total intensity"), &render.environment.intensity, 0.0f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Global intensity, tint, saturation and rotation affect both the sky and environment lighting."));
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Global intensity, tint and saturation affect both the sky and environment lighting."));
             ImGui::ColorEdit3(_SL("Environment tint"), render.environment.tint.data(), ImGuiColorEditFlags_Float);
             ImGui::SliderFloat(_SL("Saturation"), &render.environment.saturation, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-            ImGui::SliderFloat(_SL("Rotation (deg)"), &render.environment.rotationDegrees, -180.0f, 180.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+            if (!render.environment.atmosphere.enabled)
+                ImGui::SliderFloat(_SL("Rotation (deg)"), &render.environment.rotationDegrees, -180.0f, 180.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
             ImGui::BeginDisabled(!overrides.IblEnabled(render));
             ImGui::SliderFloat(_SL("Diffuse strength"), &render.environment.diffuseIntensity, 0.0f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Scales diffuse sky lighting for legacy IBL, SSGI and DDGI."));
@@ -3391,7 +3478,7 @@ namespace engine {
             catch (const std::exception& error) { reportError(error.what()); }
         };
         const auto showSaveResult = [&](const char* message) {
-            ShowToast(capabilities.skybox.loading
+            ShowToast(capabilities.skybox.loading && !render.environment.atmosphere.enabled
                 ? _SL("Saved with the active skybox. Save again after the new skybox loads.") : message);
         };
         const auto snapshot = [&](bool save) -> bool {
