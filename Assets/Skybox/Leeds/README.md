@@ -4,10 +4,12 @@
 
 在 **Render Settings → Environment / IBL → Skybox source** 搜索 `Leeds`。下表为面向骑行起点前方（+Z）的建议起点，采用场景曝光 4.5 和 ACES。切换图片后需要手动调整这些参数。
 
+下表中的两张纯天空贴图仅供本地选用，Git 会忽略这两个文件。如需使用，可从下方的原始资源链接下载，并按表中的文件名放到本目录。
+
 | 天气 | 资源 | Total intensity | Background EV | Rotation (deg) |
 | --- | --- | ---: | ---: | ---: |
-| 阴天 | [Leeds_Overcast_8K.hdr](Leeds_Overcast_8K.hdr) | 0.25 | −2 | −35° |
-| 夜晚 | [Leeds_Night_8K.hdr](Leeds_Night_8K.hdr) | 0.10 | −2 | 0° |
+| 阴天 | `Leeds_Overcast_8K.hdr` | 0.25 | −2 | −35° |
+| 夜晚 | `Leeds_Night_8K.hdr` | 0.10 | −2 | 0° |
 
 先用 Total intensity 调整街道的环境光与反射，再用 Background EV 单独调整天空的可见亮度。两张图都保留了原拍摄曝光，使用相同的环境光强度时，夜景可能偏亮。
 

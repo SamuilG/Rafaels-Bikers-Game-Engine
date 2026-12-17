@@ -16,3 +16,7 @@ Cache/
 # Local model exceeds the GitHub LFS per-file limit.
 /Assets/Sponza.glb
 /Assets/Edinburgh - Old Town.glb
+
+# Optional local Leeds skies
+/Assets/Skybox/Leeds/Leeds_Overcast_8K.hdr
+/Assets/Skybox/Leeds/Leeds_Night_8K.hdr
