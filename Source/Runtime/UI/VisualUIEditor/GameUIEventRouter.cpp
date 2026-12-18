@@ -32,12 +32,7 @@ namespace engine {
         constexpr const char* kHornHintElementName = "HornIcon";
         constexpr const char* kRadioHintElementName = "RadioIcon";
 
-        constexpr std::array<std::pair<int, int>, 4> kSupportedResolutions{ {
-            {1280, 720},
-            {1600, 900},
-            {1920, 1080},
-            {2560, 1440}
-        } };
+        constexpr auto& kSupportedResolutions = kGameResolutions;
 
         std::vector<const char*> FlowScreens(GameFlowState flow, bool settingsOpen) {
             std::vector<const char*> paths;
@@ -166,7 +161,12 @@ namespace engine {
         mSettingsState.appliedShowHints = mState.preferences.showHints;
         mSettingsState.pendingShowHints = mSettingsState.appliedShowHints;
 
+        RefreshAppliedDisplaySettings();
+    }
+
+    void GameUIEventRouter::RefreshAppliedDisplaySettings() {
         const RuntimeDisplaySettings displaySettings = mRuntimeUiController.QueryDisplaySettings();
+        mSettingsState.appliedCustomResolution = {displaySettings.width, displaySettings.height};
         mSettingsState.appliedResolutionIndex = FindResolutionIndex(displaySettings.width, displaySettings.height);
         mSettingsState.pendingResolutionIndex = mSettingsState.appliedResolutionIndex;
         mSettingsState.appliedFullscreen = displaySettings.fullscreen;
@@ -329,7 +329,9 @@ namespace engine {
 
     void GameUIEventRouter::HandleStartGame(const std::string& eventName) {
         if (RequestFlow(GameFlowCommand::Start, eventName)) {
+#ifndef STEER_PLAYER_ONLY
             EngineUi::ShowToast("[ Runtime UI: Start Game ]");
+#endif
         }
     }
 
@@ -362,10 +364,12 @@ namespace engine {
     void GameUIEventRouter::HandleApplySettings(const std::string& eventName) {
         CapturePendingSettingsFromUi();
 
-        const auto [width, height] = kSupportedResolutions[std::clamp(
-            mSettingsState.pendingResolutionIndex,
-            0,
-            static_cast<int>(kSupportedResolutions.size()) - 1)];
+        // An arbitrary host window size must survive applying unrelated settings.
+        // A negative index preserves the queried size until a preset is selected.
+        const auto [width, height] = mSettingsState.pendingResolutionIndex < 0
+            ? mSettingsState.appliedCustomResolution
+            : kSupportedResolutions[std::clamp(mSettingsState.pendingResolutionIndex,
+                0, static_cast<int>(kSupportedResolutions.size()) - 1)];
         const RuntimeDisplaySettings pendingDisplaySettings{
             .width = width,
             .height = height,
@@ -375,14 +379,9 @@ namespace engine {
 
         mSettingsState.appliedMasterVolume = mSettingsState.pendingMasterVolume;
         mSettingsState.appliedShowHints = mSettingsState.pendingShowHints;
-        if (appliedDisplaySettings) {
-            mSettingsState.appliedResolutionIndex = mSettingsState.pendingResolutionIndex;
-            mSettingsState.appliedFullscreen = mSettingsState.pendingFullscreen;
-        }
-        else {
-            mSettingsState.pendingResolutionIndex = mSettingsState.appliedResolutionIndex;
-            mSettingsState.pendingFullscreen = mSettingsState.appliedFullscreen;
-        }
+        // A host can choose the nearest mode or partially apply a rejected
+        // request. Always show its resulting dimensions and display mode.
+        RefreshAppliedDisplaySettings();
 
         mState.preferences.showHints = mSettingsState.appliedShowHints;
         SyncHudHintUi();
@@ -462,12 +461,12 @@ namespace engine {
                 return static_cast<int>(index);
             }
         }
-        return 0;
+        return -1;
     }
 
     std::string GameUIEventRouter::GetResolutionLabel(int index) const {
         const int clampedIndex = std::clamp(index, 0, static_cast<int>(kSupportedResolutions.size()) - 1);
-        const auto [width, height] = kSupportedResolutions[clampedIndex];
+        const auto [width, height] = index < 0 ? mSettingsState.appliedCustomResolution : kSupportedResolutions[clampedIndex];
         return std::format("{} x {}", width, height);
     }
     // QuitGame / ExitGame follow the current host's game-session lifetime.

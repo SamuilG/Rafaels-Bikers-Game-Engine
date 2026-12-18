@@ -87,6 +87,21 @@ their normal surface colors and hide scan points behind them.
 Bloom is disabled in this view. When volumetric lighting is enabled, only the
 bike's headlight contributes to the restricted view.
 
+## Standalone Level 1 player for Windows
+
+Run `python Tools/Package-BikersDemo.py` from the repository root with Python 3,
+Visual Studio 2022 C++ tools and the Git LFS assets installed. The script builds
+the isolated `--bikers-demo` Release target and verifies the archive at
+`Bin/Packages/BikersDemo.zip`. For another build, supply a fresh output path
+with `--destination D:\Exports\BikersDemo`.
+
+Extract the full ZIP and run `BikersDemo.exe` on Windows x64 with a Vulkan 1.4
+graphics driver. The player starts in the game menu with a follow camera.
+The project camera is preserved. Editor panels, free-flight inspection,
+scanner shortcuts and test fuel keys are excluded from this build.
+
+## Portable project for the editor
+
 Create a portable content package from the repository root:
 
 ```powershell

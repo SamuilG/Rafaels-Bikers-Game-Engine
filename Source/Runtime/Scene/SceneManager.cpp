@@ -119,7 +119,7 @@ namespace engine {
 
         mRigidRenderQuery = m_world->query_builder<const WorldTransform, const MeshComponent, const MaterialComponent,
             const EntityStatus, const OpacityComponent*, const LayerComponent*,
-            const CompoundParent*, const PhysicsBody*>().without<SkinComponent>().cached().build();
+            const CompoundParent*, const PhysicsBody*>().without<SkinComponent>().cached().detect_changes().build();
 
         // Static colliders participate in Jolt queries but never produce a simulated pose.
         mSimulatedBodies = m_world->query_builder<const LocalTransform, const PhysicsBody, const EntityStatus>()
@@ -814,6 +814,7 @@ namespace engine {
         changes.layoutChanged = mRigidSnapshot.meshesChanged;
         changes.materialsChanged = false;
         changes.moved.clear();
+        mRigidSnapshot.inspected = 0;
         ExtractRigid(mRigidSnapshot.batches, true, &mRigidSnapshot);
         if (mRigidSnapshot.staticChanged) ++mStaticDrawRevision;
         return mRigidSnapshot.batches;
@@ -821,28 +822,14 @@ namespace engine {
 
     void SceneManager::ExtractRigid(std::vector<RenderBatch>& candidates, bool prepareBounds, RigidSnapshot* cache) const {
         size_t count = 0;
-        bool reordered = false, hlodChanged = false, staticChanged = false;
-        bool parentVisible = true, staticTable = false;
-        mRigidRenderQuery.each([&](flecs::iter& it, size_t row, const WorldTransform& transform,
-            const MeshComponent& mesh, const MaterialComponent& material, const EntityStatus& status,
-            const OpacityComponent* opacity, const LayerComponent* layer,
-            const CompoundParent* compound, const PhysicsBody* body) {
-            if (!row) {
-                // Flecs ChildOf targets are shared by the entire table.
-                parentVisible = scene_hierarchy::Visible(it.entity(0).parent());
-                staticTable = it.table().has<StaticObject>();
-            }
-            if (!parentVisible || !status.should_render) return;
-
-            const auto id = it.entity(row).id();
-            const float fade = opacity ? opacity->currentFade : 1.0f;
-            const bool casts = !layer || layer->layer != RenderLayer::Emissive;
-            const auto bodyId = compound ? compound->bodyID : body ? body->bodyID : UINT32_MAX;
-            const auto slot = count++;
+        size_t reassigned = 0;
+        bool hlodChanged = false, staticChanged = false;
+        auto& exposed = m_world->get_mut<SceneMutableAccess>().rigid;
+        if (cache) exposed.Resolve(m_world->c_ptr());
+        const auto update = [&](size_t slot, flecs::entity_t id, bool staticTable, const WorldTransform& transform,
+            const MeshComponent& mesh, const MaterialComponent& material, float fade, bool casts, uint32_t bodyId) {
             if (slot == candidates.size()) candidates.emplace_back();
             auto& batch = candidates[slot];
-            // Inspect live values, not just Flecs change notifications. The editor
-            // can modify transforms and overrides directly between Update and draw.
             const bool moved = !cache || cache->meshesChanged || batch.entityId != id ||
                 batch.meshIndex != mesh.meshIndex || batch.transform != transform.matrix;
             const bool retagged = cache && (slot >= cache->staticSlots.size() || cache->staticSlots[slot] != staticTable);
@@ -869,7 +856,7 @@ namespace engine {
                 hlodChanged |= retagged;
             }
 
-            reordered |= batch.entityId != id;
+            reassigned += batch.entityId != id;
             hlodChanged |= staticTable;
             batch.meshIndex = mesh.meshIndex;
             batch.materialIndex = material.materialIndex;
@@ -884,17 +871,99 @@ namespace engine {
                 batch.bounds = RigidBounds(batch.meshIndex, batch.transform);
                 if (cache) cache->index.Invalidate(slot);
             }
+        };
+        size_t index = 0;
+        mRigidRenderQuery.run([&](flecs::iter& it) {
+            while (it.next()) {
+                if (!it.count()) continue;
+                const auto rows = size_t(it.count());
+                const auto tableId = it.table().id();
+                const bool staticTable = it.table().has<StaticObject>();
+                // A parent may change without changing any column in this table.
+                const bool parentVisible = scene_hierarchy::Visible(it.entity(0).parent());
+                // Leave the monitor untouched during a separate linear extraction.
+                if (!cache) it.skip();
+                if (cache && cache->tables.size() == index) cache->tables.emplace_back();
+                auto* previous = cache ? &cache->tables[index++] : nullptr;
+                const size_t first = count;
+                const auto watched = exposed.ForTable(tableId);
+                bool reuse = previous && staticTable && !it.changed() && !cache->meshesChanged &&
+                    previous->id == tableId && previous->first == first && previous->rows == rows &&
+                    previous->parentVisible == parentVisible;
+                if (reuse && (watched.empty() || !parentVisible)) {
+                    count += previous->visible;
+                    continue;
+                }
+                if (previous && !reuse) {
+                    previous->id = tableId;
+                    previous->first = first;
+                    previous->rows = rows;
+                    previous->visible = 0;
+                    previous->parentVisible = parentVisible;
+                    previous->slots.resize(staticTable && parentVisible ? rows : 0);
+                }
+                if (!parentVisible) continue;
+                const auto statuses = it.field<const EntityStatus>(3);
+                if (reuse) {
+                    // Rebuild the table only if the packed batch offsets can shift.
+                    for (const auto row : watched) {
+                        if (statuses[row.index].should_render != (previous->slots[row.index] != UINT32_MAX)) {
+                            reuse = false;
+                            break;
+                        }
+                    }
+                }
+                const auto ids = it.entities();
+                const auto poses = it.field<const WorldTransform>(0);
+                const auto meshes = it.field<const MeshComponent>(1);
+                const auto materials = it.field<const MaterialComponent>(2);
+                const auto* fades = it.is_set(4) ? &it.field<const OpacityComponent>(4)[0] : nullptr;
+                const auto* layers = it.is_set(5) ? &it.field<const LayerComponent>(5)[0] : nullptr;
+                const auto* compounds = it.is_set(6) ? &it.field<const CompoundParent>(6)[0] : nullptr;
+                const auto* bodies = it.is_set(7) ? &it.field<const PhysicsBody>(7)[0] : nullptr;
+                const auto visit = [&](size_t row, size_t slot) {
+                    update(slot, ids[row], staticTable, poses[row], meshes[row], materials[row],
+                        fades ? fades[row].currentFade : 1.0f,
+                        !layers || layers[row].layer != RenderLayer::Emissive,
+                        compounds ? compounds[row].bodyID : bodies ? bodies[row].bodyID : UINT32_MAX);
+                };
+                if (reuse) {
+                    for (const auto row : watched) {
+                        const auto slot = previous->slots[row.index];
+                        if (slot != UINT32_MAX) visit(row.index, slot);
+                    }
+                    count += previous->visible;
+                } else {
+                    for (size_t row = 0; row < rows; ++row) {
+                        const bool visible = statuses[row].should_render;
+                        if (previous && staticTable)
+                            previous->slots[row] = visible ? static_cast<uint32_t>(count) : UINT32_MAX;
+                        if (visible) visit(row, count++);
+                    }
+                }
+                if (previous) {
+                    previous->visible = count - first;
+                    cache->inspected += reuse ? watched.size() : rows;
+                }
+            }
         });
-        reordered |= candidates.size() != count;
+        const bool reordered = reassigned || candidates.size() != count;
         candidates.resize(count);
         if (cache) {
+            // A pickup can reshuffle dynamic rows even when the count is
+            // unchanged. Check for removed static slots before trimming.
+            const bool dynamicOnly = count <= cache->staticSlots.size() && !staticChanged && !hlodChanged &&
+                std::none_of(cache->staticSlots.begin() + count, cache->staticSlots.end(),
+                    [](uint8_t value) { return value != 0; });
+            cache->tables.resize(index);
             cache->staticSlots.resize(count);
             cache->fading.resize(count);
-            cache->staticChanged = staticChanged || reordered || cache->meshesChanged;
+            cache->staticChanged = staticChanged || (reordered && !dynamicOnly) || cache->meshesChanged;
+            // Ray queries still need the new instance order and count.
             cache->changes.layoutChanged |= reordered;
-            if (reordered || hlodChanged || cache->meshesChanged) ++cache->revision;
+            if (cache->staticChanged || hlodChanged) ++cache->revision;
             cache->meshesChanged = false;
-            cache->index.Update(candidates, reordered);
+            cache->index.Update(candidates, reassigned);
         }
     }
 
@@ -904,6 +973,24 @@ namespace engine {
         std::vector<RenderBatch> visible;
         FillRigidRenderBatches(candidates, request, visible, shadowCasters, hlod, nullptr);
         return visible;
+    }
+
+    void SceneManager::GatherDirectionalCasters(const DirectionalCasterVolume& volume,
+        const HlodFrame* hlod, std::vector<const RenderBatch*>& out, size_t cascade) {
+        out.clear();
+        auto& query = mRigidSnapshot.shadowQueries.at(cascade);
+        if (query.volume != volume) {
+            query.volume = volume;
+            query.cache.revision = 0;
+        }
+        const auto intersects = [&](const RenderBounds& bounds) { return volume.Intersects(bounds); };
+        const auto replaced = hlod ? std::span<const uint8_t>(hlod->replaced) : std::span<const uint8_t>{};
+        mRigidSnapshot.index.VisitIf(replaced, intersects, [&](size_t slot) {
+            const auto& batch = mRigidSnapshot.batches[slot];
+            if (batch.castShadow) out.push_back(&batch);
+        }, &query.cache);
+        if (hlod) for (const auto& proxy : hlod->proxies)
+            if (proxy.castShadow && intersects(proxy.bounds)) out.push_back(&proxy);
     }
 
     void SceneManager::FillRigidRenderBatches(std::span<const RenderBatch> candidates,

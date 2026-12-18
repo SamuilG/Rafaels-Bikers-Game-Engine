@@ -9,11 +9,13 @@ namespace engine {
 struct FrustumPlane {
     glm::vec3 normal{};
     float distance = 0.0f;
+    bool operator==(const FrustumPlane&) const = default;
 };
 
 struct Frustum {
     FrustumPlane planes[7]{};
     int planeCount = 6;
+    bool operator==(const Frustum&) const = default;
 };
 
 inline FrustumPlane NormalizeFrustumPlane(const glm::vec4& equation) {

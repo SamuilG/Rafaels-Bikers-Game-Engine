@@ -14,6 +14,7 @@ namespace engine {
 class TransformPropagation {
 public:
     flecs::system Install(flecs::world& world) {
+        world.ensure<SceneMutableAccess>();
         return world.system<WorldTransform, const LocalTransform>("UpdateWorldTransform")
             .kind(flecs::OnUpdate)
             .detect_changes() // Use the Flecs iterator that supports skipping clean tables.
@@ -22,6 +23,9 @@ public:
 
 private:
     void Run(flecs::iter& it) {
+        auto scene = it.world();
+        auto& exposed = scene.get_mut<SceneMutableAccess>().transforms;
+        exposed.Resolve(scene.c_ptr());
         std::size_t index = 0;
         while (it.next()) {
             if (!it.count()) continue;
@@ -35,11 +39,39 @@ private:
                 if (parent.has<LocalTransform>()) mAncestors.push_back(parent.get<LocalTransform>().matrix);
             }
 
-            if (mAncestors.empty()) {
+            if (index == mTables.size()) mTables.emplace_back();
+            auto& table = mTables[index++];
+            const auto id = it.table().id();
+            const bool dirty = it.changed();
+            const bool root = mAncestors.empty();
+            if (!dirty && table.id == id && table.count == count && mAncestors == table.ancestors) {
+                bool wrote = false;
+                for (const auto row : exposed.ForTable(id)) {
+                    const auto i = row.index;
+                    if (root) {
+                        if (local[i].matrix == world[i].matrix) continue;
+                        world[i].matrix = local[i].matrix;
+                    } else {
+                        if (local[i].matrix == table.locals[i].matrix && world[i].matrix == table.worlds[i].matrix) continue;
+                        table.UpdateRow(i, local[i], world[i], mAncestors);
+                    }
+                    wrote = true;
+                }
+                if (!wrote) it.skip();
+                continue;
+            }
+            table.id = id;
+            table.count = count;
+
+            // skip() suppresses synchronization of Flecs' change monitor too.
+            // On a version change acknowledge the table even when its output
+            // happens to be identical (e.g. the authored pose was re-applied).
+            if (root) {
+                table.ancestors.clear();
                 // At the root the output itself is the cache.
                 static_assert(sizeof(LocalTransform) == sizeof(WorldTransform));
                 if (std::memcmp(&local[0], &world[0], count * sizeof(LocalTransform)) == 0) {
-                    it.skip();
+                    if (!dirty) it.skip();
                 } else {
                     for (std::size_t i = 0; i < count; ++i) world[i].matrix = local[i].matrix;
                 }
@@ -48,17 +80,25 @@ private:
 
             // Slots follow iteration order. Only values are reused, so table
             // moves, reordered rows and recycled entity IDs are harmless.
-            if (index == mTables.size()) mTables.emplace_back();
-            auto& table = mTables[index++];
-            if (!table.Update({&local[0], count}, {&world[0], count}, mAncestors)) it.skip();
+            if (!table.Update({&local[0], count}, {&world[0], count}, mAncestors) && !dirty) it.skip();
         }
         mTables.resize(index);
     }
 
     struct Table {
+        uint64_t id = 0;
+        size_t count = 0;
         std::vector<LocalTransform> locals;
         std::vector<WorldTransform> worlds;
         std::vector<glm::mat4> ancestors;
+
+        void UpdateRow(size_t i, const LocalTransform& src, WorldTransform& dst, const std::vector<glm::mat4>& parents) {
+            locals[i] = src;
+            auto transform = src.matrix;
+            // Keep the child-to-root multiplication order of scene_hierarchy::World.
+            for (const auto& parent : parents) transform = parent * transform;
+            dst = worlds[i] = {transform};
+        }
 
         bool Update(std::span<const LocalTransform> src, std::span<WorldTransform> dst,
             const std::vector<glm::mat4>& parents) {
@@ -75,13 +115,8 @@ private:
             worlds.resize(src.size());
             for (std::size_t i = 0; i < src.size(); ++i) {
                 if (!sameParents || i >= previousCount || src[i].matrix != locals[i].matrix) {
-                    locals[i] = src[i];
-                    auto transform = src[i].matrix;
-                    // Keep the child-to-root multiplication order of scene_hierarchy::World.
-                    for (const auto& parent : ancestors) transform = parent * transform;
-                    worlds[i].matrix = transform;
-                }
-                dst[i] = worlds[i];
+                    UpdateRow(i, src[i], dst[i], parents);
+                } else dst[i] = worlds[i];
             }
             return true;
         }

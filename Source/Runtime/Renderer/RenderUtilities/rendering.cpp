@@ -125,6 +125,38 @@ static_assert(sizeof(ObjectPC) == 128);
 static_assert(offsetof(ObjectPC, boneBaseIndex) == 108);
 static_assert(offsetof(ObjectPC, clipPlane) == 112);
 // 鍦?rendering.cpp 椤堕儴瀹氫箟锛?
+VkCommandBuffer engine::UiCommandStream::Record(const lut::VulkanWindow& window, std::size_t slot)
+{
+    if (!mPool.handle)
+        mPool = lut::create_command_pool(window, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT);
+    if (slot >= mCommands.size()) mCommands.resize(slot + 1);
+    auto& cmd = mCommands[slot];
+    if (!cmd) {
+        VkCommandBufferAllocateInfo info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        info.commandPool = mPool.handle;
+        info.level = VK_COMMAND_BUFFER_LEVEL_SECONDARY;
+        info.commandBufferCount = 1;
+        if (auto res = vkAllocateCommandBuffers(window.device, &info, &cmd); res != VK_SUCCESS)
+            throw lut::Error("allocate UI commands: {}", lut::to_string(res));
+    }
+
+    VkCommandBufferInheritanceRenderingInfo rendering{VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_RENDERING_INFO};
+    rendering.colorAttachmentCount = 1;
+    rendering.pColorAttachmentFormats = &window.swapchainFormat;
+    rendering.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkCommandBufferInheritanceInfo inheritance{VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO};
+    inheritance.pNext = &rendering;
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT | VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT;
+    begin.pInheritanceInfo = &inheritance;
+    if (auto res = vkBeginCommandBuffer(cmd, &begin); res != VK_SUCCESS)
+        throw lut::Error("begin UI commands: {}", lut::to_string(res));
+    imguiRenderer.Render(cmd);
+    if (auto res = vkEndCommandBuffer(cmd); res != VK_SUCCESS)
+        throw lut::Error("end UI commands: {}", lut::to_string(res));
+    return cmd;
+}
+
 void record_commands(
 	VkCommandBuffer aCmdBuff,
 	VkPipeline aGraphicsPipe,
@@ -262,7 +294,8 @@ void record_commands(
 	const RestrictedViewDepthCapture* aRevealCapture,
 	const engine::RigidInstancing* aInstancing,
 	engine::RayQueryScene* aRayQuery,
-	engine::DdgiRenderer* aDdgi
+	engine::DdgiRenderer* aDdgi,
+	engine::UiRecording* aUi
 )
 {
 	// Begin command buffer
@@ -389,7 +422,7 @@ void record_commands(
 		uiColorAttach.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 		uiColorAttach.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
 		uiColorAttach.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-		uiColorAttach.clearValue.color = imguiRenderer.BackgroundClearColor(); // UI 鑳屾櫙鏉跨殑搴曡壊锛屽彲鏀?
+		uiColorAttach.clearValue.color = aUi ? aUi->clear : imguiRenderer.BackgroundClearColor(); // UI 鑳屾櫙鏉跨殑搴曡壊锛屽彲鏀?
 
 		VkRenderingInfo uiRenderInfo{ VK_STRUCTURE_TYPE_RENDERING_INFO };
 		uiRenderInfo.renderArea.offset = { 0, 0 };
@@ -398,12 +431,14 @@ void record_commands(
 		uiRenderInfo.colorAttachmentCount = 1;
 		uiRenderInfo.pColorAttachments = &uiColorAttach;
 
+		if (aUi) uiRenderInfo.flags = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT;
 		vkCmdBeginRendering(aCmdBuff, &uiRenderInfo);
-
-		// 鐪熸瑙﹀彂 ImGui 鐨勬覆鏌擄紒
-		extern ImGuiRenderer imguiRenderer;
-		imguiRenderer.Render(aCmdBuff);
-
+		if (aUi) {
+			const VkCommandBuffer commands = aUi->commands.get();
+			vkCmdExecuteCommands(aCmdBuff, 1, &commands);
+		} else {
+			imguiRenderer.Render(aCmdBuff);
+		}
 		vkCmdEndRendering(aCmdBuff);
 
 		// Transition swapchain for present
@@ -758,6 +793,14 @@ void record_commands(
             {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1});
     };
     const bool deferred = aDeferred && aSceneUniform.renderMode == engine::view_mode::Default;
+    // Overlap the main view's motion draws with shadows and G-buffer recording.
+    // Keep graph events, depth transitions and execution at the original pass.
+    auto* motion = aGi ? &aGi->motion : aDlssTemporal ? aDlssTemporal
+        : aAntiAliasing ? aAntiAliasing->temporal : nullptr;
+    auto motionRecording = deferred && aComposition && motion && aAntiAliasing && aAntiAliasing->geometry
+        ? motion->QueueMotion(aAntiAliasing->slot, *aAntiAliasing->geometry,
+            aInstancing && aInstancing->gpuStatic ? aInstancing->gpuStatic->Calls() : 0u)
+        : engine::TemporalAntiAliasing::MotionRecording{};
     auto drawTransparency = [&](const glsl::SceneUniform& camera, uint32_t view,
         const std::vector<RenderBatch>& rigid, const ImageAndView& depth, VkImageLayout before, VkExtent2D extent = {}) {
         if (!aComposition) return;
@@ -1695,8 +1738,11 @@ void record_commands(
 			// Recompute membership even on a snapped light matrix. A camera,
 			// filter or split change may bring additional casters into the slice.
 			size_t count = 0;
-			for (const auto& batch : aShadowBatches) {
-				if (!isShadowCaster(batch) || !volume.Intersects(shadowBounds(batch))) continue;
+			const auto appendCaster = [&](const RenderBatch& batch, bool indexed) {
+				if (!isShadowCaster(batch)) return;
+				// Unknown source bounds pass the spatial index conservatively.
+				// Recover their actual mesh bounds before adding a depth draw.
+				if ((!indexed || !batch.bounds.Valid()) && !volume.Intersects(shadowBounds(batch))) return;
 				const auto draw = rigidShadowDraw(batch);
 				if (count == layer.casters.size()) {
 					layer.casters.push_back(draw);
@@ -1706,6 +1752,11 @@ void record_commands(
 					reuse = false;
 				}
 				++count;
+			};
+			if (aPortalShadows && aPortalShadows->mainCasters) {
+				for (const auto* batch : (*aPortalShadows->mainCasters)[i]) appendCaster(*batch, true);
+			} else {
+				for (const auto& batch : aShadowBatches) appendCaster(batch, false);
 			}
 			if (reuse && count == layer.casters.size()) {
 				// The producing pass already transitioned this layer to sampled
@@ -2304,8 +2355,8 @@ void record_commands(
         if (aGi || aDlssTemporal) {
             depthRead(aDepthAttach, depthLayout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
             depthLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-            auto& motion = aGi ? aGi->motion : *aDlssTemporal;
-            motion.RecordMotion(aCmdBuff, aAntiAliasing->slot, *aAntiAliasing->geometry, aDepthAttach.image, aFrameGraph);
+            motion->RecordMotion(aCmdBuff, aAntiAliasing->slot, *aAntiAliasing->geometry,
+                aDepthAttach.image, aFrameGraph, "", &motionRecording);
         }
         if (aDdgi && depthLayout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) {
             depthRead(aDepthAttach, depthLayout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
@@ -2318,7 +2369,8 @@ void record_commands(
         drawTransparency(aSceneUniform, 0, aBatches, aDepthAttach, depthLayout);
         if (temporalActive)
             aAntiAliasing->temporal->Resolve(aCmdBuff, aAntiAliasing->slot, aOffscreenColor.image,
-                *aAntiAliasing->geometry, aDepthAttach.image, aFrameGraph, aComposition->Reactive(0).image, true, "", aGi != nullptr);
+                *aAntiAliasing->geometry, aDepthAttach.image, aFrameGraph, aComposition->Reactive(0).image, true, "",
+                aGi != nullptr, &motionRecording);
         lut::image_barrier(aCmdBuff, aOffscreenColor.image, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
             VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, range);
@@ -2441,7 +2493,7 @@ void record_commands(
 	vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aCompositePipe);
 	vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aCompositeLayout, 0, 1, &aCompositeDS, 0, nullptr);
 	const auto compositeParams = engine::MakeCompositeParameters(aExposure, aBloomStrength,
-		aEditorBackdrop, imguiRenderer.UsesSrgbOutput(), aToneMapping, screenEffectsApplied);
+		aEditorBackdrop, aUi ? aUi->srgb : imguiRenderer.UsesSrgbOutput(), aToneMapping, screenEffectsApplied);
 	vkCmdPushConstants(aCmdBuff, aCompositeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(compositeParams), &compositeParams);
 	vkCmdSetViewport(aCmdBuff, 0, 1, &outputViewport);
 	vkCmdSetScissor(aCmdBuff, 0, 1, &outputScissor);

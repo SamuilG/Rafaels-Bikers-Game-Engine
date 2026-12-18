@@ -48,7 +48,18 @@ if os.target() == "windows" then
     end
 end
 
-workspace "EngineWorkspace"
+newoption {
+    trigger = "bikers-demo",
+    description = "Build the self-contained Bikers Level 1 player without editor tools."
+}
+
+-- Keep the player ABI, static CRT and generated projects separate from the editor.
+local player = _OPTIONS["bikers-demo"]
+local intermediate = player and "Intermediate/BikersDemo" or "Intermediate"
+local projects = intermediate .. "/Projects"
+local libraries = intermediate .. "/Bin/%{cfg.buildcfg}-%{cfg.platform}/%{prj.name}"
+
+workspace (player and "BikersDemo" or "EngineWorkspace")
     -- Keep the solution file (.sln / Makefile) in the root directory
     location "." 
     language "C++"
@@ -59,9 +70,13 @@ workspace "EngineWorkspace"
     flags { "NoPCH", "MultiProcessorCompile" }
 
     -- [Garbage] Route all intermediate build files (.obj, .pdb) to the Intermediate folder
-    objdir "Intermediate/Obj/%{prj.name}/%{cfg.buildcfg}-%{cfg.platform}"
+    objdir (intermediate .. "/Obj/%{prj.name}/%{cfg.buildcfg}-%{cfg.platform}")
 
-    startproject "Demo"
+    startproject (player and "BikersDemo" or "Demo")
+    if player then
+        staticruntime "On"
+        defines { "STEER_PLAYER_ONLY", "IMGUI_DISABLE_DEMO_WINDOWS", "IMGUI_DISABLE_DEBUG_TOOLS" }
+    end
 
     -- ==========================================
     -- Global Compiler and System Settings
@@ -96,12 +111,12 @@ workspace "EngineWorkspace"
     -- ==========================================
     project "GLFW"
         -- [Garbage] Hide the GLFW project file in the Intermediate folder
-        location "Intermediate/Projects" 
+        location (projects)
         kind "StaticLib"
         language "C"
         
         -- Route the generated static library to the Intermediate folder
-        targetdir "Intermediate/Bin/%{cfg.buildcfg}-%{cfg.platform}/%{prj.name}"
+        targetdir (libraries)
 
         includedirs { "ThirdParty/glfw/include" }
         
@@ -142,11 +157,11 @@ workspace "EngineWorkspace"
     -- Project 2: JoltPhysics Static Library
     -- ==========================================
     project "JoltPhysics"
-        location "Intermediate/Projects" 
+        location (projects)
         kind "StaticLib"
         language "C++"
         
-        targetdir "Intermediate/Bin/%{cfg.buildcfg}-%{cfg.platform}/%{prj.name}"
+        targetdir (libraries)
 
         defines {
             "JPH_CROSS_PLATFORM_DETERMINISTIC"
@@ -164,12 +179,12 @@ workspace "EngineWorkspace"
     -- Project 3: Dear ImGui Static Library
     -- ==========================================
     project "ImGui"
-    location "Intermediate/Projects"
+    location (projects)
     kind "StaticLib"
     language "C++"
     cppdialect "C++latest"
 
-    targetdir "Intermediate/Bin/%{cfg.buildcfg}-%{cfg.platform}/%{prj.name}"
+    targetdir (libraries)
 
     defines {
         "IMGUI_IMPL_VULKAN_USE_VOLK"
@@ -273,9 +288,9 @@ workspace "EngineWorkspace"
     -- their implementation behind an editor module is a separate boundary.
     -- ==========================================
     project "Engine"
-        location "Intermediate/Projects"
+        location (projects)
         kind "StaticLib"
-        targetdir "Intermediate/Bin/%{cfg.buildcfg}-%{cfg.platform}/%{prj.name}"
+        targetdir (libraries)
         engineCompileSettings()
         if dlssSdk then
             filter "system:windows"
@@ -306,6 +321,16 @@ workspace "EngineWorkspace"
         }
         removefiles(bikersFiles)
         removefiles(demoFiles)
+        if player then
+            removefiles {
+                "ThirdParty/imgui/ImGuizmo/ImGuizmo.cpp",
+                "Source/Runtime/UI/FrameGraphPanel.cpp",
+                "Source/Runtime/UI/PlayerCameraGizmo.cpp",
+                "Source/Runtime/UI/MousePicker.cpp",
+                "Source/Runtime/UI/VisualUIEditor/UIEditorWindow.cpp",
+                "Source/Runtime/UI/VisualUIEditor/RuntimeUIDebugPanel.cpp",
+            }
+        end
 
         filter "files:ThirdParty/flecs-4.1.4/distr/flecs.c"
             flags { "NoPCH" }
@@ -314,15 +339,15 @@ workspace "EngineWorkspace"
 
     -- Native project content shares the host's Engine/ImGui/Flecs instances.
     project "BikersProject"
-        location "Intermediate/Projects"
+        location (projects)
         kind "StaticLib"
-        targetdir "Intermediate/Bin/%{cfg.buildcfg}-%{cfg.platform}/%{prj.name}"
+        targetdir (libraries)
         engineCompileSettings()
         files { "Source/Projects/Bikers/**.cpp", "Source/Projects/Bikers/**.hpp" }
         files(bikersFiles)
 
     local function applicationSettings()
-        location "Intermediate/Projects"
+        location (projects)
         kind "ConsoleApp"
         targetdir "Bin/%{cfg.buildcfg}-%{cfg.platform}"
         debugdir "%{wks.location}"
@@ -348,21 +373,30 @@ workspace "EngineWorkspace"
     -- ==========================================
     -- Projects 6-7: Editor and Demo Application Hosts
     -- ==========================================
-    project "Editor"
-        applicationSettings()
-        files { "Source/Applications/Editor/**.cpp", "Source/Applications/Editor/**.hpp" }
+    if player then
+        project "BikersDemo"
+            applicationSettings()
+            kind "WindowedApp"
+            targetdir (intermediate .. "/Bin/%{cfg.buildcfg}-%{cfg.platform}")
+            files { "Source/Applications/BikersDemo/Main.cpp" }
+            files(demoFiles)
+    else
+        project "Editor"
+            applicationSettings()
+            files { "Source/Applications/Editor/**.cpp", "Source/Applications/Editor/**.hpp" }
 
-    project "Demo"
-        applicationSettings()
-        files { "Source/Applications/Demo/**.cpp", "Source/Applications/Demo/**.hpp" }
-        files(demoFiles)
+        project "Demo"
+            applicationSettings()
+            files { "Source/Applications/Demo/**.cpp", "Source/Applications/Demo/**.hpp" }
+            files(demoFiles)
+    end
 
     -- ==========================================
     -- Project 8: Automatic Shader Compilation
     -- ==========================================
     project "Shaders"
         -- [Garbage] Hide the Shaders project file in the Intermediate folder
-        location "Intermediate/Projects" 
+        location (projects)
         kind "Utility" 
         
         -- Target shader files

@@ -34,6 +34,7 @@ const HlodFrame* HlodSelection::Select(std::span<const RenderBatch> candidates,
     if (std::erase_if(mInstances, [](const auto& group) { return group.asset.expired(); })) mRevision = 0;
     if (mInstances.empty()) return nullptr;
     const bool refresh = !sourceRevision || mRevision != sourceRevision;
+    bool cacheable = true;
     mSelected.clear();
 
     // Flecs recycles the lower 32-bit index. Always verify the full ID,
@@ -101,6 +102,9 @@ const HlodFrame* HlodSelection::Select(std::span<const RenderBatch> candidates,
             if (i == UINT32_MAX) return false;
             const auto& batch = candidates[i];
             const auto& source = model.scenes[part];
+            // A member reclassified as dynamic can move or disappear without
+            // invalidating the static revision. Revalidate such groups next frame.
+            cacheable &= batch.isStatic;
             return batch.meshIndex == asset->firstMesh + source.meshIndex &&
                 batch.materialIndex == asset->firstMaterial + model.meshes[source.meshIndex].materialIndex &&
                 !batch.materialInstance && batch.ditherFade == 1.0f && batch.castShadow &&
@@ -143,8 +147,12 @@ const HlodFrame* HlodSelection::Select(std::span<const RenderBatch> candidates,
 
     // The threshold and portal decisions still run every frame. Only rebuild
     // substitution lists when a cell actually switches or its inputs changed.
-    if (!refresh && mSelected == mPrevious) return mFrame.cells ? &mFrame : nullptr;
-    mRevision = sourceRevision;
+    if (!refresh && cacheable && mSelected == mPrevious) {
+        // The packed dynamic tail may have shrunk without moving any proxy.
+        mFrame.replaced.resize(candidates.size(), 0);
+        return mFrame.cells ? &mFrame : nullptr;
+    }
+    mRevision = cacheable ? sourceRevision : 0;
     mPrevious.swap(mSelected);
     mFrame.cells = uint32_t(mPrevious.size());
     mFrame.parts = 0;

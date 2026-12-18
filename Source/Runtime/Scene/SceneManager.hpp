@@ -23,6 +23,7 @@
 #include "../Renderer/RenderUtilities/light.hpp"
 #include "../UserState/StateViews.hpp"
 #include "../Renderer/RenderUtilities/frustum.hpp"
+#include "../Renderer/RenderUtilities/DirectionalShadowCulling.hpp"
 #include "SceneRenderSource.hpp"
 #include "RenderBatch.hpp"
 #include "GameCameraEntity.hpp"
@@ -120,6 +121,28 @@ struct OpacityComponent {
     float targetFade = 1.0f;
 };
 
+template<> inline MeshComponent* flecs::entity_view::try_get_mut<MeshComponent>() const {
+    return engine::MutableSceneComponent<MeshComponent>(*this);
+}
+template<> inline MaterialComponent* flecs::entity_view::try_get_mut<MaterialComponent>() const {
+    return engine::MutableSceneComponent<MaterialComponent>(*this);
+}
+template<> inline EntityStatus* flecs::entity_view::try_get_mut<EntityStatus>() const {
+    return engine::MutableSceneComponent<EntityStatus>(*this);
+}
+template<> inline engine::LayerComponent* flecs::entity_view::try_get_mut<engine::LayerComponent>() const {
+    return engine::MutableSceneComponent<engine::LayerComponent>(*this);
+}
+template<> inline PhysicsBody* flecs::entity_view::try_get_mut<PhysicsBody>() const {
+    return engine::MutableSceneComponent<PhysicsBody>(*this);
+}
+template<> inline CompoundParent* flecs::entity_view::try_get_mut<CompoundParent>() const {
+    return engine::MutableSceneComponent<CompoundParent>(*this);
+}
+template<> inline OpacityComponent* flecs::entity_view::try_get_mut<OpacityComponent>() const {
+    return engine::MutableSceneComponent<OpacityComponent>(*this);
+}
+
 // Binds a character entity to follow a bike entity (seat positioning + orientation)
 struct RiderBinding {
     uint64_t  bikeEntityId = 0;
@@ -200,6 +223,7 @@ namespace engine {
         // shadow passes read the same unmodified source snapshot.
         const std::vector<RenderBatch>& PrepareRigidRenderCandidates();
         const RigidBatchChanges& RigidChanges() const { return mRigidSnapshot.changes; }
+        size_t RigidRowsInspected() const { return mRigidSnapshot.inspected; }
         uint64_t StaticDrawRevision() const { return mStaticDrawRevision; }
         std::span<const uint8_t> StaticSlots() const { return mRigidSnapshot.staticSlots; }
         std::span<const uint8_t> FadingSlots() const { return mRigidSnapshot.fading; }
@@ -215,6 +239,11 @@ namespace engine {
             std::vector<RenderBatch>& visible, std::vector<RenderBatch>* shadowCasters,
             const HlodFrame* hlod, const Frustum* shadowFrustum,
             std::span<const uint8_t> resident = {});
+
+        // Borrow the prepared snapshot and its HLOD replacements for this frame.
+        // Each cascade owns its spatial query and rechecks all material flags.
+        void GatherDirectionalCasters(const DirectionalCasterVolume& volume, const HlodFrame* hlod,
+            std::vector<const RenderBatch*>& out, size_t cascade = 0);
 
         uint32_t get_last_frustum_culling_candidates() const { return mLastFrustumCullingCandidates; }
         uint32_t get_last_frustum_culling_visible() const { return mLastFrustumCullingVisible; }
@@ -291,11 +320,25 @@ namespace engine {
         HlodSelection mHlod;
         uint64_t mStaticDrawRevision = 1;
         struct RigidSnapshot {
+            struct Table {
+                uint64_t id = 0;
+                size_t first = 0, rows = 0, visible = 0;
+                bool parentVisible = false;
+                // Hidden entities have no batch but can become visible on a raw edit.
+                std::vector<uint32_t> slots;
+            };
+            std::vector<Table> tables;
+            size_t inspected = 0;
             RigidBatchChanges changes;
             std::vector<uint8_t> staticSlots, fading;
             bool staticChanged = false;
             std::vector<RenderBatch> batches;
             RigidSpatialIndex index;
+            struct ShadowQuery {
+                DirectionalCasterVolume volume;
+                RigidSpatialIndex::QueryCache cache;
+            };
+            std::array<ShadowQuery, 3> shadowQueries;
             uint64_t revision = 1;
             bool meshesChanged = true;
         } mRigidSnapshot;

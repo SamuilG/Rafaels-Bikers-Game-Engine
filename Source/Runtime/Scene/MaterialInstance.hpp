@@ -41,6 +41,7 @@ struct MaterialProperties {
     float iridescenceThicknessMin = 100.0f; // nanometers
     float iridescenceThicknessMax = 400.0f;
     bool useExtensionTextures = true;
+    float fadeOutDistance = 0.0f; // Camera distance in world units, zero keeps the material visible.
 
     // POM only changes UVs. It can use the ordinary deferred lighting path.
     bool UsesLayers() const {
@@ -66,7 +67,7 @@ struct MaterialProperties {
     static bool Nonnegative(float x) { return std::isfinite(x) && x >= 0.0f; }
     bool Valid() const {
         return std::isfinite(normalScale) && Unit(occlusionStrength) &&
-            Nonnegative(emissiveStrength) && Unit(specularFactor) &&
+            Nonnegative(emissiveStrength) && Nonnegative(fadeOutDistance) && Unit(specularFactor) &&
             std::isfinite(ior) && ior >= 1.0f && Color(specularColorFactor) &&
             Unit(clearcoatFactor) && Unit(clearcoatRoughness) && std::isfinite(clearcoatNormalScale) &&
             UnitColor(sheenColor) && Unit(sheenRoughness) &&
@@ -89,6 +90,7 @@ struct MaterialProperties {
 // Keep the original material fields mandatory in the phase-one scene format.
 template<class Properties, class Visitor>
 void VisitMaterialExtensions(Properties& p, Visitor visit) {
+    visit("fadeOutDistance", p.fadeOutDistance);
     visit("clearcoatFactor", p.clearcoatFactor);
     visit("clearcoatRoughness", p.clearcoatRoughness);
     visit("clearcoatNormalScale", p.clearcoatNormalScale);

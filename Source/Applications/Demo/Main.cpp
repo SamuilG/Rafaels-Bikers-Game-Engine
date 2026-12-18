@@ -4,19 +4,44 @@
 #include "Runtime/Project/ProjectDescriptor.hpp"
 #include "Runtime/Project/GenericProject.hpp"
 #include "Runtime/LoadEngineSplash/StartupSplash.hpp"
+#include <charconv>
 #include <filesystem>
 #include <print>
 #include <stdexcept>
 #include <string_view>
+
+namespace {
+engine::GameResolution ParseResolution(std::string_view text) {
+    const auto separator = text.find_first_of("xX");
+    engine::GameResolution resolution;
+    if (separator != std::string_view::npos) {
+        const auto* begin = text.data();
+        const auto* end = begin + text.size();
+        const auto width = std::from_chars(begin, begin + separator, resolution.width);
+        const auto height = std::from_chars(begin + separator + 1, end, resolution.height);
+        if (width.ec == std::errc{} && width.ptr == begin + separator &&
+            height.ec == std::errc{} && height.ptr == end &&
+            resolution.IsValid() && !resolution.IsAutomatic()) return resolution;
+    }
+    throw std::runtime_error("--resolution requires WIDTHxHEIGHT, from 640x360 through 7680x4320.");
+}
+}
 
 int main(int argc, char** argv) try {
     namespace fs = std::filesystem;
     const auto arguments = engine::apps::CommandLinePaths(argc, argv);
     fs::path projectPath;
     std::string sceneId;
+    engine::GameResolution windowResolution;
     // Resolve arguments before discovery or the project asset mount changes cwd.
     for (std::size_t index = 1; index < arguments.size(); ++index) {
         auto argument = arguments[index];
+        if (argument == "--resolution") {
+            if (!windowResolution.IsAutomatic() || ++index >= arguments.size())
+                throw std::runtime_error("Specify one window size with --resolution WIDTHxHEIGHT.");
+            windowResolution = ParseResolution(engine::ProjectPathText(arguments[index]));
+            continue;
+        }
         if (argument == "--scene") {
             if (!sceneId.empty() || ++index >= arguments.size() || arguments[index].empty())
                 throw std::runtime_error("Specify one Bikers level with --scene level1 or --scene level2.");
@@ -45,6 +70,7 @@ int main(int argc, char** argv) try {
     auto options = project.contentModule == "scene"
         ? engine::GenericProjectOptions(project, false)
         : engine::bikers::CreateOptions(project, false, sceneId);
+    options.windowResolution = windowResolution;
     if (!sceneId.empty()) {
         if (options.genericScene) project.ReadScene(sceneId);
         else engine::ProjectDescriptor::ValidateOptionalSnapshot(std::filesystem::u8path(options.sceneSnapshotPath));

@@ -1,4 +1,6 @@
 // Regression against the real Flecs scene extraction and production CSM math.
+#include "Runtime/Renderer/RenderUtilities/Atmosphere.hpp"
+#include "Runtime/Renderer/RenderUtilities/DirectionalShadowCulling.hpp"
 #include "Runtime/Renderer/RenderUtilities/PortalShadowCache.hpp"
 #include "Runtime/Renderer/RenderUtilities/RigidDrawStream.hpp"
 #include "Runtime/Scene/SceneRenderer.hpp"
@@ -113,6 +115,13 @@ static void TestHlod(SceneManager& scene) {
     Require(cached(2, 990) && cached(2, 990)->parts == 1, "An override must invalidate a cached HLOD cell");
     batches[2].materialInstance.reset();
     Require(cached(3, 990) && cached(3, 990)->parts == 2, "Restoring source material did not restore the proxy");
+    for (auto& batch : batches) batch.isStatic = true;
+    batches.emplace_back().entityId = 103;
+    Require(cached(4, 990) && cached(4, 990)->replaced.size() == 4, "HLOD omitted the dynamic slot");
+    batches.pop_back();
+    const auto* trimmed = cached(4, 990);
+    Require(trimmed && trimmed->parts == 2 && trimmed->replaced.size() == 3,
+        "HLOD kept a stale slot after a dynamic removal");
     const glm::vec3 portalEyes[]{{0, 0, 800}, {0, 0, -9}};
     Require(!lod.Select(batches, {0, 0, 990}, 700.f, 2.f, portalEyes),
         "A near exit or nested camera must retain source detail even for a distant viewer");
@@ -256,6 +265,27 @@ static void TestIndexedSnapshot() {
         std::erase_if(reference, [](const auto& batch) { return !batch.castShadow; });
         compare(shadows, reference);
     };
+    scene.Update(0.01f);
+    check();
+    scene.Update(0.01f);
+    check();
+    Require(scene.RigidRowsInspected() == 2, "Unchanged city should only revisit dynamic rows");
+    first.set<MaterialComponent>({1});
+    scene.CollectRigidRenderCandidates(reference, true);
+    check();
+    auto& instance = first.get_mut<MaterialComponent>().instance;
+    check();
+    instance.emplace();
+    check();
+    Require(scene.RigidRowsInspected() == 3, "A retained mutable reference should only expose its own row");
+    instance.reset();
+    check();
+    auto& status = first.get_mut<EntityStatus>();
+    status.should_render = false;
+    check();
+    check();
+    Require(scene.RigidRowsInspected() == 3, "Hidden static rows should not force a full rescan");
+    status.should_render = true;
     check();
     const auto originalRevision = scene.StaticDrawRevision();
     dynamic.get_mut<WorldTransform>().matrix[3] = {2,0,-3,1};
@@ -275,9 +305,145 @@ static void TestIndexedSnapshot() {
     Require(fadeRevision == scene.StaticDrawRevision(), "Animated fade rebuilt static geometry");
     first.get_mut<EntityStatus>().should_render = false;
     check();
+    first.get_mut<EntityStatus>().should_render = true;
+    auto parent = scene.get_world().entity().set<EntityStatus>({});
+    first.child_of(parent);
+    check();
+    parent.get_mut<EntityStatus>().should_render = false;
+    check();
+    parent.get_mut<EntityStatus>().should_render = true;
+    check();
     first.destruct();
     scene.create_dynamic_entity("replacement", 0, 0, glm::mat4(1));
     check();
+
+    // A moving pickup can swap with the last row of its table. Refit both
+    // affected clusters and preserve the static mapping through repeated removals.
+    std::vector<flecs::entity> pickups;
+    for (int i = 0; i < 36; ++i) {
+        const auto matrix = glm::translate(glm::mat4(1), glm::vec3(i - 18, 0, -8));
+        pickups.push_back(scene.create_dynamic_entity(nullptr, 0, 0, matrix));
+    }
+    check();
+    const auto revision = scene.StaticDrawRevision();
+    pickups[1].destruct();
+    pickups[1] = scene.create_dynamic_entity(nullptr, 0, 0, glm::translate(glm::mat4(1), glm::vec3(80, 0, -1)));
+    check();
+    Require(scene.StaticDrawRevision() == revision && scene.RigidChanges().layoutChanged,
+        "Replacing a dynamic row should preserve the static draw mapping");
+    for (int i = 0; i < 36; i += 3) {
+        pickups[i].destruct();
+        check();
+        Require(scene.StaticDrawRevision() == revision && scene.RigidChanges().layoutChanged,
+            "Dynamic tail removal must invalidate ray layout only");
+        check();
+    }
+    scene.create_dynamic_entity(nullptr, 0, 0, glm::mat4(1));
+    check();
+}
+
+static void TestDirectionalGather() {
+    SceneManager scene;
+    scene.Init();
+    EngineModel city;
+    auto& mesh = city.meshes.emplace_back();
+    mesh.localAabbMin = glm::vec3(-0.2f);
+    mesh.localAabbMax = glm::vec3(0.2f);
+    auto pose = [](glm::vec3 p) { return glm::translate(glm::mat4(1), p); };
+    // Interleave the three cascade depths across cluster and 64-bit mask boundaries.
+    for (int i = -40; i <= 40; ++i) for (float z : {-7.f, -35.f, -180.f})
+        city.scenes.push_back({0, pose({i * 0.06f * -z, 0, z}), "building"});
+    scene.load_static_model(city, 0, 0, RenderLayer::Default);
+    const auto tower = scene.create_dynamic_entity("tower", 0, 0, pose({0, 35, -7}));
+    const auto moving = scene.create_dynamic_entity("moving", 0, 0, pose({0, 0, -7}));
+    const auto unknown = scene.create_dynamic_entity("unknown", 100, 0, pose({7000, 0, -7}));
+    scene.create_dynamic_entity("emissive", 0, 0, pose({0, 0, -7}))
+        .set<LayerComponent>({RenderLayer::Emissive});
+
+    const glm::mat4 view(1);
+    const float fov = glm::radians(60.f), aspect = 16.f / 9.f;
+    const auto projection = glm::perspectiveRH_ZO(fov, aspect, 0.1f, 1000.f);
+    AtmosphereSettings sky;
+    sky.latitude = 0;
+    sky.dayOfYear = 81; // At noon the sun is directly above the off-screen tower.
+    const DirectionalShadowSettings settings;
+    std::vector<const RenderBatch*> actual, expected;
+    auto check = [&](bool movingInView) {
+        const auto& raw = scene.PrepareRigidRenderCandidates();
+        HlodFrame lod;
+        lod.replaced.resize(raw.size());
+        for (size_t i = 0; i < raw.size(); ++i) {
+            if (raw[i].entityId == tower.id())
+                Require(!IntersectsBounds(BuildFrustum(projection), raw[i].bounds), "Tower must be off camera");
+            if (!raw[i].isStatic || raw[i].bounds.center.x != 0.f) continue;
+            lod.replaced[i] = 1;
+            ++lod.parts;
+            lod.proxies.push_back(raw[i]);
+        }
+        Require(lod.parts == 3, "Fixture should substitute one source per cascade");
+        lod.proxies.push_back(lod.proxies.front());
+        lod.proxies.back().castShadow = false;
+        // End at noon so the next moving-object edit reuses the same volumes.
+        for (const auto hour : {12.f, 7.f, 17.f, 12.f}) {
+            const auto sun = SolarDirection(sky, hour);
+            const auto csm = compute_csm_matrices(sun, view, fov, aspect, 0.1f, 1000.f, settings, 4096);
+            for (int layer = 0; layer < 3; ++layer) {
+                const auto volume = BuildDirectionalCasterVolume(csm.lightVP[layer], view, projection,
+                    layer ? csm.cascadeSplits[layer - 1] : 0.f, csm.cascadeSplits[layer],
+                    settings.blendFraction, settings.filterRadius, 4096, {1280, 720});
+                for (const auto* hlod : std::array<const HlodFrame*, 2>{nullptr, &lod}) {
+                    expected.clear();
+                    auto append = [&](const RenderBatch& batch) {
+                        if (batch.castShadow && volume.Intersects(batch.bounds)) expected.push_back(&batch);
+                    };
+                    for (size_t i = 0; i < raw.size(); ++i)
+                        if (!hlod || !hlod->replaced[i]) append(raw[i]);
+                    if (hlod) for (const auto& proxy : hlod->proxies) append(proxy);
+                    scene.GatherDirectionalCasters(volume, hlod, actual, layer);
+                    Require(actual == expected, "Directional casters must match linear source slots then HLOD proxies");
+                    auto has = [&](flecs::entity e) {
+                        return std::ranges::any_of(actual, [&](const auto* b) { return b->entityId == e.id(); });
+                    };
+                    Require(has(unknown), "Missing bounds must survive every sun cascade");
+                    if (hour == 12.f && layer == 0) {
+                        Require(has(tower), "Off-screen tower above receiver must cast into the first cascade");
+                        Require(has(moving) == movingInView, "Sun query retained stale dynamic bounds");
+                    }
+                }
+            }
+        }
+    };
+    check(true);
+    moving.get_mut<WorldTransform>().matrix = pose({7000, 0, -7});
+    check(false);
+    moving.get_mut<WorldTransform>().matrix = pose({0, 0, -7});
+    check(true);
+    // Cross a mask-word boundary and retire multiple slots without rebuilding the city.
+    std::vector<flecs::entity> extras;
+    for (int i = 0; i < 16; ++i) extras.push_back(scene.create_dynamic_entity(nullptr, 0, 0, pose({0, 0, -7})));
+    check(true);
+    for (auto e : extras) e.destruct();
+    check(true);
+
+    RigidSpatialIndex index;
+    RigidSpatialIndex::QueryCache cache;
+    std::vector<RenderBatch> test(256);
+    for (auto& b : test) b.bounds = {{0, 0, -7}, glm::vec3(.1f)};
+    auto query = [&](size_t expectedCount) {
+        size_t tests = 0, visible = 0;
+        index.VisitIf({}, [&](const auto& bounds) {
+            ++tests;
+            return bounds.center.x - bounds.halfExtent.x < 1.f;
+        }, [&](size_t) { ++visible; }, &cache);
+        Require(visible == expectedCount, "Cached sun membership differs after a partial refit");
+        return tests;
+    };
+    index.Update(test, test.size());
+    Require(query(256) >= 256 && query(256) == 0, "An unchanged sun query re-tested clean bounds");
+    test[100].bounds.center.x = 5.f;
+    index.Invalidate(100);
+    index.Update(test, 0);
+    Require(query(255) <= 33, "Moving one prop re-tested unrelated city clusters");
 }
 
 static void TestFrustumPlanes() {
@@ -376,6 +542,8 @@ int main() {
         std::puts("PASS Vulkan near/far planes, padding, jitter, portal clip, and conservative bounds");
         TestIndexedSnapshot();
         std::puts("PASS indexed camera and spotlight sets match ordered linear scans through edits and ID reuse");
+        TestDirectionalGather();
+        std::puts("PASS indexed sun cascades match linear slot and proxy order across solar times and motion");
         TestPortalShadowCache();
         std::puts("PASS portal shadow coverage hysteresis and far cascade cache invalidation");
         UserState state;

@@ -83,6 +83,7 @@ using json = nlohmann::json;
 
 namespace engine {
 
+#ifndef STEER_PLAYER_ONLY
 	namespace {
         bool s_ResetEditorLayout = false;
         std::string s_CurrentDirectory = "Assets";
@@ -596,9 +597,11 @@ namespace engine {
 	};
 
 	static EngineConsole s_Console; // 全局控制台实例
+#endif
 
 	//============push log message to console and backend output system 将日志消息推送到控制台和后台输出系统===========
 	void EngineUi::PushLogMessage(const std::string& msg) {
+#ifndef STEER_PLAYER_ONLY
 		std::string cleanMsg = msg;
 
 		if (!cleanMsg.empty() && cleanMsg.back() == '\n') {
@@ -607,6 +610,7 @@ namespace engine {
 
 		s_Console.Items.push_back(cleanMsg);
 		s_Console.ScrollToBottom = true;
+#endif
 
 		// 同时输出到标准控制台输出//Also output to standard output (console)
 		std::cout << msg;
@@ -709,6 +713,7 @@ namespace engine {
 	}
 
 
+#ifndef STEER_PLAYER_ONLY
 
 
 	// ========== project save&load==========
@@ -835,6 +840,7 @@ namespace engine {
 		}
 	}
 
+#endif
 	bool EngineUi::LoadProject(SceneManager* sceneManager, RenderSystem* renderSys, const std::string& filepath,
         bool restoreRenderSettings) {
 		std::ifstream file(fs::u8path(filepath));
@@ -926,9 +932,7 @@ namespace engine {
                     }
 
 					//更新Update
-					auto* lt = &e.get_mut<LocalTransform>();
-					lt->matrix = reconstructedMat;
-					e.modified<LocalTransform>();
+					e.set<LocalTransform>({reconstructedMat});
 
 					//update physics 
 					if (e.has<PhysicsBody>()) {
@@ -993,8 +997,10 @@ namespace engine {
 		}
 
         if (settings) renderSys->SetRenderSettings(*settings);
+#ifndef STEER_PLAYER_ONLY
         numeric_edit::Reset(numeric_edit::Domain::Scene);
         scene_numeric_baseline::Capture(sceneManager, renderSys);
+#endif
 		LogPrintf("Scene snapshot loaded from %s\n", filepath.c_str());
         return true;
 	}
@@ -1017,6 +1023,7 @@ namespace engine {
     ImDrawList* EngineUi::GetGameViewportDrawList() { return s_GameViewportDrawList; }
     bool EngineUi::IsGameViewportVisible() { return s_GameViewportVisible; }
 
+#ifndef STEER_PLAYER_ONLY
     void EngineUi::DrawGameViewport(VkDescriptorSet gameTexId, EditorState& editor, bool playing, bool paused, bool freeCameraPreview) {
         editor.isGameViewportHovered = false;
         editor.isGameViewportFocused = false;
@@ -1030,9 +1037,27 @@ namespace engine {
             editor.focusGameViewport = false;
         }
         if (ImGui::Begin(editor_layout::kGameViewport)) {
-            const ImVec2 size = ImGui::GetContentRegionAvail();
-            const auto pixels = editor_viewport::CanvasPixelSize(size, ImGui::GetIO().DisplayFramebufferScale);
+            const bool automatic = editor.gameResolution.IsAutomatic();
+            const std::string resolutionLabel = automatic ? _SL("Auto (fit Game panel)")
+                : std::format("{} x {}", editor.gameResolution.width, editor.gameResolution.height);
+            ImGui::SetNextItemWidth(210.0f);
+            if (ImGui::BeginCombo("##GameResolution", resolutionLabel.c_str())) {
+                if (ImGui::Selectable(_SL("Auto (fit Game panel)"), automatic)) editor.gameResolution = {};
+                for (const auto resolution : kGameResolutions) {
+                    const std::string label = std::format("{} x {}", resolution.width, resolution.height);
+                    if (ImGui::Selectable(label.c_str(), editor.gameResolution == resolution))
+                        editor.gameResolution = resolution;
+                }
+                if (ImGui::Selectable(_SL("Custom game size"))) editor.showRenderSettings = true;
+                ImGui::EndCombo();
+            }
+            const auto canvas = editor_viewport::ComputeGameCanvas(ImGui::GetContentRegionAvail(),
+                ImGui::GetIO().DisplayFramebufferScale, editor.gameResolution);
+            const ImVec2 size = canvas.size;
+            const auto pixels = canvas.pixels;
             if (pixels.x && pixels.y) {
+                const ImVec2 origin = ImGui::GetCursorScreenPos();
+                ImGui::SetCursorScreenPos(ImVec2(origin.x + canvas.offset.x, origin.y + canvas.offset.y));
                 s_GameViewportPos = ImGui::GetCursorScreenPos();
                 s_GameViewportSize = size;
                 s_GameViewportPixelExtent = {pixels.x, pixels.y};
@@ -1063,6 +1088,7 @@ namespace engine {
         ImGui::PopStyleColor();
         ImGui::PopStyleVar();
     }
+#endif
 	ImVec2 EngineUi::GetSceneViewportSize() {
 		return s_SceneViewportSize;
 	}
@@ -1076,6 +1102,7 @@ namespace engine {
 	}
 
 
+#ifndef STEER_PLAYER_ONLY
 	void EngineUi::DrawSceneViewport(VkDescriptorSet sceneTexId, RenderSystem* renderSys, SceneManager* sceneManager, EditorSceneAdapter& editorScene, glm::mat4& view, glm::mat4& proj, flecs::entity_t& selected_id, EditorState& editor, const RenderSettings& render) {
 		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
 		ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, editor.showEngineUi ? 1.0f : 0.0f);
@@ -2341,14 +2368,49 @@ namespace engine {
         }
     }
 
+    static void DrawGameWindowSettings(RenderSystem& renderer, EditorState& editor) {
+        ImGui::SeparatorText(_SL("Game window"));
+        const bool embedded = renderer.UsesEmbeddedGameWindow();
+        const auto applied = renderer.GetDisplaySettings();
+        const bool automatic = embedded && editor.gameResolution.IsAutomatic();
+        const std::string current = automatic ? _SL("Auto (fit Game panel)")
+            : std::format("{} x {}", applied.width, applied.height);
+        if (ImGui::BeginCombo(_SL("Game resolution"), current.c_str())) {
+            if (embedded && ImGui::Selectable(_SL("Auto (fit Game panel)"), automatic))
+                editor.gameResolution = {};
+            for (const auto resolution : kGameResolutions) {
+                const std::string label = std::format("{} x {}", resolution.width, resolution.height);
+                const bool selected = !automatic && resolution.width == applied.width && resolution.height == applied.height;
+                if (ImGui::Selectable(label.c_str(), selected) &&
+                    !renderer.ApplyDisplaySettings({resolution.width, resolution.height, applied.fullscreen}))
+                    EngineUi::ShowToast(_SL("Could not apply game resolution"));
+            }
+            ImGui::EndCombo();
+        }
+        static int customSize[2]{1920, 1080};
+        ImGui::InputInt2(_SL("Custom game size"), customSize);
+        const GameResolution custom{customSize[0], customSize[1]};
+        ImGui::BeginDisabled(!custom.IsValid() || custom.IsAutomatic());
+        if (ImGui::Button(_SL("Apply game size")) &&
+            !renderer.ApplyDisplaySettings({custom.width, custom.height, applied.fullscreen}))
+            EngineUi::ShowToast(_SL("Could not apply game resolution"));
+        ImGui::EndDisabled();
+        if (!custom.IsValid() || custom.IsAutomatic())
+            ImGui::TextDisabled("%s", _SL("Supported size: 640-7680 x 360-4320"));
+        if (embedded)
+            ImGui::TextWrapped("%s", _SL("Fixed resolution keeps its aspect ratio inside Game. Auto follows the panel size."));
+    }
+
     void EngineUi::DrawRenderSettings(RenderSettings& render, const RenderOverrides& overrides, EditorState& editor,
-        const RenderCapabilities& capabilities, const EyeAdaptationStatus& eyeStatus, bool sceneScannerAvailable) {
+        const RenderCapabilities& capabilities, const EyeAdaptationStatus& eyeStatus, bool sceneScannerAvailable,
+        RenderSystem* renderSys) {
         if (!editor.showRenderSettings) return;
         const numeric_edit::DomainScope domain(numeric_edit::Domain::Scene);
         const auto* saved = scene_numeric_baseline::Render();
         const numeric_edit::BaselineScope baseline(render, saved);
         if (ImGui::Begin(PanelTitle("Render Settings", "RenderSettings").c_str(), &editor.showRenderSettings)) {
             ImGui::TextWrapped("%s", _SL("Render settings are included when saving the scene. Stop Play before saving."));
+            if (renderSys) DrawGameWindowSettings(*renderSys, editor);
             if (sceneScannerAvailable) {
                 ImGui::SeparatorText(_SL("Scene Scanner"));
                 auto& scanner = render.sceneScanner;
@@ -4078,5 +4140,6 @@ namespace engine {
 
 
 
+#endif
 } // namespace engine
 

@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,7 @@ namespace {
         RuntimeDisplaySettings display{1280, 720, false};
         RuntimeDisplaySettings requested;
         bool acceptDisplay = true;
+        std::optional<RuntimeDisplaySettings> hostDisplayResult;
         int applyCalls = 0;
         RuntimeUiController controller{running, state.RuntimeUi()};
 
@@ -45,7 +47,7 @@ namespace {
                 [this](const RuntimeDisplaySettings& next) {
                     ++applyCalls;
                     requested = next;
-                    if (acceptDisplay) display = next;
+                    if (acceptDisplay || hostDisplayResult) display = hostDisplayResult.value_or(next);
                     return acceptDisplay;
                 });
             for (const char* name : {"MainMenu", "HUD", "PauseMenu", "Settings", "GameOver", "Win",
@@ -273,6 +275,63 @@ namespace {
         f.Flow(GameFlowState::MainMenu);
         f.Visible({"MainMenu"});
         std::puts("PASS settings apply/reset and rejected display callback");
+    }
+
+    void TestCustomDisplayAndHostResult() {
+        Fixture f;
+        f.display = {1234, 777, false};
+        f.Click("MainMenu", "SettingsButton");
+        Require(f.Element<UIText>("Settings", "ResolutionValueText").text == "1234 x 777",
+            "Settings shows an actual custom window size rather than the first preset");
+        f.Click("Settings", "Toggle_001");
+        f.Click("Settings", "Apply");
+        Require(f.requested.width == 1234 && f.requested.height == 777 && !f.state.preferences.showHints,
+            "Applying hints preserves the custom window size");
+        f.Click("Settings", "Back");
+        f.Click("MainMenu", "SettingsButton");
+        Require(f.Element<UIText>("Settings", "ResolutionValueText").text == "1234 x 777",
+            "A custom size survives closing and reopening Settings");
+
+        for (std::size_t index = 0; index < kGameResolutions.size(); ++index)
+            f.Click("Settings", "ResolutionNextButton");
+        Require(f.Element<UIText>("Settings", "ResolutionValueText").text == "3840 x 2160",
+            "The game Settings selector reaches the shared 4K preset");
+        f.Click("Settings", "ResolutionNextButton");
+        f.Click("Settings", "Apply");
+        Require(f.requested.width == 3840 && f.requested.height == 2160,
+            "The last preset is clamped and sends its exact dimensions to the host");
+
+        f.hostDisplayResult = RuntimeDisplaySettings{1920, 1080, false};
+        f.Click("Settings", "DisplayModeButton");
+        f.Click("Settings", "Apply");
+        Require(f.requested.width == 3840 && f.requested.fullscreen,
+            "The display callback receives the user's requested fullscreen mode");
+        Require(f.Element<UIText>("Settings", "ResolutionValueText").text == "1920 x 1080" &&
+            f.Element<UIText>("Settings", "DisplayModeValueText").text == "Windowed",
+            "After Apply the UI reflects the host's actual dimensions and display mode");
+
+        f.hostDisplayResult = RuntimeDisplaySettings{1400, 875, false};
+        f.Click("Settings", "Apply");
+        Require(f.Element<UIText>("Settings", "ResolutionValueText").text == "1400 x 875",
+            "The host can choose a custom size after applying a preset");
+        f.acceptDisplay = false;
+        f.Click("Settings", "ResolutionNextButton");
+        f.Click("Settings", "DisplayModeButton");
+        f.Click("Settings", "Apply");
+        Require(f.Element<UIText>("Settings", "ResolutionValueText").text == "1400 x 875" &&
+            f.Element<UIText>("Settings", "DisplayModeValueText").text == "Windowed",
+            "Rejected mode changes restore the last applied custom size and display mode");
+        f.hostDisplayResult = RuntimeDisplaySettings{1536, 864, false};
+        f.Click("Settings", "Apply");
+        Require(f.Element<UIText>("Settings", "ResolutionValueText").text == "1536 x 864",
+            "A rejected request still displays the host's partially applied constrained size");
+        f.hostDisplayResult = RuntimeDisplaySettings{1400, 875, false};
+        f.Click("Settings", "ResolutionNextButton");
+        f.Click("Settings", "Apply");
+        Require(f.Element<UIText>("Settings", "ResolutionValueText").text == "1400 x 875" &&
+            f.Element<UIText>("Settings", "DisplayModeValueText").text == "Windowed",
+            "A failed display callback is re-queried instead of restoring stale dimensions");
+        std::puts("PASS custom window sizes, shared 4K preset and authoritative host display results");
     }
 
     void TestReloadAndResults() {
@@ -567,6 +626,7 @@ int main() {
     TestMainMenuSettings();
     TestPauseAndSettingsSources();
     TestApplyAndDisplayFailure();
+    TestCustomDisplayAndHostResult();
     TestReloadAndResults();
     TestFailedReloadRetry();
     TestEditorAndQuit();

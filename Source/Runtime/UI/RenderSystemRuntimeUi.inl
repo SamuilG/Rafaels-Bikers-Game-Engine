@@ -210,6 +210,7 @@ inline void RenderSystem::RenderRuntimeUi() {
     drawList->PushClipRect(canvasMin, canvasMax, true);
     mRuntimeUiManager->Render(context);
 
+#ifndef STEER_PLAYER_ONLY
     const std::vector<std::string> visibleScreens = mRuntimeUiManager->GetVisibleScreenNames();
     const auto debugColor = [this](unsigned themeColor, ImU32 runtimeColor) {
         return mState && mState->editor.showEngineUi ? editor_theme::ColorU32(themeColor) : runtimeColor;
@@ -325,6 +326,7 @@ inline void RenderSystem::RenderRuntimeUi() {
         }
     }
 
+#endif
     drawList->PopClipRect();
 }
 

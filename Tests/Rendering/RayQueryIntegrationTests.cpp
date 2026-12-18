@@ -646,6 +646,17 @@ void CheckLargeScene(RenderSystem& renderer, SceneManager& scene, UserState& sta
         "Large-scene local spacing was not capped");
     Require(MeanRgb(indirect) > 1, "Distant geometry left nearby receivers without indirect light");
 
+    // Cross the render-worker threshold with remote, unchanging geometry.
+    // Exercise concurrent lighting and visibility, then return to a small scene.
+    std::vector<flecs::entity> buildings;
+    for (int i = 0; i < 1024; ++i) {
+        const glm::vec3 pos(420 + i % 32, 0, 120 + i / 32);
+        const auto matrix = glm::scale(glm::translate(glm::mat4(1), pos), glm::vec3(.05f));
+        auto building = scene.create_dynamic_entity(nullptr, source.meshIndex, source.materialIndex, matrix);
+        building.remove<DynamicObject>().add<StaticObject>();
+        buildings.push_back(building);
+    }
+
     // A stationary camera in Leeds saw flashes while pickups rotated. Exercise
     // both an irrelevant point-light rotation and continuous remote TLAS edits.
     // With a single bounce the converged static receiver should stay unchanged.
@@ -680,6 +691,7 @@ void CheckLargeScene(RenderSystem& renderer, SceneManager& scene, UserState& sta
     std::cout << "DDGI stationary receiver peak RGB8 delta=" << peak << std::endl;
     Require(state.capabilities.rayQuery.tlasBuilds > builds && peak < 0.1,
         "Remote geometry changes caused stationary indirect light to flicker");
+    Require(scene.RigidRowsInspected() < buildings.size(), "DDGI revisited unmodified static buildings");
     lamp.destruct();
     const auto unlit = capture("large-green-off", 4u);
     Require(MeanDelta(settled, unlit) > 0.1, "Large-scene probes missed an actual light change");
@@ -687,6 +699,7 @@ void CheckLargeScene(RenderSystem& renderer, SceneManager& scene, UserState& sta
     tick();
     Require(stats.scrolled && stats.scrolled < count, "Automatic near grid did not scroll with the camera");
     camera = eye;
+    for (auto building : buildings) building.destruct();
     CheckStaticEmitters(renderer, scene, state, camera, capture);
     gi.adaptLargeScenes = false;
     tick();
@@ -1596,6 +1609,7 @@ int main(int argc, char** argv) try {
         const auto& graph = renderer.GetFrameGraph();
         auto tick = [&] {
             glfwPollEvents();
+            renderer.BeginGameFrame();
             scene.Update(0);
             state.camera.RequestFree();
             Require(state.camera.SetFreeTransform(camera), "Set test camera");

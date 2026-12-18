@@ -27,7 +27,7 @@ struct alignas(16) MaterialUniform {
           fibers(p.anisotropyStrength, p.anisotropyRotation, 0.0f, p.UsesLayers() ? 1.0f : 0.0f),
           diffuseTransmission(p.diffuseTransmissionColor, p.diffuseTransmissionFactor),
           parallax(p.parallaxScale, float(p.parallaxSteps), float(p.heightSource), 0.0f),
-          volume(p.transmissionFactor, p.thickness, p.attenuationDistance, 0.0f),
+          volume(p.transmissionFactor, p.thickness, p.attenuationDistance, p.fadeOutDistance),
           absorption(p.attenuationColor, p.subsurfaceRadius),
           subsurface(p.subsurfaceColor, p.subsurfaceFactor),
           film(p.iridescenceFactor, p.iridescenceIor, p.iridescenceThicknessMin, p.iridescenceThicknessMax) {}

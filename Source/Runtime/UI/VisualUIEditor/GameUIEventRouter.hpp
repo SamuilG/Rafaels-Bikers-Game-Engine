@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "../../UserState/StateViews.hpp"
+#include "../../UserState/GameResolution.hpp"
 
 #include <string>
 #include <functional>
@@ -36,6 +37,7 @@ namespace engine {
             bool pendingShowHints = true;
             int appliedResolutionIndex = 0;
             int pendingResolutionIndex = 0;
+            GameResolution appliedCustomResolution{1280, 720};
             bool appliedFullscreen = false;
             bool pendingFullscreen = false;
         };
@@ -70,6 +72,7 @@ namespace engine {
         void HandleResolutionNext(const std::string& eventName);
         void HandleDisplayModeToggle(const std::string& eventName);
         void RefreshPendingSettingsFromGame();
+        void RefreshAppliedDisplaySettings();
         void CapturePendingSettingsFromUi();
         void SyncSettingsUi();
         void SyncHudHintUi();

@@ -3,6 +3,7 @@
 #include "CameraController.hpp"
 #include "EditorGizmoSettings.hpp"
 #include "RayQuerySettings.hpp"
+#include "GameResolution.hpp"
 
 namespace engine {
 struct EditorState {
@@ -48,6 +49,7 @@ struct EditorState {
     bool isGameViewportFocused = false;
     bool isGameViewportVisible = false;
     bool lastRenderedGameViewport = false; // Keep the camera route while an inspection tab hides both viewports.
+    GameResolution gameResolution; // Zero dimensions follow the Game panel's framebuffer size.
     bool focusGameViewport = false;
     bool focusSceneViewport = false;
 };

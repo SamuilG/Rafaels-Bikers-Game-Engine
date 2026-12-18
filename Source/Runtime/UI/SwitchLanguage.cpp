@@ -6,6 +6,14 @@ namespace engine {
     Language Translator::CurrentLanguage = Language::English;
 
     std::unordered_map<std::string, std::string> Translator::ChineseDict = {
+        {"Game window", "游戏窗口"},
+        {"Game resolution", "游戏分辨率"},
+        {"Auto (fit Game panel)", "自动（适应 Game 面板）"},
+        {"Custom game size", "自定义游戏尺寸"},
+        {"Apply game size", "应用游戏尺寸"},
+        {"Could not apply game resolution", "无法应用游戏分辨率"},
+        {"Supported size: 640-7680 x 360-4320", "支持尺寸：宽 640–7680，高 360–4320"},
+        {"Fixed resolution keeps its aspect ratio inside Game. Auto follows the panel size.", "固定分辨率在 Game 面板内保持画面比例，自动模式随面板尺寸调整。"},
         {"Scene Hierarchy", "场景层级"},
         {"Entity Inspector", "实体属性"},
         {"PBR Material", "PBR 材质"},

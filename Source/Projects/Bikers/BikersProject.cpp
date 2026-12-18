@@ -37,8 +37,10 @@ ApplicationOptions CreateOptions(const ProjectDescriptor& project, bool editor, 
     ApplicationOptions options;
     options.windowTitle = editor ? "Steer Engine - " + project.name : project.name + " - Demo";
     if (entry) options.windowTitle += " / " + entry->name;
+#ifndef STEER_PLAYER_ONLY
     options.imguiIniPath = (project.filePath.parent_path() / ".steer" /
         (editor ? "Editor.ini" : "Demo.ini")).string();
+#endif
     options.editorAvailable = editor;
     options.showEditorInitially = editor;
     options.runtimeUiEnabled = true;
@@ -64,8 +66,10 @@ ApplicationOptions CreateOptions(const ProjectDescriptor& project, bool editor, 
         options.editorCameraTarget = {-152.0f, 3.0f, -84.0f};
     }
     options.configureRenderer = [](RenderSystem& renderer) {
+#ifndef STEER_PLAYER_ONLY
         renderer.EnableSceneScanner();
         renderer.EnableRestrictedPlayerView("Bike_0::headlight", "Bike_0");
+#endif
         renderer.SetGameHudCallbacks(
             [&renderer, warmed = false](const HudData& hud, const ImVec2& position, const ImVec2& size) mutable {
                 // Toast glyphs use the default font. Batch their initial atlas

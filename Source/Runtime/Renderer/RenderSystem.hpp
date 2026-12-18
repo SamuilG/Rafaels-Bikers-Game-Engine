@@ -87,6 +87,9 @@ namespace lut = labut2;
 #include "RenderUtilities/setup.hpp"
 #include "RenderUtilities/light.hpp"
 #include "RenderUtilities/rendering.hpp"
+#include "RenderUtilities/DirectionalShadowCulling.hpp"
+#include "RenderUtilities/RenderWorker.hpp"
+#include <cstdlib>
 #include "RenderUtilities/RigidDrawStream.hpp"
 #include "RenderUtilities/GpuStaticDraw.hpp"
 #include "RenderUtilities/MaterialTable.hpp"
@@ -95,6 +98,7 @@ namespace lut = labut2;
 #include "RenderUtilities/ViewMode.hpp"
 
 #include "../Input/InputSystem.hpp"
+#include "../Window/GameWindow.hpp"
 
 
 // ================= UI System =================
@@ -172,6 +176,7 @@ namespace engine {
         SceneManager* mSceneManager;
         SceneRenderer mSceneRenderer;
         std::vector<RenderBatch> mVisibleBatches, mShadowBatches;
+        MainShadowCasters mMainShadowCasters;
         engine::AnimationSystem* mAnimationSystem = nullptr;
         engine::AudioSystem* mAudioSystem = nullptr;
         InitProgressCallback mInitProgressCallback;
@@ -210,68 +215,43 @@ namespace engine {
             glfwFocusWindow(mWindow.window);
         }
 
+        bool UsesEmbeddedGameWindow() const { return mEditorPlayController != nullptr; }
+
         RuntimeDisplaySettings GetDisplaySettings() const {
             RuntimeDisplaySettings settings{};
+            if (UsesEmbeddedGameWindow() && mState) {
+                const auto resolution = mState->editor.gameResolution;
+                const auto pixels = EngineUi::GetGameViewportPixelExtent();
+                settings.width = resolution.IsAutomatic() ? (pixels.width ? int(pixels.width) : 1280) : resolution.width;
+                settings.height = resolution.IsAutomatic() ? (pixels.height ? int(pixels.height) : 720) : resolution.height;
+                return settings;
+            }
             if (!mWindow.window) {
                 return settings;
             }
 
-            int width = 0;
-            int height = 0;
-            glfwGetWindowSize(mWindow.window, &width, &height);
-            settings.width = std::max(1, width);
-            settings.height = std::max(1, height);
-            settings.fullscreen = glfwGetWindowMonitor(mWindow.window) != nullptr;
+            const auto actual = game_window::Query(mWindow.window);
+            settings.width = actual.width;
+            settings.height = actual.height;
+            settings.fullscreen = actual.fullscreen;
             return settings;
         }
 
         bool ApplyDisplaySettings(const RuntimeDisplaySettings& settings) {
-            // Embedded game settings never resize or take over the editor window.
-            if (mEditorPlayController && mEditorPlayController->Available()) return false;
-            if (!mWindow.window) {
-                return false;
+            const GameResolution resolution{settings.width, settings.height};
+            if (!resolution.IsValid() || resolution.IsAutomatic()) return false;
+            // Embedded settings resize the render target, never the editor's OS window.
+            if (UsesEmbeddedGameWindow()) {
+                if (!mState || settings.fullscreen) return false;
+                mState->editor.gameResolution = resolution;
+                return true;
             }
-
-            const int width = std::max(640, settings.width);
-            const int height = std::max(360, settings.height);
-            GLFWmonitor* primaryMonitor = glfwGetPrimaryMonitor();
-            const GLFWvidmode* mode = primaryMonitor ? glfwGetVideoMode(primaryMonitor) : nullptr;
-
-            if (settings.fullscreen) {
-                glfwSetWindowMonitor(
-                    mWindow.window,
-                    primaryMonitor,
-                    0,
-                    0,
-                    width,
-                    height,
-                    mode ? mode->refreshRate : GLFW_DONT_CARE);
-            }
-            else {
-                int monitorX = 0;
-                int monitorY = 0;
-                int monitorWidth = width;
-                int monitorHeight = height;
-                if (primaryMonitor && mode) {
-                    glfwGetMonitorPos(primaryMonitor, &monitorX, &monitorY);
-                    monitorWidth = mode->width;
-                    monitorHeight = mode->height;
-                }
-
-                const int windowX = monitorX + std::max(0, (monitorWidth - width) / 2);
-                const int windowY = monitorY + std::max(0, (monitorHeight - height) / 2);
-                glfwSetWindowMonitor(
-                    mWindow.window,
-                    nullptr,
-                    windowX,
-                    windowY,
-                    width,
-                    height,
-                    GLFW_DONT_CARE);
-            }
-
-            mRecreateSwapchain = true;
-            return true;
+            const bool applied = game_window::Apply(mWindow.window,
+                {settings.width, settings.height, settings.fullscreen});
+            // Even a rejected request may have been constrained by the OS to
+            // a different extent. Rebuild for the actual window in either case.
+            if (mWindow.window) mRecreateSwapchain = true;
+            return applied;
         }
 
         // Configure once before Init; each executable chooses its UI capabilities.
@@ -353,6 +333,7 @@ namespace engine {
         }
         void ResetPerformanceHistory(bool resetTemporal = true) {
             if (mState) mState->renderStats.performance.Reset();
+            JoinSlotJob();
             mGpuTimer.DiscardPending();
             mPassTimer.DiscardPending();
             for (auto& snapshot : mPassGraphs) snapshot.reset();
@@ -480,6 +461,7 @@ namespace engine {
             mSceneManager = scene;
             mVisibleBatches.clear();
             mShadowBatches.clear();
+            for (auto& layer : mMainShadowCasters) layer.clear();
             mPortalGroundScene = nullptr;
             mAnimationSystem = animation;
             mSceneRenderer.SetSource(scene);
@@ -767,9 +749,11 @@ namespace engine {
         {
             mFrameGraph.Begin({}, 0);
             mProfileHistory.Reset();
+#ifndef STEER_PLAYER_ONLY
             UIEditorWindow::ResetForNewProject();
-            ImGuiPreviewRenderer::ResetFontCache();
             EngineUi::ResetForNewProject();
+#endif
+            ImGuiPreviewRenderer::ResetFontCache();
             SceneViewport::Reset();
             if (mState) mState->editor.showEngineUi = mShowEditorInitially;
             ReportInitProgress(0.02f, "Creating render window...");
@@ -1011,11 +995,19 @@ namespace engine {
             ImGuiRenderer::InitInfo uiInfo{};
             uiInfo.window = mWindow.window; uiInfo.instance = mWindow.instance; uiInfo.physicalDevice = mWindow.physicalDevice;
             uiInfo.device = mWindow.device; uiInfo.queue = mWindow.graphicsQueue; uiInfo.queueFamily = mWindow.graphicsFamilyIndex;
-            uiInfo.colorFormat = mWindow.swapchainFormat; uiInfo.depthFormat = cfg::kDepthFormat; uiInfo.imageCount = (uint32_t)mWindow.swapImages.size();
+            // UI draws into the swapchain color attachment without scene depth.
+            // The pipeline and secondary command buffer must inherit that layout.
+            uiInfo.colorFormat = mWindow.swapchainFormat;
+            uiInfo.depthFormat = VK_FORMAT_UNDEFINED;
+            uiInfo.imageCount = (uint32_t)mWindow.swapImages.size();
             imguiRenderer.Init(uiInfo);
 
             AllocateViewportTexture();
 
+#ifdef STEER_PLAYER_ONLY
+            ImGui::GetIO().IniFilename = nullptr;
+            ReportInitProgress(0.96f, "Loading game interface...");
+#else
             ImGuiIO& io = ImGui::GetIO();
             io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
             ReportInitProgress(0.96f, "Starting editor UI...");
@@ -1030,6 +1022,7 @@ namespace engine {
                         EngineUi::LogPrint("[RuntimeUI] File changed but screen is not currently loaded: {}\n", path.generic_string());
                     }
                 });
+#endif
 
             if (mState && mRuntimeUiEnabled) {
                 mRuntimeUiController = std::make_unique<RuntimeUiController>(mAppRunning, mState->RuntimeUi());
@@ -1039,6 +1032,11 @@ namespace engine {
                         return GetDisplaySettings();
                     },
                     [this](const RuntimeDisplaySettings& settings) {
+                        // Applying audio/hints without a resolution change must
+                        // keep the embedded canvas in automatic sizing mode.
+                        const auto actual = GetDisplaySettings();
+                        if (actual.width == settings.width && actual.height == settings.height &&
+                            actual.fullscreen == settings.fullscreen) return true;
                         return ApplyDisplaySettings(settings);
                     });
                 mRuntimeUiController->Initialize([this](const std::string& assetPath) -> void* {
@@ -1077,8 +1075,10 @@ namespace engine {
                 particleImGuiTextureDict[path] = imguiTexId;
             }
 
+#ifndef STEER_PLAYER_ONLY
             InitThumbnailPipeline();
             WarmModelThumbnailCache();
+#endif
             ReportInitProgress(1.0f, "Renderer ready");
         }
         // 辅助函数：构建模糊阶段的描述符集
@@ -1151,6 +1151,14 @@ namespace engine {
         }
 
 
+        // Start reclaiming the next GPU slot while gameplay and physics run.
+        // No ECS, gameplay state, presentation or window access on this job.
+        void BeginGameFrame() {
+            if (!mThreadedFrame || !mPresentedFrame || mRecreateSwapchain || mSlotReady) return;
+            const auto slot = (mFrameIndex + 1) % mFrameDone.size();
+            mSlotReady.emplace(mRenderWorker.Dispatch([this, slot] { ReclaimSlot(slot); }));
+        }
+
         void Update(float dt) override
         {
             mFrameTimings = {};
@@ -1164,15 +1172,28 @@ namespace engine {
             if (!mEditorAvailable) mState->editor.showEngineUi = false;
             if (mRuntimeUiEnabled && mRuntimeUiController) mRuntimeUiController->SyncGameFlowUi();
 
+#ifndef STEER_PLAYER_ONLY
             if (mEditorAvailable && mInputSystem && !mEditorProjectActions.openProject &&
                 mInputSystem->IsActionPressed("ToggleEngineUi") &&
                 !mInputSystem->IsActionHeld("ReleaseMouseModifier")) {
                 mState->editor.showEngineUi = !mState->editor.showEngineUi;
                 EngineUi::ShowToast(mState->editor.showEngineUi ? "[ Engine UI Visible ]" : "[ Engine UI Hidden ]");
             }
+#endif
 
             UpdateMouseCaptureContext();
             imguiRenderer.BeginFrame(mState->editor.showEngineUi, mInputSystem && mInputSystem->IsMouseCaptured());
+#ifdef STEER_PLAYER_ONLY
+            constexpr bool editorCapturesKeyboard = false;
+            {
+                // Gameplay and HUD share the entire window with no docking surface.
+                mRenderingGameViewport = true;
+                const auto* viewport = ImGui::GetMainViewport();
+                auto* drawList = ImGui::GetBackgroundDrawList();
+                drawList->AddImage((ImTextureID)m_sceneViewportTexId, viewport->Pos,
+                    ImVec2(viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y));
+                SceneViewport::Set(viewport->Pos, viewport->Size, drawList);
+#else
             mState->editor.inputCapturesKeyboard =
                 ImGui::GetIO().WantTextInput || ImGui::GetIO().KeyCtrl ||
                 ImGui::GetIO().KeyAlt || ImGui::GetIO().KeySuper ||
@@ -1260,10 +1281,12 @@ namespace engine {
                         EngineUi::GetSceneViewportDrawList());
                 }
                 const ImVec2 vpSize = EngineUi::GetSceneViewportSize();
+#endif
                 UpdateMouseCaptureContext();
                 if (mInputSystem && mState->frame.runGameplay && GameViewportAcceptsInput() &&
                     ImGui::IsMouseClicked(ImGuiMouseButton_Left))
                     mInputSystem->SetMouseCaptured(true);
+#ifndef STEER_PLAYER_ONLY
                 ImVec2 mousePosAbs = ImGui::GetMousePos();
                 ImVec2 vpPos = EngineUi::GetSceneViewportPos();
                 //ImVec2 vpSize = EngineUi::GetSceneViewportSize();
@@ -1276,6 +1299,7 @@ namespace engine {
                 const bool isMouseInViewport = mState->editor.isSceneViewportHovered &&
                     localMouseX >= 0.0f && localMouseX <= vpSize.x &&
                     localMouseY >= 0.0f && localMouseY <= vpSize.y;
+#endif
 
 				
 				//game HUD============================
@@ -1289,6 +1313,7 @@ namespace engine {
                 ForwardRuntimeUiMouseInput();
                 UpdateRuntimeUi(dt);
                 RenderRuntimeUi();
+#ifndef STEER_PLAYER_ONLY
                 DrawRuntimeUiDebugOverlay();
 
 
@@ -1298,7 +1323,7 @@ namespace engine {
                 // 给面板加上开关判断：
                 if (mState->editor.showEngineUi && mState->editor.showRenderSettings) {
                     EngineUi::DrawRenderSettings(mState->render, mState->renderOverrides, mState->editor, mState->capabilities,
-                        mState->renderStats.eyeAdaptation, mSceneScannerEnabled);
+                        mState->renderStats.eyeAdaptation, mSceneScannerEnabled, this);
                 }
 
                 if (mState->editor.showEngineUi && mState->editor.showParticlePanel) {
@@ -1404,18 +1429,22 @@ namespace engine {
                 // //官方 Demo
                 // //imguiRenderer.BuildDemoUI();
                 // //===========================UI System================================
+#endif
             }
             //保存成功提示
             EngineUi::DrawToast(dt);
 
+#ifndef STEER_PLAYER_ONLY
             const bool editorCapturesKeyboard = mState->editor.showEngineUi &&
                 (ImGui::GetIO().WantTextInput || ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeyAlt || ImGui::GetIO().KeySuper ||
                  (mState->editor.showGameUiEditor && UIEditorWindow::WantsKeyboardCapture()));
+#endif
             if (mInputSystem && mInputSystem->IsActionPressed("Quit")) {
                 if (IsEditorPlaying()) mEditorPlayController->RequestStop();
                 else glfwSetWindowShouldClose(mWindow.window, GLFW_TRUE);
             }
 
+#ifndef STEER_PLAYER_ONLY
             if (!editorCapturesKeyboard && mInputSystem && mInputSystem->IsActionPressed("BloomToggle")) {
                 mState->render.bloomEnabled = !mState->render.bloomEnabled;
                 std::printf("Bloom Effect: %s\n", mState->render.bloomEnabled ? "ON" : "OFF");
@@ -1435,6 +1464,7 @@ namespace engine {
                 mState->render.ssaoEnabled = !mState->render.ssaoEnabled;
                 std::printf("Screen Space Ambient Occlusion (SSAO): %s\n", mState->render.ssaoEnabled ? "ON" : "OFF");
             }
+#endif
             if (glfwWindowShouldClose(mWindow.window)) {
                 mAppRunning = false;
                 //===========================UI System================================
@@ -1532,12 +1562,8 @@ namespace engine {
             mFrameIndex = (mFrameIndex + 1) % mCmdBuffers.size();
 
             const auto fenceStart = std::chrono::steady_clock::now();
-            // Make sure that the frame resources are no longer in use
-            if (auto res = vkWaitForFences(mWindow.device, 1,
-                &mFrameDone[mFrameIndex].handle, VK_TRUE,
-                std::numeric_limits<std::uint64_t>::max()); VK_SUCCESS != res)
-                throw lut::Error("vkWaitForFences: {}", lut::to_string(res));
-
+            if (mSlotReady) JoinSlotJob();
+            else ReclaimSlot(mFrameIndex);
             mFrameTimings.fenceWaitMs = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - fenceStart).count();
             if (mModelFrameSubmissions.size() != mCmdBuffers.size())
@@ -1545,10 +1571,10 @@ namespace engine {
             mGpuStatic.Retire(mFrameIndex);
             mCompletedModelSubmission = std::max(mCompletedModelSubmission, mModelFrameSubmissions[mFrameIndex]);
             CollectModelResources();
-            if (const auto gpuMs = mGpuTimer.ConsumeCompleted(static_cast<uint32_t>(mFrameIndex)))
+            if (const auto gpuMs = mCompletedGpuMs)
                 mState->renderStats.performance.AddGpuSample(*gpuMs);
 
-            if (auto result = mPassTimer.ConsumeCompleted(static_cast<uint32_t>(mFrameIndex))) {
+            if (const auto& result = mCompletedPasses) {
                 auto& snapshot = mPassGraphs[mFrameIndex];
                 if (snapshot) {
                     mProfileHistory.Complete(*snapshot, *result);
@@ -1586,6 +1612,7 @@ namespace engine {
 
             // --- Toggle Inputs via InputSystem ---
             if (mInputSystem) {
+#ifndef STEER_PLAYER_ONLY
                 if (!editorCapturesKeyboard && mInputSystem && mInputSystem->IsActionPressed("ToggleParticles")) {
                     mState->render.particlesEnabled = !mState->render.particlesEnabled;
                     std::printf("Particles: %s\n", mState->render.particlesEnabled ? "ON" : "OFF");
@@ -1594,11 +1621,13 @@ namespace engine {
                     mInputSystem->IsActionPressed("CameraThirdPersonToggle") && mState->camera.ToggleGameplayCamera()) {
                     std::printf("Camera: %s\n", mState->camera.State().thirdPersonMode ? "Third Person" : "Free Fly");
                 }
+#endif
                 if (mRuntimeUiEnabled && mInputSystem->IsActionPressed("MenuBack") &&
                     GameViewportAcceptsInput() && !editorCapturesKeyboard && mRuntimeUiManager) {
                     mRuntimeUiManager->TriggerEvent("MenuBack");
                 }
 
+#ifndef STEER_PLAYER_ONLY
                 if (mEditorAvailable) {
                     // Debug Render Modes
                     if (!editorCapturesKeyboard && mInputSystem && mInputSystem->IsActionPressed("Default")) editor_viewport::SelectSceneViewMode(mState->editor, view_mode::Default);
@@ -1614,6 +1643,7 @@ namespace engine {
                         std::printf("Camera Pos: %.4f, %.4f, %.4f\n", pos.x, pos.y, pos.z);
                     }
                 }
+#endif
             }
             //
 
@@ -1697,6 +1727,7 @@ namespace engine {
             }
             const glm::mat4 portalShardClipFromWorld = sceneUniforms.projCam;
 
+#ifndef STEER_PLAYER_ONLY
             if (mState->editor.showEngineUi && !mRenderingGameViewport && mSceneManager) {
                 const auto& playerCamera = mState->camera.State();
                 const auto gameExtent = ViewportPixelExtent(true);
@@ -1714,6 +1745,7 @@ namespace engine {
                     !mInputSystem || !mInputSystem->IsMouseCaptured());
             }
 
+#endif
             // 【新增】：将 IBL 状态同步给 Shader
             sceneUniforms.iblEnabled = mState->renderOverrides.IblEnabled(mState->render) ? 1 : 0;
             sceneUniforms.environment = MakeEnvironmentParameters(mState->render.environment);
@@ -1844,6 +1876,9 @@ namespace engine {
             const auto& sunSettings = environment.sun;
             sceneUniforms.sunDisk = {glm::radians(0.5f * sunSettings.diameterDegrees),
                 sunSettings.diskEnabled ? sunSettings.diskIntensity : 0.f, sunSettings.diskEnabled ? sunSettings.haloIntensity : 0.f, 0.f};
+#ifdef STEER_PLAYER_ONLY
+            constexpr bool editorBackdrop = false;
+#else
             if (mState->editor.showEngineUi && !mRenderingGameViewport && mSceneDebugDraw) mSceneDebugDraw(mDebugRenderer);
             const bool editorBackdrop = mState->editor.showEngineUi && !mRenderingGameViewport &&
                 mState->editor.editorViewportBackdrop &&
@@ -1868,6 +1903,7 @@ namespace engine {
                     mDebugRenderer.DrawLine({ centerX - radius, 0.01f, z }, { centerX + radius, 0.01f, z }, lineColor(z));
                 }
             }
+#endif
             // 1. 在提交命令前，把这一帧收集的线上传到 GPU
             mDebugRenderer.Upload(mAllocator);
 
@@ -2008,6 +2044,49 @@ namespace engine {
             const std::vector<RenderBatch> emptyCandidates;
             const RigidBatchChanges emptyChanges;
             const auto& rigidCandidates = mSceneManager ? mSceneManager->PrepareRigidRenderCandidates() : emptyCandidates;
+            // Linked cameras share an atlas but have different receiver volumes.
+            // Keep their full source list, as well as editor drag previews.
+            const bool indexedSun = rigidCandidates.size() >= 128 && sceneUniforms.directionalShadow.raster.z >= 0.5f &&
+                !portalVisibleForFrame && !portal2VisibleForFrame && m_previewModelPath.empty();
+            const glm::mat4 profileProjection = sceneUniforms.projection;
+            const bool dlssActive = mState->capabilities.dlssActive;
+            const auto rayView = defaultMode && !restrictedPlayerView
+                ? mState->editor.rayQueryView : RayQueryView::Off;
+            const bool requestDdgi = defaultMode && !restrictedPlayerView && rayView == RayQueryView::Off &&
+                UsesDdgi(mState->render);
+            const auto& rigidChanges = mSceneManager ? mSceneManager->RigidChanges() : emptyChanges;
+            bool rayQueryActive = false, ddgiActive = false;
+            // Visibility and lighting read the same immutable candidates. The worker
+            // owns ray-query and DDGI state until we join before composing the view.
+            const auto prepareLighting = [&](const glsl::SceneUniform& lightingUniforms) {
+                rayQueryActive = mRayQueryScene.Prepare(mWindow, mAllocator, mFrameIndex,
+                    mCmdBuffers.size(), mRayQueryGeometry, rigidCandidates,
+                    dlssActive ? mDlss.OutputExtent() : mSceneExtent, rayView,
+                    profileProjection * lightingUniforms.camera, camPosWorld, mState->capabilities.rayQuery, requestDdgi,
+                    rigidChanges, mRayQueryGeneration);
+                DdgiRenderer::Inputs ddgiInputs{};
+                if (requestDdgi && rayQueryActive) {
+                    ddgiInputs = {{mDepthBuffer.image, mDepthBuffer.view}, {mNormalImage.image, mNormalImage.view},
+                        {mBrightImage.image, mBrightImage.view}, mDeferred.Albedo(), mDeferred.EmissiveMetallic(),
+                        {mOffscreenImage.image, mOffscreenImage.view}, {mSsrOutputImage.image, mSsrOutputImage.view},
+                        {mSsaoRawImage.image, mSsaoRawImage.view}, mDeferred.Material(),
+                        skyViews.irradiance, skyViews.cube, skyViews.sampler, skyViews.skySnapshot};
+                }
+                ddgiActive = mDdgi.Prepare(mWindow, mAllocator, mFrameIndex, mCmdBuffers.size(),
+                    requestDdgi && rayQueryActive ? &mRayQueryScene : nullptr, mState->capabilities.rayQuery,
+                    mState->render.ddgi, mState->editor.ddgiResetSequence, lightingUniforms, mSceneExtent, ddgiInputs,
+                    mRayQueryGeometry, mModel, mDdgiTextures, mState->capabilities.ddgi);
+            };
+            static const bool allowThreading = [] {
+                const char* disable = std::getenv("STEER_DISABLE_RENDER_THREAD");
+                return std::thread::hardware_concurrency() >= 4 && !(disable && *disable == '1');
+            }();
+            mThreadedFrame = allowThreading && rigidCandidates.size() >= 1024 && mRenderWorker.TryStart();
+            const bool parallelLighting = mThreadedFrame && mWindow.rayQueryEnabled &&
+                (requestDdgi || rayView != RayQueryView::Off);
+            auto lightingJob = parallelLighting
+                ? mRenderWorker.Dispatch([&, uniforms = sceneUniforms] { prepareLighting(uniforms); })
+                : RenderWorker::Ticket{};
             if (mSceneManager) {
                 if (mState->render.hlodEnabled) {
                     // One shared selection keeps geometry and shadows consistent
@@ -2058,8 +2137,8 @@ namespace engine {
                 }
                 mSceneManager->FillRigidRenderBatches(rigidCandidates,
                     {cullingEnabled ? &cameraFrustum : nullptr, cullingPadding}, finalBatches,
-                    sun || spotlightFrustum ? &shadowBatches : nullptr, hlod,
-                    !sun && spotlightFrustum ? &*spotlightFrustum : nullptr,
+                    (sun && !indexedSun) || spotlightFrustum ? &shadowBatches : nullptr, hlod,
+                    (!sun || indexedSun) && spotlightFrustum ? &*spotlightFrustum : nullptr,
                     gpuStatic ? gpuStatic->Resident() : std::span<const uint8_t>{});
                 mState->renderStats.frustumCullingTotalCandidates = mSceneRenderer.LastFrustumCandidates();
                 mState->renderStats.frustumCullingVisibleCandidates = mSceneRenderer.LastFrustumVisible();
@@ -2137,29 +2216,28 @@ namespace engine {
                     sceneUniforms.checkpointDust = SampleCheckpointDustMotion(mCheckpointReplica.radius, checkpointAge,
                         mCheckpointReplica.waveSeed);
             }
-            const glm::mat4 profileProjection = sceneUniforms.projection;
-            const bool dlssActive = mState->capabilities.dlssActive;
-            const auto rayView = defaultMode && !restrictedPlayerView
-                ? mState->editor.rayQueryView : RayQueryView::Off;
-            const bool requestDdgi = defaultMode && !restrictedPlayerView && rayView == RayQueryView::Off &&
-                UsesDdgi(mState->render);
-            const bool rayQueryActive = mRayQueryScene.Prepare(mWindow, mAllocator, mFrameIndex,
-                mCmdBuffers.size(), mRayQueryGeometry, rigidCandidates,
-                dlssActive ? mDlss.OutputExtent() : mSceneExtent, rayView,
-                profileProjection * sceneUniforms.camera, camPosWorld, mState->capabilities.rayQuery, requestDdgi,
-                mSceneManager ? mSceneManager->RigidChanges() : emptyChanges, mRayQueryGeneration);
-            DdgiRenderer::Inputs ddgiInputs{};
-            if (requestDdgi && rayQueryActive) {
-                ddgiInputs = {{mDepthBuffer.image, mDepthBuffer.view}, {mNormalImage.image, mNormalImage.view},
-                    {mBrightImage.image, mBrightImage.view}, mDeferred.Albedo(), mDeferred.EmissiveMetallic(),
-                    {mOffscreenImage.image, mOffscreenImage.view}, {mSsrOutputImage.image, mSsrOutputImage.view},
-                    {mSsaoRawImage.image, mSsaoRawImage.view}, mDeferred.Material(),
-                    skyViews.irradiance, skyViews.cube, skyViews.sampler, skyViews.skySnapshot};
+            if (parallelLighting) lightingJob.Wait();
+            else prepareLighting(sceneUniforms);
+            // The unjittered receiver slices include the temporal guard band.
+            // Their queries are independent of the spotlight and camera list.
+            std::array<DirectionalCasterVolume, kCascadeCount - 1> sunVolumes;
+            std::optional<RenderWorker::Ticket> sunJob;
+            if (indexedSun) {
+                const auto& shadow = sceneUniforms.directionalShadow;
+                for (size_t i = 0; i < sunVolumes.size(); ++i) {
+                    sunVolumes[i] = BuildDirectionalCasterVolume(sceneUniforms.lightVP[i], sceneUniforms.camera,
+                        sceneUniforms.projection, i ? sceneUniforms.cascadeSplits[i - 1] : 0.f,
+                        sceneUniforms.cascadeSplits[i], shadow.sampling.z, shadow.sampling.y,
+                        mShadowMap.resolution, {mSceneExtent.width, mSceneExtent.height});
+                }
+                const auto gatherSun = [this, hlod, &sunVolumes] {
+                    for (size_t i = 0; i < sunVolumes.size(); ++i)
+                        mSceneManager->GatherDirectionalCasters(sunVolumes[i], hlod, mMainShadowCasters[i], i);
+                };
+                if (mThreadedFrame) sunJob.emplace(mRenderWorker.Dispatch(gatherSun));
+                else gatherSun();
+                portalShadowPass.mainCasters = &mMainShadowCasters;
             }
-            const bool ddgiActive = mDdgi.Prepare(mWindow, mAllocator, mFrameIndex, mCmdBuffers.size(),
-                requestDdgi && rayQueryActive ? &mRayQueryScene : nullptr, mState->capabilities.rayQuery,
-                mState->render.ddgi, mState->editor.ddgiResetSequence, sceneUniforms, mSceneExtent, ddgiInputs,
-                mRayQueryGeometry, mModel, mDdgiTextures, mState->capabilities.ddgi);
             // Portal views have their own uniforms. Only defer the main view's
             // diffuse sky term once we know the replacement pass will run.
             const auto& probes = mState->render.ddgi;
@@ -2206,10 +2284,15 @@ namespace engine {
             const auto& volumeSettings = mState->render.volumetricLighting;
             VolumetricLightingFrame volumeFrame{mVolumetricLighting, volumeSettings};
             if (restrictedPlayerView) volumeFrame.lights = {false, lighting.LightMask(headlightId)};
-            const bool volumeActive = (restrictedPlayerView || mState->render.path == RenderPath::Deferred) &&
-                defaultMode && !indirectOnly && volumeSettings.enabled && volumeSettings.density > 0.0f &&
-                VolumetricLighting::HasLights(sceneUniforms, volumeFrame.lights);
-            if (volumeActive && mVolumetricLighting.NeedsConfigure(mDepthBuffer.view)) {
+            const bool volumeEnabled = (restrictedPlayerView || mState->render.path == RenderPath::Deferred) &&
+                defaultMode && !indirectOnly && volumeSettings.enabled && volumeSettings.density > 0.0f;
+            const bool volumeActive = volumeEnabled && VolumetricLighting::HasLights(sceneUniforms, volumeFrame.lights);
+            // Prepare the solar volume pipelines with the scene resources.
+            // Sunrise can then activate them without a first-use compilation or
+            // device wait in the slider frame. Dark views still skip the passes.
+            const bool prepareForSunrise = volumeEnabled && !restrictedPlayerView && skyStatus.dynamicSky &&
+                environment.atmosphere.useTimeOfDay && environment.atmosphere.sunIntensity > 0.f;
+            if ((volumeActive || prepareForSunrise) && mVolumetricLighting.NeedsConfigure(mDepthBuffer.view)) {
                 WaitForSceneResources(sceneResourcesIdle);
                 mVolumetricLighting.Configure(mWindow, mAllocator, mSceneLayout.handle, mSceneExtent,
                     {mOffscreenImage.image, mOffscreenImage.view}, {mDepthBuffer.image, mDepthBuffer.view});
@@ -2492,33 +2575,41 @@ namespace engine {
                 sceneCamera.Add(sceneUniforms.occlusionTargetAndRadius);
                 sceneCamera.Add(sceneUniforms.iblEnabled); sceneCamera.Add(sceneUniforms.environment);
                 for (uint32_t i = 0; i < sceneUniforms.lightCount; ++i) sceneCamera.Add(sceneUniforms.lights[i]);
-                auto hashBatches = [&](const auto& batches) {
-                    sceneCamera.Add(batches.size());
-                    for (const auto& batch : batches) {
-                        sceneCamera.Add(batch.meshIndex); sceneCamera.Add(batch.materialIndex); sceneCamera.Add(batch.transform);
-                        sceneCamera.Add(batch.ditherFade); sceneCamera.Add(batch.clipPlane); sceneCamera.Add(batch.boneBaseIndex);
-                        sceneCamera.Add(batch.isPortalClone); sceneCamera.Add(batch.mainViewOnly);
-                        sceneCamera.Add(batch.castShadow);
-                        if (batch.materialIndex < drawMaterials.size()) {
-                            const auto& material = drawMaterials[batch.materialIndex];
-                            if (batch.materialInstance) {
-                                const auto& p = batch.materialInstance->properties;
-                                sceneCamera.Add(MaterialUniform(p));
-                                sceneCamera.Add(p.useSpecularTextures);
-                                sceneCamera.Add(p.useExtensionTextures);
-                                sceneCamera.Add(material.specularTexture);
-                                sceneCamera.Add(material.specularColorTexture);
-                            }
-                            sceneCamera.Add(material.baseColorFactor); sceneCamera.Add(material.emissiveFactor);
-                            sceneCamera.Add(material.metallicFactor); sceneCamera.Add(material.roughnessFactor);
-                            sceneCamera.Add(material.alphaCutoff); sceneCamera.Add(material.alphaBlend);
-                            sceneCamera.Add(material.baseColorTexture); sceneCamera.Add(material.normalTexture);
-                            sceneCamera.Add(material.metalRoughTexture); sceneCamera.Add(material.occlusionTexture); sceneCamera.Add(material.emissiveTexture);
+                const auto hashBatch = [&](const RenderBatch& batch) {
+                    sceneCamera.Add(batch.meshIndex); sceneCamera.Add(batch.materialIndex); sceneCamera.Add(batch.transform);
+                    sceneCamera.Add(batch.ditherFade); sceneCamera.Add(batch.clipPlane); sceneCamera.Add(batch.boneBaseIndex);
+                    sceneCamera.Add(batch.isPortalClone); sceneCamera.Add(batch.mainViewOnly);
+                    sceneCamera.Add(batch.castShadow);
+                    if (batch.materialIndex < drawMaterials.size()) {
+                        const auto& material = drawMaterials[batch.materialIndex];
+                        if (batch.materialInstance) {
+                            const auto& p = batch.materialInstance->properties;
+                            sceneCamera.Add(MaterialUniform(p));
+                            sceneCamera.Add(p.useSpecularTextures);
+                            sceneCamera.Add(p.useExtensionTextures);
+                            sceneCamera.Add(material.specularTexture);
+                            sceneCamera.Add(material.specularColorTexture);
                         }
+                        sceneCamera.Add(material.baseColorFactor); sceneCamera.Add(material.emissiveFactor);
+                        sceneCamera.Add(material.metallicFactor); sceneCamera.Add(material.roughnessFactor);
+                        sceneCamera.Add(material.alphaCutoff); sceneCamera.Add(material.alphaBlend);
+                        sceneCamera.Add(material.baseColorTexture); sceneCamera.Add(material.normalTexture);
+                        sceneCamera.Add(material.metalRoughTexture); sceneCamera.Add(material.occlusionTexture); sceneCamera.Add(material.emissiveTexture);
                     }
+                };
+                const auto hashBatches = [&](const auto& batches) {
+                    sceneCamera.Add(batches.size());
+                    for (const auto& batch : batches) hashBatch(batch);
                 };
                 if (gpuStatic) sceneCamera.Add(mSceneManager->StaticDrawRevision());
                 hashBatches(finalBatches); hashBatches(skinnedBatches); hashBatches(shadowBatches);
+                if (indexedSun) {
+                    if (sunJob) sunJob->Wait();
+                    for (const auto& layer : mMainShadowCasters) {
+                        sceneCamera.Add(layer.size());
+                        for (const auto* batch : layer) hashBatch(*batch);
+                    }
+                }
                 sceneCamera.Add(mState->effects.speedFactor); sceneCamera.Add(mState->effects.deathFactor);
                 for (const auto& matrix : temporalBones) sceneCamera.Add(matrix);
                 sceneCamera.Add(portalEnabledForFrame); sceneCamera.Add(portal2EnabledForFrame);
@@ -2663,12 +2754,15 @@ namespace engine {
             // The slot fence was waited above. Each submitted view gets
             // its own opaque range and up to one draw per sun cascade.
             auto& stream = mRigidStreams[mFrameIndex];
+            if (sunJob) sunJob->Wait();
             const bool batchRigid = mState->render.gpuInstancingEnabled && mMaxDrawIndirectCount != 0;
             size_t budget = 0;
             if (batchRigid) {
                 const auto reserveView = [&](const glsl::SceneUniform& camera, size_t visible) {
                     budget += visible;
-                    if (camera.directionalShadow.raster.z >= 0.5f)
+                    if (indexedSun) {
+                        for (const auto& layer : mMainShadowCasters) budget += layer.size();
+                    } else if (camera.directionalShadow.raster.z >= 0.5f)
                         budget += shadowBatches.size() * (kCascadeCount - 1);
                 };
                 reserveView(sceneUniforms, finalBatches.size());
@@ -2680,140 +2774,158 @@ namespace engine {
             }
             stream.Begin(mAllocator, budget, mMaxDrawIndirectCount);
             const RigidInstancing instancing{stream, mInstancedPipe.handle, mInstancedShadowPipe.handle, gpuStatic};
-            record_commands(
-                mCmdBuffers[mFrameIndex],
-                currentOpaque,
-                colorTarget,           // 现在的 Swapchain 目标
-                depthTarget,
-                mSceneExtent,
-                mWindow.swapchainExtent,
-                mSceneUBO.buffer,
-                sceneUniforms,
-                mPipeLayout.handle,
-                mSceneDescriptors,
-                mMeshPositions,
-                mMeshTexCoords,
-                mMeshNormals,
-                mMeshIndices,
-                mModel.meshes,
-                drawMaterials,
-                drawDescriptors,
-                finalBatches,
-                shadowBatches,
-                mBloom,
-                mCompositePipe.handle,
-                mCompPipeLayout.handle,
-                mCompositeDescriptors[bloomActive][mFrameIndex],
-                ImageAndView{ mOffscreenImage.image, mOffscreenImage.view },
-                ImageAndView{ mBrightImage.image, mBrightImage.view },
+            const auto recordAndSubmit = [&](UiRecording* ui) {
+                record_commands(
+                    mCmdBuffers[mFrameIndex],
+                    currentOpaque,
+                    colorTarget,           // 现在的 Swapchain 目标
+                    depthTarget,
+                    mSceneExtent,
+                    mWindow.swapchainExtent,
+                    mSceneUBO.buffer,
+                    sceneUniforms,
+                    mPipeLayout.handle,
+                    mSceneDescriptors,
+                    mMeshPositions,
+                    mMeshTexCoords,
+                    mMeshNormals,
+                    mMeshIndices,
+                    mModel.meshes,
+                    drawMaterials,
+                    drawDescriptors,
+                    finalBatches,
+                    shadowBatches,
+                    mBloom,
+                    mCompositePipe.handle,
+                    mCompPipeLayout.handle,
+                    mCompositeDescriptors[bloomActive][mFrameIndex],
+                    ImageAndView{ mOffscreenImage.image, mOffscreenImage.view },
+                    ImageAndView{ mBrightImage.image, mBrightImage.view },
 
+                    // ==========================================================
+                // 【新增】：传递给 rendering.cpp 的 SSR 资源参数
                 // ==========================================================
-            // 【新增】：传递给 rendering.cpp 的 SSR 资源参数
-            // ==========================================================
-                ImageAndView{ mNormalImage.image, mNormalImage.view },  // aNormalImage
-                ImageAndView{ mSsrOutputImage.image, mSsrOutputImage.view }, // aSsrOutput
-                mSsrPipe.handle,                                        // aSsrPipe
-                mSsrPipeLayout.handle,                                  // aSsrLayout
-                mSsrDescriptors[mFrameIndex],                           // aSsrDS
-                // ==========================================================
-                ssaoPass,
-                mState->render.ssrEnabled,
-                // 【注意这里的变化】：
-                // 原本这里传的是 finalSceneTarget，现在 Composite 必须输出到 mCompositeOutputImage
-                ImageAndView{ mCompositeOutputImage.image, mCompositeOutputImage.view },
+                    ImageAndView{ mNormalImage.image, mNormalImage.view },  // aNormalImage
+                    ImageAndView{ mSsrOutputImage.image, mSsrOutputImage.view }, // aSsrOutput
+                    mSsrPipe.handle,                                        // aSsrPipe
+                    mSsrPipeLayout.handle,                                  // aSsrLayout
+                    mSsrDescriptors[mFrameIndex],                           // aSsrDS
+                    // ==========================================================
+                    ssaoPass,
+                    mState->render.ssrEnabled,
+                    // 【注意这里的变化】：
+                    // 原本这里传的是 finalSceneTarget，现在 Composite 必须输出到 mCompositeOutputImage
+                    ImageAndView{ mCompositeOutputImage.image, mCompositeOutputImage.view },
 
-                clearColor,                    // VkClearColorValue aClearColor
-                bloomActive ? mState->render.bloomStrength : 0.0f,
-                mState->render.bloom,
-                eyeStatus.exposure,
-                displayToneMapping,
-                editorBackdrop,
-                mBufferViewPipe.handle,
-                mSpeedPostPipeLayout.handle,
-                mBufferViewDescriptors[view_mode::IsBuffer(ActiveRenderMode()) ? ActiveRenderMode() - view_mode::SSAO : 0][mFrameIndex],
+                    clearColor,                    // VkClearColorValue aClearColor
+                    bloomActive ? mState->render.bloomStrength : 0.0f,
+                    mState->render.bloom,
+                    eyeStatus.exposure,
+                    displayToneMapping,
+                    editorBackdrop,
+                    mBufferViewPipe.handle,
+                    mSpeedPostPipeLayout.handle,
+                    mBufferViewDescriptors[view_mode::IsBuffer(ActiveRenderMode()) ? ActiveRenderMode() - view_mode::SSAO : 0][mFrameIndex],
 
-                // 【新增】：将极速管线和目标传给 rendering.cpp
-                mSpeedPostPipe.handle,
-                mSpeedPostPipeLayout.handle,
-                mSpeedPostDescriptors[mFrameIndex],
-                glsl::CameraPostParameters{
-                    .speedFactor = editorBackdrop ? 0.0f : mState->effects.speedFactor,
-                    .deathFactor = editorBackdrop ? 0.0f : mState->effects.deathFactor,
-                    .portalStrength = grade.amount,
-                    .portalTime = portalEffects.filter.time,
-                    .highSpeedPortalGrade = portalEffects.filter.highSpeedCrossing ? 1.0f : 0.0f,
-                    .portalHistoryWeight = grade.historyWeight},
-                portalWavePass,
-                finalSceneTarget,    // 极速特效输出到最终
+                    // 【新增】：将极速管线和目标传给 rendering.cpp
+                    mSpeedPostPipe.handle,
+                    mSpeedPostPipeLayout.handle,
+                    mSpeedPostDescriptors[mFrameIndex],
+                    glsl::CameraPostParameters{
+                        .speedFactor = editorBackdrop ? 0.0f : mState->effects.speedFactor,
+                        .deathFactor = editorBackdrop ? 0.0f : mState->effects.deathFactor,
+                        .portalStrength = grade.amount,
+                        .portalTime = portalEffects.filter.time,
+                        .highSpeedPortalGrade = portalEffects.filter.highSpeedCrossing ? 1.0f : 0.0f,
+                        .portalHistoryWeight = grade.historyWeight},
+                    portalWavePass,
+                    finalSceneTarget,    // 极速特效输出到最终
 
-                // --- 剩下的原有参数 ---
-                mVisResolvePipe.handle,          // 这里的顺序要核对你的 rendering.cpp
-                mPostDescriptors[mFrameIndex],
-                mPostPipeLayout.handle,
-                mShadowPipe.handle,
-                mShadowMap,
-                mState->render.particlesEnabled&& ActiveRenderMode() == 0,
-                mParticlePipe.handle,
-                allParticles,
-                mDebugLinePipe.handle,
-                mDebugRenderer,
-                // Skeletal skinning
-                currentSkinned,
-                mSkinnedPipeLayout.handle,
-                boneFrame.descriptor,
-                & mMeshJointIndices,
-                & mMeshJointWeights,
-                & skinnedBatches,
-                mShadowSkinnedPipe.handle,
-                mSkyboxPipe.handle,
-                mSkyboxPipeLayout.handle,
-                skyViews.sky,
-                mSkyboxVBO.buffer,
-                mState->render.environment.backgroundEv,
-                portalVisibleForFrame,
-                &portalSceneUniform,
-                &portalNestedViews,
-                &portalBatches,
-                &portalTargets[0].color,
-                &portalTargets[0].bright,
-                &portalTargets[0].normal,
-                &portalTargets[0].depth,
-                &portalTargets[1].color,
-                &portalTargets[1].bright,
-                &portalTargets[1].normal,
-                &portalTargets[1].depth,
-                mPortalSurfacePipe.handle,
-                mPortalTargets[0].surfaceSet,
-                mPortalTargets[1].surfaceSet,
-                mPortalSurfaceAsset->firstMesh,
-                &mPortalSurfaceTransform,
-                portal2VisibleForFrame,
-                &portal2SceneUniform,
-                &portal2NestedViews,
-                &portal2Batches,
-                &portalTargets[2].color,
-                &portalTargets[2].bright,
-                &portalTargets[2].normal,
-                &portalTargets[2].depth,
-                &portalTargets[3].color,
-                &portalTargets[3].bright,
-                &portalTargets[3].normal,
-                &portalTargets[3].depth,
-                mPortalTargets[2].surfaceSet,
-                mPortalTargets[3].surfaceSet,
-                &mPortal2SurfaceTransform,
-                mState->effects.portalEffectTime,
-                &mGpuTimer, static_cast<uint32_t>(mFrameIndex), &antiAliasing, frameGraph,
-                portalShardPass.shards.empty() && !portalEnabledForFrame && !portal2EnabledForFrame ? nullptr : &portalShardPass,
-                drawCheckpointSurface ? &checkpointSurface : nullptr,
-                mState->render.path == RenderPath::Deferred ? &mDeferred : nullptr, &mComposition, frameGraph ? &mPassTimer : nullptr,
-                giEnabled ? &giFrame : nullptr, dlssActive ? &mDlss : nullptr, dlssActive ? &mTemporalAa : nullptr,
-                eyeActive ? &mEyeMeter : nullptr, volumeActive ? &volumeFrame : nullptr, &portalResolution, &portalShadowPass,
-                &mSsrDepthHierarchy, showScanner ? &scanFrame : nullptr,
-                restrictedPlayerView ? &restrictedView : nullptr, revealCapture.target.image ? &revealCapture : nullptr,
-                &instancing, rayQueryActive ? &mRayQueryScene : nullptr, ddgiActive ? &mDdgi : nullptr
-            );
-            stream.Flush(mAllocator);
+                    // --- 剩下的原有参数 ---
+                    mVisResolvePipe.handle,          // 这里的顺序要核对你的 rendering.cpp
+                    mPostDescriptors[mFrameIndex],
+                    mPostPipeLayout.handle,
+                    mShadowPipe.handle,
+                    mShadowMap,
+                    mState->render.particlesEnabled&& ActiveRenderMode() == 0,
+                    mParticlePipe.handle,
+                    allParticles,
+                    mDebugLinePipe.handle,
+                    mDebugRenderer,
+                    // Skeletal skinning
+                    currentSkinned,
+                    mSkinnedPipeLayout.handle,
+                    boneFrame.descriptor,
+                    & mMeshJointIndices,
+                    & mMeshJointWeights,
+                    & skinnedBatches,
+                    mShadowSkinnedPipe.handle,
+                    mSkyboxPipe.handle,
+                    mSkyboxPipeLayout.handle,
+                    skyViews.sky,
+                    mSkyboxVBO.buffer,
+                    mState->render.environment.backgroundEv,
+                    portalVisibleForFrame,
+                    &portalSceneUniform,
+                    &portalNestedViews,
+                    &portalBatches,
+                    &portalTargets[0].color,
+                    &portalTargets[0].bright,
+                    &portalTargets[0].normal,
+                    &portalTargets[0].depth,
+                    &portalTargets[1].color,
+                    &portalTargets[1].bright,
+                    &portalTargets[1].normal,
+                    &portalTargets[1].depth,
+                    mPortalSurfacePipe.handle,
+                    mPortalTargets[0].surfaceSet,
+                    mPortalTargets[1].surfaceSet,
+                    mPortalSurfaceAsset->firstMesh,
+                    &mPortalSurfaceTransform,
+                    portal2VisibleForFrame,
+                    &portal2SceneUniform,
+                    &portal2NestedViews,
+                    &portal2Batches,
+                    &portalTargets[2].color,
+                    &portalTargets[2].bright,
+                    &portalTargets[2].normal,
+                    &portalTargets[2].depth,
+                    &portalTargets[3].color,
+                    &portalTargets[3].bright,
+                    &portalTargets[3].normal,
+                    &portalTargets[3].depth,
+                    mPortalTargets[2].surfaceSet,
+                    mPortalTargets[3].surfaceSet,
+                    &mPortal2SurfaceTransform,
+                    mState->effects.portalEffectTime,
+                    &mGpuTimer, static_cast<uint32_t>(mFrameIndex), &antiAliasing, frameGraph,
+                    portalShardPass.shards.empty() && !portalEnabledForFrame && !portal2EnabledForFrame ? nullptr : &portalShardPass,
+                    drawCheckpointSurface ? &checkpointSurface : nullptr,
+                    mState->render.path == RenderPath::Deferred ? &mDeferred : nullptr, &mComposition, frameGraph ? &mPassTimer : nullptr,
+                    giEnabled ? &giFrame : nullptr, dlssActive ? &mDlss : nullptr, dlssActive ? &mTemporalAa : nullptr,
+                    eyeActive ? &mEyeMeter : nullptr, volumeActive ? &volumeFrame : nullptr, &portalResolution, &portalShadowPass,
+                    &mSsrDepthHierarchy, showScanner ? &scanFrame : nullptr,
+                    restrictedPlayerView ? &restrictedView : nullptr, revealCapture.target.image ? &revealCapture : nullptr,
+                    &instancing, rayQueryActive ? &mRayQueryScene : nullptr, ddgiActive ? &mDdgi : nullptr, ui
+                );
+                stream.Flush(mAllocator);
+                submit_commands(mWindow,
+                    mCmdBuffers[mFrameIndex],
+                    mFrameDone[mFrameIndex].handle,
+                    mImageAvailable[mFrameIndex].handle,
+                    mRenderFinished[imageIndex].handle);
+            };
+            if (mThreadedFrame) {
+                // The render thread owns the primary pool and queue through submit.
+                // Publish UI either as a finished secondary or as an exception.
+                std::packaged_task<VkCommandBuffer()> overlay([&] { return mUiCommands.Record(mWindow, mFrameIndex); });
+                UiRecording ui{imguiRenderer.BackgroundClearColor(), imguiRenderer.UsesSrgbOutput(), overlay.get_future()};
+                auto frame = mRenderWorker.Dispatch([&] { recordAndSubmit(&ui); });
+                overlay();
+                frame.Wait();
+            } else {
+                recordAndSubmit(nullptr);
+            }
             mState->renderStats.indirectCalls = stream.CallCount() + (gpuStatic ? gpuStatic->Calls() : 0);
             mState->renderStats.indirectCommands = stream.CommandCount() + stats.gpuDraws;
             mState->renderStats.indirectInstances = stream.InstanceCount() + stats.gpuDraws;
@@ -2825,12 +2937,6 @@ namespace engine {
             if (drawCheckpointSurface) mCheckpointSurfaceDirty = false;
 			//clear debug renderer data after uploading
             mDebugRenderer.Clear();
-
-            submit_commands(mWindow,
-                mCmdBuffers[mFrameIndex],
-                mFrameDone[mFrameIndex].handle,
-                mImageAvailable[mFrameIndex].handle,
-                mRenderFinished[imageIndex].handle);
 
             mModelFrameSubmissions[mFrameIndex] = ++mLastModelSubmission;
             if (motionEnabled) mTemporalAa.Submitted();
@@ -2850,7 +2956,9 @@ namespace engine {
         {
             if (mInputSystem) mInputSystem->ConfigureMouseCapture(false);
             // 1. 确保 GPU 已经完全停下，再开始拆除资源
+            JoinSlotJob();
             vkDeviceWaitIdle(mWindow.device);
+            mUiCommands = {};
             mGpuTimer.Shutdown();
             mDdgi.Shutdown();
             mSkyEnvironment.Shutdown();
@@ -2897,9 +3005,11 @@ namespace engine {
             mDebugRenderer.Shutdown(mAllocator);
             // Project switching rebuilds this host in the same process. Drop
             // callbacks and all ImGui-owned pointers before destroying its context.
+#ifndef STEER_PLAYER_ONLY
             UIEditorWindow::ResetForNewProject();
-            ImGuiPreviewRenderer::ResetFontCache();
             EngineUi::ResetForNewProject();
+#endif
+            ImGuiPreviewRenderer::ResetFontCache();
             SceneViewport::Reset();
             mRuntimeUiManager = nullptr;
             mRuntimeUiRenderer.reset();
@@ -3334,6 +3444,10 @@ namespace engine {
 
         VkExtent2D ViewportPixelExtent(bool game) const {
             if (!mState->editor.showEngineUi) return mWindow.swapchainExtent;
+            if (game && !mState->editor.gameResolution.IsAutomatic()) {
+                const auto resolution = mState->editor.gameResolution;
+                return {uint32_t(resolution.width), uint32_t(resolution.height)};
+            }
             const auto extent = game ? EngineUi::GetGameViewportPixelExtent() : EngineUi::GetSceneViewportPixelExtent();
             if (extent.width && extent.height) return extent;
             const auto scene = EngineUi::GetSceneViewportPixelExtent();
@@ -3343,6 +3457,10 @@ namespace engine {
         VkExtent2D ChooseViewportOutput() {
             const auto framebuffer = mWindow.swapchainExtent;
             if (!mState->editor.showEngineUi) return framebuffer;
+            // Fixed Game targets may be larger than the host framebuffer and
+            // must not be bucketed or clamped to the size of the dock panel.
+            if (mRenderingGameViewport && !mState->editor.gameResolution.IsAutomatic())
+                return ViewportPixelExtent(true);
 
             auto& size = mDockViewportSizes[mRenderingGameViewport ? 1 : 0];
             const bool visible = mRenderingGameViewport ? mState->editor.isGameViewportVisible :
@@ -4177,6 +4295,9 @@ namespace engine {
         bool       mRecreateSwapchain = false;
         std::size_t mFrameIndex = 0;
 
+        RenderWorker mRenderWorker;
+        bool mThreadedFrame = false;
+        UiCommandStream mUiCommands;
         lut::CommandPool    mCmdPool;
         lut::DescriptorPool mDescPool;
         lut::DescriptorPool mParticleDescPool;
@@ -4303,6 +4424,24 @@ namespace engine {
         bool mRenderingGameViewport = false;
         FrameGraph mFrameGraph, mRecordingFrameGraph;
         labut2::GpuPassTimer mPassTimer;
+        std::optional<double> mCompletedGpuMs;
+        std::optional<lut::GpuPassTimer::Result> mCompletedPasses;
+        std::optional<RenderWorker::Ticket> mSlotReady;
+
+        void ReclaimSlot(std::size_t slot) {
+            if (auto res = vkWaitForFences(mWindow.device, 1, &mFrameDone[slot].handle,
+                VK_TRUE, std::numeric_limits<std::uint64_t>::max()); VK_SUCCESS != res)
+                throw lut::Error("vkWaitForFences: {}", lut::to_string(res));
+            mCompletedGpuMs = mGpuTimer.ConsumeCompleted(static_cast<uint32_t>(slot));
+            mCompletedPasses = mPassTimer.ConsumeCompleted(static_cast<uint32_t>(slot));
+        }
+
+        void JoinSlotJob() {
+            if (!mSlotReady) return;
+            mSlotReady->Wait();
+            mSlotReady.reset();
+        }
+
         FrameGraphProfiling mProfileHistory;
         std::vector<std::optional<FrameGraph>> mPassGraphs;
         std::string mProfileDeviceName;

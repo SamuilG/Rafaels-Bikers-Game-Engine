@@ -6,11 +6,16 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <system_error>
+#include <thread>
+#include <utility>
 
 namespace {
 namespace lut = labut2;
+constexpr VkFormat temporalFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 void check(VkResult r, const char* op) { if (r != VK_SUCCESS) throw lut::Error("{} failed ({})", op, int(r)); }
 lut::ImageWithView image(const lut::VulkanContext& context, const lut::Allocator& allocator,
     VkExtent2D extent, VkFormat format, VkSampleCountFlagBits samples, VkImageUsageFlags usage) {
@@ -98,9 +103,8 @@ lut::Pipeline pipeline(VkDevice device, VkPipelineLayout layout, const char* dir
     const VkDynamicState states[]{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
     VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
     dynamic.dynamicStateCount = 2; dynamic.pDynamicStates = states;
-    const VkFormat format = VK_FORMAT_R16G16B16A16_SFLOAT;
     VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-    rendering.colorAttachmentCount = 1; rendering.pColorAttachmentFormats = &format;
+    rendering.colorAttachmentCount = 1; rendering.pColorAttachmentFormats = &temporalFormat;
     VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     info.pNext = &rendering; info.layout = layout; info.stageCount = 2; info.pStages = stages;
     info.pVertexInputState = &vertex; info.pInputAssemblyState = &assembly; info.pViewportState = &viewport;
@@ -215,10 +219,14 @@ void TemporalAntiAliasing::Initialize(const lut::VulkanContext& context, const c
     mDepthSampler = lut::Sampler(context.device, sampler);
 }
 void TemporalAntiAliasing::Resize(const lut::VulkanContext& context, const lut::Allocator& allocator, VkExtent2D extent, size_t slots) {
+    mDevice = context.device;
+    mGraphicsFamily = context.graphicsFamilyIndex;
+    const char* disable = std::getenv("STEER_DISABLE_PARALLEL_RECORDING");
+    mRecorderUnavailable = std::thread::hardware_concurrency() < 4 || (disable && std::strcmp(disable, "1") == 0);
     mFrames.clear(); mPool = {}; mExtent = extent;
     const auto usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    for (auto& history : mHistory) history = image(context, allocator, extent, VK_FORMAT_R16G16B16A16_SFLOAT, VK_SAMPLE_COUNT_1_BIT, usage);
-    mMotion = image(context, allocator, extent, VK_FORMAT_R16G16B16A16_SFLOAT, VK_SAMPLE_COUNT_1_BIT,
+    for (auto& history : mHistory) history = image(context, allocator, extent, temporalFormat, VK_SAMPLE_COUNT_1_BIT, usage);
+    mMotion = image(context, allocator, extent, temporalFormat, VK_SAMPLE_COUNT_1_BIT,
         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
     VkDescriptorPoolSize sizes[]{{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, uint32_t(slots * 11)},
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, uint32_t(slots * 3)}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, uint32_t(slots * 2)}};
@@ -241,6 +249,7 @@ void TemporalAntiAliasing::ResetHistory() {
     mPreviousObjects.Begin(0); mPreviousBones.clear();
 }
 void TemporalAntiAliasing::Shutdown() {
+    mRecorder.reset();
     mFrames.clear(); mPool = {}; mMotion = {};
     for (auto& history : mHistory) history = {};
     mMotionPipe = {}; mSkinnedMotionPipe = {}; mStaticMotionPipe = {}; mResolvePipe = {}; mCopyPipe = {};
@@ -436,8 +445,63 @@ bool TemporalAntiAliasing::PrepareIndirect(Frame& frame, const TemporalGeometry&
     return true;
 }
 
+TemporalAntiAliasing::MotionRecording TemporalAntiAliasing::QueueMotion(size_t slot,
+    const TemporalGeometry& geometry, uint32_t staticCalls) {
+    if (!mEnabled || mRecorderUnavailable) return {};
+    auto& frame = mFrames.at(slot);
+    // CPU-built indirect commands scale with the visible list. GPU-culled
+    // static geometry bypasses that list but still needs one replay per run.
+    if (frame.portal || (frame.draws.size() < 1024 && staticCalls < 128)) return {};
+    if (!frame.motionPool.handle) {
+        VkCommandPoolCreateInfo info{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+        info.queueFamilyIndex = mGraphicsFamily;
+        info.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+        VkCommandPool pool{};
+        if (vkCreateCommandPool(mDevice, &info, nullptr, &pool) != VK_SUCCESS) {
+            mRecorderUnavailable = true;
+            return {};
+        }
+        frame.motionPool = lut::CommandPool(mDevice, pool);
+        VkCommandBufferAllocateInfo alloc{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        alloc.commandPool = pool;
+        alloc.level = VK_COMMAND_BUFFER_LEVEL_SECONDARY;
+        alloc.commandBufferCount = 1;
+        if (vkAllocateCommandBuffers(mDevice, &alloc, &frame.motionCommands) != VK_SUCCESS) {
+            frame.motionPool = {};
+            mRecorderUnavailable = true;
+            return {};
+        }
+    }
+    if (!mRecorder) mRecorder = std::make_unique<RenderWorker>();
+    if (!mRecorder->TryStart()) {
+        mRecorderUnavailable = true;
+        return {};
+    }
+    return {frame.motionCommands, mRecorder->Dispatch([this, &frame, &geometry] {
+        RecordSecondary(frame, geometry);
+    })};
+}
+
+void TemporalAntiAliasing::RecordSecondary(Frame& frame, const TemporalGeometry& geometry) {
+    // Each slot's existing frame fence protects its pool and indirect upload.
+    // Only this worker records into the pool. Depth is sampled, not attached.
+    check(vkResetCommandPool(mDevice, frame.motionPool.handle, 0), "reset motion command pool");
+    VkCommandBufferInheritanceRenderingInfo rendering{VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_RENDERING_INFO};
+    rendering.colorAttachmentCount = 1;
+    rendering.pColorAttachmentFormats = &temporalFormat;
+    rendering.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkCommandBufferInheritanceInfo inheritance{VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO};
+    inheritance.pNext = &rendering;
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin.flags = VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT | VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    begin.pInheritanceInfo = &inheritance;
+    check(vkBeginCommandBuffer(frame.motionCommands, &begin), "begin motion commands");
+    DrawMotion(frame.motionCommands, frame, geometry);
+    check(vkEndCommandBuffer(frame.motionCommands), "end motion commands");
+}
+
 void TemporalAntiAliasing::RecordMotion(VkCommandBuffer cmd, size_t slot, const TemporalGeometry& geometry,
-    VkImage depth, FrameGraph* frameGraph, const char* viewName) {
+    VkImage depth, FrameGraph* frameGraph, const char* viewName, MotionRecording* recording) {
     if (!mEnabled) return;
     FrameGraphCapture graph(frameGraph);
     using Access = FrameGraph::Access;
@@ -447,17 +511,33 @@ void TemporalAntiAliasing::RecordMotion(VkCommandBuffer cmd, size_t slot, const 
     graph.Use(depth, Access::Sample);
     graph.Use(mMotion.image, Access::Color);
     auto& frame = mFrames.at(slot);
-    const bool indirect = PrepareIndirect(frame, geometry);
+    VkCommandBuffer secondary{};
+    if (recording && recording->commands) {
+        recording->ticket.Wait();
+        if (recording->commands != frame.motionCommands) throw lut::Error("Motion recording belongs to another frame slot");
+        secondary = std::exchange(recording->commands, VK_NULL_HANDLE);
+    }
     barrier(cmd, mMotion.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     attachment.imageView = mMotion.view; attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     VkRenderingInfo pass{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    if (secondary) pass.flags = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT;
     const auto extent = ActiveExtent();
     pass.renderArea.extent = extent; pass.layerCount = pass.colorAttachmentCount = 1; pass.pColorAttachments = &attachment;
+    vkCmdBeginRendering(cmd, &pass);
+    if (secondary) vkCmdExecuteCommands(cmd, 1, &secondary);
+    else DrawMotion(cmd, frame, geometry);
+    vkCmdEndRendering(cmd);
+    barrier(cmd, mMotion.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+}
+
+void TemporalAntiAliasing::DrawMotion(VkCommandBuffer cmd, Frame& frame, const TemporalGeometry& geometry) {
+    const bool indirect = PrepareIndirect(frame, geometry);
+    const auto extent = ActiveExtent();
     const VkViewport viewport{0, 0, float(extent.width), float(extent.height), 0, 1};
     const VkRect2D scissor{{0, 0}, extent};
-    vkCmdBeginRendering(cmd, &pass); vkCmdSetViewport(cmd, 0, 1, &viewport); vkCmdSetScissor(cmd, 0, 1, &scissor);
+    vkCmdSetViewport(cmd, 0, 1, &viewport); vkCmdSetScissor(cmd, 0, 1, &scissor);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mMotionLayout.handle, 0, 1, &frame.motionSet, 0, nullptr);
     // Portal resolves share TemporalGeometry but use independent visibility.
     if (!frame.portal && geometry.drawStatic && SupportsStatic()) {
@@ -487,14 +567,12 @@ void TemporalAntiAliasing::RecordMotion(VkCommandBuffer cmd, size_t slot, const 
         vkCmdBindIndexBuffer(cmd, geometry.indices[draw.mesh].buffer, geometry.indices[draw.mesh].offset, VK_INDEX_TYPE_UINT32);
         vkCmdDrawIndexed(cmd, uint32_t(geometry.meshes[draw.mesh].indices.size()), 1, 0, 0, draw.object);
     }
-    vkCmdEndRendering(cmd);
-    barrier(cmd, mMotion.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
 void TemporalAntiAliasing::Resolve(VkCommandBuffer cmd, size_t slot, VkImage color, const TemporalGeometry& geometry,
     VkImage depth, FrameGraph* frameGraph, VkImage reactive, bool preserveCoverage, const char* viewName,
-    bool motionAlreadyRecorded) {
+    bool motionAlreadyRecorded, MotionRecording* recording) {
     if (!mEnabled) return;
-    if (!motionAlreadyRecorded) RecordMotion(cmd, slot, geometry, depth, frameGraph, viewName);
+    if (!motionAlreadyRecorded) RecordMotion(cmd, slot, geometry, depth, frameGraph, viewName, recording);
     FrameGraphCapture graph(frameGraph);
     using Access = FrameGraph::Access;
     const std::string prefix = viewName[0] ? std::string(viewName) + " / " : "";

@@ -1,8 +1,34 @@
 #pragma once
 
 #include <imgui.h>
+#include "EditorViewportRouting.hpp"
+#include "../UserState/GameResolution.hpp"
 
 namespace engine::editor_viewport {
+
+struct GameCanvasLayout {
+    ImVec2 offset{};
+    ImVec2 size{};
+    glm::uvec2 pixels{};
+};
+
+inline GameCanvasLayout ComputeGameCanvas(const ImVec2& available, const ImVec2& framebufferScale,
+    GameResolution resolution) {
+    if (!resolution.IsValid() || !std::isfinite(available.x) || !std::isfinite(available.y) ||
+        available.x <= 1.0f || available.y <= 1.0f || !std::isfinite(framebufferScale.x) ||
+        !std::isfinite(framebufferScale.y) || framebufferScale.x <= 0 || framebufferScale.y <= 0)
+        return {};
+    if (resolution.IsAutomatic()) return {{}, available, CanvasPixelSize(available, framebufferScale)};
+
+    // The render target is fixed in physical pixels. Fit its logical rectangle
+    // into the panel, including when the framebuffer has a different DPI scale.
+    const ImVec2 logical(float(resolution.width) / framebufferScale.x,
+        float(resolution.height) / framebufferScale.y);
+    const float fit = std::min(available.x / logical.x, available.y / logical.y);
+    const ImVec2 size(logical.x * fit, logical.y * fit);
+    return {{(available.x - size.x) * 0.5f, (available.y - size.y) * 0.5f}, size,
+        {uint32_t(resolution.width), uint32_t(resolution.height)}};
+}
 
 struct CanvasInput {
     bool hovered = false;

@@ -9,11 +9,14 @@
 #include <stb_image.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 // Own the headless instance/device without the application's window setup.
@@ -45,7 +48,7 @@ public:
     std::string shaders;
     std::vector<labut2::Buffer> buffers;
     std::vector<labut2::ImageWithView> images;
-    static inline uint32_t validationErrors = 0;
+    static inline std::atomic_uint32_t validationErrors = 0;
     VkDebugUtilsMessengerEXT messenger{};
     static VKAPI_ATTR VkBool32 VKAPI_CALL Debug(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
         VkDebugUtilsMessageTypeFlagsEXT, const VkDebugUtilsMessengerCallbackDataEXT* data, void*) {
@@ -232,7 +235,29 @@ void RenderGeometry(Gpu& gpu, uint32_t size, const std::array<Target,3>& colors,
     }
     vkCmdEndRendering(gpu.command);
 }
+void TestRenderWorker() {
+    engine::RenderWorker worker;
+    Require(worker.TryStart(), "Could not start render worker");
+    bool propagated = false;
+    try {
+        auto failed = worker.Dispatch([] { throw std::runtime_error("recording failed"); });
+        failed.Wait();
+    } catch (const std::runtime_error& e) {
+        propagated = std::string(e.what()) == "recording failed";
+    }
+    Require(propagated, "Worker failure did not reach the frame owner");
+    std::thread::id first, second;
+    {
+        auto borrowed = worker.Dispatch([&] { first = std::this_thread::get_id(); });
+        // Even on an early return the ticket must join before its inputs expire.
+    }
+    worker.Dispatch([&] { second = std::this_thread::get_id(); }).Wait();
+    Require(first == second && first != std::this_thread::get_id(), "Worker did not recover or join");
+    std::cout << "PASS render worker exception propagation, reuse and implicit join\n";
+}
+
 void Tests(Gpu& gpu) {
+    TestRenderWorker();
     using namespace engine;
     Require(SelectMsaaSamples(8,1|2|4)==4,"Unsupported MSAA falls back to a supported level");
     Require(SelectMsaaSamples(3,1|2|4)==2,"Invalid sample count cannot reach Vulkan");
@@ -289,6 +314,8 @@ void Tests(Gpu& gpu) {
     uint32_t frame=0;
     bool hdrMode = false;
     bool portal = false;
+    const char* disable = std::getenv("STEER_DISABLE_PARALLEL_RECORDING");
+    const bool parallel = std::thread::hardware_concurrency() >= 4 && (!disable || std::strcmp(disable, "1"));
     glm::mat4 camera(1);
     std::vector<EngineMaterial> materials(2);
     float reactiveLevel = 0.f;
@@ -301,7 +328,12 @@ void Tests(Gpu& gpu) {
         taa.Prepare(gpu.context,gpu.allocator,frame%2,vp,p,opaque,skin,bones,colors[0].view,depth.view,{},
             hdrMode ? reactive.view : VK_NULL_HANDLE,materials,portal);
         auto pipe=GeometryPipeline(gpu,layout.handle,msaa.samples);
-        gpu.Begin(); RenderGeometry(gpu,size,colors,depth,msaa,pipe.handle,layout.handle,positions[0].buffer,indices[0].buffer,6,batches,vp,true,bones,hdrMode ? 10.f : 1.f,hdrMode ? .25f : 1.f);
+        gpu.Begin();
+        // Model a large static replay with one representative indirect draw.
+        auto motion = taa.QueueMotion(frame%2, geometry, geometry.drawStatic ? 128u : 0u);
+        const bool heavy = !portal && (geometry.drawStatic || opaque.size() >= 1024);
+        Require(bool(motion.commands) == (heavy && parallel), "Only large main views use secondary motion commands");
+        RenderGeometry(gpu,size,colors,depth,msaa,pipe.handle,layout.handle,positions[0].buffer,indices[0].buffer,6,batches,vp,true,bones,hdrMode ? 10.f : 1.f,hdrMode ? .25f : 1.f);
         if (hdrMode) {
             gpu.Barrier(reactive.image,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
             const VkClearColorValue value{reactiveLevel,0,0,0}; const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
@@ -309,7 +341,8 @@ void Tests(Gpu& gpu) {
             gpu.Barrier(reactive.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         }
         gpu.Barrier(depth.image,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,1,1,VK_IMAGE_ASPECT_DEPTH_BIT);
-        taa.Resolve(gpu.command,frame%2,colors[0].image,geometry,depth.image,nullptr,hdrMode ? reactive.image : VK_NULL_HANDLE,hdrMode);
+        taa.Resolve(gpu.command,frame%2,colors[0].image,geometry,depth.image,nullptr,hdrMode ? reactive.image : VK_NULL_HANDLE,hdrMode,"",false,&motion);
+        Require(!motion.commands, "Resolve consumes queued motion commands");
         gpu.Barrier(colors[0].image,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         gpu.Submit(); taa.Submitted(); ++frame; return gpu.Read(colors[0].image,size);
     };
@@ -363,10 +396,10 @@ void Tests(Gpu& gpu) {
     auto& indexPage=gpu.Buffer(sizeof(elements),VK_BUFFER_USAGE_INDEX_BUFFER_BIT,elements);
     indices.push_back(indexPage.BorrowSlice(3*sizeof(uint32_t)));
     indices.push_back(indexPage.BorrowSlice(9*sizeof(uint32_t)));
-    auto motionSequence = [&](uint32_t limit) {
+    auto motionSequence = [&](uint32_t limit, size_t count = 24) {
         geometry.maxDrawIndirectCount = limit;
         taa.ResetHistory();
-        std::vector<RenderBatch> draws(24, triangleBatch);
+        std::vector<RenderBatch> draws(count, triangleBatch);
         for (uint32_t i=0;i<draws.size();++i) {
             draws[i].entityId = 100 + i;
             draws[i].meshIndex = i < 16 ? 0 : 1 + (i % 2);
@@ -404,7 +437,9 @@ void Tests(Gpu& gpu) {
         };
         const auto reference=staticSequence();
         uint32_t staticDraws=0;
+        std::thread::id replayThread;
         geometry.drawStatic=[&](VkCommandBuffer cmd) {
+            replayThread = std::this_thread::get_id();
             const VkBuffer buffers[]{positions[0].buffer,transforms};
             const VkDeviceSize offsets[2]{};
             vkCmdBindVertexBuffers(cmd,0,2,buffers,offsets);
@@ -413,6 +448,7 @@ void Tests(Gpu& gpu) {
             ++staticDraws;
         };
         Require(staticSequence()==reference,"GPU static draw replay matches CPU motion under camera translation");
+        Require((replayThread != std::this_thread::get_id()) == parallel, "Static replay uses the selected recording thread");
         portal=true;
         Require(staticSequence()==reference && staticDraws==2,"Portal motion never replays main-view commands");
         portal=false; geometry.drawStatic={}; camera=glm::mat4(1);
@@ -427,6 +463,9 @@ void Tests(Gpu& gpu) {
         vkCmdDrawIndexedIndirect=original;
         Require(calls==15 && commands==27,"Motion commands coalesce consecutive instances and split at page and draw limits");
         Require(groupedMotion==directMotion,"Batched motion must match the direct fallback pixel-for-pixel");
+        // Three frames reuse the first worker pool after its slot has retired.
+        Require(motionSequence(2, 1024)==directMotion,"Large motion replay must preserve pixels across frame slot reuse");
+        std::cout<<"PASS motion command recording ("<<(parallel ? "worker" : "inline")<<"), pixel parity and slot reuse\n";
         taa.ResetHistory();
         std::vector<RenderBatch> mixed(17,triangleBatch);
         for (uint32_t i=0;i<16;++i) { mixed[i].entityId=100+i; mixed[i].transform[3][0]=10; }

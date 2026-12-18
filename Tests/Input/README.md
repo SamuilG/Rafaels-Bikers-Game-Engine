@@ -1,5 +1,16 @@
 # Mouse capture regression tests
 
+Native game-window resolution tests:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File Tests/Input/run-game-window-tests.ps1
+```
+
+These use a real hidden GLFW window and cover repeated resize, actual size queries,
+invalid/unsupported requests, OS size constraints, and placement on available monitors.
+They do not change the display's video mode. Game canvas geometry, DPI scaling and
+letterbox hit testing are covered by `Tests/EditorUI/run-game-resolution-tests.ps1`.
+
 Run from the repository root:
 
 ```powershell

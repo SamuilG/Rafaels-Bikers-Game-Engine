@@ -64,6 +64,23 @@ struct ObserveRigidDraws {
     void Reset() { apiCalls = commands = singles = 0; }
 };
 
+// Observe only the final graphics submit (waits for the acquired image).
+// RenderSystem joins its producer before returning to this test.
+struct ObserveFrameThread {
+    inline static PFN_vkQueueSubmit2 submit;
+    inline static std::thread::id submitter;
+    ObserveFrameThread() {
+        submitter = {};
+        submit = vkQueueSubmit2;
+        vkQueueSubmit2 = [](VkQueue queue, uint32_t n, const VkSubmitInfo2* info, VkFence fence) {
+            if (n == 1 && info->waitSemaphoreInfoCount && info->signalSemaphoreInfoCount && fence)
+                submitter = std::this_thread::get_id();
+            return submit(queue, n, info, fence);
+        };
+    }
+    ~ObserveFrameThread() { vkQueueSubmit2 = submit; }
+};
+
 void RunEditorRegression() {
         bool running=true;
         UserState state;
@@ -107,7 +124,10 @@ void RunEditorRegression() {
             .set<EntityStatus>({true,false});
         uint32_t presented=0;
         auto frame=[&]() {
-            glfwPollEvents(); scene.Update(1.f/60); renderer.Update(1.f/60);
+            glfwPollEvents();
+            renderer.BeginGameFrame();
+            scene.Update(1.f/60);
+            renderer.Update(1.f/60);
             if(renderer.HasPresentedFrame()) ++presented;
             Require(running,"Renderer stopped during anti-aliasing changes");
             const auto& graph = renderer.GetFrameGraph();
@@ -270,7 +290,16 @@ void RunEditorRegression() {
                     .set<WorldTransform>({matrix}).set<MeshComponent>({meshSlot})
                     .set<MaterialComponent>({asset->firstMaterial}).set<EntityStatus>({true, false}));
             }
-            for (int i = 0; i < 10; ++i) frame();
+            {
+                ObserveFrameThread observed;
+                for (int i = 0; i < 10; ++i) frame();
+                const char* disable = std::getenv("STEER_DISABLE_RENDER_THREAD");
+                const bool threaded = std::thread::hardware_concurrency() >= 4 && !(disable && *disable == '1');
+                Require(observed.submitter != std::thread::id{} &&
+                    (observed.submitter != std::this_thread::get_id()) == threaded, "Unexpected frame submission thread");
+                Require(scene.RigidRowsInspected() < parts.size(), "Revisited all unchanged static meshes");
+                std::cout << "PASS large scene submission on " << (threaded ? "render" : "platform") << " thread\n";
+            }
             const auto& stats = state.renderStats;
             if (stats.gpuTasks) {
                 const auto groups = parts.size() * lod.groups.size();

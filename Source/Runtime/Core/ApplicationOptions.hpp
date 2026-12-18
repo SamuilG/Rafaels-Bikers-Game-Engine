@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../Scene/GameScene.hpp"
+#include "../UserState/GameResolution.hpp"
 #include <functional>
 #include <memory>
 #include <string>
@@ -22,6 +23,7 @@ struct ApplicationOptions {
     std::function<std::unique_ptr<GameScene>()> createRuntimeScene;
     std::string windowTitle = "Steer Engine";
     std::string imguiIniPath;
+    GameResolution windowResolution; // Automatic retains the default standalone window size.
     bool editorAvailable = false;
     bool showEditorInitially = false;
     bool runtimeUiEnabled = false;
