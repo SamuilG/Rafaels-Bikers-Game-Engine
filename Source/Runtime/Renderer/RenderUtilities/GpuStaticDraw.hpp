@@ -44,6 +44,7 @@ class GpuStaticDraw {
     OcclusionPyramid mPyramid;
     std::vector<Frame> mFrames;
     std::shared_ptr<GpuStaticScene> mScene;
+    std::span<const RenderBatch> mCandidates;
     uint64_t mRevision = 0;
     uint32_t mMaxStorage = 0, mBudgetMiB = 0;
     VmaAllocator mAllocator = VK_NULL_HANDLE;
@@ -193,7 +194,7 @@ class GpuStaticDraw {
     }
 
 public:
-    void Invalidate() { mRevision = 0; mScene.reset(); }
+    void Invalidate() { mRevision = 0; mScene.reset(); mCandidates = {}; }
     void ReleaseMeshes(uint32_t first, size_t count) {
         if (!mScene || !count) return;
         for (const auto& source : mScene->sources) {
@@ -227,9 +228,13 @@ public:
     uint32_t ShadowSlot(const RenderBatch& b) const {
         if (!mScene || !b.isStatic || !b.castShadow || b.isSkinned || b.isPortalClone ||
             b.mainViewOnly || b.clipPlane != glm::vec4(0)) return UINT32_MAX;
-        const auto slot = mScene->SourceSlot(b);
-        if (slot == UINT32_MAX || (!mScene->live.empty() && mScene->live[slot] == UINT32_MAX)) return UINT32_MAX;
-        return slot;
+        // Build/Remap already validated the complete ID, mesh, material and
+        // transform. Only the exact borrowed snapshot row can reuse that
+        // result. HLOD proxies can share entity IDs but never that address.
+        const auto slot = mScene->Lookup(uint32_t(b.entityId));
+        if (slot == UINT32_MAX) return slot;
+        const auto live = mScene->live.empty() ? slot : mScene->live[slot];
+        return live < mCandidates.size() && &mCandidates[live] == &b ? slot : UINT32_MAX;
     }
 
     bool Prepare(const labut2::VulkanContext& context, const labut2::Allocator& allocator, VkCommandPool pool,
@@ -267,6 +272,7 @@ public:
                 mRevision = revision;
             }
             if (!mScene) return false;
+            mCandidates = candidates;
             // Only non-resident dynamic slots can disappear at the same
             // revision. GPU source indices and in-flight masks remain stable.
             if (mScene->resident.size() > candidates.size()) mScene->resident.resize(candidates.size());

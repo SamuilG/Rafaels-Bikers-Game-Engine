@@ -2113,6 +2113,65 @@ namespace engine {
                         0.5f * float(mSceneExtent.height) * focalScale, mState->render.hlodPixelError,
                         {portalEyes.data(), eyeCount});
                 }
+            }
+            const bool hasCheckpoint = frameRenderMode == view_mode::Default &&
+                (!mCheckpointReplica.rigid.empty() || !mCheckpointReplica.skinned.empty());
+            // The unjittered receiver slices include the temporal guard band.
+            // Their queries are independent of the spotlight and camera list.
+            std::array<DirectionalCasterVolume, kCascadeCount - 1> sunVolumes;
+            std::optional<RenderWorker::Ticket> sunJob;
+            if (indexedSun) {
+                static const bool separate = !std::getenv("STEER_DISABLE_SUN_CACHE");
+                static const bool fineCulling = !std::getenv("STEER_DISABLE_SUN_RECEIVERS");
+                portalShadowPass.separateStatic = separate;
+                portalShadowPass.staticRevision = mSceneManager->StaticDrawRevision();
+                const auto& shadow = sceneUniforms.directionalShadow;
+                for (size_t i = 0; i < sunVolumes.size(); ++i) {
+                    sunVolumes[i] = BuildDirectionalCasterVolume(sceneUniforms.lightVP[i], sceneUniforms.camera,
+                        sceneUniforms.projection, i ? sceneUniforms.cascadeSplits[i - 1] : 0.f,
+                        sceneUniforms.cascadeSplits[i], shadow.sampling.z, shadow.sampling.y,
+                        mShadowMap.resolution, {mSceneExtent.width, mSceneExtent.height});
+                }
+                const auto& fog = mState->render.volumetricLighting;
+                const float fogDistance = fog.enabled && fog.density > 0 && mState->render.path == RenderPath::Deferred
+                    ? std::clamp(fog.maxDistance, fog.kMinDistance, fog.kMaxDistance) : 0.f;
+                // The view may be jittered on the platform thread during this
+                // query. Capture a stable projection and keep the guard band.
+                const bool useReceivers = fineCulling && defaultMode && !portalTransition.active &&
+                    !hasCheckpoint && !restrictedPlayerView;
+                const auto gatherSun = [this, hlod, &sunVolumes, &temporalBones, skins = skinnedBatches, &portalShadowPass,
+                    &sunStats, useReceivers, fogDistance, view = sceneUniforms] {
+                    const auto& sampling = view.directionalShadow.sampling;
+                    for (size_t i = 0; i < sunVolumes.size(); ++i) {
+                        std::optional<DirectionalShadowReceivers> receivers;
+                        if (useReceivers && fogDistance < view.cascadeSplits[i]) {
+                            receivers.emplace(view.lightVP[i], view.camera, view.projection,
+                                i ? view.cascadeSplits[i - 1] : 0.f, view.cascadeSplits[i],
+                                sampling.z, sampling.y, mShadowMap.resolution,
+                                glm::uvec2(mSceneExtent.width, mSceneExtent.height), fogDistance);
+                            for (size_t j = 0; j < skins.size(); ++j) {
+                                const auto& batch = skins[j];
+                                if (batch.meshIndex >= mModel.meshes.size()) { receivers.reset(); break; }
+                                auto bones = std::span<const glm::mat4>(temporalBones);
+                                if (j + 1 < skins.size()) {
+                                    const auto next = skins[j + 1].boneBaseIndex;
+                                    if (next > batch.boneBaseIndex && next < bones.size()) bones = bones.first(next);
+                                }
+                                receivers->AddSkinned(batch, mModel.meshes[batch.meshIndex], bones);
+                            }
+                        }
+                        mSceneManager->GatherDirectionalCasters(sunVolumes[i], hlod, mMainShadowCasters[i], i,
+                            receivers ? &*receivers : nullptr, &sunStats.receiverCulled,
+                            separate ? &portalShadowPass.selections[i] : nullptr);
+                        sunStats.candidates += uint32_t(mMainShadowCasters[i].size());
+                    }
+                    sunStats.candidates += sunStats.receiverCulled;
+                };
+                if (mThreadedFrame && mSunWorker.TryStart()) sunJob.emplace(mSunWorker.Dispatch(gatherSun));
+                else gatherSun();
+                portalShadowPass.mainCasters = &mMainShadowCasters;
+            }
+            if (mSceneManager) {
                 const auto cameraFrustum = cullingEnabled
                     ? BuildFrustum(sceneUniforms.projCam, cullingMargin) : Frustum{};
                 // The spotlight is shared by every view. A sun cascade, including
@@ -2208,8 +2267,6 @@ namespace engine {
             [[maybe_unused]] const float portalScratchCoverage = scratchCoverage[0];
             [[maybe_unused]] const float portal2ScratchCoverage = scratchCoverage[1];
             const float checkpointAge = mState->effects.portalEffectTime - mCheckpointReplicaStartedAt;
-            const bool hasCheckpoint = frameRenderMode == view_mode::Default &&
-                (!mCheckpointReplica.rigid.empty() || !mCheckpointReplica.skinned.empty());
             if (hasCheckpoint) {
                 auto& pending = mCheckpointReplica.pendingParticles;
                 if (pending.valid() && pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
@@ -2224,61 +2281,6 @@ namespace engine {
             }
             if (parallelLighting) lightingJob.Wait();
             else prepareLighting(sceneUniforms);
-            // The unjittered receiver slices include the temporal guard band.
-            // Their queries are independent of the spotlight and camera list.
-            std::array<DirectionalCasterVolume, kCascadeCount - 1> sunVolumes;
-            std::optional<RenderWorker::Ticket> sunJob;
-            if (indexedSun) {
-                static const bool separate = !std::getenv("STEER_DISABLE_SUN_CACHE");
-                static const bool fineCulling = !std::getenv("STEER_DISABLE_SUN_RECEIVERS");
-                portalShadowPass.separateStatic = separate;
-                portalShadowPass.staticRevision = mSceneManager->StaticDrawRevision();
-                const auto& shadow = sceneUniforms.directionalShadow;
-                for (size_t i = 0; i < sunVolumes.size(); ++i) {
-                    sunVolumes[i] = BuildDirectionalCasterVolume(sceneUniforms.lightVP[i], sceneUniforms.camera,
-                        sceneUniforms.projection, i ? sceneUniforms.cascadeSplits[i - 1] : 0.f,
-                        sceneUniforms.cascadeSplits[i], shadow.sampling.z, shadow.sampling.y,
-                        mShadowMap.resolution, {mSceneExtent.width, mSceneExtent.height});
-                }
-                const auto& fog = mState->render.volumetricLighting;
-                const float fogDistance = fog.enabled && fog.density > 0 && mState->render.path == RenderPath::Deferred
-                    ? std::clamp(fog.maxDistance, fog.kMinDistance, fog.kMaxDistance) : 0.f;
-                // The view may be jittered on the platform thread during this
-                // query. Capture a stable projection and keep the guard band.
-                const bool useReceivers = fineCulling && defaultMode && !portalTransition.active &&
-                    !hasCheckpoint && !restrictedPlayerView;
-                const auto gatherSun = [this, hlod, &sunVolumes, &temporalBones, &skinnedBatches, &portalShadowPass,
-                    &sunStats, useReceivers, fogDistance, view = sceneUniforms] {
-                    const auto& sampling = view.directionalShadow.sampling;
-                    for (size_t i = 0; i < sunVolumes.size(); ++i) {
-                        std::optional<DirectionalShadowReceivers> receivers;
-                        if (useReceivers && fogDistance < view.cascadeSplits[i]) {
-                            receivers.emplace(view.lightVP[i], view.camera, view.projection,
-                                i ? view.cascadeSplits[i - 1] : 0.f, view.cascadeSplits[i],
-                                sampling.z, sampling.y, mShadowMap.resolution,
-                                glm::uvec2(mSceneExtent.width, mSceneExtent.height), fogDistance);
-                            for (size_t j = 0; j < skinnedBatches.size(); ++j) {
-                                const auto& batch = skinnedBatches[j];
-                                if (batch.meshIndex >= mModel.meshes.size()) { receivers.reset(); break; }
-                                auto bones = std::span<const glm::mat4>(temporalBones);
-                                if (j + 1 < skinnedBatches.size()) {
-                                    const auto next = skinnedBatches[j + 1].boneBaseIndex;
-                                    if (next > batch.boneBaseIndex && next < bones.size()) bones = bones.first(next);
-                                }
-                                receivers->AddSkinned(batch, mModel.meshes[batch.meshIndex], bones);
-                            }
-                        }
-                        mSceneManager->GatherDirectionalCasters(sunVolumes[i], hlod, mMainShadowCasters[i], i,
-                            receivers ? &*receivers : nullptr, &sunStats.receiverCulled,
-                            separate ? &portalShadowPass.selections[i] : nullptr);
-                        sunStats.candidates += uint32_t(mMainShadowCasters[i].size());
-                    }
-                    sunStats.candidates += sunStats.receiverCulled;
-                };
-                if (mThreadedFrame) sunJob.emplace(mRenderWorker.Dispatch(gatherSun));
-                else gatherSun();
-                portalShadowPass.mainCasters = &mMainShadowCasters;
-            }
             // Portal views have their own uniforms. Only defer the main view's
             // diffuse sky term once we know the replacement pass will run.
             const auto& probes = mState->render.ddgi;
@@ -4357,7 +4359,7 @@ namespace engine {
         bool       mRecreateSwapchain = false;
         std::size_t mFrameIndex = 0;
 
-        RenderWorker mRenderWorker;
+        RenderWorker mRenderWorker, mSunWorker;
         bool mThreadedFrame = false;
         UiCommandStream mUiCommands;
         lut::CommandPool    mCmdPool;

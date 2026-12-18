@@ -1017,11 +1017,16 @@ namespace engine {
                 query.receiverSlice = coverage->FrustumBounds();
                 query.receiverCache.revision = 0;
             }
-            mRigidSnapshot.index.VisitIf(replaced, [&](const RenderBounds& bounds) {
-                return IntersectsBounds(query.receiverSlice, bounds, 0.05f);
-            }, [&](size_t slot) {
-                if (!selection || batches[slot].isStatic) coverage->AddVisible(batches[slot].bounds);
-            }, &query.receiverCache);
+            if (batches.size() >= 2048) {
+                mRigidSnapshot.index.VisitReceiverClusters(query.receiverSlice,
+                    [&](const RenderBounds& bounds) { coverage->AddVisible(bounds); });
+            } else {
+                mRigidSnapshot.index.VisitIf(replaced, [&](const RenderBounds& bounds) {
+                    return IntersectsBounds(query.receiverSlice, bounds, 0.05f);
+                }, [&](size_t slot) {
+                    if (!selection || batches[slot].isStatic) coverage->AddVisible(batches[slot].bounds);
+                }, &query.receiverCache);
+            }
             if (hlod) for (const auto& proxy : hlod->proxies) coverage->Add(proxy.bounds);
         }
         const auto append = [&](const RenderBatch& batch) {
@@ -1038,7 +1043,7 @@ namespace engine {
             };
             mRigidSnapshot.index.VisitIf(replaced, intersects, [&](size_t slot) {
                 if (!selection || batches[slot].isStatic) classify(batches[slot]);
-            }, &query.cache);
+            }, &query.cache, [&](const RenderBounds& bounds) { return volume.Contains(bounds); });
             if (hlod) for (const auto& proxy : hlod->proxies)
                 if (intersects(proxy.bounds)) classify(proxy);
             if (!selection) return;
@@ -1058,7 +1063,11 @@ namespace engine {
             for (const auto slot : mRigidSnapshot.dynamicSlots)
                 if (active(slot)) receivers->Add(batches[slot].bounds);
         }
-        for (const auto* batch : query.pending) append(*batch);
+        // Most movers are already inside a building or terrain receiver
+        // footprint. Revisit rejected casters only if coverage expanded.
+        if (!query.pending.empty() && receivers && receivers->SameCoverage(*query.staticReceivers)) {
+            if (rejected) *rejected += static_cast<uint32_t>(query.pending.size());
+        } else for (const auto* batch : query.pending) append(*batch);
         for (const auto slot : mRigidSnapshot.dynamicSlots)
             if (active(slot) && intersects(batches[slot].bounds)) append(batches[slot]);
     }

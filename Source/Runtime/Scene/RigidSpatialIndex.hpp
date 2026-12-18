@@ -3,10 +3,12 @@
 #include "RenderBatch.hpp"
 #include <algorithm>
 #include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <numeric>
 #include <span>
+#include <type_traits>
 #include <vector>
 
 namespace engine {
@@ -119,6 +121,19 @@ public:
         VisitIf(replaced, [&](const RenderBounds& b) { return IntersectsBounds(frustum, b, padding); }, emit);
     }
 
+    // The receiver mask is conservative. One cluster box can stand in for
+    // all its source receivers, including GPU residents and replaced parts.
+    // Proxies and moving objects are also included at their actual bounds.
+    template<class Emit>
+    void VisitReceiverClusters(const Frustum& slice, Emit emit) const {
+        for (const auto& cluster : mClusters) {
+            if (cluster.begin == cluster.end || !IntersectsBounds(slice, cluster.bounds, 0.05f)) continue;
+            if (cluster.bounds.Valid()) emit(cluster.bounds);
+            else for (auto i = cluster.begin; i < cluster.end; ++i)
+                if (IntersectsBounds(slice, mBounds[i], 0.05f)) emit(mBounds[i]);
+        }
+    }
+
     struct QueryCache {
         std::vector<uint64_t> hits;
         uint64_t revision = 0;
@@ -126,8 +141,9 @@ public:
 
     // Cache only spatial membership. A stationary sun can reuse clean
     // clusters across frames, even when HLOD or material flags change.
-    template<class Intersects, class Emit>
-    void VisitIf(std::span<const uint8_t> replaced, Intersects intersects, Emit emit, QueryCache* cache = nullptr) {
+    template<class Intersects, class Emit, class Contains = std::nullptr_t>
+    void VisitIf(std::span<const uint8_t> replaced, Intersects intersects, Emit emit, QueryCache* cache = nullptr,
+        Contains contains = nullptr) {
         auto& hits = cache ? cache->hits : mHits;
         const uint64_t previous = cache ? cache->revision : 0;
         const auto words = (mOwner.size() + 63) / 64;
@@ -146,10 +162,12 @@ public:
                 }
             }
             if (!intersects(cluster.bounds)) continue;
+            bool inside = false;
+            if constexpr (!std::is_same_v<Contains, std::nullptr_t>) inside = contains(cluster.bounds);
             for (auto i = cluster.begin; i < cluster.end; ++i) {
                 const auto slot = mOrder[i];
                 if (!cache && !replaced.empty() && replaced[slot]) continue;
-                if (intersects(mBounds[i]))
+                if (inside || intersects(mBounds[i]))
                     hits[slot / 64] |= uint64_t(1) << (slot % 64);
             }
         }

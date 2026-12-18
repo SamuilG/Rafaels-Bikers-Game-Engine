@@ -137,6 +137,9 @@ public:
         if (mActive) for (size_t i = 0; i < mFarthest.size(); ++i)
             mFarthest[i] = std::max(mFarthest[i], other.mFarthest[i]);
     }
+    bool SameCoverage(const DirectionalShadowReceivers& other) const {
+        return mActive && other.mActive && mFarthest == other.mFarthest;
+    }
 
     bool Active() const { return mActive; }
     const Frustum& FrustumBounds() const { return mSlice; }
