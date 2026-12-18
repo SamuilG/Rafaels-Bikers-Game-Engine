@@ -15,6 +15,8 @@ struct HlodFrame {
     std::vector<RenderBatch> proxies;
     uint32_t cells = 0;
     uint32_t parts = 0;
+    // Changes whenever proxy placement or substitution membership is rebuilt.
+    uint64_t generation = 0;
 };
 
 class HlodSelection {

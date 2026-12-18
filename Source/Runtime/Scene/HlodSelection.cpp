@@ -154,6 +154,7 @@ const HlodFrame* HlodSelection::Select(std::span<const RenderBatch> candidates,
     }
     mRevision = cacheable ? sourceRevision : 0;
     mPrevious.swap(mSelected);
+    ++mFrame.generation;
     mFrame.cells = uint32_t(mPrevious.size());
     mFrame.parts = 0;
     mFrame.replaced.assign(candidates.size(), 0);
@@ -181,6 +182,9 @@ const HlodFrame* HlodSelection::Select(std::span<const RenderBatch> candidates,
                 auto& batch = mFrame.proxies[proxyCount++];
                 if (!refresh && batch.entityId == id && batch.meshIndex == mesh && batch.transform == placement) continue;
                 batch.meshIndex = mesh;
+                // Proxies have immutable geometry. Shadow history also checks
+                // their placement and membership every time the cut changes.
+                batch.isStatic = true;
                 batch.materialIndex = asset->firstMaterial + proxy.materialIndex;
                 batch.transform = placement;
                 batch.bounds = WorldBounds(proxy.bounds, placement);

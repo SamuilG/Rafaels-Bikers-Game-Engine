@@ -122,7 +122,7 @@ bool GpuStaticScene::Build(const labut2::VulkanContext& context, const labut2::A
         if (key < (1u << 22)) {
             if (key >= lookup.size()) lookup.resize(std::max(size_t(key) + 1, lookup.size() * 2), UINT32_MAX);
             lookup[key] = item.source;
-        }
+        } else sparseLookup[key] = item.source;
         layered |= materials[item.material].fromGltf && materials[item.material].imported.UsesLayers();
     }
 

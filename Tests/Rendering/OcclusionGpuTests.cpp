@@ -1,5 +1,6 @@
 #include "PbrGpuHarness.hpp"
 #include "Runtime/Renderer/RenderUtilities/OcclusionPyramid.hpp"
+#include "Runtime/Renderer/RenderUtilities/SunGpuDraw.hpp"
 #include <span>
 
 namespace {
@@ -347,6 +348,117 @@ void TestStreaming(Gpu& gpu, engine::OcclusionPyramid& pyramid, const labut2::Im
         "Multiple visible groups must accumulate weighted demand for one page");
 }
 
+void TestSunCascades(Gpu& gpu) {
+    VkPhysicalDeviceVulkan12Features vk12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    features.pNext = &vk12;
+    vkGetPhysicalDeviceFeatures2(gpu.context.physicalDevice, &features);
+    if (!vk12.drawIndirectCount || !vkCmdDrawIndexedIndirectCount) {
+        std::cout << "SKIP production sun culling (no indirect count support)\n";
+        return;
+    }
+    // Exercise production GPU task construction, immutable per-layer
+    // descriptors, statistics and camera scratch reuse in one submission.
+    constexpr uint32_t n = 2048, resolution = 128;
+    const VkExtent2D extent{resolution, resolution};
+    const auto image = gpu.Image(extent, VK_FORMAT_D32_SFLOAT, 3).image;
+    auto& cameraDepth = gpu.Image(extent, VK_FORMAT_D32_SFLOAT);
+    std::array<labut2::ImageView, 3> owners;
+    std::array<VkImageView, 3> views;
+    for (uint32_t i = 0; i < 3; ++i) {
+        VkImageViewCreateInfo v{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        v.image = image;
+        v.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        v.format = VK_FORMAT_D32_SFLOAT;
+        v.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, i, 1};
+        VK_CHECK(vkCreateImageView(gpu.context.device, &v, nullptr, &views[i]));
+        owners[i] = labut2::ImageView(gpu.context.device, views[i]);
+    }
+    EngineMesh mesh;
+    for (uint32_t y = 0; y <= 16; ++y) for (uint32_t x = 0; x <= 16; ++x) {
+        mesh.positions.emplace_back(x / 8.f - 1, y / 8.f - 1, .6f);
+        mesh.normals.emplace_back(0, 0, 1);
+        mesh.texcoords.emplace_back(x / 16.f, y / 16.f);
+        if (x && y) {
+            uint32_t a = uint32_t(mesh.positions.size()) - 19, b = a + 17;
+            mesh.indices.insert(mesh.indices.end(), {a, a + 1, b, b, a + 1, b + 1});
+        }
+    }
+    const EngineMaterial material{};
+    auto& buffer = gpu.Buffer(8192, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+    const std::span page(&buffer, 1);
+    const engine::RigidGeometry geometry{page, page, page, page, {&mesh, 1}};
+    std::vector<RenderBatch> candidates(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        auto& batch = candidates[i];
+        batch.entityId = i ? i : 0x1234f0000000ull;
+        batch.isStatic = true;
+        batch.transform = glm::mat4(1);
+        batch.bounds = {{0, 0, .6f}, {1, 1, 0}};
+    }
+    std::vector<uint8_t> slots(n, 1), mask(n, 1);
+    mask[5] = 0; // Camera sees exactly one slot, different from the sun.
+    engine::GpuStaticDraw camera;
+    engine::SunGpuDraw sun;
+    engine::RenderStatistics stats;
+    auto prepare = [&](uint64_t revision) {
+        Require(camera.Prepare(gpu.context, gpu.allocator, gpu.pool, 0, 1, extent, cameraDepth.view, geometry,
+            {&material, 1}, candidates, slots, mask, {}, revision, 0, 65535, stats, .25f, 0), "Camera preparation");
+        Require(sun.Prepare(gpu.context, gpu.allocator, camera, resolution, views), "Sun preparation");
+    };
+    prepare(1);
+    Require(camera.ShadowSlotCount() == n && camera.ShadowSlot(candidates[0]) == 0, "Sparse sun source slot");
+    auto changed = candidates[0];
+    changed.entityId += 1ull << 32;
+    Require(camera.ShadowSlot(changed) == UINT32_MAX, "Recycled sun source slot");
+    changed = candidates[1];
+    changed.transform[3].x = 5;
+    Require(camera.ShadowSlot(changed) == UINT32_MAX, "Edited sun transform");
+    changed = candidates[1];
+    changed.isStatic = false;
+    Require(camera.ShadowSlot(changed) == UINT32_MAX, "Dynamic caster cannot borrow a static slot");
+    const auto clear = [&](VkImageView view, float z) {
+        VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        attachment.imageView = view;
+        attachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        attachment.clearValue.depthStencil = {z, 0};
+        VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        rendering.renderArea.extent = extent;
+        rendering.layerCount = 1;
+        rendering.pDepthAttachment = &attachment;
+        vkCmdBeginRendering(gpu.command, &rendering);
+        vkCmdEndRendering(gpu.command);
+    };
+    gpu.Begin();
+    gpu.Barrier(image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, 1, 3, VK_IMAGE_ASPECT_DEPTH_BIT);
+    gpu.Barrier(cameraDepth.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, 1, 1, VK_IMAGE_ASPECT_DEPTH_BIT);
+    std::vector<uint8_t> selected(n);
+    for (uint32_t i = 0; i < 3; ++i) {
+        clear(views[i], i == 1 ? .25f : 1.f);
+        glm::mat4 matrix(1);
+        // Rotate 90 degrees so diagonal-only LOD estimates fail.
+        const float scale = i == 0 ? 16.f : .05f;
+        matrix[0] = {0, scale, 0, 0};
+        matrix[1] = {-scale, 0, 0, 0};
+        selected[i] = 1;
+        sun.Cull(gpu.command, i, matrix, image, selected);
+    }
+    clear(cameraDepth.view, 1.f);
+    camera.Cull(gpu.command, glm::mat4(1), 16.f, cameraDepth.image, cameraDepth.view);
+    gpu.Submit();
+    std::swap(candidates[0], candidates[2]);
+    prepare(2);
+    Require(camera.ShadowSlot(candidates[2]) == 0 && camera.ShadowSlot(candidates[0]) == 2, "Remapped source slots");
+    Require(sun.LastStats(0).draws == 1 && sun.LastStats(0).triangles == 512, "Near cascade retains detail");
+    Require(sun.LastStats(1).occluded == 2 && !sun.LastStats(1).draws, "Only middle cascade is occluded");
+    Require(sun.LastStats(2).draws == 3 && sun.LastStats(2).lodDraws == 3 &&
+        sun.LastStats(2).triangles < 3 * 512, "Far cascade orthographic cluster cut");
+    Require(stats.gpuDraws == 1 && stats.gpuTriangles == 512, "Camera feedback independent of all cascades");
+    std::cout << "PASS sun cascade masks, light-space Hi-Z, orthographic LOD and camera scratch reuse\n";
+}
+
 void TestSize(Gpu& gpu, engine::OcclusionPyramid& pyramid, VkExtent2D size, bool bindDepth = false) {
     const auto [w, h] = size;
     auto& depth = gpu.Image(size, VK_FORMAT_D32_SFLOAT);
@@ -427,6 +539,7 @@ int main(int argc, char** argv) {
             TestSize(gpu, pyramid, {1023, 513}, true);
             TestSize(gpu, pyramid, {1920, 1080});
             TestSize(gpu, pyramid, {2560, 1440});
+            TestSunCascades(gpu);
         }
         Require(!Gpu::validationErrors, "Vulkan validation errors");
     } catch (const std::exception& error) {

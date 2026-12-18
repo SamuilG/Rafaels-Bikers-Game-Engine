@@ -31,7 +31,7 @@ ApplicationOptions CreateOptions(const ProjectDescriptor& project, bool editor, 
         "ui/Win.ui.json", "ui/RespawnPrompt.ui.json", "Sounds/BikeChain.mp3" }) {
         const auto path = project.assetRoot / relative;
         if (!std::filesystem::is_regular_file(path))
-            throw std::runtime_error("Bikers project asset is missing: " + path.string());
+            throw std::runtime_error("Bikers project asset is missing: " + ProjectPathText(path));
     }
 
     ApplicationOptions options;

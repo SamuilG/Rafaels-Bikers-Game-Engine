@@ -6,6 +6,13 @@
 
 namespace engine {
 
+// A stable prefix is consumed by the static depth pass. The tail contains
+// movers and any additional shadows needed only by this frame's receivers.
+struct SunCasterSelection {
+    uint64_t generation = 0;
+    size_t staticCount = 0;
+};
+
 // The shadow map fits a sphere around the camera slice. Only the slice swept
 // towards the light can shadow visible receivers. This includes off-screen
 // buildings, even when none of their geometry is inside the camera frustum.

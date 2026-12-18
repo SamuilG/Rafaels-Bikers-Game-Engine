@@ -12,6 +12,24 @@ struct EditorSceneEntry {
     std::string name;
 };
 
+struct GamePackageRequest {
+    std::string sceneId;
+    std::string name;
+    std::string outputDirectory;
+    bool zip = true;
+    bool reusePlayer = false;
+};
+
+struct GamePackageStatus {
+    enum Step { Failed = -1, Idle, Reading, Building, Staging, Validating, Archiving, Complete };
+    Step step = Idle;
+    std::string error;
+    std::string output;
+    std::string executable;
+    std::string log;
+    bool Running() const { return step > Idle && step < Complete; }
+};
+
 struct EditorRecentProject {
     std::string path;
     std::string name;
@@ -46,6 +64,11 @@ struct EditorProjectActions {
     std::function<std::string()> setStartupScene;
     std::function<void()> closeProject;
     std::function<std::string()> runProject;
+    std::string packageDirectory;
+    std::function<void(const GamePackageRequest&)> packageGame;
+    std::function<const GamePackageStatus&()> packageStatus;
+    std::function<std::string()> choosePackageDirectory;
+    std::function<void(const std::string&)> showPackagePath;
 };
 
 } // namespace engine

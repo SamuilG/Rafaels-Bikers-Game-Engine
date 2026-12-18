@@ -8,9 +8,11 @@
 
 namespace engine {
 
-// Main view only. Reuse the same indirect ranges for G-buffer and motion.
+// The main camera cut feeds G-buffer and motion. Earlier sun cascades may
+// borrow this slot's indirect scratch, with their own masks and depth.
 // No CPU wait for visibility: counters are sampled after the slot fence.
 class GpuStaticDraw {
+    friend class SunGpuDraw;
     struct Camera {
         glm::mat4 viewProjection;
         glm::vec2 extent;
@@ -32,7 +34,7 @@ class GpuStaticDraw {
         void* mask = nullptr;
         void* result = nullptr;
         void* upload = nullptr;
-        bool submitted = false, hasFeedback = false;
+        bool submitted = false, hasFeedback = false, borrowed = false;
     };
     using Command = VkDrawIndexedIndirectCommand;
     labut2::DescriptorSetLayout mSetLayout;
@@ -96,6 +98,13 @@ class GpuStaticDraw {
         VkPipeline pipeline{};
         Check(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &create, nullptr, &pipeline));
         mPipeline = labut2::Pipeline(device, pipeline);
+        mPool = CreatePool(device, slots);
+        mFrames.resize(slots);
+        for (auto& f : mFrames) f.set = labut2::alloc_desc_set(context, mPool.handle, set);
+        return true;
+    }
+
+    static labut2::DescriptorPool CreatePool(VkDevice device, uint32_t slots) {
         VkDescriptorPoolSize sizes[]{{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4 * slots},
             {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, slots}};
         VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -104,31 +113,34 @@ class GpuStaticDraw {
         poolInfo.pPoolSizes = sizes;
         VkDescriptorPool pool{};
         Check(vkCreateDescriptorPool(device, &poolInfo, nullptr, &pool));
-        mPool = labut2::DescriptorPool(device, pool);
-        mFrames.resize(slots);
-        for (auto& f : mFrames) f.set = labut2::alloc_desc_set(context, pool, set);
-        return true;
+        return labut2::DescriptorPool(device, pool);
+    }
+
+    static labut2::Buffer Mapped(const labut2::Allocator& allocator, VkDeviceSize size, VkBufferUsageFlags usage,
+                                  VmaAllocationCreateFlags access, void*& data) {
+        auto buffer = labut2::create_buffer(allocator, size, usage, access | VMA_ALLOCATION_CREATE_MAPPED_BIT);
+        VmaAllocationInfo info{};
+        vmaGetAllocationInfo(allocator.allocator, buffer.allocation, &info);
+        data = info.pMappedData;
+        if (!data) throw labut2::Error("Cannot map GPU culling buffer");
+        return buffer;
+    }
+
+    VkDeviceSize SelectionBytes() const {
+        return mScene->FeedbackBytes() + ((mScene->sources.size() + 3) & ~size_t(3));
     }
 
     void Bind(const labut2::Allocator& allocator, VkDevice device, Frame& f) {
         if (f.scene != mScene) {
-            const auto mapped = [&](VkDeviceSize size, VkBufferUsageFlags usage, VmaAllocationCreateFlags access, void*& data) {
-                auto buffer = labut2::create_buffer(allocator, size, usage, access | VMA_ALLOCATION_CREATE_MAPPED_BIT);
-                VmaAllocationInfo info{};
-                vmaGetAllocationInfo(allocator.allocator, buffer.allocation, &info);
-                data = info.pMappedData;
-                if (!data) throw labut2::Error("Cannot map GPU culling buffer");
-                return buffer;
-            };
             const auto feedback = mScene->FeedbackBytes();
-            f.selection = mapped(feedback + ((mScene->sources.size() + 3) & ~size_t(3)), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+            f.selection = Mapped(allocator, SelectionBytes(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                 VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT, f.mask);
-            f.readback = mapped(sizeof(Stats) + feedback, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            f.readback = Mapped(allocator, sizeof(Stats) + feedback, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                 VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT, f.result);
             f.staging = {};
             f.upload = nullptr;
             if (mScene->pagePool)
-                f.staging = mapped(mScene->pagePool->MaxUploads() * ClusterPagePool::PageBytes,
+                f.staging = Mapped(allocator, mScene->pagePool->MaxUploads() * ClusterPagePool::PageBytes,
                     VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT, f.upload);
             constexpr auto indirect = VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
             f.commands = labut2::create_buffer(allocator, mScene->taskCount * sizeof(Command), indirect, 0, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
@@ -137,14 +149,19 @@ class GpuStaticDraw {
             f.scene = mScene;
         }
         f.pyramid = mPyramid.View();
-        VkDescriptorBufferInfo buffers[]{{mScene->tasks.buffer, 0, VK_WHOLE_SIZE}, {f.selection.buffer, 0, VK_WHOLE_SIZE},
+        BindSet(device, f, f.set, f.selection.buffer, mPyramid);
+    }
+
+    void BindSet(VkDevice device, const Frame& f, VkDescriptorSet set, VkBuffer selection,
+                 const OcclusionPyramid& pyramid) const {
+        VkDescriptorBufferInfo buffers[]{{mScene->tasks.buffer, 0, VK_WHOLE_SIZE}, {selection, 0, VK_WHOLE_SIZE},
             {f.commands.buffer, 0, VK_WHOLE_SIZE}, {f.counters.buffer, 0, VK_WHOLE_SIZE}};
-        VkDescriptorImageInfo image{mPyramid.Sampler(), f.pyramid, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkDescriptorImageInfo image{pyramid.Sampler(), pyramid.View(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkWriteDescriptorSet writes[5]{};
         for (uint32_t i = 0; i < 4; ++i)
-            writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, f.set, i, 0, 1,
+            writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, i, 0, 1,
                 VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &buffers[i]};
-        writes[4] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, f.set, 4, 0, 1,
+        writes[4] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 4, 0, 1,
             VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &image};
         vkUpdateDescriptorSets(device, 5, writes, 0, nullptr);
     }
@@ -164,7 +181,7 @@ class GpuStaticDraw {
             regions[i] = {i * bytes, uploads[i].firstIndex * sizeof(uint32_t), bytes};
 
         // The pool is shared by all frame slots on the graphics queue.
-        // Finish earlier G-buffer AND motion index fetches before reuse.
+        // Finish earlier shadow, G-buffer and motion index fetches before reuse.
         // This frame's table can only be consumed after recording the copy.
         const auto target = mScene->partitionIndices.buffer;
         constexpr auto read = VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT;
@@ -206,6 +223,14 @@ public:
     bool HasScene() const { return bool(mScene); }
     uint32_t StreamBudget() const { return mBudgetMiB; }
     bool LodEnabled() const { return mPixelError > 0.f; }
+    size_t ShadowSlotCount() const { return mScene ? mScene->sources.size() : 0; }
+    uint32_t ShadowSlot(const RenderBatch& b) const {
+        if (!mScene || !b.isStatic || !b.castShadow || b.isSkinned || b.isPortalClone ||
+            b.mainViewOnly || b.clipPlane != glm::vec4(0)) return UINT32_MAX;
+        const auto slot = mScene->SourceSlot(b);
+        if (slot == UINT32_MAX || (!mScene->live.empty() && mScene->live[slot] == UINT32_MAX)) return UINT32_MAX;
+        return slot;
+    }
 
     bool Prepare(const labut2::VulkanContext& context, const labut2::Allocator& allocator, VkCommandPool pool,
         size_t slot, size_t slots, VkExtent2D extent, VkImageView depth, const RigidGeometry& geometry,
@@ -269,7 +294,7 @@ public:
                 stats.gpuLodTriangles = result.lodTriangles;
                 stats.clusterStream.pageMisses = result.pageMisses;
             }
-            f.submitted = false;
+            f.submitted = f.borrowed = false;
             if (f.scene != mScene || f.pyramid != mPyramid.View()) Bind(allocator, context.device, f);
             // The HLOD selection is indexed by source slot. Never re-sort,
             // re-upload transforms or rebuild meshlets on an HLOD boundary.
@@ -296,26 +321,47 @@ public:
     // speculative culling across camera cuts.
     void Cull(VkCommandBuffer cmd, const glm::mat4& viewProjection, float projectionY, VkImage depth, VkImageView view) {
         auto& f = mFrames[mSlot];
-        constexpr auto compute = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-        constexpr auto tests = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
-        constexpr auto write = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-        constexpr auto attached = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-        constexpr auto sampled = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-        constexpr VkImageSubresourceRange range{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
         if (mScene->pagePool) Stream(cmd, f);
-        Check(vmaFlushAllocation(mAllocator, f.selection.allocation, 0, VK_WHOLE_SIZE));
-        vkCmdFillBuffer(cmd, f.counters.buffer, 0, VK_WHOLE_SIZE, 0);
-        labut2::image_barrier(cmd, depth, tests, write, attached, compute, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, sampled, range);
-        mPyramid.Record(cmd, view);
-        labut2::buffer_barrier(cmd, f.counters.buffer, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-            compute, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, mPipeline.handle);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, mLayout.handle, 0, 1, &f.set, 0, nullptr);
         // Use the unjittered focal length for LOD and the actual jittered
         // matrix for the visibility test. The two passes share one cut.
         const auto count = mPixelError > 0.f ? mScene->taskCount : mScene->leafCount;
         Camera camera{viewProjection, {float(mExtent.width), float(mExtent.height)}, mPadding, count,
             0.5f * float(mExtent.height) * std::abs(projectionY), mPixelError, mScene->leafCount, mScene->Pages()};
+        Dispatch(cmd, camera, depth, view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, 0,
+            mPyramid, f.set, f.selection.allocation, f.readback.buffer, sizeof(Stats) + mScene->FeedbackBytes());
+        f.submitted = true;
+    }
+
+private:
+    void Dispatch(VkCommandBuffer cmd, const Camera& camera, VkImage depth, VkImageView view,
+                  VkImageLayout attached, uint32_t layer, OcclusionPyramid& pyramid, VkDescriptorSet set,
+                  VmaAllocation selection, VkBuffer readback, VkDeviceSize resultBytes) {
+        auto& f = mFrames[mSlot];
+        constexpr auto compute = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        constexpr auto tests = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+        constexpr auto write = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        constexpr auto sampled = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        const VkImageSubresourceRange range{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, layer, 1};
+        Check(vmaFlushAllocation(mAllocator, selection, 0, VK_WHOLE_SIZE));
+        if (f.borrowed) {
+            // Finish the preceding sun draw and statistics copy before
+            // either indirect buffer is reused for another cut in this slot.
+            constexpr auto indirect = VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT;
+            constexpr auto transfer = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+            constexpr auto reads = VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
+            constexpr auto writes = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+            labut2::buffer_barrier(cmd, f.commands.buffer, indirect | compute, reads | writes, compute, writes);
+            labut2::buffer_barrier(cmd, f.counters.buffer, indirect | compute | transfer,
+                reads | writes | VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                transfer, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        }
+        vkCmdFillBuffer(cmd, f.counters.buffer, 0, VK_WHOLE_SIZE, 0);
+        labut2::image_barrier(cmd, depth, tests, write, attached, compute, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, sampled, range);
+        pyramid.Record(cmd, view);
+        labut2::buffer_barrier(cmd, f.counters.buffer, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+            compute, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, mPipeline.handle);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, mLayout.handle, 0, 1, &set, 0, nullptr);
         vkCmdPushConstants(cmd, mLayout.handle, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(camera), &camera);
         vkCmdDispatch(cmd, (camera.count + 63) / 64, 1, 1);
         labut2::buffer_barrier(cmd, f.commands.buffer, compute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
@@ -324,16 +370,16 @@ public:
             VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
             VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
             VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT);
-        const VkBufferCopy copy{0, 0, sizeof(Stats) + mScene->FeedbackBytes()};
-        vkCmdCopyBuffer(cmd, f.counters.buffer, f.readback.buffer, 1, &copy);
-        labut2::buffer_barrier(cmd, f.readback.buffer, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+        const VkBufferCopy copy{0, 0, resultBytes};
+        vkCmdCopyBuffer(cmd, f.counters.buffer, readback, 1, &copy);
+        labut2::buffer_barrier(cmd, readback, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
             VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
         labut2::image_barrier(cmd, depth, compute, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, sampled,
             tests, write | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT, attached, range);
-        f.submitted = true;
     }
 
-    template<bool Motion, class BindMaterial>
+public:
+    template<bool Motion, bool Shadow = false, class BindMaterial>
     void Draw(VkCommandBuffer cmd, const RigidGeometry& geometry, BindMaterial bindMaterial) const {
         const auto& f = mFrames[mSlot];
         const auto instances = mScene->transforms.buffer;
@@ -346,8 +392,8 @@ public:
                 if (material != run.material) bindMaterial(material = run.material);
             }
             const VkBuffer buffers[]{geometry.positions[mesh].buffer, Motion ? instances : geometry.texCoords[mesh].buffer,
-                geometry.normals[mesh].buffer, instances};
-            vkCmdBindVertexBuffers(cmd, 0, Motion ? 2 : 4, buffers, zeros);
+                Shadow ? instances : geometry.normals[mesh].buffer, instances};
+            vkCmdBindVertexBuffers(cmd, 0, Motion ? 2 : Shadow ? 3 : 4, buffers, zeros);
             vkCmdBindIndexBuffer(cmd, run.partitioned ? mScene->partitionIndices.buffer : geometry.indices[mesh].buffer,
                 0, VK_INDEX_TYPE_UINT32);
             vkCmdDrawIndexedIndirectCount(cmd, f.commands.buffer, run.first * sizeof(Command), f.counters.buffer,

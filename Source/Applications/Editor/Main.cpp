@@ -1,6 +1,7 @@
 #include "../ApplicationPaths.hpp"
 #include "RecentProjects.hpp"
 #include "SceneWorkspace.hpp"
+#include "GamePackager.hpp"
 #include "Runtime/Core/Application.hpp"
 #include "Runtime/Project/ProjectDescriptor.hpp"
 #include "Runtime/Project/EditorProjectActions.hpp"
@@ -85,6 +86,7 @@ int main(int argc, char** argv) try {
     const auto exampleProject = engineDirectory / "Projects/Bikers/Bikers.steerproj";
 #ifdef _WIN32
     const auto demoExecutable = executable.parent_path() / "Demo.exe";
+    engine::apps::GamePackager packager(engineDirectory);
 #else
     const auto demoExecutable = executable.parent_path() / "Demo";
 #endif
@@ -119,6 +121,9 @@ int main(int argc, char** argv) try {
             if (configureContent) configureContent(renderer);
             engine::EditorProjectActions actions;
             workspace.Configure(actions, renderer, next, fs::current_path() / "Assets", ProjectOptions);
+#ifdef _WIN32
+            packager.Configure(actions, currentProject);
+#endif
             if (fs::is_regular_file(exampleProject)) actions.exampleProjectFile = engine::ProjectPathText(exampleProject);
             actions.listRecentProjects = [&] { return history.Projects(); };
             actions.openProject = [&](const std::string& path, const std::string& sceneId) -> std::string {

@@ -25,9 +25,24 @@ public:
         if (extent.width != mNative.width || extent.height != mNative.height) {
             CreateLevels(allocator, extent);
             mNative = extent;
-            mDepth = VK_NULL_HANDLE;
+            mDepths = {};
         }
-        if (depth && depth != mDepth) BindDepth(depth);
+        if (depth && depth != mDepths[0]) BindDepth(depth);
+        return true;
+    }
+
+    // A directional shadow array has three equal-size depth sources. The
+    // reduction only differs at mip zero. Pre-bind one immutable set per
+    // source so we can reuse the entire pyramid within a submission.
+    bool ConfigureLayers(const labut2::VulkanContext& context, const labut2::Allocator& allocator,
+                         VkExtent2D extent, const std::array<VkImageView, 3>& depths) {
+        for (auto view : depths) if (!view) return false;
+        if (!Configure(context, allocator, extent, depths[0])) return false;
+        for (size_t i = 1; i < depths.size(); ++i) {
+            if (depths[i] == mDepths[i]) continue;
+            BindLevel(mSets[kLevels + i - 1], 0, depths[i]);
+            mDepths[i] = depths[i];
+        }
         return true;
     }
 
@@ -38,9 +53,15 @@ public:
     // The caller transitions the current D32 attachment to depth-read-only
     // for compute sampling. View() is shader-read-only for compute on return.
     void Record(VkCommandBuffer cmd, VkImageView depth) {
-        if (!mPyramid.image || !depth || (mDepth && mDepth != depth))
+        if (!mPyramid.image || !depth)
             throw labut2::Error("Configure the occlusion pyramid before changing depth attachments");
-        if (!mDepth) BindDepth(depth); // First use only. Never mutate a pending set.
+        if (!mDepths[0]) BindDepth(depth); // First use only. Never mutate a pending set.
+        VkDescriptorSet first = mSets[0];
+        if (mDepths[0] != depth) {
+            if (depth == mDepths[1]) first = mSets[kLevels];
+            else if (depth == mDepths[2]) first = mSets[kLevels + 1];
+            else throw labut2::Error("Unbound occlusion depth attachment");
+        }
 
         constexpr auto compute = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
         constexpr auto read = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
@@ -51,7 +72,7 @@ public:
             compute, write, VK_IMAGE_LAYOUT_GENERAL, {VK_IMAGE_ASPECT_COLOR_BIT, 0, kLevels, 0, 1});
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, mReduce.handle);
         for (uint32_t i = 0; i < kLevels; ++i) {
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, mLayout.handle, 0, 1, &mSets[i], 0, nullptr);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, mLayout.handle, 0, 1, i ? &mSets[i] : &first, 0, nullptr);
             vkCmdPushConstants(cmd, mLayout.handle, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(i), &i);
             vkCmdDispatch(cmd, ((mBase.width >> i) + 7) / 8, ((mBase.height >> i) + 7) / 8, 1);
             labut2::image_barrier(cmd, mPyramid.image, compute, write, VK_IMAGE_LAYOUT_GENERAL,
@@ -61,6 +82,7 @@ public:
 
 private:
     static constexpr uint32_t kLevels = 6; // 4, 8, 16, 32, 64, 128 native pixels.
+    static constexpr uint32_t kSets = kLevels + 2;
     static constexpr auto kFormat = VK_FORMAT_R32_SFLOAT;
     static constexpr auto kSampled = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
@@ -116,10 +138,10 @@ private:
 
         // The engine's general descriptor pool does not include storage images.
         constexpr VkDescriptorPoolSize sizes[]{
-            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kLevels}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kLevels}
+            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSets}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kSets}
         };
         VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        poolInfo.maxSets = kLevels;
+        poolInfo.maxSets = kSets;
         poolInfo.poolSizeCount = uint32_t(std::size(sizes));
         poolInfo.pPoolSizes = sizes;
         VkDescriptorPool pool{};
@@ -184,24 +206,26 @@ private:
         mViews = std::move(levels);
     }
 
+    void BindLevel(VkDescriptorSet set, uint32_t i, VkImageView depth) {
+        const VkDescriptorImageInfo source{mSampler.handle, i ? mViews[i - 1].handle : depth,
+            i ? kSampled : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+        const VkDescriptorImageInfo output{VK_NULL_HANDLE, mViews[i].handle, VK_IMAGE_LAYOUT_GENERAL};
+        const VkWriteDescriptorSet writes[]{
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 1,
+                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &source},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 1, 0, 1,
+                VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &output}
+        };
+        vkUpdateDescriptorSets(mDevice, uint32_t(std::size(writes)), writes, 0, nullptr);
+    }
+
     void BindDepth(VkImageView depth) {
-        for (uint32_t i = 0; i < kLevels; ++i) {
-            const VkDescriptorImageInfo source{mSampler.handle, i ? mViews[i - 1].handle : depth,
-                i ? kSampled : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
-            const VkDescriptorImageInfo output{VK_NULL_HANDLE, mViews[i].handle, VK_IMAGE_LAYOUT_GENERAL};
-            const VkWriteDescriptorSet writes[]{
-                {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, mSets[i], 0, 0, 1,
-                    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &source},
-                {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, mSets[i], 1, 0, 1,
-                    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &output}
-            };
-            vkUpdateDescriptorSets(mDevice, uint32_t(std::size(writes)), writes, 0, nullptr);
-        }
-        mDepth = depth;
+        for (uint32_t i = 0; i < kLevels; ++i) BindLevel(mSets[i], i, depth);
+        mDepths[0] = depth;
     }
 
     VkDevice mDevice{};
-    VkImageView mDepth{};
+    std::array<VkImageView, 3> mDepths{};
     VkExtent2D mNative{}, mBase{};
     labut2::ImageWithView mPyramid;
     std::array<labut2::ImageView, kLevels> mViews;
@@ -210,7 +234,7 @@ private:
     labut2::PipelineLayout mLayout;
     labut2::Pipeline mReduce;
     labut2::DescriptorPool mPool;
-    std::array<VkDescriptorSet, kLevels> mSets{};
+    std::array<VkDescriptorSet, kSets> mSets{};
 };
 
 } // namespace engine

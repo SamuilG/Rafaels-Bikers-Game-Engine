@@ -1,6 +1,7 @@
 #include "rendering.hpp"
 #include "DeferredRendering.hpp"
 #include "GpuStaticDraw.hpp"
+#include "SunGpuDraw.hpp"
 #include "SceneComposition.hpp"
 #include "Bloom.hpp"
 #include "EyeAdaptationMeter.hpp"
@@ -888,14 +889,17 @@ void record_commands(
 			VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
 			VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, range);
 	};
+	enum class ShadowPhase { Complete, Static, Overlay };
 	auto renderShadowLayers = [&](const glsl::SceneUniform& shadowSceneUniform,
-		VkImageSubresourceRange range, VkImageLayout previousLayout, std::span<const ShadowLayerHistory> layers = {}) {
+		VkImageSubresourceRange range, VkImageLayout previousLayout, std::span<const ShadowLayerHistory> layers = {},
+		ShadowPhase phase = ShadowPhase::Complete) {
+		const bool overlay = phase == ShadowPhase::Overlay;
 		const VkPipelineStageFlags2 shadowOldStage =
-			(previousLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+			(overlay || previousLayout == VK_IMAGE_LAYOUT_UNDEFINED)
 			? VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT
 			: VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
 		const VkAccessFlags2 shadowOldAccess =
-			(previousLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+			(overlay || previousLayout == VK_IMAGE_LAYOUT_UNDEFINED)
 			? VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT
 			: VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
 
@@ -916,7 +920,7 @@ void record_commands(
 			VkImageView currentLayerView = aShadows.layerViews[i].handle;
 			if (graph) {
 				graph.Pass(i == kSpotShadowLayer ? "Shared spotlight shadow"
-					: std::string(graphView) + " shadow layer " + std::to_string(i), "Shadow");
+					: std::string(graphView) + (overlay ? " dynamic shadow layer " : " shadow layer ") + std::to_string(i), "Shadow");
 				graph.Viewport(shadowExtent);
 				graph.Use(aShadowMap.image, GraphAccess::Depth, i);
 			}
@@ -925,7 +929,7 @@ void record_commands(
 			shadowDepthInfo.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
 			shadowDepthInfo.imageView = currentLayerView;
 			shadowDepthInfo.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-			shadowDepthInfo.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+			shadowDepthInfo.loadOp = overlay ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
 			shadowDepthInfo.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 			shadowDepthInfo.clearValue.depthStencil = { 1.f, 0 };
 
@@ -966,15 +970,24 @@ void record_commands(
 				vkCmdDrawIndexed(aCmdBuff, draw.indexCount, 1, 0, 0, 0);
 			};
 			const auto* selected = layers.empty() ? nullptr : &layers[i - range.baseArrayLayer];
-			if (selected && aInstancing && aInstancing->shadow && aInstancing->stream.Fits(selected->casters.size())) {
-				aInstancing->stream.Draw<true>(aCmdBuff, aInstancing->shadow, geometry, selected->casters,
-					[&](const auto& draw) { return shadowSceneUniform.lightVP[i] * draw.transform; },
-					[&](uint32_t material) {
-						vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout,
-							1, 1, &aMaterialDescriptors[material], 0, nullptr);
-					});
-			} else if (selected) {
-				for (const auto& draw : selected->casters) drawRigid(draw);
+			const auto bindMaterial = [&](uint32_t material) {
+				vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout,
+					1, 1, &aMaterialDescriptors[material], 0, nullptr);
+			};
+			const auto drawList = [&](const auto& draws) {
+				if (draws.empty()) return;
+				if (aInstancing && aInstancing->shadow && aInstancing->stream.Fits(draws.size())) {
+					aInstancing->stream.Draw<true>(aCmdBuff, aInstancing->shadow, geometry, draws,
+						[&](const auto& draw) { return shadowSceneUniform.lightVP[i] * draw.transform; }, bindMaterial);
+				} else {
+					vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aShadowPipe);
+					boundMaterial = VK_NULL_HANDLE;
+					for (const auto& draw : draws) drawRigid(draw);
+				}
+			};
+			if (selected) {
+				if (!overlay) drawList(selected->casters);
+				if (phase != ShadowPhase::Static) drawList(selected->moving);
 			} else {
 				const auto lightFrustum = engine::BuildFrustum(shadowSceneUniform.lightVP[i]);
 				for (const auto& batch : aShadowBatches)
@@ -983,7 +996,7 @@ void record_commands(
 
 			// Skinned preparation is unculled and reuses the uploaded bone slices.
 			// Portal clones are visual duplicates and do not cast a second shadow.
-			if (skinnedShadowAvailable)
+			if (skinnedShadowAvailable && phase != ShadowPhase::Static)
 			{
 				const VkDeviceSize kZeroOffset = 0;
 				struct ShadowSkinnedPC {
@@ -1026,6 +1039,30 @@ void record_commands(
 			}
 
 			vkCmdEndRendering(aCmdBuff);
+			if (!overlay && selected && !selected->gpuMask.empty()) {
+				// Build Hi-Z from this cascade's actual occluders. The camera's
+				// depth and visibility masks cannot reject off-screen casters.
+				if (graph) {
+					graph.Pass("Sun Hi-Z + cluster culling " + std::to_string(i), "Compute");
+					graph.Use(aShadowMap.image, GraphAccess::Sample, i);
+				}
+				const auto& lightVP = shadowSceneUniform.lightVP[i];
+				aPortalShadows->gpu->Cull(aCmdBuff, i, lightVP, aShadowMap.image, selected->gpuMask);
+				if (graph) {
+					graph.Pass("Sun cluster depth " + std::to_string(i), "Shadow");
+					graph.Viewport(shadowExtent);
+					graph.Use(aShadowMap.image, GraphAccess::Depth, i);
+				}
+				shadowDepthInfo.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+				vkCmdBeginRendering(aCmdBuff, &shadowRenderInfo);
+				vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aPortalShadows->gpuPipeline);
+				vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout,
+					0, 1, &aSceneDescriptors, 0, nullptr);
+				vkCmdPushConstants(aCmdBuff, aGraphicsLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+					0, sizeof(lightVP), &lightVP);
+				aPortalShadows->gpu->Draw(aCmdBuff, geometry, bindMaterial);
+				vkCmdEndRendering(aCmdBuff);
+			}
 		}
 
 		lut::image_barrier(aCmdBuff, aShadowMap.image,
@@ -1060,45 +1097,48 @@ void record_commands(
 		}
 		return hash.value;
 	};
-	const auto copyFarShadow = [&](const PortalFarShadowTarget& cache, uint32_t resolution, bool store) {
-		constexpr VkImageSubresourceRange farLayer{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, kFarShadowLayer, 1};
+	const auto copyShadowDepth = [&](VkImage cacheImage, bool& initialized, uint32_t layer, uint32_t resolution,
+		bool store, bool portal) {
+		const VkImageSubresourceRange sharedLayer{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, layer, 1};
 		constexpr VkImageSubresourceRange cacheLayer{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
 		constexpr auto allAccess = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
 		constexpr auto copyStage = VK_PIPELINE_STAGE_2_COPY_BIT;
 		const auto sharedCopyLayout = store ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
 		const auto sharedCopyAccess = store ? VK_ACCESS_2_TRANSFER_READ_BIT : VK_ACCESS_2_TRANSFER_WRITE_BIT;
 		if (graph) {
-			graph.Image(cache.image, std::string(graphView) + " far shadow cache",
-				{cacheResolution, cacheResolution}, cfg::kShadowMapFormat, 1, !store);
-			graph.Pass(std::string(graphView) + (store ? " store far shadow" : " restore far shadow"), "Shadow");
+			const auto extent = portal ? cacheResolution : resolution;
+			const std::string label = portal ? "far shadow" : "static shadow " + std::to_string(layer);
+			graph.Image(cacheImage, std::string(graphView) + " " + label + " cache",
+				{extent, extent}, cfg::kShadowMapFormat, 1, !store);
+			graph.Pass(std::string(graphView) + (store ? " store " : " restore ") + label, "Shadow");
 			graph.Viewport({resolution, resolution});
-			graph.Use(aShadowMap.image, store ? GraphAccess::CopySource : GraphAccess::CopyDestination, kFarShadowLayer);
-			graph.Use(cache.image, store ? GraphAccess::CopyDestination : GraphAccess::CopySource);
+			graph.Use(aShadowMap.image, store ? GraphAccess::CopySource : GraphAccess::CopyDestination, layer);
+			graph.Use(cacheImage, store ? GraphAccess::CopyDestination : GraphAccess::CopySource);
 		}
 		lut::image_barrier(aCmdBuff, aShadowMap.image, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, allAccess,
 			store ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL : directionalShadowLayout,
-			copyStage, sharedCopyAccess, sharedCopyLayout, farLayer);
+			copyStage, sharedCopyAccess, sharedCopyLayout, sharedLayer);
 		if (store)
-			lut::image_barrier(aCmdBuff, cache.image, copyStage, VK_ACCESS_2_TRANSFER_READ_BIT,
-				*cache.initialized ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+			lut::image_barrier(aCmdBuff, cacheImage, copyStage, VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
+				initialized ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
 				copyStage, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, cacheLayer);
-		const VkImageSubresourceLayers mainSubresource{VK_IMAGE_ASPECT_DEPTH_BIT, 0, kFarShadowLayer, 1};
+		const VkImageSubresourceLayers mainSubresource{VK_IMAGE_ASPECT_DEPTH_BIT, 0, layer, 1};
 		const VkImageSubresourceLayers cachedSubresource{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
 		VkImageCopy copy{};
 		copy.srcSubresource = store ? mainSubresource : cachedSubresource;
 		copy.dstSubresource = store ? cachedSubresource : mainSubresource;
 		copy.extent = {resolution, resolution, 1};
-		vkCmdCopyImage(aCmdBuff, store ? aShadowMap.image : cache.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-			store ? cache.image : aShadowMap.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+		vkCmdCopyImage(aCmdBuff, store ? aShadowMap.image : cacheImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+			store ? cacheImage : aShadowMap.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
 		if (store) {
-			lut::image_barrier(aCmdBuff, cache.image, copyStage, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+			lut::image_barrier(aCmdBuff, cacheImage, copyStage, VK_ACCESS_2_TRANSFER_WRITE_BIT,
 				VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copyStage, VK_ACCESS_2_TRANSFER_READ_BIT,
 				VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, cacheLayer);
-			*cache.initialized = true;
+			initialized = true;
 		}
 		lut::image_barrier(aCmdBuff, aShadowMap.image, copyStage, sharedCopyAccess, sharedCopyLayout,
 			VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
-			VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, farLayer);
+			VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, sharedLayer);
 	};
 	// Reuse scratch lists across linked views. The main camera's cache remains independent.
 	std::array<ShadowLayerHistory, kSpotShadowLayer> portalShadowLayers;
@@ -1138,7 +1178,8 @@ void record_commands(
 			auto layers = directionalShadowRange;
 			if (action == ShadowAction::Restore) layers.layerCount = kFarShadowLayer;
 			renderShadowLayers(uniform, layers, directionalShadowLayout, portalShadowLayers);
-			if (action != ShadowAction::Render) copyFarShadow(*cache, resolution, action == ShadowAction::Store);
+			if (action != ShadowAction::Render)
+				copyShadowDepth(cache->image, *cache->initialized, kFarShadowLayer, resolution, action == ShadowAction::Store, true);
 		}
 		directionalShadowLayout = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
 	};
@@ -1724,25 +1765,45 @@ void record_commands(
 		// Portal cameras write to this same array. A prior main frame may only
 		// be imported when no linked view has touched it in the meantime.
 		const bool intact = directionalShadowLayout == VK_IMAGE_LAYOUT_UNDEFINED;
-		const bool cacheable = aPortalShadows && !skinnedShadowAvailable;
+		const bool indexed = aPortalShadows && aPortalShadows->mainCasters;
+		const bool separate = indexed && aPortalShadows->separateStatic;
+		const bool cacheable = aPortalShadows && (separate || !skinnedShadowAvailable);
 		for (uint32_t i = 0; i < kSpotShadowLayer; ++i) {
 			auto& layer = aShadows.mainHistory[i];
+			const bool gpu = indexed && aPortalShadows->gpu && aInstancing && aInstancing->gpuStatic &&
+				(*aPortalShadows->mainCasters)[i].size() >= PortalDirectionalShadowPass::minGpuCasters;
+			layer.moving.clear();
+			uint32_t selectedGpu = 0;
 			const auto& lightVP = aSceneUniform.lightVP[i];
 			const auto volume = engine::BuildDirectionalCasterVolume(lightVP, aSceneUniform.camera,
 				aSceneUniform.projection, i ? aSceneUniform.cascadeSplits[i - 1] : 0.0f, aSceneUniform.cascadeSplits[i],
 				shadow.sampling.z, shadow.sampling.y, layerResolution, {aImageExtent.width, aImageExtent.height});
 			const ShadowLayerHistory::Key key{lightVP, glm::vec2(shadow.raster),
-				aPortalShadows ? aPortalShadows->resourceRevision : 0, aPortalShadows ? aPortalShadows->lightEntityId : 0};
-			bool reuse = intact && cacheable && layer.valid && layer.key == key;
+				aPortalShadows ? aPortalShadows->resourceRevision : 0, aPortalShadows ? aPortalShadows->lightEntityId : 0,
+				gpu ? aPortalShadows->gpuPixelError : 0.f, gpu, indexed ? aPortalShadows->staticRevision : 0};
+			bool reuse = cacheable && layer.valid && layer.key == key;
 			layer.valid = false;
-			// Recompute membership even on a snapped light matrix. A camera,
-			// filter or split change may bring additional casters into the slice.
+			const auto selection = separate ? aPortalShadows->selections[i] : engine::SunCasterSelection{};
+			const bool retained = reuse && selection.generation && selection.generation == layer.selectionGeneration;
+			if (!retained) layer.nextMask.assign(gpu ? aInstancing->gpuStatic->ShadowSlotCount() : 0, 0);
 			size_t count = 0;
-			const auto appendCaster = [&](const RenderBatch& batch, bool indexed) {
+			const auto appendCaster = [&](const RenderBatch& batch, bool transient) {
 				if (!isShadowCaster(batch)) return;
 				// Unknown source bounds pass the spatial index conservatively.
 				// Recover their actual mesh bounds before adding a depth draw.
 				if ((!indexed || !batch.bounds.Valid()) && !volume.Intersects(shadowBounds(batch))) return;
+				if (transient) {
+					layer.moving.push_back(rigidShadowDraw(batch));
+					return;
+				}
+				if (gpu && batch.isStatic) {
+					const auto slot = aInstancing->gpuStatic->ShadowSlot(batch);
+					if (slot != UINT32_MAX) {
+						layer.nextMask[slot] = 1;
+						++selectedGpu;
+						return;
+					}
+				}
 				const auto draw = rigidShadowDraw(batch);
 				if (count == layer.casters.size()) {
 					layer.casters.push_back(draw);
@@ -1753,20 +1814,46 @@ void record_commands(
 				}
 				++count;
 			};
-			if (aPortalShadows && aPortalShadows->mainCasters) {
-				for (const auto* batch : (*aPortalShadows->mainCasters)[i]) appendCaster(*batch, true);
+			if (indexed) {
+				const auto& candidates = (*aPortalShadows->mainCasters)[i];
+				if (retained) {
+					count = layer.casters.size();
+					selectedGpu = layer.gpuCount;
+				}
+				for (size_t j = retained ? selection.staticCount : 0; j < candidates.size(); ++j)
+					appendCaster(*candidates[j], separate && j >= selection.staticCount);
 			} else {
 				for (const auto& batch : aShadowBatches) appendCaster(batch, false);
 			}
-			if (reuse && count == layer.casters.size()) {
-				// The producing pass already transitioned this layer to sampled
-				// depth on the same graphics queue. No discard, clear or copy.
-				graph.ImportContents(aShadowMap.image, i);
-			} else {
-				layer.casters.resize(count);
-				renderShadowLayers(aSceneUniform, {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, i, 1},
-					directionalShadowLayout, {&layer, 1});
+			if (!retained && !selectedGpu) layer.nextMask.clear();
+			const bool matches = retained || (reuse && count == layer.casters.size() && layer.gpuMask == layer.nextMask);
+			layer.casters.resize(count);
+			if (!retained) layer.gpuMask.swap(layer.nextMask);
+			layer.selectionGeneration = selection.generation;
+			layer.gpuCount = selectedGpu;
+			const bool dynamic = skinnedShadowAvailable || !layer.moving.empty();
+			using Action = engine::SunDepthAction;
+			auto action = layer.depth.Plan(matches, intact, dynamic, separate && count + selectedGpu >= 128);
+			const auto resolution = shadowResolutionFor(aSceneUniform, i);
+			if ((action == Action::RenderAndSave || action == Action::SaveAtlas) &&
+				!layer.EnsureStorage(aShadows.allocator, resolution)) action = Action::RenderAll;
+			const VkImageSubresourceRange range{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, i, 1};
+			if (action == Action::Import || action == Action::SaveAtlas) graph.ImportContents(aShadowMap.image, i);
+			if (action == Action::RenderAll || action == Action::RenderAndSave) {
+				renderShadowLayers(aSceneUniform, range, directionalShadowLayout, {&layer, 1},
+					action == Action::RenderAll ? ShadowPhase::Complete : ShadowPhase::Static);
 			}
+			if (action == Action::Restore || action == Action::RenderAndSave || action == Action::SaveAtlas) {
+				copyShadowDepth(layer.staticDepth.image, layer.initialized, i, resolution, action != Action::Restore, false);
+				if (dynamic)
+					renderShadowLayers(aSceneUniform, range, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL,
+						{&layer, 1}, ShadowPhase::Overlay);
+			}
+			if (aPortalShadows && aPortalShadows->stats) {
+				aPortalShadows->stats->gpuCandidates += selectedGpu;
+				aPortalShadows->stats->cachedLayers += action == Action::Import || action == Action::Restore;
+			}
+			layer.depth.Recorded(action, dynamic);
 			layer.key = key;
 			layer.valid = cacheable;
 		}

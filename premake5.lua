@@ -49,17 +49,24 @@ if os.target() == "windows" then
 end
 
 newoption {
+    trigger = "player",
+    description = "Build the standalone Windows game player without editor tools."
+}
+
+newoption {
     trigger = "bikers-demo",
-    description = "Build the self-contained Bikers Level 1 player without editor tools."
+    description = "Build the standalone player with the legacy BikersDemo target name."
 }
 
 -- Keep the player ABI, static CRT and generated projects separate from the editor.
-local player = _OPTIONS["bikers-demo"]
-local intermediate = player and "Intermediate/BikersDemo" or "Intermediate"
+local player = _OPTIONS["player"] or _OPTIONS["bikers-demo"]
+local playerName = _OPTIONS["player"] and "SteerPlayer" or "BikersDemo"
+local intermediate = _OPTIONS["player"] and "Intermediate/Player" or
+                     (player and "Intermediate/BikersDemo" or "Intermediate")
 local projects = intermediate .. "/Projects"
 local libraries = intermediate .. "/Bin/%{cfg.buildcfg}-%{cfg.platform}/%{prj.name}"
 
-workspace (player and "BikersDemo" or "EngineWorkspace")
+workspace (player and playerName or "EngineWorkspace")
     -- Keep the solution file (.sln / Makefile) in the root directory
     location "." 
     language "C++"
@@ -72,7 +79,7 @@ workspace (player and "BikersDemo" or "EngineWorkspace")
     -- [Garbage] Route all intermediate build files (.obj, .pdb) to the Intermediate folder
     objdir (intermediate .. "/Obj/%{prj.name}/%{cfg.buildcfg}-%{cfg.platform}")
 
-    startproject (player and "BikersDemo" or "Demo")
+    startproject (player and playerName or "Demo")
     if player then
         staticruntime "On"
         defines { "STEER_PLAYER_ONLY", "IMGUI_DISABLE_DEMO_WINDOWS", "IMGUI_DISABLE_DEBUG_TOOLS" }
@@ -374,11 +381,11 @@ workspace (player and "BikersDemo" or "EngineWorkspace")
     -- Projects 6-7: Editor and Demo Application Hosts
     -- ==========================================
     if player then
-        project "BikersDemo"
+        project (playerName)
             applicationSettings()
             kind "WindowedApp"
             targetdir (intermediate .. "/Bin/%{cfg.buildcfg}-%{cfg.platform}")
-            files { "Source/Applications/BikersDemo/Main.cpp" }
+            files { "Source/Applications/Player/Main.cpp" }
             files(demoFiles)
     else
         project "Editor"

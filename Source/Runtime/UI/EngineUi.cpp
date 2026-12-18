@@ -12,6 +12,7 @@
 #include "EditorHierarchyPanel.hpp"
 #include "EditorTheme.hpp"
 #include "GameCameraInspector.hpp"
+#include "GamePackageWindow.hpp"
 #include "LightInspector.hpp"
 #include "MaterialInspector.hpp"
 #include "../Scene/CameraSerialization.hpp"
@@ -110,6 +111,7 @@ namespace engine {
             }
         };
         WorkspaceDialog s_WorkspaceDialog;
+        GamePackageWindow s_PackageWindow;
 
         const char* SceneName(const EditorProjectActions& project, const std::string& id) {
             for (const auto& entry : project.scenes)
@@ -3193,6 +3195,18 @@ namespace engine {
             ImGui::Text("Parts: %u -> %u proxies (before culling)", statistics.hlodSourceParts, statistics.hlodProxyDraws);
             ImGui::Text("HLOD meshes: %u / %.1f MiB", resources.hlodMeshes, double(resources.hlodBytes) / (1024.0 * 1024.0));
         }
+        if (const auto& sun = statistics.sunShadows; sun.candidates) {
+            ImGui::SeparatorText("Sun shadows");
+            ImGui::Text("Casters across cascades: %u", sun.candidates);
+            ImGui::Text("Receiver rejected: %u", sun.receiverCulled);
+            ImGui::Text("Static layers reused: %u / 3", sun.cachedLayers);
+            if (sun.gpuCandidates) {
+                ImGui::Text("GPU casters: %u", sun.gpuCandidates);
+                ImGui::Text("Last sun Hi-Z rejected: %u", sun.gpuOccluded);
+                ImGui::Text("Last sun draws / coarse: %u / %u", sun.gpuDraws, sun.gpuLodDraws);
+                ImGui::Text("Last sun triangles: %u", sun.gpuTriangles);
+            }
+        }
         ImGui::SeparatorText("Model resources");
         ImGui::Text("Assets: %u / meshes: %u / textures: %u", resources.assets, resources.meshes, resources.textures);
         ImGui::Text("GPU allocations: %.1f MiB", double(resources.residentBytes) / (1024.0 * 1024.0));
@@ -3696,6 +3710,13 @@ namespace engine {
             s_ToastTimer = TOAST_DURATION - 0.2f;
         };
         EditorProjectActions* project = renderSys ? &renderSys->ProjectActions() : nullptr;
+        const auto* packaging = project && project->packageStatus ? &project->packageStatus() : nullptr;
+        if (packaging && s_PackageWindow.tracking && !packaging->Running()) {
+            s_PackageWindow.tracking = false;
+            ShowToast(GamePackageWindow::StepText(packaging->step));
+            LogPrintf("[Package] %s\n", packaging->step == GamePackageStatus::Complete
+                ? packaging->output.c_str() : packaging->error.c_str());
+        }
         const bool hasCatalog = project && (project->genericScene || !project->scenes.empty());
         const bool documentScene = project && static_cast<bool>(project->saveProject);
         const std::string snapshotPath = project && !project->snapshotFile.empty()
@@ -3937,6 +3958,8 @@ namespace engine {
                 }
                 catch (const std::exception& error) { reportError(error.what()); }
             }
+            if (packaging && ImGui::MenuItem(_SL("Package Game..."), nullptr, false, !project->projectFile.empty()))
+                s_PackageWindow.Show(*project);
             if (project && project->genericScene) {
                 ImGui::TextWrapped("%s", _SL("Play runs the current scene. A separate window runs the saved startup scene."));
             } else {
@@ -3945,6 +3968,8 @@ namespace engine {
             }
             ImGui::EndMenu();
         }
+        if (packaging && packaging->Running() && ImGui::MenuItem(GamePackageWindow::StepText(packaging->step)))
+            s_PackageWindow.Show(*project);
         if (ImGui::BeginMenu(_SL("Window"))) {
             if (ImGui::MenuItem("Scene Viewport")) editor.focusSceneViewport = true;
             if (play && ImGui::MenuItem("Game Viewport")) editor.focusGameViewport = true;
@@ -4082,6 +4107,13 @@ namespace engine {
         if (play) ImGui::PopStyleVar();
 
         if (!appRunning) return;
+        if (packaging && s_PackageWindow.open) {
+            if (s_PackageWindow.projectFile != project->projectFile) s_PackageWindow.Show(*project);
+            const bool editable = !play || (!play->IsPlaying() && play->PendingCommand() == EditorPlayController::Command::None);
+            s_PackageWindow.Draw(*project, *packaging, editable, [&] {
+                return documentScene ? saveProject(false) : snapshot(true);
+            });
+        }
         if (project && s_WorkspaceDialog.action != WorkspaceChange::None) {
             DrawWorkspaceDialog(*project, [&](bool saveCurrent) {
                 if (play && (play->IsPlaying() || play->PendingCommand() != EditorPlayController::Command::None)) return false;
@@ -4133,6 +4165,7 @@ namespace engine {
         s_CustomGameSize.reset();
         ResetFrameGraphPanel();
         s_WorkspaceDialog = {};
+        s_PackageWindow = {};
         s_RecentProjects.reset();
         s_ResetEditorLayout = false;
         s_CurrentDirectory = "Assets";

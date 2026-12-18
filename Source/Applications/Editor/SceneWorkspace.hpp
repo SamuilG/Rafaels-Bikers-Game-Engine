@@ -34,9 +34,9 @@ struct SceneWorkspace {
         actions.projectName = project->name;
         actions.projectFile = ProjectPathText(project->filePath);
         actions.snapshotFile = ProjectPathText(project->snapshotPath);
-        if (project->scenes.empty()) return;
         actions.activeScene = editingScene;
         actions.startupScene = project->startupScene;
+        if (project->scenes.empty()) return;
         actions.snapshotFile = ProjectPathText(project->Scene(editingScene).path);
         actions.scenes.clear();
         for (const auto& entry : project->scenes) actions.scenes.push_back({entry.id, entry.name});

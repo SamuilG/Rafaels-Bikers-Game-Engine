@@ -1,4 +1,5 @@
 #include "SceneManager.hpp"
+#include "../Renderer/RenderUtilities/DirectionalShadowReceivers.hpp"
 #include "SceneFrameUpdate.hpp"
 #include "SceneHierarchy.hpp"
 #include <flecs.h>
@@ -815,6 +816,7 @@ namespace engine {
         changes.materialsChanged = false;
         changes.moved.clear();
         mRigidSnapshot.inspected = 0;
+        mRigidSnapshot.dynamicSlots.clear();
         ExtractRigid(mRigidSnapshot.batches, true, &mRigidSnapshot);
         if (mRigidSnapshot.staticChanged) ++mStaticDrawRevision;
         return mRigidSnapshot.batches;
@@ -829,6 +831,7 @@ namespace engine {
         const auto update = [&](size_t slot, flecs::entity_t id, bool staticTable, const WorldTransform& transform,
             const MeshComponent& mesh, const MaterialComponent& material, float fade, bool casts, uint32_t bodyId) {
             if (slot == candidates.size()) candidates.emplace_back();
+            if (cache && !staticTable) cache->dynamicSlots.push_back(static_cast<uint32_t>(slot));
             auto& batch = candidates[slot];
             const bool moved = !cache || cache->meshesChanged || batch.entityId != id ||
                 batch.meshIndex != mesh.meshIndex || batch.transform != transform.matrix;
@@ -976,21 +979,88 @@ namespace engine {
     }
 
     void SceneManager::GatherDirectionalCasters(const DirectionalCasterVolume& volume,
-        const HlodFrame* hlod, std::vector<const RenderBatch*>& out, size_t cascade) {
+        const HlodFrame* hlod, std::vector<const RenderBatch*>& out, size_t cascade,
+        DirectionalShadowReceivers* receivers, uint32_t* rejected, SunCasterSelection* selection) {
         out.clear();
         auto& query = mRigidSnapshot.shadowQueries.at(cascade);
         if (query.volume != volume) {
             query.volume = volume;
             query.cache.revision = 0;
+            query.revision = 0;
         }
         const auto intersects = [&](const RenderBounds& bounds) { return volume.Intersects(bounds); };
         const auto replaced = hlod ? std::span<const uint8_t>(hlod->replaced) : std::span<const uint8_t>{};
-        mRigidSnapshot.index.VisitIf(replaced, intersects, [&](size_t slot) {
-            const auto& batch = mRigidSnapshot.batches[slot];
-            if (batch.castShadow) out.push_back(&batch);
-        }, &query.cache);
-        if (hlod) for (const auto& proxy : hlod->proxies)
-            if (proxy.castShadow && intersects(proxy.bounds)) out.push_back(&proxy);
+        const auto& batches = mRigidSnapshot.batches;
+        const auto* proxies = hlod ? hlod->proxies.data() : nullptr;
+        const uint64_t cut = hlod ? hlod->generation : 0;
+        if (receivers && !receivers->Active()) receivers = nullptr;
+        // Only the tracked HLOD cut has a reliable generation. Preserve the
+        // linear source order for callers without a split draw list.
+        const bool reuse = selection && (!hlod || cut) && query.revision == mRigidSnapshot.revision &&
+            query.hlodGeneration == cut && query.base == batches.data() && query.proxies == proxies &&
+            (receivers ? query.staticReceivers && query.staticReceivers->SameGrid(*receivers) : !query.staticReceivers);
+        auto* coverage = receivers;
+        if (selection && !reuse) {
+            query.covered.clear();
+            query.pending.clear();
+            if (receivers) {
+                if (!query.staticReceivers) query.staticReceivers = std::make_shared<DirectionalShadowReceivers>(*receivers);
+                else *query.staticReceivers = *receivers;
+                coverage = query.staticReceivers.get();
+                coverage->ClearSurfaces();
+            } else query.staticReceivers.reset();
+        }
+        // Include non-casting surfaces and GPU-resident objects. The CPU
+        // opaque draw list alone omits both potential receivers and blockers.
+        if (!reuse && coverage) {
+            if (query.receiverSlice != coverage->FrustumBounds()) {
+                query.receiverSlice = coverage->FrustumBounds();
+                query.receiverCache.revision = 0;
+            }
+            mRigidSnapshot.index.VisitIf(replaced, [&](const RenderBounds& bounds) {
+                return IntersectsBounds(query.receiverSlice, bounds, 0.05f);
+            }, [&](size_t slot) {
+                if (!selection || batches[slot].isStatic) coverage->AddVisible(batches[slot].bounds);
+            }, &query.receiverCache);
+            if (hlod) for (const auto& proxy : hlod->proxies) coverage->Add(proxy.bounds);
+        }
+        const auto append = [&](const RenderBatch& batch) {
+            if (!batch.castShadow) return;
+            if (!receivers || receivers->Intersects(batch.bounds)) out.push_back(&batch);
+            else if (rejected) ++*rejected;
+        };
+        if (!reuse) {
+            const auto classify = [&](const RenderBatch& batch) {
+                if (!selection) return append(batch);
+                if (!batch.castShadow) return;
+                const bool hit = !coverage || coverage->Intersects(batch.bounds);
+                (hit ? query.covered : query.pending).push_back(&batch);
+            };
+            mRigidSnapshot.index.VisitIf(replaced, intersects, [&](size_t slot) {
+                if (!selection || batches[slot].isStatic) classify(batches[slot]);
+            }, &query.cache);
+            if (hlod) for (const auto& proxy : hlod->proxies)
+                if (intersects(proxy.bounds)) classify(proxy);
+            if (!selection) return;
+            query.revision = mRigidSnapshot.revision;
+            query.hlodGeneration = cut;
+            query.base = batches.data();
+            query.proxies = proxies;
+            ++query.generation;
+        }
+        out.assign(query.covered.begin(), query.covered.end());
+        *selection = {query.generation, out.size()};
+        // A moving receiver may need a static caster absent from the static
+        // cut. Draw those extra shadows in the overlay for just this frame.
+        const auto active = [&](uint32_t slot) { return replaced.empty() || !replaced[slot]; };
+        if (receivers) {
+            receivers->Merge(*query.staticReceivers);
+            for (const auto slot : mRigidSnapshot.dynamicSlots)
+                if (active(slot)) receivers->Add(batches[slot].bounds);
+        }
+        for (const auto* batch : query.pending) append(*batch);
+        for (const auto slot : mRigidSnapshot.dynamicSlots)
+            if (active(slot) && intersects(batches[slot].bounds)) append(batches[slot]);
     }
 
     void SceneManager::FillRigidRenderBatches(std::span<const RenderBatch> candidates,

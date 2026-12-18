@@ -92,6 +92,8 @@ namespace lut = labut2;
 #include <cstdlib>
 #include "RenderUtilities/RigidDrawStream.hpp"
 #include "RenderUtilities/GpuStaticDraw.hpp"
+#include "RenderUtilities/SunGpuDraw.hpp"
+#include "RenderUtilities/DirectionalShadowReceivers.hpp"
 #include "RenderUtilities/MaterialTable.hpp"
 #include "RenderUtilities/MaterialUniform.hpp"
 #include "RenderUtilities/PortalGroundSlabs.hpp"
@@ -860,6 +862,7 @@ namespace engine {
             mThumbnailAlphaPipe = create_alpha_pipeline_1_attachment(mWindow, mPipeLayout.handle, VK_FORMAT_R8G8B8A8_UNORM);
             mShadowPipe = create_shadow_pipeline(mWindow, mPipeLayout.handle);
             mInstancedShadowPipe = create_instanced_shadow_pipeline(mWindow, mPipeLayout.handle);
+            mGpuShadowPipe = create_gpu_shadow_pipeline(mWindow, mPipeLayout.handle);
             mParticlePipe = create_particle_pipeline(mWindow, mPipeLayout.handle, VK_FORMAT_R16G16B16A16_SFLOAT);
             mDebugLinePipe = create_debug_line_pipeline(mWindow, mPipeLayout.handle, VK_FORMAT_R16G16B16A16_SFLOAT);
 
@@ -1934,6 +1937,7 @@ namespace engine {
                     portalShadowSkinFingerprint = pose.value;
                 }
                 if ((mState->render.taaEnabled || UsesScreenSpaceGi(mState->render) ||
+                    sceneUniforms.directionalShadow.raster.z >= 0.5f ||
                     mForceFrameGraphCapture || mState->editor.showFrameGraph) && ActiveRenderMode() == view_mode::Default) {
                     const auto* matrices = static_cast<const glm::mat4*>(ptr);
                     temporalBones.assign(matrices, matrices + std::min(boneCount, kMaxBoneMatrices));
@@ -1969,6 +1973,8 @@ namespace engine {
                     RenderCameraState().farPlane, mShadowMap.resolution, resolution);
             };
             PortalDirectionalShadowPass portalShadowPass{};
+            SunShadowStatistics sunStats{};
+            portalShadowPass.stats = &sunStats;
             portalShadowPass.resourceRevision = mModelUploads;
             portalShadowPass.skinFingerprint = portalShadowSkinFingerprint;
             portalShadowPass.lightEntityId = directionalLight.entityId;
@@ -2223,6 +2229,10 @@ namespace engine {
             std::array<DirectionalCasterVolume, kCascadeCount - 1> sunVolumes;
             std::optional<RenderWorker::Ticket> sunJob;
             if (indexedSun) {
+                static const bool separate = !std::getenv("STEER_DISABLE_SUN_CACHE");
+                static const bool fineCulling = !std::getenv("STEER_DISABLE_SUN_RECEIVERS");
+                portalShadowPass.separateStatic = separate;
+                portalShadowPass.staticRevision = mSceneManager->StaticDrawRevision();
                 const auto& shadow = sceneUniforms.directionalShadow;
                 for (size_t i = 0; i < sunVolumes.size(); ++i) {
                     sunVolumes[i] = BuildDirectionalCasterVolume(sceneUniforms.lightVP[i], sceneUniforms.camera,
@@ -2230,9 +2240,40 @@ namespace engine {
                         sceneUniforms.cascadeSplits[i], shadow.sampling.z, shadow.sampling.y,
                         mShadowMap.resolution, {mSceneExtent.width, mSceneExtent.height});
                 }
-                const auto gatherSun = [this, hlod, &sunVolumes] {
-                    for (size_t i = 0; i < sunVolumes.size(); ++i)
-                        mSceneManager->GatherDirectionalCasters(sunVolumes[i], hlod, mMainShadowCasters[i], i);
+                const auto& fog = mState->render.volumetricLighting;
+                const float fogDistance = fog.enabled && fog.density > 0 && mState->render.path == RenderPath::Deferred
+                    ? std::clamp(fog.maxDistance, fog.kMinDistance, fog.kMaxDistance) : 0.f;
+                // The view may be jittered on the platform thread during this
+                // query. Capture a stable projection and keep the guard band.
+                const bool useReceivers = fineCulling && defaultMode && !portalTransition.active &&
+                    !hasCheckpoint && !restrictedPlayerView;
+                const auto gatherSun = [this, hlod, &sunVolumes, &temporalBones, &skinnedBatches, &portalShadowPass,
+                    &sunStats, useReceivers, fogDistance, view = sceneUniforms] {
+                    const auto& sampling = view.directionalShadow.sampling;
+                    for (size_t i = 0; i < sunVolumes.size(); ++i) {
+                        std::optional<DirectionalShadowReceivers> receivers;
+                        if (useReceivers && fogDistance < view.cascadeSplits[i]) {
+                            receivers.emplace(view.lightVP[i], view.camera, view.projection,
+                                i ? view.cascadeSplits[i - 1] : 0.f, view.cascadeSplits[i],
+                                sampling.z, sampling.y, mShadowMap.resolution,
+                                glm::uvec2(mSceneExtent.width, mSceneExtent.height), fogDistance);
+                            for (size_t j = 0; j < skinnedBatches.size(); ++j) {
+                                const auto& batch = skinnedBatches[j];
+                                if (batch.meshIndex >= mModel.meshes.size()) { receivers.reset(); break; }
+                                auto bones = std::span<const glm::mat4>(temporalBones);
+                                if (j + 1 < skinnedBatches.size()) {
+                                    const auto next = skinnedBatches[j + 1].boneBaseIndex;
+                                    if (next > batch.boneBaseIndex && next < bones.size()) bones = bones.first(next);
+                                }
+                                receivers->AddSkinned(batch, mModel.meshes[batch.meshIndex], bones);
+                            }
+                        }
+                        mSceneManager->GatherDirectionalCasters(sunVolumes[i], hlod, mMainShadowCasters[i], i,
+                            receivers ? &*receivers : nullptr, &sunStats.receiverCulled,
+                            separate ? &portalShadowPass.selections[i] : nullptr);
+                        sunStats.candidates += uint32_t(mMainShadowCasters[i].size());
+                    }
+                    sunStats.candidates += sunStats.receiverCulled;
                 };
                 if (mThreadedFrame) sunJob.emplace(mRenderWorker.Dispatch(gatherSun));
                 else gatherSun();
@@ -2755,6 +2796,23 @@ namespace engine {
             // its own opaque range and up to one draw per sun cascade.
             auto& stream = mRigidStreams[mFrameIndex];
             if (sunJob) sunJob->Wait();
+            static const bool gpuSun = !std::getenv("STEER_DISABLE_SUN_GPU");
+            if (gpuSun && indexedSun && gpuStatic && mGpuShadowPipe.handle &&
+                std::any_of(mMainShadowCasters.begin(), mMainShadowCasters.end(),
+                    [](const auto& layer) { return layer.size() >= PortalDirectionalShadowPass::minGpuCasters; }) &&
+                mSunGpu.Prepare(mWindow, mAllocator, *gpuStatic, mShadowMap.resolution,
+                    {mShadowMap.layerViews[0].handle, mShadowMap.layerViews[1].handle, mShadowMap.layerViews[2].handle})) {
+                portalShadowPass.gpu = &mSunGpu;
+                portalShadowPass.gpuPipeline = mGpuShadowPipe.handle;
+                portalShadowPass.gpuPixelError = gpuStatic->LodEnabled() ? mState->render.clusterLodPixelError : 0.f;
+                for (uint32_t i = 0; i < mMainShadowCasters.size(); ++i) {
+                    const auto& last = mSunGpu.LastStats(i);
+                    sunStats.gpuOccluded += last.occluded;
+                    sunStats.gpuLodDraws += last.lodDraws;
+                    sunStats.gpuDraws += last.draws;
+                    sunStats.gpuTriangles += last.triangles;
+                }
+            }
             const bool batchRigid = mState->render.gpuInstancingEnabled && mMaxDrawIndirectCount != 0;
             size_t budget = 0;
             if (batchRigid) {
@@ -2926,6 +2984,7 @@ namespace engine {
             } else {
                 recordAndSubmit(nullptr);
             }
+            stats.sunShadows = sunStats;
             mState->renderStats.indirectCalls = stream.CallCount() + (gpuStatic ? gpuStatic->Calls() : 0);
             mState->renderStats.indirectCommands = stream.CommandCount() + stats.gpuDraws;
             mState->renderStats.indirectInstances = stream.InstanceCount() + stats.gpuDraws;
@@ -2985,11 +3044,13 @@ namespace engine {
             mPortalTargets = {};
             mCachedPortalTargets.clear();
             ResetPortalShadowResources();
+            mSunGpu = {};
             mShadowMap = {};
             mGpuStatic = {};
             mRigidStreams.clear();
             mInstancedPipe = {};
             mInstancedShadowPipe = {};
+            mGpuShadowPipe = {};
             mComposition.Shutdown();
             mBloom.Shutdown();
             mVolumetricLighting.Shutdown();
@@ -3180,6 +3241,7 @@ namespace engine {
                     resolution, mShadowMap.resolution, error.what());
                 return;
             }
+            mSunGpu = {};
             UpdateShadowDescriptor();
             ResetPortalShadowResources();
             ResetPerformanceHistory();
@@ -4311,8 +4373,9 @@ namespace engine {
         lut::PipelineLayout      mPipeLayout, mPostPipeLayout;
 
         lut::Pipeline mPipe;
-        lut::Pipeline mInstancedPipe, mInstancedShadowPipe;
+        lut::Pipeline mInstancedPipe, mInstancedShadowPipe, mGpuShadowPipe;
         GpuStaticDraw mGpuStatic;
+        SunGpuDraw mSunGpu;
         std::vector<RigidDrawStream> mRigidStreams;
         uint32_t mMaxDrawIndirectCount = 0;
         lut::Pipeline mPortalSurfacePipe;
