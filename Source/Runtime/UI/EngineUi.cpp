@@ -1037,20 +1037,6 @@ namespace engine {
             editor.focusGameViewport = false;
         }
         if (ImGui::Begin(editor_layout::kGameViewport)) {
-            const bool automatic = editor.gameResolution.IsAutomatic();
-            const std::string resolutionLabel = automatic ? _SL("Auto (fit Game panel)")
-                : std::format("{} x {}", editor.gameResolution.width, editor.gameResolution.height);
-            ImGui::SetNextItemWidth(210.0f);
-            if (ImGui::BeginCombo("##GameResolution", resolutionLabel.c_str())) {
-                if (ImGui::Selectable(_SL("Auto (fit Game panel)"), automatic)) editor.gameResolution = {};
-                for (const auto resolution : kGameResolutions) {
-                    const std::string label = std::format("{} x {}", resolution.width, resolution.height);
-                    if (ImGui::Selectable(label.c_str(), editor.gameResolution == resolution))
-                        editor.gameResolution = resolution;
-                }
-                if (ImGui::Selectable(_SL("Custom game size"))) editor.showRenderSettings = true;
-                ImGui::EndCombo();
-            }
             const auto canvas = editor_viewport::ComputeGameCanvas(ImGui::GetContentRegionAvail(),
                 ImGui::GetIO().DisplayFramebufferScale, editor.gameResolution);
             const ImVec2 size = canvas.size;
@@ -2368,34 +2354,65 @@ namespace engine {
         }
     }
 
+    static std::optional<GameResolution> s_CustomGameSize;
+
     static void DrawGameWindowSettings(RenderSystem& renderer, EditorState& editor) {
         ImGui::SeparatorText(_SL("Game window"));
         const bool embedded = renderer.UsesEmbeddedGameWindow();
         const auto applied = renderer.GetDisplaySettings();
         const bool automatic = embedded && editor.gameResolution.IsAutomatic();
+        const GameResolution appliedSize{applied.width, applied.height};
+        if (!s_CustomGameSize)
+            s_CustomGameSize = !automatic && appliedSize.IsValid() && !appliedSize.IsAutomatic()
+                ? appliedSize : GameResolution{1920, 1080};
+        auto& custom = *s_CustomGameSize;
+        const auto applySize = [&](GameResolution size) {
+            if (renderer.ApplyDisplaySettings({size.width, size.height, applied.fullscreen}))
+                custom = size;
+            else
+                EngineUi::ShowToast(_SL("Could not apply game resolution"));
+        };
+
         const std::string current = automatic ? _SL("Auto (fit Game panel)")
             : std::format("{} x {}", applied.width, applied.height);
-        if (ImGui::BeginCombo(_SL("Game resolution"), current.c_str())) {
-            if (embedded && ImGui::Selectable(_SL("Auto (fit Game panel)"), automatic))
-                editor.gameResolution = {};
+        ImGui::TextUnformatted(_SL("Game resolution"));
+        ImGui::SetNextItemWidth(-1.0f);
+        if (ImGui::BeginCombo("###GameResolution", current.c_str())) {
+            if (embedded) {
+                if (ImGui::Selectable(_SL("Auto (fit Game panel)"), automatic)) editor.gameResolution = {};
+                if (automatic) ImGui::SetItemDefaultFocus();
+            }
             for (const auto resolution : kGameResolutions) {
                 const std::string label = std::format("{} x {}", resolution.width, resolution.height);
-                const bool selected = !automatic && resolution.width == applied.width && resolution.height == applied.height;
-                if (ImGui::Selectable(label.c_str(), selected) &&
-                    !renderer.ApplyDisplaySettings({resolution.width, resolution.height, applied.fullscreen}))
-                    EngineUi::ShowToast(_SL("Could not apply game resolution"));
+                const bool selected = !automatic && resolution == appliedSize;
+                if (ImGui::Selectable(label.c_str(), selected)) applySize(resolution);
+                if (selected) ImGui::SetItemDefaultFocus();
             }
             ImGui::EndCombo();
         }
-        static int customSize[2]{1920, 1080};
-        ImGui::InputInt2(_SL("Custom game size"), customSize);
-        const GameResolution custom{customSize[0], customSize[1]};
-        ImGui::BeginDisabled(!custom.IsValid() || custom.IsAutomatic());
-        if (ImGui::Button(_SL("Apply game size")) &&
-            !renderer.ApplyDisplaySettings({custom.width, custom.height, applied.fullscreen}))
-            EngineUi::ShowToast(_SL("Could not apply game resolution"));
+        if (automatic && editor.isGameViewportVisible)
+            ImGui::TextDisabled(_SL("Game panel size: %d x %d px"), applied.width, applied.height);
+
+        const numeric_edit::DomainScope domain(numeric_edit::Domain::Workspace);
+        ImGui::TextUnformatted(_SL("Custom game size"));
+        const float fieldWidth = std::max(1.0f, (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f);
+        ImGui::BeginGroup();
+        ImGui::TextUnformatted(_SL("Width (px)"));
+        ImGui::SetNextItemWidth(fieldWidth);
+        numeric_edit::InputInt("###GameResolutionWidth", &custom.width, 0);
+        ImGui::EndGroup();
+        ImGui::SameLine();
+        ImGui::BeginGroup();
+        ImGui::TextUnformatted(_SL("Height (px)"));
+        ImGui::SetNextItemWidth(fieldWidth);
+        numeric_edit::InputInt("###GameResolutionHeight", &custom.height, 0);
+        ImGui::EndGroup();
+        const bool valid = custom.IsValid() && !custom.IsAutomatic();
+        ImGui::BeginDisabled(!valid || (!automatic && custom == appliedSize));
+        const auto applyLabel = std::format("{}###ApplyGameResolution", _SL("Apply game size"));
+        if (ImGui::Button(applyLabel.c_str())) applySize(custom);
         ImGui::EndDisabled();
-        if (!custom.IsValid() || custom.IsAutomatic())
+        if (!valid)
             ImGui::TextDisabled("%s", _SL("Supported size: 640-7680 x 360-4320"));
         if (embedded)
             ImGui::TextWrapped("%s", _SL("Fixed resolution keeps its aspect ratio inside Game. Auto follows the panel size."));
@@ -4113,6 +4130,7 @@ namespace engine {
     void EngineUi::ResetForNewProject() {
         scene_numeric_baseline::Reset();
         numeric_edit::ResetAll();
+        s_CustomGameSize.reset();
         ResetFrameGraphPanel();
         s_WorkspaceDialog = {};
         s_RecentProjects.reset();

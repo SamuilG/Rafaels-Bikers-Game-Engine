@@ -1,6 +1,7 @@
 #include "Runtime/Renderer/RenderSystem.hpp"
 #include "Runtime/UserState/UserState.hpp"
 #include "Runtime/Scene/SceneManager.hpp"
+#include "Runtime/UI/EditorLayout.hpp"
 #include "Applications/ApplicationPaths.hpp"
 #include <iostream>
 #include <stdexcept>
@@ -82,19 +83,60 @@ namespace {
             Require(width == expectedWidth && height == expectedHeight,
                 "Embedded game resolution resized the editor's native window");
         };
+        const auto activate = [&](ImGuiID id) {
+            ImGui::ActivateItemByID(id);
+            frame();
+            frame();
+        };
+        const auto settingsControl = [&](const char* label) {
+            auto* panel = ImGui::FindWindowByName(editor_layout::kRenderSettings);
+            Require(panel && panel->Active && !panel->SkipItems, "Render Settings is not visible");
+            return panel->GetID(label);
+        };
+        const auto chooseGameSize = [&](const char* label) {
+            activate(settingsControl("###GameResolution"));
+            const auto& popups = ImGui::GetCurrentContext()->OpenPopupStack;
+            Require(!popups.empty() && popups.back().Window, "Render Settings did not open the Game resolution selector");
+            activate(popups.back().Window->GetID(label));
+        };
+        const auto enterDimension = [&](const char* control, const char* text) {
+            const auto id = settingsControl(control);
+            activate(id);
+            Require(ImGui::GetActiveID() == id, "Game resolution dimension is not editable");
+            auto& io = ImGui::GetIO();
+            io.AddInputCharactersUTF8(text);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Enter, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Enter, false);
+            frame();
+        };
 
         // Initial docking intentionally chooses Scene. Select Game after the
         // layout exists, exactly as a user selecting its tab would do.
         for (int index = 0; index < 4; ++index) frame();
         state.editor.focusGameViewport = true;
-        Require(renderer.ApplyDisplaySettings({1280, 720, false}), "Embedded 720p request was rejected");
+        settle([&] { return state.editor.isGameViewportVisible; }, "Game Viewport did not open in automatic mode");
+        auto* game = ImGui::FindWindowByName(editor_layout::kGameViewport);
+        const auto origin = EngineUi::GetGameViewportPos();
+        Require(game && origin.x == game->DC.CursorStartPos.x && origin.y == game->DC.CursorStartPos.y,
+            "Automatic Game preview lost canvas pixels to an extra UI row");
+        activate(game->GetID("##GameResolution"));
+        Require(ImGui::GetCurrentContext()->OpenPopupStack.empty(), "Game resolution selector is still present in Game Viewport");
+
+        state.editor.showRenderSettings = true;
+        state.editor.showEntityInspector = false;
+        frame(); frame();
+        chooseGameSize("1280 x 720");
         settle([&] { return gameExtent(1280, 720); }, "Embedded 720p did not allocate exact output/depth/TAA/profile extents");
         checkNative(originalWidth, originalHeight);
         Require(renderer.GetDisplaySettings().width == 1280 && renderer.GetDisplaySettings().height == 720,
             "Embedded display query reported editor window size instead of game size");
-        std::cout << "PASS real embedded 720p output/depth/TAA/profile extent and unchanged editor window\n";
+        std::cout << "PASS resolution selector lives in Render Settings; 720p preset produces exact embedded render extents\n";
 
-        Require(renderer.ApplyDisplaySettings({1000, 700, false}), "Custom embedded request was rejected");
+        enterDimension("###GameResolutionWidth", "1000");
+        enterDimension("###GameResolutionHeight", "700");
+        activate(settingsControl("###ApplyGameResolution"));
         settle([&] { return gameExtent(1000, 700); }, "Custom output was bucketed or clamped to its dock rectangle");
         checkNative(originalWidth, originalHeight);
         glfwSetWindowSize(native, 640, 480);
@@ -125,8 +167,9 @@ namespace {
         Require(state.editor.gameResolution == previous, "Switching to Scene lost the selected game resolution");
         std::cout << "PASS Scene render route remains independent of fixed Game output\n";
 
-        state.editor.gameResolution = {};
         state.editor.focusGameViewport = true;
+        frame();
+        chooseGameSize("Auto (fit Game panel)");
         settle([&] {
             const auto& graph = renderer.GetFrameGraph();
             const auto pixels = EngineUi::GetGameViewportPixelExtent();
