@@ -1,3 +1,4 @@
+#include "Projects/Bikers/CourseLighting.hpp"
 #include "Runtime/Core/FrameScheduler.hpp"
 #include "Runtime/Trigger/trigger.hpp"
 #include "Runtime/UserState/UserState.hpp"
@@ -233,6 +234,47 @@ namespace {
         Near(rendererView.hud.distanceMeters, 4.0f, "next frame starts fresh HUD accumulation");
     }
 
+    void TunnelLightingFollowsCrossingDirection() {
+        RenderOverrides lighting;
+        const auto move = [&](glm::vec3 a, glm::vec3 b) {
+            bikers::UpdateLevelOneLighting(a, b, lighting);
+        };
+        // Travel through the tunnel and retrace the route, including a fast step
+        // at the edge of each roadway where the old spheres missed the bike.
+        const glm::vec3 spiralOutside(395.0f, 64.0f, 271.0f), spiralInside(420.0f, 59.0f, 271.0f);
+        const glm::vec3 rampInside(-183.0f, 2.0f, -84.0f), rampOutside(-183.0f, 9.0f, -72.0f);
+        move(spiralOutside, spiralInside);
+        Require(lighting.iblEnabled == false, "down the spiral disables IBL");
+        move(rampInside, rampOutside);
+        Require(!lighting.iblEnabled.has_value(), "up the ramp restores the authored IBL setting");
+        move(rampOutside, rampInside);
+        Require(lighting.iblEnabled == false, "back down the ramp disables IBL");
+        move(spiralInside, spiralOutside);
+        Require(!lighting.iblEnabled.has_value(), "back up the spiral clears the override");
+
+        move({395, 27, 280}, {420, 27, 280});
+        move({-173, 10, -70}, {-173, 10, -85});
+        Require(!lighting.iblEnabled.has_value(), "lower spiral and adjacent platform do not trigger IBL");
+
+        glm::vec3 bike(406, 61, 280);
+        const auto rideTo = [&](float x) {
+            const glm::vec3 next(x, bike.y, bike.z);
+            move(bike, next);
+            bike = next;
+        };
+        rideTo(407.6f);
+        rideTo(406.0f);
+        Require(!lighting.iblEnabled.has_value(), "turning around before the line does not switch lighting");
+        rideTo(407.7f);
+        rideTo(407.8f);
+        Require(lighting.iblEnabled == false, "slow crossing enters tunnel");
+        rideTo(407.68f);
+        rideTo(407.71f);
+        Require(lighting.iblEnabled == false, "jitter on the line keeps the previous side");
+        rideTo(407.6f);
+        Require(!lighting.iblEnabled.has_value(), "immediate reversal restores IBL without leaving the gate area");
+    }
+
     void VictoryTriggerCannotTearFrame() {
         Fixture fixture;
         fixture.winOnEnter = true;
@@ -259,6 +301,7 @@ int main() {
         {"presentation can be disabled independently", PresentationCanBeDisabled},
         {"pause, settings and terminal flows freeze gameplay outputs", PauseSettingsAndTerminalStatesFreeze},
         {"reload resets session outputs and preserves preferences", ReloadResetsSessionPreservesPreferences},
+        {"tunnel lighting follows both crossing directions", TunnelLightingFollowsCrossingDirection},
         {"victory trigger cannot tear the committed frame", VictoryTriggerCannotTearFrame},
     };
     for (const auto& [name, test] : tests) {
