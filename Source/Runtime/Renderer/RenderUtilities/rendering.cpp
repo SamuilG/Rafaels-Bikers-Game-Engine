@@ -2156,7 +2156,10 @@ void record_commands(
 			vkCmdPushConstants(aCmdBuff, pass.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
 			vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, pass.layout, 1, 1,
 				&aMaterialDescriptors[materialIndex], 0, nullptr);
-			vkCmdDraw(aCmdBuff, 3, static_cast<uint32_t>(end - first), 0, static_cast<uint32_t>(first));
+			// checkpoint_surface.vert emits a small detached group and a denser
+			// spray at active crests, sharing one projected pose and material.
+			constexpr uint32_t trianglesPerAnchor = 12;
+			vkCmdDraw(aCmdBuff, 3 * trianglesPerAnchor, static_cast<uint32_t>(end - first), 0, static_cast<uint32_t>(first));
 		}
 	}
 

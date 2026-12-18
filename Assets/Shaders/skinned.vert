@@ -58,7 +58,7 @@ layout(push_constant) uniform PushConstants {
 layout(location = 0) out vec2 v2fTexCoord;
 layout(location = 1) out vec3 v2fNormal;
 layout(location = 2) out vec3 v2fPos;
-layout(location = 3) out vec4 v2fLightProjPos;
+layout(location = 3) out vec4 v2fCheckpoint;
 layout(location = 4) flat out float v2fCoverage;
 
 void main()
@@ -75,6 +75,7 @@ void main()
     mat4 finalMat = pc.transform * skinMat;
 
     vec4 worldPos  = finalMat * vec4(iPosition, 1.0);
+    v2fCheckpoint = vec4(0.0);
     if ((pc.boneBaseIndex & checkpointWaveDrawBit) != 0u) {
         if (worldPos.w > 1e-6) {
             worldPos /= worldPos.w;
@@ -82,12 +83,13 @@ void main()
             finalMat = pc.transform;
             worldPos = finalMat * vec4(iPosition, 1.0);
         }
-        worldPos.xyz = displaceCheckpointVertex(worldPos.xyz, uScene.checkpointCenterAndRadius, uScene.checkpointShape);
+        vec4 displaced = displaceCheckpointVertex(worldPos.xyz, uScene.checkpointCenterAndRadius, uScene.checkpointShape);
+        v2fCheckpoint = vec4(worldPos.xyz - uScene.checkpointCenterAndRadius.xyz, displaced.w);
+        worldPos.xyz = displaced.xyz;
     }
     v2fPos         = worldPos.xyz;
     v2fNormal      = normalize(mat3(finalMat) * iNormal);
     v2fTexCoord    = iTexCoord;
     v2fCoverage    = 1.0;
     gl_Position    = uScene.projCam * worldPos;
-    v2fLightProjPos = uScene.lightVP[0] * worldPos;
 }

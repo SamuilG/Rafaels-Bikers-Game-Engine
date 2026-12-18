@@ -431,7 +431,7 @@
                     "borderRadius": 0.0
                 },
                 "widgetData": {
-                    "text": "Press \"R\" To Respawn",
+                    "text": "Hold \"R\" To Respawn",
                     "alignment": "Center",
                     "wrapText": true
                 },

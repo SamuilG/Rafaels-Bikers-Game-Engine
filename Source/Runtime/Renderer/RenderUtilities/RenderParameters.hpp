@@ -62,8 +62,8 @@ struct PortalGroundMaterialMapping {
     glm::vec4 v;
 };
 struct CheckpointWaveParameters {
-    glm::vec4 centerAndRadius{0.0f};
-    glm::vec4 shape{0.0f}; // Width, amplitude, envelope, phase in radians
+    glm::vec4 centerAndRadius{0.0f}; // Frozen origin, outward travel modulo two spiral pitches
+    glm::vec4 shape{0.0f}; // Width, amplitude, initial fade, signed handedness blend
 
     bool Active() const { return shape.y > 0.0f && shape.z > 0.0f; }
 };
@@ -71,7 +71,7 @@ struct CheckpointWaveParameters {
 inline constexpr std::size_t kCheckpointDustHistorySize = 32;
 struct alignas(16) CheckpointDustMotion {
     glm::vec4 timing{0.0f}; // Elapsed seconds, model radius, sample interval, latest sample time
-    std::array<glm::vec4, kCheckpointDustHistorySize> history{}; // Radius, width, effective strength, phase
+    std::array<glm::vec4, kCheckpointDustHistorySize> history{}; // Travel, width, effective strength, handedness
 };
 // Bone indices occupy the low bits of the existing 128-byte mesh push constants.
 inline constexpr std::uint32_t kCheckpointWaveDrawBit = 0x80000000u;

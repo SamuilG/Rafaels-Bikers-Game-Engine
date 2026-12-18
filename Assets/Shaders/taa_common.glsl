@@ -27,7 +27,7 @@ void projectTemporal(vec3 position, mat4 currentSkin, mat4 previousSkin) {
     vec4 world = object.currentModel * currentSkin * vec4(position, 1.0);
     if (object.bones.z != 0u) {
         world = world.w > 1e-6 ? world / world.w : object.currentModel * vec4(position, 1.0);
-        world.xyz = displaceCheckpointVertex(world.xyz, camera.checkpointCenterAndRadius, camera.checkpointShape);
+        world.xyz = displaceCheckpointVertex(world.xyz, camera.checkpointCenterAndRadius, camera.checkpointShape).xyz;
     }
     gl_Position = camera.currentViewProjection * world;
     previousClip = camera.previousViewProjection * object.previousModel * previousSkin * vec4(position, 1.0);

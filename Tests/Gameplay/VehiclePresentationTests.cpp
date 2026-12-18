@@ -156,56 +156,116 @@ void TestPortalGeometry() {
 
 void TestCheckpointWaveLoop() {
     const glm::vec3 center(12.0f, 4.0f, -7.0f);
-    const auto at = [&](float time) { return SampleCheckpointWave(center, 3.0f, time); };
-    constexpr float firstTime = 0.36f;
-    const auto initial = at(firstTime);
-    Require(glm::vec3(initial.centerAndRadius) == center, "the wave originates in the replica center");
-    Require(at(firstTime + 0.001f).centerAndRadius.w > initial.centerAndRadius.w,
-        "the wave advances within a single millisecond");
-    Require(!at(kCheckpointWaveSweepSeconds + 0.2f).Active(), "the end of the cycle leaves a short rest");
-    Near(at(firstTime + kCheckpointWaveLoopSeconds).centerAndRadius.w, initial.centerAndRadius.w,
-        "the radius repeats after one full loop");
-    Require(at(1.25f).Active() && at(0.58f).centerAndRadius.w < 1.20f,
-        "the strengthened spiral takes longer to reach the outer surface");
-
-    float peak = 0.0f;
-    for (int ms = 1; ms < int(kCheckpointWaveSweepSeconds * 1000.0f) - 1; ++ms) {
-        const auto current = at(float(ms) * 0.001f);
-        const auto previous = at(float(ms - 1) * 0.001f);
-        const float strength = current.shape.y * current.shape.z;
-        peak = std::max(peak, strength);
-        Require(current.Active() && current.centerAndRadius.w >= previous.centerAndRadius.w,
-            "the main sweep advances continuously with no interior dropouts");
-        Require(std::abs(strength - previous.shape.y * previous.shape.z) < 0.002f,
-            "the wave does not change displacement abruptly between adjacent frames");
-    }
-    Require(peak > 0.21f && peak < 0.28f, "the wave reaches the stronger displacement range");
-    Require(at(kCheckpointWaveSweepSeconds - 0.001f).shape.z < 0.0001f,
-        "the envelope eases out before the wave resets");
-    Require(SampleCheckpointWave(center, 3.0f, firstTime, 1).shape != initial.shape,
-        "different checkpoints use different gentle oscillations");
+    constexpr float radius = 3.0f;
+    constexpr std::uint32_t seed = 23;
+    const auto at = [&](double time) { return SampleCheckpointWave(center, radius, static_cast<float>(time), seed); };
+    const auto strength = [](const auto& wave) { return wave.shape.y * wave.shape.z; };
+    const auto first = CheckpointWaveTiming(0, seed);
+    Require(first.start == 0.0, "the first spiral starts when the replica appears");
     Require(!at(-0.1f).Active(), "an invalid checkpoint age has no displacement");
-    const auto still = at(kCheckpointWaveLoopSeconds - 0.08f);
-    Require(!still.Active() && glm::vec3(still.centerAndRadius) == center,
-        "particles keep their world origin between sweeps");
+    const auto duringFirst = [&](double progress) { return at(first.start + progress * first.duration); };
+    Require(strength(at(0.0)) == 0.0f && duringFirst(0.01).Active()
+        && strength(duringFirst(0.01)) < strength(duringFirst(0.5)) * 0.1f,
+        "only the first appearance eases in from zero displacement");
+    const auto other = CheckpointWaveTiming(0, seed + 1);
+    Require(other.duration != first.duration || other.nextStart != first.nextStart,
+        "different replicas have different sweep timings");
 
-    const auto motion = SampleCheckpointDustMotion(3.0f, 0.379f, 0);
-    const auto laterMotion = SampleCheckpointDustMotion(3.0f, 0.417f, 0);
+    bool wrapped = false;
+    const auto advance = [&](const auto& previous, const auto& current) {
+        const float period = 6.0f * current.shape.x;
+        Require(current.Active() && glm::vec3(current.centerAndRadius) == center && period > 0.0f,
+            "the active spiral keeps sweeping from the frozen replica center");
+        Require(current.centerAndRadius.w >= 0.0f && current.centerAndRadius.w < period,
+            "the wave front stays in its repeating two-turn radius range");
+        const float delta = current.centerAndRadius.w - previous.centerAndRadius.w;
+        wrapped |= delta < 0.0f;
+        const float travel = delta < 0.0f ? delta + period : delta;
+        Require(travel > 0.0f && travel < 0.025f * radius,
+            "the wave front moves outward smoothly, including through its radius wrap");
+        Require(std::abs(current.shape.w) <= 1.0f && std::abs(current.shape.w - previous.shape.w) < 0.08f,
+            "spiral handedness blends smoothly without jumping at a cycle boundary");
+        Require(std::abs(strength(current) - strength(previous)) < 0.01f,
+            "displacement changes smoothly between adjacent sweep samples");
+        return travel;
+    };
+
+    double expectedStart = first.start;
+    bool variedInterval = false, variedSpeed = false;
+    bool firstDirectionInPair = false;
+    glm::vec2 firstTravel(0.0f);
+    for (std::uint32_t cycle = 0; cycle < 16; ++cycle) {
+        const auto timing = CheckpointWaveTiming(cycle, seed);
+        Require(std::abs(timing.start - expectedStart) < 1e-8 && timing.duration > 0.0
+            && std::abs(timing.start + timing.duration - timing.nextStart) < 1e-8,
+            "each randomized sweep lasts until the next one begins");
+        expectedStart = timing.nextStart;
+        variedInterval |= std::abs(timing.duration - first.duration) > 0.0001;
+
+        const auto during = [&](double progress) { return at(timing.start + timing.duration * progress); };
+        const float middleHand = during(0.5).shape.w;
+        Require(std::abs(middleHand) > 0.0001f, "each sweep has a distinct direction at its midpoint");
+        if (cycle % 2 == 0) firstDirectionInPair = middleHand < 0.0f;
+        else Require(firstDirectionInPair != (middleHand < 0.0f),
+            "each pair of sweeps contains both spiral directions");
+
+        constexpr int steps = 1024;
+        auto previous = during(0.0);
+        float distance = 0.0f;
+        glm::vec2 partialDistance(0.0f);
+        for (int step = 1; step <= steps; ++step) {
+            const auto current = during(double(step) / steps);
+            distance += advance(previous, current);
+            if (step == steps / 4) partialDistance.x = distance;
+            if (step == 3 * steps / 4) partialDistance.y = distance;
+            if (cycle > 0 || step >= steps / 2) {
+                Require(current.shape.z >= 0.99f && strength(current) > 0.20f && strength(current) < 0.28f,
+                    "the wave retains full displacement after its initial fade-in, even at cycle boundaries");
+            }
+            previous = current;
+        }
+        const auto atBoundary = at(timing.nextStart);
+        const float approaching = advance(at(timing.nextStart - 0.001), atBoundary);
+        const float leaving = advance(atBoundary, at(timing.nextStart + 0.001));
+        Require(std::abs(approaching - leaving) < 0.0001f + 0.025f * std::max(approaching, leaving),
+            "the propagation speed remains continuous when the sweep changes");
+
+        const glm::vec2 travel = partialDistance / distance;
+        if (cycle == 0) firstTravel = travel;
+        else variedSpeed |= glm::length(travel - firstTravel) > 0.001f;
+    }
+    Require(variedInterval && variedSpeed && wrapped,
+        "continuous spirals vary their intervals and speed profiles while the radius wraps");
+
+    const float spacing = SampleCheckpointDustMotion(radius, 0.0f, seed).timing.z;
+    const double nextStart = first.nextStart;
+    const double firstTapAfterStart = std::floor(nextStart / double(spacing)) + 1.0;
+    const auto dust = [&](double offset) {
+        return SampleCheckpointDustMotion(radius, static_cast<float>((firstTapAfterStart + offset) * spacing), seed);
+    };
+    const auto motion = dust(0.25);
+    const auto laterMotion = dust(0.75);
+    const auto nextMotion = dust(1.25);
     Require(motion.timing.x < laterMotion.timing.x && motion.timing.w == laterMotion.timing.w,
         "the dust clock advances between history samples");
-    Require(float(motion.history.size() - 1) * motion.timing.z > 2.20f,
+    Near(nextMotion.timing.w - motion.timing.w, spacing, "the dust clock advances one history sample");
+    Require(float(motion.history.size() - 1) * spacing > 2.20f,
         "the dust keeps every impulse until the oldest grains expire");
-    bool hasRecentImpulse = false;
-    for (int i = 0; i < 3; ++i) {
-        const auto wave = at(0.375f - 0.075f * float(i));
-        Same(motion.history[i], {wave.centerAndRadius.w, wave.shape.x, wave.shape.y * wave.shape.z, wave.shape.w},
-            "dust history uses the same model deformation profile");
+    bool hasPreviousImpulse = false, hasNewImpulse = false;
+    for (std::size_t i = 0; i < motion.history.size(); ++i) {
+        const float sampleTime = motion.timing.w - float(i) * spacing;
+        const auto wave = at(sampleTime);
+        Same(motion.history[i], {wave.centerAndRadius.w, wave.shape.x, strength(wave), wave.shape.w},
+            "each dust history tap reproduces the wave at its original time across the cycle boundary");
         Same(motion.history[i], laterMotion.history[i], "history tap values stay fixed within the time interval");
-        hasRecentImpulse |= motion.history[i].z > 0.0f;
+        if (i + 1 < motion.history.size())
+            Same(nextMotion.history[i + 1], motion.history[i], "aging history retains the original dust impulses");
+        if (wave.Active()) {
+            hasPreviousImpulse |= sampleTime < nextStart;
+            hasNewImpulse |= sampleTime > nextStart;
+        }
     }
-    Require(hasRecentImpulse, "a recent model vibration leaves a trailing dust impulse");
-    const auto nextSample = SampleCheckpointDustMotion(3.0f, 0.452f, 0);
-    Same(nextSample.history[1], motion.history[0], "aging history retains a grain's original impulses");
+    Require(hasPreviousImpulse && hasNewImpulse, "dust history keeps impulses from both sides of the cycle boundary");
 }
 
 void TestCheckpointSurfaceProjection() {
@@ -963,7 +1023,7 @@ int main() {
         {"pause reload reset", TestPauseReloadAndReset},
         {"portal geometry and exit correction", TestPortalGeometry},
         {"portal opening shard emission and cleanup", TestPortalOpeningShards},
-        {"checkpoint wave sweeps and eases continuously", TestCheckpointWaveLoop},
+        {"checkpoint spirals flow continuously and preserve dust history across sweeps", TestCheckpointWaveLoop},
         {"checkpoint triangle particles project onto the posed mesh distance field", TestCheckpointSurfaceProjection},
         {"portal screen filter follows opening and traversal", TestPortalScreenFilter},
         {"ordinary portal grade blends at camera handoff over 150 ms", TestPortalCameraGradeHandoff},

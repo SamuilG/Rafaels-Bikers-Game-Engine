@@ -34,7 +34,7 @@ layout( scalar, set = 0, binding = 0 ) uniform UScene
 layout( location = 0 ) out vec2 v2fTexCoord;
 layout( location = 1 ) out vec3 v2fNormal;
 layout( location = 2 ) out vec3 v2fPos;
-layout( location = 3 ) out vec4 v2fLightProjPos; // p_1.5
+layout(location = 3) out vec4 v2fCheckpoint;
 layout(location = 4) flat out float v2fCoverage;
 
 layout(push_constant) uniform PushConstants {
@@ -64,12 +64,13 @@ void main()
 	// object space = world space for static
 
 	vec4 worldPos = objectToWorld * vec4(iPosition, 1.f);
-	if ((pc.drawFlags & checkpointWaveDrawBit) != 0u)
-		worldPos.xyz = displaceCheckpointVertex(worldPos.xyz, uScene.checkpointCenterAndRadius, uScene.checkpointShape);
+	v2fCheckpoint = vec4(0.0);
+	if ((pc.drawFlags & checkpointWaveDrawBit) != 0u) {
+		vec4 displaced = displaceCheckpointVertex(worldPos.xyz, uScene.checkpointCenterAndRadius, uScene.checkpointShape);
+		v2fCheckpoint = vec4(worldPos.xyz - uScene.checkpointCenterAndRadius.xyz, displaced.w);
+		worldPos.xyz = displaced.xyz;
+	}
 	v2fPos = worldPos.xyz;
 
 	gl_Position = uScene.projCam * worldPos;
-
-	// p_1.5 position in light space (cascade 0 used as reference; frag selects per-cascade)
-	v2fLightProjPos = uScene.lightVP[0] * worldPos;
 }

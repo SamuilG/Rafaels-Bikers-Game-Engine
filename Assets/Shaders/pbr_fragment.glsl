@@ -35,7 +35,7 @@ layout( location = 0 ) in vec2 v2fTexCoord;
 layout( location = 1 ) in vec3 v2fNormal;
 layout( location = 2 ) in vec3 v2fPos;
 
-layout( location = 3 ) in vec4 v2fLightProjPos;
+layout(location = 3) in vec4 v2fCheckpoint; // frozen local position and interpolated shear
 layout(location = 4) flat in float v2fCoverage;
 
 layout( set = 1, binding = 0 ) uniform sampler2D uTexColor;
@@ -155,6 +155,22 @@ float cameraOcclusionCoverage()
     return coverage + (2.0 * noise - 1.0) * 0.85 * coverage * (1.0 - coverage);
 }
 
+float checkpointSurfaceCoverage(vec4 frozen)
+{
+    if (frozen.w <= checkpointTearThreshold) return 1.0;
+    // Split each skewed cell into six tetrahedra by sorting its fractional
+    // coordinates. Each chip keeps the same threshold as the surface stretches.
+    vec3 p = frozen.xyz * 20.0;
+    p += dot(p, vec3(1.0 / 3.0));
+    vec3 f = fract(p);
+    vec3 order = step(f.yzx, f.xyz);
+    vec3 cell = 3.0 * floor(p) + order - order.zxy;
+    vec3 h = fract(cell * vec3(0.1031, 0.1030, 0.0973));
+    h += dot(h, h.yzx + 33.33);
+    float threshold = checkpointTearThreshold + 2.15 * fract((h.x + h.y) * h.z);
+    return 1.0 - smoothstep(threshold, threshold + 0.16, frozen.w);
+}
+
 vec3 getNormalFromMap(vec2 uv, out float normalMapVariance, out float footprintSquared)
 {
     vec3 tangentNormal = texture(uTexNormal, uv).xyz * 2.0 - 1.0;
@@ -180,10 +196,7 @@ vec3 getNormalFromMap(vec2 uv, out float normalMapVariance, out float footprintS
         vec3 face = cross(q1, q2);
         if (dot(face, face) > 1e-12) {
             face = normalize(face);
-            CheckpointSpiralPosition point = checkpointSpiralPosition(v2fPos - uScene.checkpointCenterAndRadius.xyz);
-            float pulse = abs(checkpointWavePulse(point, uScene.checkpointCenterAndRadius.w,
-                uScene.checkpointShape.x, uScene.checkpointShape.w)) * uScene.checkpointShape.z;
-            float faceWeight = pulse * 0.22;
+            float faceWeight = 0.68 * smoothstep(0.0, 1.15, v2fCheckpoint.w);
             N = normalize(mix(N, dot(N, face) < 0.0 ? -face : face, faceWeight));
         }
     }
@@ -277,6 +290,8 @@ void main()
 #endif
 
     float coverage = cameraOcclusionCoverage() * clamp(v2fCoverage, 0.0, 1.0);
+    if ((pc.drawFlags & checkpointWaveDrawBit) != 0u)
+        coverage *= checkpointSurfaceCoverage(v2fCheckpoint);
     if (uMaterial.volume.w > 0.0) {
         float range = distance(uScene.cameraPos.xyz, v2fPos) / uMaterial.volume.w;
         // Dim luminous details before dithering their silhouettes to avoid bright speckles.
