@@ -1128,6 +1128,30 @@ private:
     InputSystem* mInput = nullptr;
 };
 
+void CheckLevelOneTerrain(SceneManager& scene) {
+    const auto root = scene.find_entity("Level1Terrain");
+    Require(scene_hierarchy::IsGroup(root) && !IsEntityAlive(root.parent()), "Missing Level 1 terrain group");
+    const auto hierarchy = EditorSceneAdapter(&scene).Hierarchy();
+    const auto& children = hierarchy->children.at(root.id());
+    Require(children.size() == 414, "Expected all 414 retained Level.glb parts under one parent");
+    const auto& imports = scene.ModelImports();
+    const auto terrain = std::find_if(imports.begin(), imports.end(), [](const ModelImportSource& source) {
+        return fs::u8path(source.asset).filename() == "Level.glb";
+    });
+    Require(terrain != imports.end(), "Missing Level.glb import");
+    auto& bodies = scene.get_physics_system()->get_body_interface();
+    for (const auto id : children) {
+        const auto part = scene.get_world().entity(id);
+        Require(part.has<ModelPartSource>() && part.get<ModelPartSource>().instance == terrain->id,
+            "A non-terrain entity was grouped with the course");
+        if (!part.has<PhysicsBody>()) continue;
+        const auto position = bodies.GetPosition(JPH::BodyID(part.get<PhysicsBody>().bodyID));
+        const glm::vec3 actual(position.GetX(), position.GetY(), position.GetZ());
+        Require(glm::distance(actual, glm::vec3(scene_hierarchy::World(part)[3])) < 0.002f,
+            std::string("Terrain collider offset: ") + part.path().c_str());
+    }
+}
+
 void TestNativeBikersCompatibility(const fs::path& outputDirectory) {
     NativeContext context;
     std::string materialPath;
@@ -1196,6 +1220,7 @@ void TestNativeBikersCompatibility(const fs::path& outputDirectory) {
                 "Native Play lost authored native entities");
             checkMaterial(*context.runtime);
             if (context.updates < 3) return;
+            CheckLevelOneTerrain(*context.runtime);
             Require(context.gameplay->gameFlow.Request(GameFlowCommand::Restart), "Native Restart request rejected");
             context.phase = 10;
         } else if (context.phase == 10) {
@@ -1224,6 +1249,7 @@ void TestNativeBikersCompatibility(const fs::path& outputDirectory) {
     };
     {
         Application application(std::move(options));
+        CheckLevelOneTerrain(*context.authoring);
         context.originalEntities = context.authoring->get_entity_count();
         context.authoring->get_world().each([&](flecs::entity entity, const CompoundParent& compound) {
             if (!context.originalCompound) { context.originalCompound = entity.id(); context.originalBody = compound.bodyID; }
@@ -1245,6 +1271,11 @@ void TestNativeBikersCompatibility(const fs::path& outputDirectory) {
         Require(context.phase == 4, "Native Bikers smoke test exited before Stop");
         checkMaterial(*context.authoring);
         Require(context.renderer->GetRenderSettings() == savedSettings, "Native Stop lost the render settings edited in Play");
+        const auto terrain = context.authoring->find_entity("Level1Terrain");
+        EditorSceneAdapter editor(context.authoring);
+        const auto moved = glm::translate(glm::mat4(1), glm::vec3(3, 0, -2));
+        Require(editor.SetTransform(terrain.id(), glm::scale(moved, glm::vec3(1.25f))) &&
+            editor.SetVisible(terrain.id(), false), "Could not edit the terrain as one group");
         Require(EngineUi::SaveProject(context.authoring, context.renderer, Utf8(snapshot)), "Native Render Settings snapshot save failed");
     }
     {
@@ -1261,6 +1292,11 @@ void TestNativeBikersCompatibility(const fs::path& outputDirectory) {
         };
         Application application(std::move(reopened));
         checkMaterial(*restored.authoring);
+        CheckLevelOneTerrain(*restored.authoring);
+        const auto root = restored.authoring->find_entity("Level1Terrain");
+        const auto& local = root.get<LocalTransform>().matrix;
+        Require(local[3] == glm::vec4(3, 0, -2, 1) && local[0][0] == 1.25f && !scene_hierarchy::Visible(root),
+            "Reopening the snapshot lost terrain translation, scale or visibility");
         Require(renderer->GetRenderSettings() == savedSettings,
             "Reopening Bikers did not restore all saved Render Settings from the native snapshot");
     }

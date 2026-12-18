@@ -763,7 +763,7 @@ namespace engine {
                     }
                     if (e.has<PortalShardEmitter>())
                         entityJson["PortalShardEffect"] = SerializePortalShardEmitter(e.get<PortalShardEmitter>());
-                    if (emitterAncestors.contains(e.path().c_str()) && e.has<EntityStatus>())
+                    if (e.has<EntityStatus>() && (scene_hierarchy::IsGroup(e) || emitterAncestors.contains(e.path().c_str())))
                         entityJson["Visible"] = e.get<EntityStatus>().should_render;
 
 					// To度数// Convert quaternion to Euler angles in degrees for better readability
@@ -919,7 +919,7 @@ namespace engine {
                     }
                     if (entityJson.contains("PortalShardEffect"))
                         e.set<PortalShardEmitter>(DeserializePortalShardEmitter(entityJson["PortalShardEffect"]));
-                    if (emitterAncestors.contains(name) && entityJson.contains("Visible")) {
+                    if (entityJson.contains("Visible") && (scene_hierarchy::IsGroup(e) || emitterAncestors.contains(name))) {
                         auto status = e.has<EntityStatus>() ? e.get<EntityStatus>() : EntityStatus{true, false};
                         status.should_render = entityJson["Visible"].get<bool>();
                         e.set<EntityStatus>(status);
@@ -933,7 +933,16 @@ namespace engine {
                         e.modified<GameCameraComponent>();
                     }
 
-					//更新Update
+                    // A snapshot stores local TRS. Apply grouped transforms through the
+                    // editor path so child colliders inherit the final world pose and scale
+                    // regardless of whether the parent or its children load first.
+                    if (scene_hierarchy::IsGroup(e) || (e.has<PhysicsBody>() && IsEntityAlive(e.parent()))) {
+                        if (!EditorSceneAdapter(sceneManager).SetTransform(e.id(), reconstructedMat)) {
+                            LogPrintf("[Error] Could not restore grouped transform: %s\n", name.c_str());
+                            return false;
+                        }
+                        continue;
+                    }
 					e.set<LocalTransform>({reconstructedMat});
 
 					//update physics 

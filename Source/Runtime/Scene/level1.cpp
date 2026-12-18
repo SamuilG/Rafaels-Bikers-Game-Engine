@@ -1,5 +1,6 @@
 ﻿#include "Level1.hpp"
 #include "../Gameplay/BikersPresentation.hpp"
+#include "Projects/Bikers/CourseLighting.hpp"
 #include "PortalShardScene.hpp"
 #include "../Renderer/RenderSystem.hpp"
 #include "../Scene/SceneManager.hpp"
@@ -382,11 +383,22 @@ namespace engine {
 	}
 
 	void level::LoadLevelOneTerrain() {
-		m_scene->LoadModel(m_render, "Assets/Models/Level.glb", engine::ModelPhysicsType::Static, 0.0f, glm::scale(glm::mat4(1.0f), glm::vec3(2.0f)));
+		// Keep the existing scale on the parts so their local snapshot transforms
+		// and collision meshes stay aligned under the new identity parent.
+		auto terrain = m_scene->get_world().entity("Level1Terrain")
+			.set<LocalTransform>({glm::mat4(1.0f)})
+			.set<WorldTransform>({glm::mat4(1.0f)})
+			.set<EntityStatus>({true, false})
+			.set<SceneEntityIdentity>({NewSceneIdentity()});
+		{
+			auto scope = terrain.scope();
+			m_scene->LoadModel(m_render, "Assets/Models/Level.glb", ModelPhysicsType::Static, 0.0f,
+				glm::scale(glm::mat4(1.0f), glm::vec3(2.0f)));
+		}
 		// Remove both stray cubes and their colliders after import so later
 		// model parts retain the numbered names used by Main.snapshot.json.
 		for (const char* name : {"立方体.001_321", "立方体.002_322"})
-			m_scene->DestroyEntity(m_scene->find_entity(name));
+			m_scene->DestroyEntity(terrain.lookup(name));
 
 		// rocket stand and rocket at (225.92, 99.24, -291.96)
 		// Collect ALL mesh entities created by this load (before/after diff),
@@ -817,54 +829,6 @@ namespace engine {
 					if (m_render) m_render->ClearCheckpointReplica();
 					m_hasCheckpoint = false;
 					printf("[Checkpoint] Respawn reset to in-place\n");
-				},
-				[]() {}
-			);
-		}
-
-
-		{
-			const glm::vec3 kIblOffPos    = glm::vec3(407.691f, 65.906f, 280.383f);
-			const float     kIblOffRadius = 10.0f;
-
-			size_t iblOffTrigger = Triggers().AddSphereTrigger(
-				kIblOffPos,
-				kIblOffRadius,
-				/*particleIndex=*/static_cast<size_t>(-1),
-				/*color=*/glm::vec3(1.0f, 0.5f, 0.0f),
-				/*isVisible=*/false,
-				/*oneShot=*/false
-			);
-			Triggers().SetTriggerCallbacks(iblOffTrigger,
-				[this]() {
-					if (mState) {
-						mState->renderOverrides.iblEnabled = false;
-						printf("[Trigger] IBL disabled\n");
-					}
-				},
-				[]() {}
-			);
-		}
-
-
-		{
-			const glm::vec3 kIblOnPos    = glm::vec3(-178.163f, 9.492f, -77.001f);
-			const float     kIblOnRadius = 4.97f;
-
-			size_t iblOnTrigger = Triggers().AddSphereTrigger(
-				kIblOnPos,
-				kIblOnRadius,
-				/*particleIndex=*/static_cast<size_t>(-1),
-				/*color=*/glm::vec3(0.0f, 0.5f, 1.0f),
-				/*isVisible=*/false,
-				/*oneShot=*/false
-			);
-			Triggers().SetTriggerCallbacks(iblOnTrigger,
-				[this]() {
-					if (mState) {
-						mState->renderOverrides.iblEnabled.reset();
-						printf("[Trigger] IBL enabled\n");
-					}
 				},
 				[]() {}
 			);
@@ -1707,14 +1671,20 @@ namespace engine {
 		// before the camera and renderer consume the new body pose, so the camera
 		// never renders one frame on the wrong side of the portal surface.
 		UpdatePortalTeleport(dt);
+		if (!mState) return;
+
+		// Teleportation already published the exit position. Only sweep actual bike motion.
+		const auto& player = mState->player.State();
+		const glm::vec3 beforePhysics = player.position;
 		if (m_bikeController) m_bikeController->SampleMotion();
-		if (mState) {
-			if (m_previousAliveState && !mState->player.State().isAlive) {
-				mState->camera.CancelPortal();
-				mState->camera.RequestFree();
-			}
-			m_previousAliveState = mState->player.State().isAlive;
+		if (!m_externalTerrain && player.isAlive) {
+			bikers::UpdateLevelOneLighting(beforePhysics, player.position, mState->renderOverrides);
 		}
+		if (m_previousAliveState && !player.isAlive) {
+			mState->camera.CancelPortal();
+			mState->camera.RequestFree();
+		}
+		m_previousAliveState = player.isAlive;
 	}
 
 	void level::UpdateGameplayInput(float dt) {
