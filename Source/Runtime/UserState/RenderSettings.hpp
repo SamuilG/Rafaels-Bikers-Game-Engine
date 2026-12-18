@@ -295,7 +295,13 @@ struct ClusterStreamStatistics {
     uint32_t uploads = 0, uploadBytes = 0, evictions = 0, failedPages = 0;
     bool diskBacked = false;
 };
+struct SunShadowStatistics {
+    uint32_t candidates = 0, receiverCulled = 0, gpuCandidates = 0, cachedLayers = 0;
+    uint32_t gpuOccluded = 0, gpuDraws = 0, gpuLodDraws = 0, gpuTriangles = 0;
+};
+
 struct RenderStatistics {
+    SunShadowStatistics sunShadows;
     ClusterStreamStatistics clusterStream;
     FramePerformanceStatistics performance;
     ModelResourceStatistics modelResources;

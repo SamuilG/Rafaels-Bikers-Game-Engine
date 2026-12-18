@@ -89,11 +89,18 @@ bike's headlight contributes to the restricted view.
 
 ## Standalone Level 1 player for Windows
 
-Run `python Tools/Package-BikersDemo.py` from the repository root with Python 3,
-Visual Studio 2022 C++ tools and the Git LFS assets installed. The script builds
-the isolated `--bikers-demo` Release target and verifies the archive at
-`Bin/Packages/BikersDemo.zip`. For another build, supply a fresh output path
-with `--destination D:\Exports\BikersDemo`.
+Open **Project > Package Game...**, choose **Level 1** and enter `BikersDemo`
+as the game name. Use **Level 2 - BackToLeeds** for a separate build of the
+second level. The [game packaging guide](../../Docs/GamePackaging.md) covers
+project setup, game assets and command-line options.
+
+```powershell
+python Tools/Package-Game.py --project Projects/Bikers/Bikers.steerproj --scene level1 --name BikersDemo
+```
+
+The older `python Tools/Package-BikersDemo.py` shortcut uses the same player
+and retains its fixed destination at `Bin/Packages/BikersDemo.zip`. Supply
+`--destination D:\Exports\BikersDemo` to choose a fresh location.
 
 Extract the full ZIP and run `BikersDemo.exe` on Windows x64 with a Vulkan 1.4
 graphics driver. The player starts in the game menu with a follow camera.

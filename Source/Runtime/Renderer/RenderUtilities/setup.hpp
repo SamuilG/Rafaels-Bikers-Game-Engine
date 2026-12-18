@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <vector>
 #include "light.hpp"
+#include "DirectionalShadowCache.hpp"
 #include <string>
 
 namespace lut = labut2;
@@ -39,17 +40,29 @@ struct ShadowLayerHistory {
 		glm::mat4 lightVP;
 		glm::vec2 bias;
 		uint64_t resourceRevision, lightEntityId;
+		float gpuPixelError = 0;
+		bool gpu = false;
+		uint64_t staticRevision = 0;
 		bool operator==(const Key&) const = default;
 	};
 	Key key{};
 	std::vector<Caster> casters;
+	std::vector<Caster> moving;
+	std::vector<uint8_t> gpuMask, nextMask;
+	uint64_t selectionGeneration = 0;
+	uint32_t gpuCount = 0;
+	engine::SunDepthHistory depth;
+	lut::Image staticDepth;
+	bool initialized = false, allocationFailed = false;
 	bool valid = false;
+	bool EnsureStorage(VmaAllocator allocator, uint32_t resolution);
 };
 
 struct ShadowMapResources {
 	lut::ImageWithView mainArray;
 	std::array<lut::ImageView, kCascadeCount> layerViews;
 	uint32_t resolution = 0;
+	VmaAllocator allocator{};
 	// One history per directional layer. Replacing the backing image resets all three.
 	std::array<ShadowLayerHistory, kCascadeCount - 1> mainHistory;
 };
@@ -125,6 +138,7 @@ namespace cfg
 	// p2_1.5 shadow mapping
 	constexpr char const* kShadowVertShaderPath = SHADERDIR_ "shadowmap.vert.spv";
 	constexpr char const* kShadowInstancedVertShaderPath = SHADERDIR_ "shadowmap_instanced.vert.spv";
+	constexpr char const* kShadowGpuVertShaderPath = SHADERDIR_ "shadowmap_gpu.vert.spv";
 	constexpr char const* kShadowFragShaderPath = SHADERDIR_ "shadowmap.frag.spv";
 	constexpr char const* kShadowSkinnedVertShaderPath = SHADERDIR_ "shadowmap_skinned.vert.spv";
 	constexpr VkFormat kShadowMapFormat = VK_FORMAT_D32_SFLOAT;
@@ -271,6 +285,7 @@ lut::Pipeline create_checkpoint_surface_pipeline(lut::VulkanWindow const& window
 // p2_1.5 shadow mapping
 lut::Pipeline create_shadow_pipeline( lut::VulkanWindow const&, VkPipelineLayout );
 lut::Pipeline create_instanced_shadow_pipeline(lut::VulkanWindow const&, VkPipelineLayout);
+lut::Pipeline create_gpu_shadow_pipeline(lut::VulkanWindow const&, VkPipelineLayout);
 // Skinned shadow pipeline (uses shadowmap_skinned.vert + shadowmap.frag, 5 vertex bindings)
 lut::Pipeline create_shadow_skinned_pipeline( lut::VulkanWindow const&, VkPipelineLayout );
 

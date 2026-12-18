@@ -58,7 +58,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File Tests/Build/verify-targets.p
 
 Select **Editor** as the startup project to debug editor work. The previous `Game` configuration and monolithic `Bin/Engine.exe` output have been replaced by these named targets; an old `Bin/Engine.exe` left by an earlier build is not updated.
 
-This step separates build ownership and application composition. Shared ImGui/editor implementations and some game-oriented runtime state remain in Engine; Demo disables editor access at runtime but is not yet an editor-free distribution. See [build boundaries](Docs/BuildTargets.md) for the exact scope.
+For distribution, open **Project > Package Game...** in Editor. This builds a dedicated Windows x64 Release player with editor tools excluded. Choose a scene, game name and output directory. **Save and Package** saves the current scene first. **Package Saved Scene** reads the selected scene from disk. Each build gets its own folder under `Bin/Packages` by default. See the [packaging guide](Docs/GamePackaging.md) and [build boundaries](Docs/BuildTargets.md).
+
+The same exporter is available on the command line with Python 3.9+ and the Visual Studio 2022 or 2026 C++ toolchain.
+
+```powershell
+python Tools/Package-Game.py --project Projects/Bikers/Bikers.steerproj --scene level1 --name BikersDemo
+```
 
 For Visual Studio 2022, use `.\premake5.exe vs2022` and open `EngineWorkspace.sln`; this requires the v143 C++ toolset. An MSB8020 error naming v143 means that toolset is missing. If using Visual Studio 2026 with v145, regenerate with `vs2026` instead of editing generated project files. Regenerate after changing `premake5.lua` or switching Visual Studio versions.
 

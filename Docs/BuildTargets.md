@@ -1,5 +1,7 @@
 # Engine、Editor、Demo 构建目标
 
+发布游戏时请使用[打包游戏](GamePackaging.md)。该流程生成独立的 SteerPlayer 解决方案，使用 `STEER_PLAYER_ONLY` 和静态运行库，构建目录为 `Intermediate/Player`。下文介绍日常开发使用的 EngineWorkspace。
+
 `premake5.lua` 是构建归属的唯一配置源。解决方案包含 Engine、BikersProject、Editor、Demo 四个主要目标，以及 GLFW、JoltPhysics、ImGui 和 Shaders 依赖目标。配置只有 Debug / Release；原 Game 配置不再承担产品选择。
 
 ```mermaid

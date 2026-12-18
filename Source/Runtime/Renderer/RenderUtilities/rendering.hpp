@@ -16,7 +16,7 @@
 #include "AoTraceParameters.hpp"
 #include "VolumetricLighting.hpp"
 #include "PortalShadowCache.hpp"
-namespace engine { struct RigidInstancing; class RayQueryScene; class DdgiRenderer; }
+namespace engine { struct RigidInstancing; class RayQueryScene; class DdgiRenderer; class SunGpuDraw; struct SunShadowStatistics; }
 #include "../../Scene/PortalShardEmitter.hpp"
 #include "camera.hpp"
 #include "../../Rhi/vkobject.hpp"
@@ -144,6 +144,14 @@ struct PortalDirectionalShadowPass {
     uint64_t skinFingerprint = 0;
     uint64_t lightEntityId = 0;
     const MainShadowCasters* mainCasters = nullptr;
+    std::array<engine::SunCasterSelection, kCascadeCount - 1> selections{};
+    engine::SunGpuDraw* gpu = nullptr;
+    VkPipeline gpuPipeline{};
+    float gpuPixelError = 0;
+    uint64_t staticRevision = 0;
+    engine::SunShadowStatistics* stats = nullptr;
+    bool separateStatic = false;
+    static constexpr size_t minGpuCasters = 2048;
 };
 
 struct PortalGroundDraw {

@@ -1,6 +1,8 @@
 // Regression against the real Flecs scene extraction and production CSM math.
 #include "Runtime/Renderer/RenderUtilities/Atmosphere.hpp"
 #include "Runtime/Renderer/RenderUtilities/DirectionalShadowCulling.hpp"
+#include "Runtime/Renderer/RenderUtilities/DirectionalShadowCache.hpp"
+#include "Runtime/Renderer/RenderUtilities/DirectionalShadowReceivers.hpp"
 #include "Runtime/Renderer/RenderUtilities/PortalShadowCache.hpp"
 #include "Runtime/Renderer/RenderUtilities/RigidDrawStream.hpp"
 #include "Runtime/Scene/SceneRenderer.hpp"
@@ -27,6 +29,32 @@ static flecs::entity Import(SceneManager& scene, const char* name, glm::vec3 pos
     model.meshes.push_back(mesh);
     model.scenes.push_back({0, glm::translate(glm::mat4(1), position), name});
     return scene.load_static_model(model, meshIndex, 0, RenderLayer::Default);
+}
+
+static void TestStaticShadowDepth() {
+    using A = SunDepthAction;
+    SunDepthHistory h;
+    const auto check = [&](bool match, bool intact, bool dynamic, bool storage, A expected) {
+        const auto action = h.Plan(match, intact, dynamic, storage);
+        Require(action == expected, "incorrect static/dynamic shadow history action");
+        h.Recorded(action, dynamic);
+    };
+    // A cold dynamic frame contains a pose. Do not cache that combined map.
+    check(false, true, true, true, A::RenderAll);
+    check(true, true, true, true, A::RenderAndSave);
+    check(true, true, true, true, A::Restore);
+    // Last dynamic caster exits. A clean copy removes its previous shadow.
+    check(true, true, false, true, A::Restore);
+    check(true, true, false, true, A::Import);
+    check(true, false, false, true, A::Restore);
+    // Changing any key or the selected caster set invalidates the copy.
+    check(false, true, false, true, A::RenderAll);
+    check(true, true, true, true, A::SaveAtlas);
+    check(true, true, true, true, A::Restore);
+    check(false, true, true, true, A::RenderAll);
+    check(true, true, true, false, A::RenderAll);
+    check(true, true, false, false, A::RenderAll);
+    check(true, false, true, true, A::RenderAndSave);
 }
 
 static void TestRigidDrawOrder() {
@@ -446,6 +474,130 @@ static void TestDirectionalGather() {
     Require(query(255) <= 33, "Moving one prop re-tested unrelated city clusters");
 }
 
+static void TestDirectionalReceivers() {
+    const auto view = glm::mat4(1.f);
+    constexpr glm::uvec2 viewport{1280, 720};
+    const float fov = glm::radians(60.f);
+    const auto projection = glm::perspectiveRH_ZO(fov, 1.f, 0.1f, 1000.f);
+    const auto light = glm::orthoRH_ZO(-32.f, 32.f, -32.f, 32.f, -20.f, 60.f);
+    const auto box = [](float x, float z) { return RenderBounds{{x, 0.f, z}, glm::vec3(.01f)}; };
+    DirectionalShadowReceivers mask(light, view, projection, 10.f, 30.f, .2f, 2.f, 4096, viewport);
+    Require(mask.Active() && !mask.Intersects(box(0, -5)), "Empty receiver tiles must reject casters");
+    mask.Add(box(0, -6));
+    mask.Add(box(0, -40));
+    mask.Add(box(23, -18));
+    Require(!mask.Intersects(box(0, -5)) && !mask.Intersects(box(23, -5)),
+        "Outside-slice receivers leaked into the mask");
+    const auto overlap = box(0, -9);
+    Require(IntersectsBounds(mask.FrustumBounds(), overlap), "Spatial query omitted a cascade blend receiver");
+    mask.AddVisible(overlap);
+    Require(mask.Intersects(box(0, -5)) && !mask.Intersects(box(0, -15)) &&
+        !mask.Intersects(box(6, -5)), "Light-space depth or empty-tile culling is incorrect");
+    mask.Add(box(0, -21));
+    mask.Add(overlap);
+    Require(mask.Intersects(box(0, -15)), "Nearest receiver overwrote a farther one");
+    mask.Add({{0, 0, -20}, {300.f, .02f, .05f}});
+    Require(mask.Intersects(box(11, -10)) && !mask.Intersects(box(24, -10)),
+        "A large street receiver must preserve the view edge without marking the entire shadow map");
+    Require(mask.Intersects({}), "An unknown caster must survive");
+    mask.Add({});
+    Require(!mask.Active() && mask.Intersects(box(30, -5)), "An unknown receiver must disable rejection");
+
+    DirectionalShadowReceivers filtered(light, view, projection, 0, 30, 0, 3.f, 64, viewport);
+    filtered.Add(box(0, -18));
+    Require(filtered.Intersects(box(2.4f, -5)), "PCF tap outside the receiver tile lost its caster");
+    DirectionalShadowReceivers partial(light, view, projection, 5, 30, 0, 2.f, 4096, viewport, 10.f);
+    Require(partial.Active() && partial.Intersects(box(0, -7)) && !partial.Intersects(box(0, -20)),
+        "Volumetric samples must receive shadows up to the ray distance even with no visible surfaces");
+    DirectionalShadowReceivers full(light, view, projection, 5, 30, 0, 2.f, 4096, viewport, 40.f);
+    Require(!full.Active() && full.Intersects(box(0, -20)), "Full volume coverage must retain coarse selection");
+    DirectionalShadowReceivers invalid(projection, view, projection, 5, 30, 0, 2.f, 4096, viewport);
+    Require(!invalid.Active() && invalid.Intersects(box(0, -20)), "A perspective light used an orthographic tile mask");
+    for (int i = 0; i < 32; ++i) {
+        const auto pose = glm::lookAt(glm::vec3(3, 5, 1.f + i), glm::vec3(0), glm::vec3(0, 1, 0));
+        const auto camera = glm::inverse(glm::inverse(pose));
+        DirectionalShadowReceivers moved(light, camera, projection, 0, 30, 0, 2.f, 4096, viewport);
+        Require(moved.Active(), "Rigid camera inversion noise disabled receiver culling");
+    }
+
+    DirectionalShadowReceivers skin(light, view, projection, 0, 30, 0, 2.f, 4096, viewport);
+    EngineMesh mesh;
+    mesh.localAabbMin = glm::vec3(-.1f);
+    mesh.localAabbMax = glm::vec3(.1f);
+    RenderBatch batch{};
+    batch.boneBaseIndex = 1;
+    batch.transform = glm::translate(view, glm::vec3(0, 0, -18));
+    const glm::mat4 bones[]{glm::translate(view, glm::vec3(-7, 0, 0)), view,
+        glm::translate(view, glm::vec3(7, 0, 0))};
+    skin.AddSkinned(batch, mesh, bones);
+    Require(!skin.Intersects(box(-7, -5)) && skin.Intersects(box(7, -5)) &&
+        skin.Intersects(box(3, -5)), "Skin receiver lost a joint or the interpolation between joints");
+    skin.AddSkinned(batch, mesh, {});
+    Require(!skin.Active(), "A missing pose must disable receiver rejection");
+
+    // In real snapped CSM projections the light ray originates outside
+    // the camera, and receivers can sit right at an edge of the slice.
+    const auto eye = glm::vec3(-73, 15, 112);
+    const auto rotated = glm::lookAt(eye, eye + glm::vec3(.4f, -.1f, -.8f), glm::vec3(0, 1, 0));
+    for (const auto sun : {glm::normalize(glm::vec3(.8f, .5f, .1f)), glm::vec3(0, 1, 0)}) {
+        const auto csm = compute_csm_matrices(sun, rotated, fov, 1.f, .1f, 1000.f, {}, 4096);
+        for (int layer = 0; layer < 3; ++layer) {
+            const auto start = layer ? csm.cascadeSplits[layer - 1] : 0.f;
+            const auto end = csm.cascadeSplits[layer];
+            for (float x : {-.99f, 0.f, .99f}) {
+                DirectionalShadowReceivers receivers(csm.lightVP[layer], rotated, projection, start,
+                    end, .12f, 2.5f, 4096, viewport);
+                const float d = .7f * end;
+                const auto p = glm::vec3(glm::inverse(rotated) *
+                    glm::vec4(x * d / projection[0][0], 0.f, -d, 1.f));
+                receivers.Add({p, glm::vec3(.02f)});
+                const RenderBounds tower{p + sun * 1000.f, glm::vec3(.05f)};
+                Require(receivers.Active() && !IntersectsBounds(BuildFrustum(projection * rotated), tower) &&
+                    receivers.Intersects(tower), "Off-camera caster lost its visible receiver in snapped CSM");
+            }
+        }
+    }
+}
+
+static void TestReceiverGather() {
+    SceneManager scene;
+    scene.Init();
+    const auto receiver = Import(scene, "non-casting receiver", {0, 0, -10}, 0);
+    receiver.set<LayerComponent>({RenderLayer::Emissive});
+    const auto view = glm::mat4(1.f);
+    const auto pose = [&](float x, float y) { return glm::translate(view, glm::vec3(x, y, -10)); };
+    const auto left = scene.create_dynamic_entity("left", 0, 0, pose(0, 30));
+    const auto right = scene.create_dynamic_entity("right", 0, 0, pose(4, 30));
+    const auto light = glm::orthoRH_ZO(-32.f, 32.f, -32.f, 32.f, -30.f, 40.f) *
+        glm::lookAt(glm::vec3(0, 10, 0), glm::vec3(0), glm::vec3(0, 0, 1));
+    const auto projection = glm::perspectiveRH_ZO(glm::radians(60.f), 1.f, .1f, 100.f);
+    const auto volume = BuildDirectionalCasterVolume(light, view, projection, 0, 30, .1f, 2.f, 4096, {1280, 720});
+    std::vector<const RenderBatch*> selected;
+    auto check = [&](flecs::entity expected, bool replace) {
+        const auto& raw = scene.PrepareRigidRenderCandidates();
+        HlodFrame hlod;
+        if (replace) {
+            hlod.replaced.resize(raw.size());
+            for (size_t i = 0; i < raw.size(); ++i) {
+                if (raw[i].entityId != receiver.id()) continue;
+                hlod.replaced[i] = 1;
+                hlod.proxies.push_back(raw[i]);
+                hlod.proxies.back().bounds.center.x = 0;
+            }
+        }
+        DirectionalShadowReceivers mask(light, view, projection, 0, 30, .1f, 2.f, 4096, {1280, 720});
+        uint32_t rejected = 0;
+        scene.GatherDirectionalCasters(volume, replace ? &hlod : nullptr, selected, 0, &mask, &rejected);
+        Require(selected.size() == 1 && selected.front()->entityId == expected.id() && rejected == 1,
+            "Indexed receiver changes must select exactly the tower over the current non-casting surface");
+    };
+    check(left, false);
+    receiver.get_mut<WorldTransform>().matrix = pose(4, 0);
+    check(right, false);
+    check(left, true);
+    check(right, false);
+}
+
 static void TestFrustumPlanes() {
     const auto view = BuildFrustum(glm::perspectiveRH_ZO(glm::radians(60.0f), 1.0f, 0.05f, 1000.0f));
     const RenderBounds tooNear{{0, 0, -0.035f}, glm::vec3(0.003f)};
@@ -536,6 +688,8 @@ static void TestPortalShadowCache() {
 
 int main() {
     try {
+        TestStaticShadowDepth();
+        std::puts("PASS static shadow promotion, dynamic overlays, invalidation and low-memory fallback");
         TestRigidDrawOrder();
         std::puts("PASS dense and sparse instance groups, overrides and stable source ordering");
         TestFrustumPlanes();
@@ -544,6 +698,9 @@ int main() {
         std::puts("PASS indexed camera and spotlight sets match ordered linear scans through edits and ID reuse");
         TestDirectionalGather();
         std::puts("PASS indexed sun cascades match linear slot and proxy order across solar times and motion");
+        TestDirectionalReceivers();
+        TestReceiverGather();
+        std::puts("PASS directional receiver tiles, light depth, PCF, fog, blend bands, skinned bounds and offscreen casters");
         TestPortalShadowCache();
         std::puts("PASS portal shadow coverage hysteresis and far cascade cache invalidation");
         UserState state;

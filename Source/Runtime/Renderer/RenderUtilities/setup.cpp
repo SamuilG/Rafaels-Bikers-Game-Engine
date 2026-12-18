@@ -1765,6 +1765,30 @@ lut::Sampler create_shadow_sampler(lut::VulkanWindow const& aWindow)
 	return lut::Sampler(aWindow.device, sampler);
 }
 
+bool ShadowLayerHistory::EnsureStorage(VmaAllocator allocator, uint32_t resolution)
+{
+	if (staticDepth.image) return true;
+	if (!allocator || allocationFailed) return false;
+	VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+	info.imageType = VK_IMAGE_TYPE_2D;
+	info.format = cfg::kShadowMapFormat;
+	info.extent = {resolution, resolution, 1};
+	info.mipLevels = info.arrayLayers = 1;
+	info.samples = VK_SAMPLE_COUNT_1_BIT;
+	info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+	VmaAllocationCreateInfo memory{};
+	memory.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+	VkImage image{};
+	VmaAllocation allocation{};
+	if (vmaCreateImage(allocator, &info, &memory, &image, &allocation, nullptr) != VK_SUCCESS) {
+		// The original single-pass path is always available on low-memory GPUs.
+		allocationFailed = true;
+		return false;
+	}
+	staticDepth = lut::Image(allocator, image, allocation);
+	return true;
+}
+
 ShadowMapResources create_shadow_map(lut::VulkanWindow const& aWindow, lut::Allocator const& aAllocator, uint32_t resolution)
 {
 	// 1. 创建支持多层的图像
@@ -1817,6 +1841,7 @@ ShadowMapResources create_shadow_map(lut::VulkanWindow const& aWindow, lut::Allo
 	ShadowMapResources result;
 	result.mainArray = lut::ImageWithView(aAllocator.allocator, image, allocation, mainView);
 	result.resolution = resolution;
+	result.allocator = aAllocator.allocator;
 	viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
 	viewInfo.subresourceRange.layerCount = 1;
 	for (uint32_t i = 0; i < kCascadeCount; ++i) {
@@ -1828,9 +1853,11 @@ ShadowMapResources create_shadow_map(lut::VulkanWindow const& aWindow, lut::Allo
 	}
 	return result;
 }
-static lut::Pipeline create_rigid_shadow_pipeline(lut::VulkanWindow const& aWindow, VkPipelineLayout aPipelineLayout, bool instanced)
+static lut::Pipeline create_rigid_shadow_pipeline(lut::VulkanWindow const& aWindow, VkPipelineLayout aPipelineLayout,
+	bool instanced, bool gpu = false)
 {
-	const auto* vertexPath = instanced ? cfg::kShadowInstancedVertShaderPath : cfg::kShadowVertShaderPath;
+	const auto* vertexPath = gpu ? cfg::kShadowGpuVertShaderPath :
+		instanced ? cfg::kShadowInstancedVertShaderPath : cfg::kShadowVertShaderPath;
 	if (instanced && !has_instanced_shader(vertexPath)) return {};
 	auto const vertSpirV = lut::load_file_u32(vertexPath);
 	auto const fragSpirV = lut::load_file_u32(cfg::kShadowFragShaderPath);
@@ -1956,6 +1983,10 @@ lut::Pipeline create_shadow_pipeline(lut::VulkanWindow const& window, VkPipeline
 
 lut::Pipeline create_instanced_shadow_pipeline(lut::VulkanWindow const& window, VkPipelineLayout layout) {
 	return create_rigid_shadow_pipeline(window, layout, true);
+}
+
+lut::Pipeline create_gpu_shadow_pipeline(lut::VulkanWindow const& window, VkPipelineLayout layout) {
+	return create_rigid_shadow_pipeline(window, layout, true, true);
 }
 
 lut::Pipeline create_shadow_skinned_pipeline(lut::VulkanWindow const& aWindow, VkPipelineLayout aPipelineLayout)

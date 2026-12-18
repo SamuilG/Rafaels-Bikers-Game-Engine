@@ -243,7 +243,9 @@ namespace engine {
         // Borrow the prepared snapshot and its HLOD replacements for this frame.
         // Each cascade owns its spatial query and rechecks all material flags.
         void GatherDirectionalCasters(const DirectionalCasterVolume& volume, const HlodFrame* hlod,
-            std::vector<const RenderBatch*>& out, size_t cascade = 0);
+            std::vector<const RenderBatch*>& out, size_t cascade = 0,
+            class DirectionalShadowReceivers* receivers = nullptr, uint32_t* rejected = nullptr,
+            SunCasterSelection* selection = nullptr);
 
         uint32_t get_last_frustum_culling_candidates() const { return mLastFrustumCullingCandidates; }
         uint32_t get_last_frustum_culling_visible() const { return mLastFrustumCullingVisible; }
@@ -331,12 +333,20 @@ namespace engine {
             size_t inspected = 0;
             RigidBatchChanges changes;
             std::vector<uint8_t> staticSlots, fading;
+            std::vector<uint32_t> dynamicSlots;
             bool staticChanged = false;
             std::vector<RenderBatch> batches;
             RigidSpatialIndex index;
             struct ShadowQuery {
                 DirectionalCasterVolume volume;
                 RigidSpatialIndex::QueryCache cache;
+                Frustum receiverSlice;
+                RigidSpatialIndex::QueryCache receiverCache;
+                uint64_t revision = 0, hlodGeneration = 0, generation = 0;
+                const RenderBatch* base = nullptr;
+                const RenderBatch* proxies = nullptr;
+                std::shared_ptr<DirectionalShadowReceivers> staticReceivers;
+                std::vector<const RenderBatch*> covered, pending;
             };
             std::array<ShadowQuery, 3> shadowQueries;
             uint64_t revision = 1;

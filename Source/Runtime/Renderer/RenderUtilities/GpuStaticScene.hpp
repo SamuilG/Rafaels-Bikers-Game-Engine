@@ -5,6 +5,7 @@
 #include "../../Scene/RenderBatch.hpp"
 #include "../../Scene/ClusterPagePool.hpp"
 #include <optional>
+#include <unordered_map>
 
 namespace engine {
 
@@ -45,24 +46,35 @@ struct GpuStaticScene {
     };
     std::vector<Source> sources;
     std::vector<uint32_t> lookup, live;
+    std::unordered_map<uint32_t, uint32_t> sparseLookup;
     std::vector<uint8_t> resident;
     uint32_t taskCount = 0, leafCount = 0, leafRuns = 0;
     bool layered = false;
+
+    uint32_t SourceSlot(const RenderBatch& b) const {
+        if (b.materialInstance || !b.entityId) return UINT32_MAX;
+        const auto key = uint32_t(b.entityId);
+        uint32_t slot = UINT32_MAX;
+        if (key < lookup.size()) slot = lookup[key];
+        if (slot == UINT32_MAX && !sparseLookup.empty()) {
+            const auto it = sparseLookup.find(key);
+            if (it != sparseLookup.end()) slot = it->second;
+        }
+        if (slot >= sources.size()) return UINT32_MAX;
+        const auto& src = sources[slot];
+        // Include generation, since Flecs reuses the low entity index.
+        return src.entity == b.entityId && src.mesh == b.meshIndex &&
+            src.material == b.materialIndex && src.transform == b.transform ? slot : UINT32_MAX;
+    }
 
     void Remap(std::span<const RenderBatch> candidates, std::span<const uint8_t> staticSlots) {
         resident.assign(candidates.size(), 0);
         live.assign(sources.size(), UINT32_MAX);
         for (uint32_t i = 0; i < candidates.size(); ++i) {
             const auto& b = candidates[i];
-            if (!staticSlots[i] || b.materialInstance || !b.entityId) continue;
-            const uint32_t key = uint32_t(b.entityId);
-            const auto slot = key < lookup.size() ? lookup[key] : i;
-            if (slot >= sources.size()) continue;
-            const auto& src = sources[slot];
-            // Compare the generation as well as the low Flecs index. Newly
-            // spawned, moved or edited parts stay in the CPU dynamic stream.
-            if (src.entity != b.entityId || src.mesh != b.meshIndex ||
-                src.material != b.materialIndex || src.transform != b.transform) continue;
+            if (!staticSlots[i]) continue;
+            const auto slot = SourceSlot(b);
+            if (slot == UINT32_MAX) continue;
             live[slot] = i;
             resident[i] = 1;
         }
