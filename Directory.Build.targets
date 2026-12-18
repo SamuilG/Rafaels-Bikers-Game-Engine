@@ -1,0 +1,29 @@
+<Project>
+  <!-- Premake expands shader globs at generation time. Rescan on each VS build
+       so a pull can add shader entry points while the solution stays open. -->
+  <PropertyGroup Condition="'$(MSBuildProjectFile)' == 'Shaders.vcxproj'">
+    <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
+    <_SteerShaderDir>$(MSBuildThisFileDirectory)Assets\Shaders</_SteerShaderDir>
+  </PropertyGroup>
+
+  <Target Name="DiscoverNewSteerShaders" BeforeTargets="PrepareForBuild"
+          Condition="'$(_SteerShaderDir)' != '' and '$(DesignTimeBuild)' != 'true'">
+    <ItemGroup>
+      <_SteerNewShader Include="$(_SteerShaderDir)\*.vert;$(_SteerShaderDir)\*.frag;$(_SteerShaderDir)\*.comp;$(_SteerShaderDir)\*.geom"
+                       Exclude="@(CustomBuild->'%(FullPath)')" />
+      <!-- Only unlisted files need conservative include tracking. Premake's
+           per-file rules take over when the project is regenerated. -->
+      <_SteerShaderHeader Include="$(_SteerShaderDir)\*.glsl" Condition="'@(_SteerNewShader)' != ''" />
+      <_SteerNewShader>
+        <RayTarget Condition="$([System.IO.File]::ReadAllText('%(_SteerNewShader.FullPath)').Contains('GL_EXT_ray_query'))">--target-env=vulkan1.3</RayTarget>
+      </_SteerNewShader>
+      <CustomBuild Include="@(_SteerNewShader)">
+        <Message>Compiling new shader %(_SteerNewShader.Filename)%(_SteerNewShader.Extension)</Message>
+        <Command>"$(MSBuildThisFileDirectory)glslc.exe" %(_SteerNewShader.RayTarget) "%(_SteerNewShader.FullPath)" -o "$(_SteerShaderDir)\spirv\%(_SteerNewShader.Filename)%(_SteerNewShader.Extension).spv"</Command>
+        <Outputs>$(_SteerShaderDir)\spirv\%(_SteerNewShader.Filename)%(_SteerNewShader.Extension).spv</Outputs>
+        <AdditionalInputs>@(_SteerShaderHeader)</AdditionalInputs>
+      </CustomBuild>
+    </ItemGroup>
+    <MakeDir Condition="'@(_SteerNewShader)' != ''" Directories="$(_SteerShaderDir)\spirv" />
+  </Target>
+</Project>

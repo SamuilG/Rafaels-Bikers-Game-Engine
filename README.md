@@ -28,8 +28,10 @@ Open (or reload) `EngineWorkspace.slnx` in Visual Studio 2026, select `Debug | x
 
 After a pull or branch switch that adds, removes or renames source files or
 shaders, run Premake again with the same options and reload the solution.
-Visual Studio's **Rebuild** uses the existing project file list. To check for
-missing inputs before building, run `Tests/Build/verify-targets.ps1` below.
+The Visual Studio **Shaders** target also discovers new shader entry points at
+build time. Until you regenerate the project, changes to any shared `.glsl`
+file rebuild those new shaders. Run `Tests/Build/verify-targets.ps1` below to
+check the generated project lists.
 
 Premake enables Vulkan DLSS when it finds a complete Windows SDK in
 `Intermediate/ThirdParty/DLSS` or a versioned `DLSS-*` directory under

@@ -439,6 +439,8 @@ workspace "EngineWorkspace"
             buildinputs { "Assets/Shaders/rc_common.glsl", "Assets/Shaders/ssgi_common.glsl" }
         filter "files:Assets/Shaders/scene_effects.frag or files:Assets/Shaders/ssgi_composite.frag"
             buildinputs { "Assets/Shaders/deferred_screen_effects.glsl" }
+        filter "files:Assets/Shaders/ssgi_composite.frag"
+            buildinputs { "Assets/Shaders/pbr_scene.glsl", "Assets/Shaders/sky_clouds.glsl", "Assets/Shaders/environment.glsl" }
         filter "files:Assets/Shaders/volumetric_integrate.frag or files:Assets/Shaders/volumetric_composite.frag or files:Assets/Shaders/volumetric_portal_composite.frag"
             buildinputs { "Assets/Shaders/volumetric_common.glsl", "Assets/Shaders/pbr_scene.glsl", "Assets/Shaders/sky_clouds.glsl" }
         filter "files:Assets/Shaders/ssr.frag or files:Assets/Shaders/ssr_deferred.frag"
