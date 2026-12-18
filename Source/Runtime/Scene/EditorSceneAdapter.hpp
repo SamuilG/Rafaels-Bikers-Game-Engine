@@ -224,8 +224,7 @@ public:
             camera.settingsDirty = true;
             entity.modified<GameCameraComponent>();
         }
-        entity.get_mut<LocalTransform>().matrix = transform;
-        entity.modified<LocalTransform>();
+        entity.set<LocalTransform>({transform});
         scene_hierarchy::Refresh(entity);
         if (syncPhysics) SyncPhysics(entity, previous);
         return true;

@@ -112,6 +112,7 @@ namespace engine {
         
 
         // --- Camera & View ---
+#ifndef STEER_PLAYER_ONLY
         MapKeyboardAction("CameraThirdPersonToggle", GLFW_KEY_T);
         MapGamepadButtonAction("CameraThirdPersonToggle", GLFW_GAMEPAD_BUTTON_Y);
         MapMouseButtonAction("CameraScan", GLFW_MOUSE_BUTTON_LEFT);
@@ -120,6 +121,7 @@ namespace engine {
         MapKeyboardAction("ToggleRestrictedPlayerView", GLFW_KEY_0);
         MapKeyboardAction("ToggleRestrictedPlayerView", GLFW_KEY_KP_0);
         MapKeyboardAction("CaptureRestrictedViewFrustum", GLFW_KEY_Y);
+#endif
 
         MapMouseButtonAction("CaptureMouse", GLFW_MOUSE_BUTTON_MIDDLE);
         MapKeyboardAction("ReleaseMouse", GLFW_KEY_F1);
@@ -134,6 +136,7 @@ namespace engine {
         
         // MapGamepadButtonAction("ToggleParticles", GLFW_GAMEPAD_BUTTON_X);
 
+#ifndef STEER_PLAYER_ONLY
         // --- Debug Toggles ---
         MapKeyboardAction("Default", GLFW_KEY_1); // Default
         MapKeyboardAction("DebugMipmap", GLFW_KEY_2); // Mipmap
@@ -156,11 +159,12 @@ namespace engine {
         MapKeyboardAction("SSRToggle", GLFW_KEY_O);
         
         MapKeyboardAction("SSAOToggle", GLFW_KEY_P);
-        MapKeyboardAction("MenuBack", GLFW_KEY_ESCAPE);
         
 		MapKeyboardAction("ToggleEngineUi", GLFW_KEY_F1);// F1键：切换引擎UI显示//f1： switch engine UI
 
+#endif
         // --- Application Control ---
+        MapKeyboardAction("MenuBack", GLFW_KEY_ESCAPE);
         MapKeyboardAction("Quit", GLFW_KEY_F4);
         MapGamepadButtonAction("Quit", GLFW_GAMEPAD_BUTTON_BACK);
     }

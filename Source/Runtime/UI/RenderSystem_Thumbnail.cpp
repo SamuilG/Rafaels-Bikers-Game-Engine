@@ -679,9 +679,11 @@ namespace engine {
     VkDescriptorSet RenderSystem::GetContentBrowserThumbnail(const std::string& assetPath) {
         const auto normalizedPath = fs::u8path(assetPath);
 
+#ifndef STEER_PLAYER_ONLY
         if (IsModelPreviewExtension(normalizedPath)) {
             return GetModelThumbnail(assetPath);
         }
+#endif
 
         if (!IsTexturePreviewExtension(normalizedPath)) {
             return VK_NULL_HANDLE;

@@ -45,7 +45,8 @@ engine::ApplicationOptions ProjectOptions(const engine::ProjectDescriptor& proje
     throw std::runtime_error("This editor has no registered content module: " + project.contentModule);
 }
 
-std::string RunProject(const fs::path& executable, const engine::ProjectDescriptor& project, const std::string& editingScene) {
+std::string RunProject(const fs::path& executable, const engine::ProjectDescriptor& project,
+    const std::string& editingScene, engine::GameResolution resolution = {}) {
     if (!fs::is_regular_file(executable))
         return "Build the Demo target for this configuration before running the project.";
 #ifdef _WIN32
@@ -53,6 +54,8 @@ std::string RunProject(const fs::path& executable, const engine::ProjectDescript
     std::wstring command = L"\"" + executable.wstring() + L"\" --project \"" + project.filePath.wstring() + L"\"";
     if (project.contentModule == "bikers" && !project.scenes.empty())
         command += L" --scene " + fs::path(project.Scene(editingScene).id).wstring();
+    if (resolution.IsValid() && !resolution.IsAutomatic())
+        command += L" --resolution " + std::to_wstring(resolution.width) + L"x" + std::to_wstring(resolution.height);
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION process{};
@@ -137,8 +140,11 @@ int main(int argc, char** argv) try {
                 };
             }
             actions.closeProject = [&] { closeProject = true; };
-            actions.runProject = [&] {
-                return currentProject ? RunProject(demoExecutable, *currentProject, workspace.editingScene) :
+            actions.runProject = [&, renderSystem = &renderer] {
+                const auto display = renderSystem->GetDisplaySettings();
+                const engine::GameResolution resolution{display.width, display.height};
+                return currentProject ? RunProject(demoExecutable, *currentProject, workspace.editingScene,
+                    resolution.IsValid() ? resolution : engine::GameResolution{}) :
                     "Save this project before running it in a separate window.";
             };
             renderer.SetEditorProjectActions(std::move(actions));

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <vector>
 #include <memory>
+#include <future>
 #include <optional>
 #include <span>
 #include <unordered_map>
@@ -135,11 +136,14 @@ struct PortalFarShadowTarget {
     bool* initialized = nullptr;
 };
 
+using MainShadowCasters = std::array<std::vector<const RenderBatch*>, kCascadeCount - 1>;
+
 struct PortalDirectionalShadowPass {
     std::array<PortalFarShadowTarget, 2> roots{};
     uint64_t resourceRevision = 0;
     uint64_t skinFingerprint = 0;
     uint64_t lightEntityId = 0;
+    const MainShadowCasters* mainCasters = nullptr;
 };
 
 struct PortalGroundDraw {
@@ -178,6 +182,24 @@ struct PortalWavePass {
 	VkExtent2D handoffExtent{};
 	bool captureHandoff = false;
 };
+
+namespace engine {
+// The platform thread owns ImGui and its command pool. A slot can only be
+// recorded again after the same fence as its primary command buffer.
+class UiCommandStream {
+public:
+    VkCommandBuffer Record(const lut::VulkanWindow&, std::size_t slot);
+private:
+    lut::CommandPool mPool;
+    std::vector<VkCommandBuffer> mCommands;
+};
+
+struct UiRecording {
+    VkClearColorValue clear;
+    bool srgb;
+    std::future<VkCommandBuffer> commands;
+};
+}
 
 void record_commands(
 	VkCommandBuffer aCmdBuff,
@@ -319,7 +341,8 @@ void record_commands(
 	const RestrictedViewDepthCapture* aRevealCapture = nullptr,
 	const engine::RigidInstancing* aInstancing = nullptr,
 	engine::RayQueryScene* aRayQuery = nullptr,
-	engine::DdgiRenderer* aDdgi = nullptr
+	engine::DdgiRenderer* aDdgi = nullptr,
+	engine::UiRecording* aUi = nullptr
 );
 
 

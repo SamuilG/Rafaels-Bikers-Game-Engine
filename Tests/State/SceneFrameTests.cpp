@@ -192,12 +192,16 @@ namespace {
         update();
         Require(!changes.changed(), "unchanged transform tables stay clean");
 
-        a.get_mut<LocalTransform>().matrix = pose(4);
-        b.get_mut<WorldTransform>().matrix = pose(-2);
+        auto& local = a.get_mut<LocalTransform>();
+        auto& derived = b.get_mut<WorldTransform>();
+        update();
+        Require(!changes.changed(), "taking a mutable reference should not dirty a clean transform table");
+        local.matrix = pose(4);
+        derived.matrix = pose(-2);
         update();
         check(a, 31); check(b, 33);
         Require(changes.changed(), "direct unnotified local edits dirty derived world poses");
-        b.get_mut<WorldTransform>().matrix = pose(-5);
+        derived.matrix = pose(-5);
         update();
         check(b, 33);
 

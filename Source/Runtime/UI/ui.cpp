@@ -15,6 +15,7 @@
 //============== = Global Instance全局实例============================
 ImGuiRenderer imguiRenderer;
 
+#ifndef STEER_PLAYER_ONLY
 namespace
 {
     // This renderer owns the single ImGui context. Preserve the runtime style
@@ -22,6 +23,7 @@ namespace
     ImGuiStyle s_runtimeStyle;
     ImGuizmo::Style s_runtimeGizmoStyle;
 }
+#endif
 
 //================Vulkan Function Loader驱动函数加载===================
 static PFN_vkVoidFunction MyVulkanLoader(const char* function_name, void* user_data) {
@@ -105,8 +107,9 @@ void ImGuiRenderer::Init(const InitInfo& info)
     
     //================Features功能开关==================================
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;// 开启键盘导航
-	
+#ifndef STEER_PLAYER_ONLY
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;// 开启 Docking (停靠系统)// Enable Docking
+#endif
 
     //================Backend Init后端初始化=============================
 	ImGui_ImplGlfw_InitForVulkan(info.window, true);// 初始化 GLFW 后端// Initialize GLFW backend
@@ -159,8 +162,10 @@ void ImGuiRenderer::Shutdown()
 
     ImGui_ImplVulkan_Shutdown();
     ImGui_ImplGlfw_Shutdown();
+#ifndef STEER_PLAYER_ONLY
     if (m_editorThemeActive)
         ImGuizmo::GetStyle() = s_runtimeGizmoStyle;
+#endif
     ImGui::DestroyContext();
 
     if (m_pool != VK_NULL_HANDLE)
@@ -179,6 +184,7 @@ void ImGuiRenderer::Shutdown()
 void ImGuiRenderer::BeginFrame(bool editorUi, bool mouseCaptured)
 {
     if (!m_inited) return;
+#ifndef STEER_PLAYER_ONLY
     if (editorUi != m_editorThemeActive)
     {
         ImGuiStyle& style = ImGui::GetStyle();
@@ -204,6 +210,7 @@ void ImGuiRenderer::BeginFrame(bool editorUi, bool mouseCaptured)
         }
         m_editorThemeActive = editorUi;
     }
+#endif
     engine::editor_viewport::SetCapturedInput(mouseCaptured);
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplGlfw_NewFrame();

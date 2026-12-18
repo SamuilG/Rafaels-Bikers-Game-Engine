@@ -858,6 +858,8 @@ namespace engine {
                     break;
                 }
 
+#ifndef STEER_PLAYER_ONLY
+                // Empty image slots are guides for the UI author, never game artwork.
                 if (HasVisibleRotation(element)) {
                     const auto quad = BuildRotatedQuad(element, min, max);
                     drawList->AddQuadFilled(quad[0], quad[1], quad[2], quad[3], fillColor);
@@ -874,6 +876,7 @@ namespace engine {
                 drawList->AddLine(min, max, IM_COL32(180, 180, 190, 150), 1.0f);
                 drawList->AddLine(ImVec2(min.x, max.y), ImVec2(max.x, min.y), IM_COL32(180, 180, 190, 150), 1.0f);
                 DrawText(drawList, placeholder, min, max, textColor, scaledFontSize, "Left", previewFont, true);
+#endif
                 break;
             }
             case UIElementType::Text: {

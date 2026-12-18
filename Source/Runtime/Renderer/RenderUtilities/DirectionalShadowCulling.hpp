@@ -13,6 +13,7 @@ struct DirectionalCasterVolume {
     Frustum light;
     std::array<FrustumPlane, 6 + 2 * 6> planes{};
     size_t planeCount = 0;
+    bool operator==(const DirectionalCasterVolume&) const = default;
 
     bool Intersects(const RenderBounds& bounds) const {
         if (!bounds.Valid()) return true;

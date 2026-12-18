@@ -3,9 +3,9 @@
         {
             "Name": "::gas_tank_423",
             "Position": [
-                -162.0,
-                2.05,
-                -79.0
+                60.0,
+                21.0,
+                70.0
             ],
             "Rotation": [
                 0.0,
@@ -21,9 +21,9 @@
         {
             "Name": "::Circle_0_424",
             "Position": [
-                -151.99423,
-                2.04887,
-                -78.99838
+                413.00577,
+                55.99887,
+                458.00162
             ],
             "Rotation": [
                 34.70201,
@@ -39,9 +39,9 @@
         {
             "Name": "::Object_2_425",
             "Position": [
-                -157.0,
-                2.05,
-                -79.0
+                -127.0,
+                25.0,
+                -72.0
             ],
             "Rotation": [
                 120.00001,
@@ -57,9 +57,9 @@
         {
             "Name": "::Shell_Shell_0_426",
             "Position": [
-                -147.0,
-                1.61907,
-                -79.0
+                -133.11,
+                1.51907,
+                -95.13
             ],
             "Rotation": [
                 -90.00001,
@@ -75,9 +75,9 @@
         {
             "Name": "::Base_Base_0_427",
             "Position": [
-                -147.0,
-                1.61907,
-                -79.0
+                -133.11,
+                1.51907,
+                -95.13
             ],
             "Rotation": [
                 -90.00001,
@@ -93,9 +93,9 @@
         {
             "Name": "::Radio_Radio_0_428",
             "Position": [
-                -147.0,
-                1.61907,
-                -79.0
+                -133.11,
+                1.51907,
+                -95.13
             ],
             "Rotation": [
                 -90.00001,
@@ -111,9 +111,9 @@
         {
             "Name": "::Radio_Radio_Screen_0_429",
             "Position": [
-                -147.0,
-                1.61907,
-                -79.0
+                -133.11,
+                1.51907,
+                -95.13
             ],
             "Rotation": [
                 -90.00001,
@@ -129,9 +129,9 @@
         {
             "Name": "::Radio_Radio_Grid_0_430",
             "Position": [
-                -147.0,
-                1.61907,
-                -79.0
+                -133.11,
+                1.51907,
+                -95.13
             ],
             "Rotation": [
                 -90.00001,
@@ -147,9 +147,9 @@
         {
             "Name": "::Light_Light_0_431",
             "Position": [
-                -147.0,
-                1.61907,
-                -79.0
+                -133.11,
+                1.51907,
+                -95.13
             ],
             "Rotation": [
                 -90.00001,
@@ -165,9 +165,9 @@
         {
             "Name": "::Button_Button_Rifled_0_432",
             "Position": [
-                -146.79988,
-                2.33952,
-                -79.0
+                -132.90988,
+                2.23952,
+                -95.13
             ],
             "Rotation": [
                 -90.00001,
@@ -183,9 +183,9 @@
         {
             "Name": "::Button_Button_0_433",
             "Position": [
-                -146.79988,
-                2.33952,
-                -79.0
+                -132.90988,
+                2.23952,
+                -95.13
             ],
             "Rotation": [
                 -90.00001,
@@ -201,9 +201,9 @@
         {
             "Name": "::Antenna_Antenna_0_434",
             "Position": [
-                -147.12218,
-                2.36269,
-                -79.07272
+                -133.23218,
+                2.26269,
+                -95.20272
             ],
             "Rotation": [
                 -90.00001,
@@ -219,9 +219,9 @@
         {
             "Name": "::Light_Indicator_Light_0_435",
             "Position": [
-                -147.0,
-                1.68391,
-                -78.76308
+                -133.11,
+                1.58391,
+                -94.89308
             ],
             "Rotation": [
                 -90.00001,
@@ -238,8 +238,8 @@
             "Name": "::BézierCurve_436",
             "Position": [
                 -142.0,
-                3.05,
-                -74.0
+                2.25,
+                -95.13
             ],
             "Rotation": [
                 90.0,
@@ -256,8 +256,8 @@
             "Name": "::BézierCurve_437",
             "Position": [
                 -142.0,
-                3.05,
-                -74.0
+                2.25,
+                -95.13
             ],
             "Rotation": [
                 90.0,
@@ -274,8 +274,8 @@
             "Name": "::BézierCurve_438",
             "Position": [
                 -142.0,
-                3.05,
-                -74.0
+                2.25,
+                -95.13
             ],
             "Rotation": [
                 90.0,
@@ -2834,9 +2834,9 @@
                 96.55045
             ],
             "Rotation": [
-                180.0,
+                -180.0,
                 78.98009,
-                180.0
+                -180.0
             ],
             "Scale": [
                 2.0,
@@ -2852,9 +2852,9 @@
                 96.55045
             ],
             "Rotation": [
-                180.0,
+                -180.0,
                 78.98009,
-                180.0
+                -180.0
             ],
             "Scale": [
                 2.0,
@@ -2870,9 +2870,9 @@
                 72.66895
             ],
             "Rotation": [
-                180.0,
+                -180.0,
                 64.36643,
-                180.0
+                -180.0
             ],
             "Scale": [
                 2.0,
@@ -2888,9 +2888,9 @@
                 72.66895
             ],
             "Rotation": [
-                180.0,
+                -180.0,
                 64.36643,
-                180.0
+                -180.0
             ],
             "Scale": [
                 2.0,
@@ -5786,9 +5786,9 @@
                 70.16124
             ],
             "Rotation": [
-                180.0,
+                -180.0,
                 89.98022,
-                180.0
+                -180.0
             ],
             "Scale": [
                 1.14044,
@@ -5804,9 +5804,9 @@
                 138.2093
             ],
             "Rotation": [
-                180.0,
+                -180.0,
                 -1e-05,
-                180.0
+                -180.0
             ],
             "Scale": [
                 2.0,
@@ -6085,29 +6085,29 @@
             ]
         },
         {
-            "Name": "::立方体.001_321",
+            "Name": "::Object_14_421",
             "Position": [
-                -8.21797,
-                11.27836,
-                9.6249
+                167.12698,
+                35.58941,
+                -0.87388
             ],
             "Rotation": [
-                0.0,
-                -0.0,
-                0.0
+                -180.0,
+                -89.98022,
+                -180.0
             ],
             "Scale": [
-                2.0,
-                2.0,
-                2.0
+                55.52971,
+                55.52971,
+                55.52971
             ]
         },
         {
-            "Name": "::立方体.002_322",
+            "Name": "::Object_8_422",
             "Position": [
-                0.0,
-                0.0,
-                107.11078
+                260.92001,
+                35.58941,
+                93.9685
             ],
             "Rotation": [
                 0.0,
@@ -6115,9 +6115,9 @@
                 0.0
             ],
             "Scale": [
-                2.0,
-                2.0,
-                2.0
+                55.52971,
+                55.52971,
+                55.52971
             ]
         },
         {
@@ -6409,6 +6409,74 @@
             ]
         },
         {
+            "MaterialInstance": {
+                "baseColorFactor": [
+                    0.5881999731063843,
+                    0.0,
+                    0.0,
+                    1.0
+                ],
+                "emissiveFactor": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "metallicFactor": 0.0,
+                "properties": {
+                    "anisotropyRotation": 0.0,
+                    "anisotropyStrength": 0.0,
+                    "attenuationColor": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ],
+                    "attenuationDistance": 0.0,
+                    "clearcoatFactor": 0.0,
+                    "clearcoatNormalScale": 1.0,
+                    "clearcoatRoughness": 0.0,
+                    "diffuseTransmissionColor": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ],
+                    "diffuseTransmissionFactor": 0.0,
+                    "emissiveStrength": 1.0,
+                    "heightSource": 0,
+                    "ior": 1.5,
+                    "iridescenceFactor": 0.0,
+                    "iridescenceIor": 1.2999999523162842,
+                    "iridescenceThicknessMax": 400.0,
+                    "iridescenceThicknessMin": 100.0,
+                    "normalScale": 1.0,
+                    "occlusionStrength": 1.0,
+                    "parallaxScale": 0.0,
+                    "parallaxSteps": 24,
+                    "sheenColor": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
+                    "sheenRoughness": 0.0,
+                    "specularColorFactor": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ],
+                    "specularFactor": 0.4000000059604645,
+                    "subsurfaceColor": [
+                        1.0,
+                        0.3499999940395355,
+                        0.20000000298023224
+                    ],
+                    "subsurfaceFactor": 0.0,
+                    "subsurfaceRadius": 0.029999999329447746,
+                    "thickness": 0.0,
+                    "transmissionFactor": 0.0,
+                    "useExtensionTextures": true,
+                    "useSpecularTextures": true
+                },
+                "roughnessFactor": 0.8267949223518372
+            },
             "Name": "::立方体.019_339",
             "Position": [
                 -218.97787,
@@ -6452,9 +6520,9 @@
                 296.22412
             ],
             "Rotation": [
-                180.0,
+                -180.0,
                 -2e-05,
-                180.0
+                -180.0
             ],
             "Scale": [
                 2.0,
@@ -6481,6 +6549,74 @@
             ]
         },
         {
+            "MaterialInstance": {
+                "baseColorFactor": [
+                    1.0,
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "emissiveFactor": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "metallicFactor": 1.0,
+                "properties": {
+                    "anisotropyRotation": 0.0,
+                    "anisotropyStrength": 0.0,
+                    "attenuationColor": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ],
+                    "attenuationDistance": 0.0,
+                    "clearcoatFactor": 0.0,
+                    "clearcoatNormalScale": 1.0,
+                    "clearcoatRoughness": 0.0,
+                    "diffuseTransmissionColor": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ],
+                    "diffuseTransmissionFactor": 0.0,
+                    "emissiveStrength": 1.0,
+                    "heightSource": 0,
+                    "ior": 1.5,
+                    "iridescenceFactor": 0.0,
+                    "iridescenceIor": 1.2999999523162842,
+                    "iridescenceThicknessMax": 400.0,
+                    "iridescenceThicknessMin": 100.0,
+                    "normalScale": 1.0,
+                    "occlusionStrength": 1.0,
+                    "parallaxScale": 0.0,
+                    "parallaxSteps": 24,
+                    "sheenColor": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
+                    "sheenRoughness": 0.0,
+                    "specularColorFactor": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ],
+                    "specularFactor": 1.0,
+                    "subsurfaceColor": [
+                        1.0,
+                        0.3499999940395355,
+                        0.20000000298023224
+                    ],
+                    "subsurfaceFactor": 0.0,
+                    "subsurfaceRadius": 0.029999999329447746,
+                    "thickness": 0.0,
+                    "transmissionFactor": 0.0,
+                    "useExtensionTextures": true,
+                    "useSpecularTextures": true
+                },
+                "roughnessFactor": 0.5
+            },
             "Name": "::立方体.023_343",
             "Position": [
                 36.12987,
@@ -6589,6 +6725,74 @@
             ]
         },
         {
+            "MaterialInstance": {
+                "baseColorFactor": [
+                    1.0,
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "emissiveFactor": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "metallicFactor": 0.04229607433080673,
+                "properties": {
+                    "anisotropyRotation": 0.0,
+                    "anisotropyStrength": 0.0,
+                    "attenuationColor": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ],
+                    "attenuationDistance": 0.0,
+                    "clearcoatFactor": 0.0,
+                    "clearcoatNormalScale": 1.0,
+                    "clearcoatRoughness": 0.0,
+                    "diffuseTransmissionColor": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ],
+                    "diffuseTransmissionFactor": 0.0,
+                    "emissiveStrength": 1.0,
+                    "heightSource": 0,
+                    "ior": 1.5,
+                    "iridescenceFactor": 0.0,
+                    "iridescenceIor": 1.2999999523162842,
+                    "iridescenceThicknessMax": 400.0,
+                    "iridescenceThicknessMin": 100.0,
+                    "normalScale": 1.0,
+                    "occlusionStrength": 1.0,
+                    "parallaxScale": 0.0,
+                    "parallaxSteps": 24,
+                    "sheenColor": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
+                    "sheenRoughness": 0.0,
+                    "specularColorFactor": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ],
+                    "specularFactor": 1.0,
+                    "subsurfaceColor": [
+                        1.0,
+                        0.3499999940395355,
+                        0.20000000298023224
+                    ],
+                    "subsurfaceFactor": 0.0,
+                    "subsurfaceRadius": 0.029999999329447746,
+                    "thickness": 0.0,
+                    "transmissionFactor": 0.0,
+                    "useExtensionTextures": true,
+                    "useSpecularTextures": true
+                },
+                "roughnessFactor": 0.030211493372917175
+            },
             "Name": "::立方体.029_349",
             "Position": [
                 57.70737,
@@ -6715,6 +6919,74 @@
             ]
         },
         {
+            "MaterialInstance": {
+                "baseColorFactor": [
+                    0.5881999731063843,
+                    0.0,
+                    0.0,
+                    1.0
+                ],
+                "emissiveFactor": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "metallicFactor": 0.0,
+                "properties": {
+                    "anisotropyRotation": 0.0,
+                    "anisotropyStrength": 0.0,
+                    "attenuationColor": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ],
+                    "attenuationDistance": 0.0,
+                    "clearcoatFactor": 0.0,
+                    "clearcoatNormalScale": 1.0,
+                    "clearcoatRoughness": 0.0,
+                    "diffuseTransmissionColor": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ],
+                    "diffuseTransmissionFactor": 0.0,
+                    "emissiveStrength": 1.0,
+                    "heightSource": 0,
+                    "ior": 1.5,
+                    "iridescenceFactor": 0.0,
+                    "iridescenceIor": 1.2999999523162842,
+                    "iridescenceThicknessMax": 400.0,
+                    "iridescenceThicknessMin": 100.0,
+                    "normalScale": 1.0,
+                    "occlusionStrength": 1.0,
+                    "parallaxScale": 0.0,
+                    "parallaxSteps": 24,
+                    "sheenColor": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
+                    "sheenRoughness": 0.0,
+                    "specularColorFactor": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ],
+                    "specularFactor": 0.4000000059604645,
+                    "subsurfaceColor": [
+                        1.0,
+                        0.3499999940395355,
+                        0.20000000298023224
+                    ],
+                    "subsurfaceFactor": 0.0,
+                    "subsurfaceRadius": 0.029999999329447746,
+                    "thickness": 0.0,
+                    "transmissionFactor": 0.0,
+                    "useExtensionTextures": true,
+                    "useSpecularTextures": true
+                },
+                "roughnessFactor": 0.8267949223518372
+            },
             "Name": "::立方体.036_356",
             "Position": [
                 82.66837,
@@ -6985,6 +7257,74 @@
             ]
         },
         {
+            "MaterialInstance": {
+                "baseColorFactor": [
+                    0.5881999731063843,
+                    0.0,
+                    0.0,
+                    1.0
+                ],
+                "emissiveFactor": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "metallicFactor": 0.0,
+                "properties": {
+                    "anisotropyRotation": 0.0,
+                    "anisotropyStrength": 0.0,
+                    "attenuationColor": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ],
+                    "attenuationDistance": 0.0,
+                    "clearcoatFactor": 0.0,
+                    "clearcoatNormalScale": 1.0,
+                    "clearcoatRoughness": 0.0,
+                    "diffuseTransmissionColor": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ],
+                    "diffuseTransmissionFactor": 0.0,
+                    "emissiveStrength": 1.0,
+                    "heightSource": 0,
+                    "ior": 1.5,
+                    "iridescenceFactor": 0.0,
+                    "iridescenceIor": 1.2999999523162842,
+                    "iridescenceThicknessMax": 400.0,
+                    "iridescenceThicknessMin": 100.0,
+                    "normalScale": 1.0,
+                    "occlusionStrength": 1.0,
+                    "parallaxScale": 0.0,
+                    "parallaxSteps": 24,
+                    "sheenColor": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
+                    "sheenRoughness": 0.0,
+                    "specularColorFactor": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ],
+                    "specularFactor": 0.4000000059604645,
+                    "subsurfaceColor": [
+                        1.0,
+                        0.3499999940395355,
+                        0.20000000298023224
+                    ],
+                    "subsurfaceFactor": 0.0,
+                    "subsurfaceRadius": 0.029999999329447746,
+                    "thickness": 0.0,
+                    "transmissionFactor": 0.0,
+                    "useExtensionTextures": true,
+                    "useSpecularTextures": true
+                },
+                "roughnessFactor": 0.8267949223518372
+            },
             "Name": "::立方体.050_371",
             "Position": [
                 -222.22734,
@@ -7586,9 +7926,9 @@
                 277.64331
             ],
             "Rotation": [
-                180.0,
+                -180.0,
                 89.98022,
-                180.0
+                -180.0
             ],
             "Scale": [
                 2.0,
@@ -7748,9 +8088,9 @@
                 -229.42252
             ],
             "Rotation": [
-                180.0,
+                -180.0,
                 -2e-05,
-                180.0
+                -180.0
             ],
             "Scale": [
                 4.57695,
@@ -7856,9 +8196,9 @@
                 0.90153
             ],
             "Rotation": [
-                180.0,
+                -180.0,
                 89.98022,
-                180.0
+                -180.0
             ],
             "Scale": [
                 55.52971,
@@ -7874,45 +8214,9 @@
                 -93.55365
             ],
             "Rotation": [
-                180.0,
+                -180.0,
                 -2e-05,
-                180.0
-            ],
-            "Scale": [
-                55.52971,
-                55.52971,
-                55.52971
-            ]
-        },
-        {
-            "Name": "::Object_14_421",
-            "Position": [
-                167.12698,
-                35.58941,
-                -0.87388
-            ],
-            "Rotation": [
-                180.0,
-                -89.98022,
-                180.0
-            ],
-            "Scale": [
-                55.52971,
-                55.52971,
-                55.52971
-            ]
-        },
-        {
-            "Name": "::Object_8_422",
-            "Position": [
-                260.92001,
-                35.58941,
-                93.9685
-            ],
-            "Rotation": [
-                0.0,
-                -0.0,
-                0.0
+                -180.0
             ],
             "Scale": [
                 55.52971,
@@ -7923,9 +8227,9 @@
         {
             "Name": "::SpringPickup",
             "Position": [
-                -152.0,
-                2.05,
-                -79.0
+                413.0,
+                56.0,
+                458.0
             ],
             "Rotation": [
                 34.99998,
@@ -7941,9 +8245,9 @@
         {
             "Name": "::HornPickup",
             "Position": [
-                -157.0,
-                2.05,
-                -79.0
+                -127.0,
+                25.0,
+                -72.0
             ],
             "Rotation": [
                 -150.0,
@@ -7960,8 +8264,8 @@
             "Name": "::NewspaperPickup",
             "Position": [
                 -142.0,
-                3.05,
-                -74.0
+                2.25,
+                -95.13
             ],
             "Rotation": [
                 0.0,
@@ -8442,9 +8746,9 @@
         {
             "Name": "::gas_tank_pickup_0",
             "Position": [
-                -162.0,
-                2.05,
-                -79.0
+                60.0,
+                21.0,
+                70.0
             ],
             "Rotation": [
                 35.0,
@@ -8460,9 +8764,9 @@
         {
             "Name": "::gas_tank_pickup_1",
             "Position": [
-                -142.0,
-                2.05,
-                -79.0
+                270.0,
+                66.0,
+                311.0
             ],
             "Rotation": [
                 35.0,
@@ -8478,9 +8782,9 @@
         {
             "Name": "::gas_tank_pickup_2",
             "Position": [
-                -162.0,
-                2.05,
-                -74.0
+                107.0,
+                -43.0,
+                282.0
             ],
             "Rotation": [
                 35.0,
@@ -8496,9 +8800,9 @@
         {
             "Name": "::gas_tank_pickup_3",
             "Position": [
-                -157.0,
-                2.05,
-                -74.0
+                280.0,
+                47.0,
+                513.0
             ],
             "Rotation": [
                 35.0,
@@ -8514,9 +8818,9 @@
         {
             "Name": "::gas_tank_pickup_4",
             "Position": [
-                -152.0,
-                2.05,
-                -74.0
+                -175.0,
+                -28.0,
+                8.0
             ],
             "Rotation": [
                 35.0,
@@ -8532,9 +8836,9 @@
         {
             "Name": "::gas_tank_pickup_5",
             "Position": [
-                -147.0,
-                2.05,
-                -74.0
+                -54.0,
+                28.0,
+                71.5
             ],
             "Rotation": [
                 35.0,
@@ -8936,7 +9240,7 @@
                 "FarPlane": 1000.0,
                 "Fov": 75.0,
                 "Mode": "Free",
-                "MoveSpeed": 2.0,
+                "MoveSpeed": 16.100000381469727,
                 "NearPlane": 0.10000000149011612,
                 "OcclusionFadeCoverage": 0.30000001192092896,
                 "OcclusionFadeEnabled": true,
@@ -8947,14 +9251,14 @@
             },
             "Name": "::PlayerCamera",
             "Position": [
-                -118.39965,
-                9.97835,
-                -103.73259
+                -17.40921,
+                8.19929,
+                -6.30072
             ],
             "Rotation": [
-                154.97672,
-                -23.4722,
-                -180.0
+                158.12805,
+                -33.68149,
+                180.0
             ],
             "Scale": [
                 1.0,
@@ -9104,12 +9408,43 @@
             "visibilityPower": 3.0
         },
         "environment": {
+            "atmosphere": {
+                "animateTime": false,
+                "cloudCoverage": 0.47999998927116394,
+                "cloudDensity": 1.0,
+                "cloudHeight": 1800.0,
+                "cloudShadow": 0.6499999761581421,
+                "clouds": true,
+                "dayLengthSeconds": 600.0,
+                "dayOfYear": 172,
+                "enabled": false,
+                "latitude": 53.79999923706055,
+                "mie": 1.0,
+                "northDegrees": 0.0,
+                "ozone": 1.0,
+                "rayleigh": 1.0,
+                "sunIntensity": 2.5,
+                "timeHours": 11.100000381469727,
+                "useTimeOfDay": true,
+                "windDegrees": 45.0,
+                "windSpeed": 12.0
+            },
             "diffuseIntensity": 0.09000000357627869,
             "ignoreSceneOverride": false,
             "intensity": 1.0,
             "rotationDegrees": 0.0,
             "saturation": 1.0,
             "specularIntensity": 1.0199999809265137,
+            "sun": {
+                "diameterDegrees": 5.0,
+                "diskEnabled": true,
+                "diskIntensity": 1.0,
+                "flareIntensity": 4.059999942779541,
+                "ghostIntensity": 1.0499999523162842,
+                "haloIntensity": 3.5399999618530273,
+                "lensFlareEnabled": true,
+                "streakIntensity": 0.41999998688697815
+            },
             "tint": [
                 1.0,
                 1.0,
@@ -9118,6 +9453,7 @@
         },
         "frustumCullingEnabled": true,
         "frustumCullingPadding": 0.5,
+        "giEnabled": true,
         "gpuDrivenEnabled": true,
         "gpuInstancingEnabled": true,
         "gtaoBias": 0.014999999664723873,

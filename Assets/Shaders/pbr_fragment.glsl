@@ -70,7 +70,7 @@ layout(std140, set = 1, binding = 21) uniform MaterialUniform {
     vec4 fibers; // Anisotropy, radians, direction map present, layered shading.
     vec4 diffuseTransmission;
     vec4 parallax; // Depth in UV units, steps, source, reserved.
-    vec4 volume; // Transmission, thickness, absorption distance, reserved.
+    vec4 volume; // Transmission, thickness, absorption distance, fade-out distance.
     vec4 absorption; // Linear transmittance per absorption distance, SSS radius.
     vec4 subsurface;
     vec4 film; // Weight, IOR, min and max nanometers.
@@ -277,6 +277,12 @@ void main()
 #endif
 
     float coverage = cameraOcclusionCoverage() * clamp(v2fCoverage, 0.0, 1.0);
+    if (uMaterial.volume.w > 0.0) {
+        float range = distance(uScene.cameraPos.xyz, v2fPos) / uMaterial.volume.w;
+        // Dim luminous details before dithering their silhouettes to avoid bright speckles.
+        emissive *= 1.0 - smoothstep(0.4, 0.8, range);
+        coverage *= 1.0 - smoothstep(0.8, 1.0, range);
+    }
     if (coverage <= 0.0) {
         discard;
     }

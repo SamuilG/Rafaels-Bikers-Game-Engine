@@ -242,6 +242,9 @@ public:
                 mRevision = revision;
             }
             if (!mScene) return false;
+            // Only non-resident dynamic slots can disappear at the same
+            // revision. GPU source indices and in-flight masks remain stable.
+            if (mScene->resident.size() > candidates.size()) mScene->resident.resize(candidates.size());
             mExtent = extent;
             mPadding = std::max(0.f, padding);
             mPixelError = pixelError > 0.f && std::isfinite(pixelError) ? std::clamp(pixelError, 0.25f, 4.f) : 0.f;

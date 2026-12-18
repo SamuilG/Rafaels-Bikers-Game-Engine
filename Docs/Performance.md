@@ -54,6 +54,65 @@ with controlled Vulkan responses; `run-gpu-frame-timer-device-tests.ps1` exercis
 real device timestamps without opening a window. GPU results are consumed only
 after the renderer's existing per-frame fence has completed, without a query WAIT flag.
 
+## Large scene CPU work
+
+The renderer uses a persistent worker on machines with at least four logical
+processors when a view has at least 1,024 rigid candidates. It waits for the
+next frame slot and reads completed timestamps while the application runs
+gameplay and physics. The fence timing shows only the delay still visible to
+the application when it needs that slot.
+
+After transform propagation the renderer shares one read-only candidate list
+between camera and shadow selection and ray query / DDGI preparation. The
+render thread records and submits the primary buffer while the platform
+thread records ImGui into a separate secondary buffer. The platform thread
+presents after submission. Both threads finish using frame data before the
+next simulation step. This adds no queued simulation frame.
+
+Deferred motion vectors can use another secondary buffer when the main
+view has at least 1,024 motion draws or 128 static draw calls. Portal views
+keep their own serial motion recording. Each worker has an independent
+command pool. The normal frame fence protects reuse of the buffers.
+
+For a serial comparison set both environment variables to `1` before launch.
+`STEER_DISABLE_RENDER_THREAD` disables frame handoff and parallel lighting.
+`STEER_DISABLE_PARALLEL_RECORDING` disables the motion worker. The incremental
+scene cache remains active in either mode.
+
+Static Flecs tables reuse packed rows while their tracked inputs, parent
+visibility and slot offsets stay unchanged. The scene also tracks typed
+mutable component references that can be written later. Prefer `set<T>()`
+for one-off edits. Code writing through an untyped pointer must notify
+Flecs with `modified<T>()` after the write. `RigidRowsInspected()` reports
+the rows revisited by the most recent cached extraction.
+
+## Daylight shadows in large scenes
+
+At sunrise the main view enables three directional shadow cascades. With
+at least 128 rigid candidates, each cascade queries the spatial index for
+the camera slice swept toward the sun. This retains buildings outside the
+camera frustum that shade visible surfaces. The headlight uses its own
+spotlight frustum even in daylight. Linked portal views and active model
+previews retain the full shared caster list.
+
+Each cascade caches a bit per source slot. Changing its receiver volume
+invalidates that query. With the same volume, only refitted spatial clusters
+repeat their bounds tests. Every frame still applies HLOD substitutions,
+caster flags, material eligibility and mesh bounds for unknown inputs.
+Animated and moving casters can require a new depth pass even on a query
+cache hit. Shadow resolution, cascade distances and DDGI budgets are unchanged.
+
+With time-of-day lighting and volumetric lighting enabled, the renderer
+prepares the volume pipelines and scattering target when the dynamic sky
+becomes available. This can move first-use work into the initial night
+frame. The renderer still requires an active light before recording either
+volumetric pass.
+
+To measure a solar-time regression, compare the same stationary view at
+midnight and noon with the clock paused. Separate the first frame after
+the edit from sustained frame times. Capture GPU pass timings separately
+from the FPS run because frame graph capture also hashes the scene inputs.
+
 ## Pass GPU profiling and reproducible path comparisons
 
 Open **Frame Graph > GPU timings**. The caption and Pass rows refer to the same

@@ -54,7 +54,9 @@ namespace engine {
 		constexpr KeyBinding kBikeKeys[] = {
 			{"NextSong", GLFW_KEY_N}, {"Mute", GLFW_KEY_M}, {"Horn", GLFW_KEY_F},
 			{"SetCheckpoint", GLFW_KEY_C}, {"ClosePortal", GLFW_KEY_Q},
+#ifndef STEER_PLAYER_ONLY
 			{"DebugAddFuel", GLFW_KEY_UP}, {"DebugRemoveFuel", GLFW_KEY_DOWN}
+#endif
 		};
 
 		struct PickupLayout {
@@ -62,11 +64,11 @@ namespace engine {
 			glm::vec3 spring, horn, radio, newspaper;
 		};
 
-		// Both bikes face +Z. Keep the newspaper off the direct line of travel.
+		// Level 1 uses the original course locations for meshes and pickup triggers.
 		constexpr PickupLayout kLevelOnePickups{
-			{{{-162, 2.05f, -79}, {-142, 2.05f, -79}, {-162, 2.05f, -74},
-			  {-157, 2.05f, -74}, {-152, 2.05f, -74}, {-147, 2.05f, -74}}},
-			{-152, 2.05f, -79}, {-157, 2.05f, -79}, {-147, 1.60f, -79}, {-142, 3.05f, -74}
+			{{{60, 21, 70}, {270, 66, 311}, {107, -43, 282},
+			  {280, 47, 513}, {-175, -28, 8}, {-54, 28, 71.5f}}},
+			{413, 56, 458}, {-127, 25, -72}, {-133.11f, 1.5f, -95.13f}, {-142, 2.25f, -95.13f}
 		};
 		// Stagger along the sloping asphalt, clear of the kerbs and lamp posts.
 		constexpr PickupLayout kLeedsPickups{
@@ -381,6 +383,10 @@ namespace engine {
 
 	void level::LoadLevelOneTerrain() {
 		m_scene->LoadModel(m_render, "Assets/Models/Level.glb", engine::ModelPhysicsType::Static, 0.0f, glm::scale(glm::mat4(1.0f), glm::vec3(2.0f)));
+		// Remove both stray cubes and their colliders after import so later
+		// model parts retain the numbered names used by Main.snapshot.json.
+		for (const char* name : {"立方体.001_321", "立方体.002_322"})
+			m_scene->DestroyEntity(m_scene->find_entity(name));
 
 		// rocket stand and rocket at (225.92, 99.24, -291.96)
 		// Collect ALL mesh entities created by this load (before/after diff),
@@ -1712,6 +1718,7 @@ namespace engine {
 	}
 
 	void level::UpdateGameplayInput(float dt) {
+#ifndef STEER_PLAYER_ONLY
 		if (mState->player.CanControl() && m_input) {
 			const bool addFuel = m_input->IsGameplayActionPressed("DebugAddFuel");
 			const bool removeFuel = m_input->IsGameplayActionPressed("DebugRemoveFuel");
@@ -1726,6 +1733,7 @@ namespace engine {
 				RemoveLastGasTank();
 			}
 		}
+#endif
 
 		// Q descends in the scanner camera. Only close a portal while driving.
 		if (mState->player.CanControl() && !mState->camera.FreeFlightOwnsDriveInput() &&

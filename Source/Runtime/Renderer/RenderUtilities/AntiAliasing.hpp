@@ -9,9 +9,11 @@
 #include "../../Scene/model_loader/engine_model.hpp"
 #include "../../UserState/RenderSettings.hpp"
 #include "RenderParameters.hpp"
+#include "RenderWorker.hpp"
 #include <glm/glm.hpp>
 #include <array>
 #include <functional>
+#include <memory>
 #include <span>
 #include <unordered_map>
 #include <vector>
@@ -51,7 +53,8 @@ struct TemporalGeometry {
     const labut2::Allocator* allocator = nullptr;
     uint32_t maxDrawIndirectCount = 0;
     // Replay the main view's culled commands with positions at binding 0
-    // and the original per-instance model matrices at binding 1.
+    // and the original per-instance model matrices at binding 1. QueueMotion
+    // can invoke this concurrently with main-view culling and draw recording.
     std::function<void(VkCommandBuffer)> drawStatic;
 };
 
@@ -73,15 +76,22 @@ public:
         const std::vector<glm::mat4>& bones, VkImageView currentColor, VkImageView depth,
         const glsl::CheckpointWaveParameters& checkpointWave = {}, VkImageView reactive = VK_NULL_HANDLE,
         std::span<const EngineMaterial> materials = {}, bool portal = false);
+    // Call once after Prepare on a retired frame slot. The ticket borrows
+    // geometry until RecordMotion, Resolve or scope exit.
+    struct MotionRecording {
+        VkCommandBuffer commands{};
+        RenderWorker::Ticket ticket;
+    };
+    [[nodiscard]] MotionRecording QueueMotion(size_t slot, const TemporalGeometry&, uint32_t staticCalls = 0);
     // Input color is COLOR_ATTACHMENT_OPTIMAL and supports transfer destination.
     // Depth is DEPTH_STENCIL_READ_ONLY_OPTIMAL. Restores the input color layout.
     // History is saved before particles, debug overlays and camera effects.
     void RecordMotion(VkCommandBuffer, size_t slot, const TemporalGeometry&, VkImage depth,
-        FrameGraph*, const char* viewName = "");
+        FrameGraph*, const char* viewName = "", MotionRecording* recording = nullptr);
     void Resolve(VkCommandBuffer, size_t slot, VkImage color, const TemporalGeometry&,
         VkImage depth = VK_NULL_HANDLE, FrameGraph* graph = nullptr,
         VkImage reactive = VK_NULL_HANDLE, bool preserveCoverage = false, const char* viewName = "",
-        bool motionAlreadyRecorded = false);
+        bool motionAlreadyRecorded = false, MotionRecording* recording = nullptr);
     const labut2::ImageWithView& Motion() const { return mMotion; }
     bool SupportsStatic() const { return mStaticMotionPipe.handle != VK_NULL_HANDLE; }
     std::array<glm::mat4, 2> MotionReprojection() const;
@@ -118,6 +128,8 @@ private:
     struct Draw { uint32_t mesh, object; bool skinned; };
     struct Frame {
         labut2::Buffer uniform, objects, bones, indirect;
+        labut2::CommandPool motionPool;
+        VkCommandBuffer motionCommands{};
         size_t objectCapacity = 0, boneCapacity = 0, indirectCapacity = 0;
         VkDescriptorSet motionSet{}, resolveSets[2]{};
         VkImageView colorView{};
@@ -129,6 +141,8 @@ private:
     std::vector<Run> mRuns;
     std::vector<VkDrawIndexedIndirectCommand> mCommands;
     bool PrepareIndirect(Frame&, const TemporalGeometry&);
+    void DrawMotion(VkCommandBuffer, Frame&, const TemporalGeometry&);
+    void RecordSecondary(Frame&, const TemporalGeometry&);
     labut2::DescriptorSetLayout mMotionSetLayout, mResolveSetLayout;
     labut2::PipelineLayout mMotionLayout, mResolveLayout;
     labut2::Pipeline mMotionPipe, mSkinnedMotionPipe, mStaticMotionPipe, mResolvePipe, mCopyPipe;
@@ -151,6 +165,10 @@ private:
     const void* mLastScene = nullptr;
     uint32_t mFrameNumber = 0, mReadHistory = 0;
     bool mHistoryValid = false, mEnabled = false, mHaveCamera = false;
+    VkDevice mDevice{};
+    uint32_t mGraphicsFamily = 0;
+    bool mRecorderUnavailable = false;
+    std::unique_ptr<RenderWorker> mRecorder;
 };
 struct AntiAliasingFrame {
     const MsaaTargets* msaa = nullptr;

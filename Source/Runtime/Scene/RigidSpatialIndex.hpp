@@ -20,6 +20,7 @@ class RigidSpatialIndex {
         RenderBounds bounds;
         uint32_t begin, end;
         bool dirty = true;
+        uint64_t lastRefit = 0;
     };
     std::vector<Cluster> mClusters;
     std::vector<uint32_t> mOrder, mOwner;
@@ -28,6 +29,23 @@ class RigidSpatialIndex {
     // larger RenderBatch for every GPU-resident part.
     std::vector<RenderBounds> mBounds;
     std::vector<uint64_t> mHits;
+    uint64_t mRevision = 0;
+
+    // Collection already invalidated every surviving slot whose contents
+    // changed. A pickup removes a few packed slots at the end, so only
+    // their owning clusters need to shrink. Leave gaps between clusters
+    // until the next growth or a substantial reduction in population.
+    void RemoveTail(size_t count) {
+        while (mOwner.size() > count) {
+            const auto slot = uint32_t(mOwner.size() - 1);
+            auto& cluster = mClusters[mOwner.back()];
+            const auto last = mOrder.begin() + cluster.end;
+            const auto entry = std::find(mOrder.begin() + cluster.begin, last, slot);
+            *entry = mOrder[--cluster.end];
+            cluster.dirty = true;
+            mOwner.pop_back();
+        }
+    }
 
     void Partition(std::span<const RenderBatch> source, uint32_t begin, uint32_t end) {
         if (end - begin <= ClusterSize) {
@@ -56,8 +74,14 @@ public:
         if (slot < mOwner.size()) mClusters[mOwner[slot]].dirty = true;
     }
 
-    void Update(std::span<const RenderBatch> source, bool reordered) {
-        if (reordered || mOrder.size() != source.size()) {
+    void Update(std::span<const RenderBatch> source, size_t reassigned) {
+        ++mRevision;
+        // Invalidate() already marked every changed slot. Refitting a few
+        // owners is sufficient even if a removal swapped two live entities.
+        if (reassigned <= ClusterSize && source.size() < mOwner.size() && mOwner.size() - source.size() <= ClusterSize &&
+            source.size() >= mOrder.size() - mOrder.size() / 8) {
+            RemoveTail(source.size());
+        } else if (reassigned > ClusterSize || mOwner.size() != source.size()) {
             mClusters.clear();
             mOrder.resize(source.size());
             mOwner.resize(source.size());
@@ -68,6 +92,7 @@ public:
         for (auto& cluster : mClusters) {
             if (!cluster.dirty) continue;
             cluster.dirty = false;
+            cluster.lastRefit = mRevision;
             cluster.bounds = {};
             glm::vec3 lo(std::numeric_limits<float>::max()), hi(-std::numeric_limits<float>::max());
             bool known = true;
@@ -91,19 +116,49 @@ public:
     template<class Emit>
     void Visit(std::span<const uint8_t> replaced,
         const Frustum& frustum, float padding, Emit emit) {
-        mHits.assign((mOrder.size() + 63) / 64, 0);
+        VisitIf(replaced, [&](const RenderBounds& b) { return IntersectsBounds(frustum, b, padding); }, emit);
+    }
+
+    struct QueryCache {
+        std::vector<uint64_t> hits;
+        uint64_t revision = 0;
+    };
+
+    // Cache only spatial membership. A stationary sun can reuse clean
+    // clusters across frames, even when HLOD or material flags change.
+    template<class Intersects, class Emit>
+    void VisitIf(std::span<const uint8_t> replaced, Intersects intersects, Emit emit, QueryCache* cache = nullptr) {
+        auto& hits = cache ? cache->hits : mHits;
+        const uint64_t previous = cache ? cache->revision : 0;
+        const auto words = (mOwner.size() + 63) / 64;
+        if (!previous) hits.assign(words, 0);
+        else {
+            hits.resize(words);
+            // Tail removal can retire slots without visiting them again.
+            if (mOwner.size() % 64) hits.back() &= (uint64_t(1) << (mOwner.size() % 64)) - 1;
+        }
         for (const auto& cluster : mClusters) {
-            if (!IntersectsBounds(frustum, cluster.bounds, padding)) continue;
+            if (cluster.lastRefit <= previous) continue;
+            if (previous) {
+                for (auto i = cluster.begin; i < cluster.end; ++i) {
+                    const auto slot = mOrder[i];
+                    hits[slot / 64] &= ~(uint64_t(1) << (slot % 64));
+                }
+            }
+            if (!intersects(cluster.bounds)) continue;
             for (auto i = cluster.begin; i < cluster.end; ++i) {
                 const auto slot = mOrder[i];
-                if (!replaced.empty() && replaced[slot]) continue;
-                if (IntersectsBounds(frustum, mBounds[i], padding))
-                    mHits[slot / 64] |= uint64_t(1) << (slot % 64);
+                if (!cache && !replaced.empty() && replaced[slot]) continue;
+                if (intersects(mBounds[i]))
+                    hits[slot / 64] |= uint64_t(1) << (slot % 64);
             }
         }
-        for (size_t i = 0; i < mHits.size(); ++i)
-            for (auto bits = mHits[i]; bits; bits &= bits - 1)
-                emit(64 * i + std::countr_zero(bits));
+        if (cache) cache->revision = mRevision;
+        for (size_t i = 0; i < hits.size(); ++i)
+            for (auto bits = hits[i]; bits; bits &= bits - 1) {
+                const auto slot = 64 * i + std::countr_zero(bits);
+                if (!cache || replaced.empty() || !replaced[slot]) emit(slot);
+            }
     }
 };
 } // namespace engine

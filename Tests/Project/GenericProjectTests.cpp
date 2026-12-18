@@ -301,6 +301,7 @@ static void ValidateDocuments() {
     onlyCoat.properties.clearcoatFactor = 0.8f;
     Require(DeserializeMaterialInstance(partial) == onlyCoat, "partial surface parameters lost their defaults");
     auto& p = instance.properties;
+    p.fadeOutDistance = 22.f;
     p.clearcoatFactor = .9f; p.clearcoatRoughness = .25f; p.clearcoatNormalScale = -.75f;
     p.sheenColor = {.7f, .05f, .2f}; p.sheenRoughness = .6f;
     p.anisotropyStrength = .65f; p.anisotropyRotation = -1.9f;
@@ -331,6 +332,7 @@ static void ValidateDocuments() {
     badMaterial([](Json& m) { m["properties"]["ior"] = 0.9; });
     badMaterial([](Json& m) { m["properties"]["useSpecularTextures"] = 1; });
     badMaterial([](Json& m) { m["properties"].erase("emissiveStrength"); });
+    badMaterial([](Json& m) { m["properties"]["fadeOutDistance"] = -1; });
     badMaterial([](Json& m) { m["properties"]["clearcoatFactor"] = -0.1; });
     badMaterial([](Json& m) { m["properties"]["sheenColor"][2] = 1.1; });
     badMaterial([](Json& m) { m["properties"]["anisotropyRotation"] = nullptr; });

@@ -112,6 +112,11 @@ namespace engine {
             if (!parent.empty()) std::filesystem::create_directories(parent);
             ImGui::GetIO().IniFilename = mOptions.imguiIniPath.c_str();
         }
+        if (!mOptions.editingProject && !mOptions.windowResolution.IsAutomatic()) {
+            const auto resolution = mOptions.windowResolution;
+            if (!renderSystem->ApplyDisplaySettings({resolution.width, resolution.height, false}))
+                throw std::runtime_error("Could not apply the startup game window resolution.");
+        }
         if (mOptions.configureRenderer) mOptions.configureRenderer(*renderSystem);
         mEditorPlay.Configure(mOptions.editingProject && mOptions.playInEditorAvailable);
         renderSystem->SetEditorPlayController(mOptions.editingProject ? &mEditorPlay : nullptr);
@@ -156,7 +161,9 @@ namespace engine {
     }
 
     Application::~Application() {
+#ifndef STEER_PLAYER_ONLY
         if (mEditorPlaySession) StopEditorPlay();
+#endif
         // 先销毁关卡
         if (m_currentScene) {
             m_currentScene->Shutdown();
@@ -204,6 +211,9 @@ namespace engine {
 
             // Sample once, then publish the previous frame's accepted commands.
             inputSystem->Update(dt);
+#ifdef STEER_PLAYER_ONLY
+            constexpr bool transportChanged = false;
+#else
             const bool transportChanged = mEditorPlay.Commit(
                 [this]() { return StartEditorPlay(); }, [this]() { StopEditorPlay(); });
             if (transportChanged) {
@@ -214,6 +224,7 @@ namespace engine {
             if (mEditorPlaySession) {
                 audioSystem->SetHostMuted(mEditorPlay.IsPaused());
             }
+#endif
             mState.frame = FrameScheduler::BeginFrame(mState.gameFlow, [this]() {
                 try {
                     return ReloadCurrentScene();
@@ -246,6 +257,7 @@ namespace engine {
 
             // Every consumer sees this same snapshot until the next boundary.
             // UI/gameplay requests made by these steps cannot change its gates.
+            if (mState.frame.runPresentation) renderSystem->BeginGameFrame();
             FrameScheduler::Execute(mState.frame, dt, steps);
             // Successful ordinary frames only. Loading, swapchain recreation and
             // Play/Stop transitions are not representative steady-state samples.
@@ -285,10 +297,12 @@ namespace engine {
 
     void Application::ApplySceneWorkspace(bool restoreRenderSettings, const nlohmann::json* startupDocument) {
         EnsureGameCameraEntity(sceneManager->get_world(), mState.camera);
+#ifndef STEER_PLAYER_ONLY
         if (mEditorPlaySession) {
             ApplyEditorSceneToPlay();
             return;
         }
+#endif
         // Save As binds a project to the existing authoring world without
         // replacing this Application or its immutable launch options.
         const auto& project = renderSystem->ProjectActions();
@@ -335,6 +349,7 @@ namespace engine {
         PublishGameCameraPose(sceneManager->get_world(), mState.camera);
     }
 
+#ifndef STEER_PLAYER_ONLY
     std::string Application::StartEditorPlay() {
         if (mEditorPlaySession) return "A play session is already active.";
         auto session = std::make_unique<EditorPlaySession>();
@@ -548,6 +563,7 @@ namespace engine {
         if (session->playEvents) session->playEvents->Shutdown();
         EngineUi::LogPrint("[Editor] Play stopped; original authoring world restored.\n");
     }
+#endif
 
     void Application::ReportProgress(float progress, std::string_view stage) const {
         if (mProgressCallback) {
