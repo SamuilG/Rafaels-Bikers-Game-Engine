@@ -95,12 +95,57 @@ camera frustum that shade visible surfaces. The headlight uses its own
 spotlight frustum even in daylight. Linked portal views and active model
 previews retain the full shared caster list.
 
-Each cascade caches a bit per source slot. Changing its receiver volume
-invalidates that query. With the same volume, only refitted spatial clusters
-repeat their bounds tests. Every frame still applies HLOD substitutions,
-caster flags, material eligibility and mesh bounds for unknown inputs.
-Animated and moving casters can require a new depth pass even on a query
-cache hit. Shadow resolution, cascade distances and DDGI budgets are unchanged.
+The shadow worker starts after HLOD selection and overlaps the main camera
+and ray scene work. Each cascade tracks its own volume and source membership.
+The static selection is reusable while the camera slice, light projection,
+static snapshot, HLOD cut and receiver settings are unchanged. Moving and
+posed surfaces are evaluated every frame. The main view uses three stages.
+
+1. **Receiver coverage.** A 64 × 64 light-space grid stores the farthest
+   receiver depth per tile, including non-casting surfaces and GPU instances.
+   Large scenes use conservative spatial cluster bounds for the receivers.
+   The grid covers the cascade blend band, jitter, shadow filter footprint
+   and the volume march. Fully fog-covered slices keep the swept volume test.
+   Invalid receiver bounds disable fine rejection. A static caster needed
+   only by a moving receiver is drawn with that frame's dynamic overlay.
+2. **Static and dynamic depth.** A moving camera can render a combined layer.
+   Repeated projections with at least 128 static casters and dynamic geometry
+   can promote a clean static layer into a private D32 image. Each subsequent
+   hit restores that depth before drawing dynamic rigid and skinned casters.
+   A static-only view can import an intact atlas layer directly. A private
+   layer costs 4 MiB at 1024, 16 MiB at 2048 or 64 MiB at 4096. Allocation
+   failure keeps combined rendering. Replacing the shadow array retires these
+   images. Light, bias, resource, selection and LOD changes invalidate reuse.
+3. **Light-space Hi-Z and Cluster LOD.** Main cascades with at least 2,048
+   selected candidates can reuse the Deferred GPU scene. Broad occluders and
+   HLOD proxies write depth first. Compute builds a pyramid from this layer
+   and tests the remaining static geometry. The orthographic error metric
+   uses shadow texels and the scene's meshlet pixel error. Missing stream
+   pages fall back to resident geometry. Only the main camera requests pages.
+   The three layers share the pyramid and reuse the fenced indirect buffers
+   before the G-buffer begins. Disabling GPU static culling or losing GPU
+   support retains CPU shadow submission.
+
+**Diagnostics > Sun shadows** counts candidates across cascades, so one object
+may appear more than once. Receiver rejection counts objects. Hi-Z counts GPU
+tasks, including meshlets. The last GPU counters describe the last completed
+cull per layer and can remain displayed while that layer is cached. Use the
+Frame Graph to see depth restores, dynamic draws and actual culls in a frame.
+
+For a controlled comparison, set any of the following variables to `1` before
+launch and remove it to restore normal behavior. These switches do not change
+the camera's culling path, shadow resolution, cascade splits or DDGI budget.
+
+| Variable | Disabled work |
+| --- | --- |
+| `STEER_DISABLE_SUN_CACHE` | Split depth and retained static draw lists |
+| `STEER_DISABLE_SUN_RECEIVERS` | Fine receiver filtering |
+| `STEER_DISABLE_SUN_GPU` | Light-space Hi-Z and shadow Cluster LOD |
+
+Run `Tests/Rendering/run-shadow-caster-tests.ps1` for static selection, moving
+receivers, cache invalidation, PCF and volume coverage. Run
+`Tests/Rendering/run-occlusion-gpu-tests.ps1` for the three light projections,
+indirect scratch reuse, orthographic LOD and camera feedback.
 
 With time-of-day lighting and volumetric lighting enabled, the renderer
 prepares the volume pipelines and scattering target when the dynamic sky

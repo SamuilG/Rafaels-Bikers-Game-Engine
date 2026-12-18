@@ -22,6 +22,19 @@ struct DirectionalCasterVolume {
     size_t planeCount = 0;
     bool operator==(const DirectionalCasterVolume&) const = default;
 
+    // A fully interior spatial cluster needs no per-member plane tests.
+    // Keep a small guard so borderline boxes still use the exact test.
+    bool Contains(const RenderBounds& bounds) const {
+        if (!bounds.Valid()) return false;
+        const auto inside = [&](const FrustumPlane& plane) {
+            const float radius = glm::dot(glm::abs(plane.normal), bounds.halfExtent);
+            return glm::dot(plane.normal, bounds.center) + plane.distance > radius + 0.01f;
+        };
+        for (size_t i = 0; i < planeCount; ++i) if (!inside(planes[i])) return false;
+        for (int i = 0; i < light.planeCount; ++i) if (!inside(light.planes[i])) return false;
+        return true;
+    }
+
     bool Intersects(const RenderBounds& bounds) const {
         if (!bounds.Valid()) return true;
         for (size_t i = 0; i < planeCount; ++i) {

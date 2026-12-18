@@ -77,9 +77,11 @@ uses the original leaf indices and retains the prepared buffers for reuse.
   stays at finer detail. The metric is an estimate, so fine silhouettes
   and highlights can still change as levels switch.
 * The selected cut goes through the same frustum and Hi-Z tests as the
-  leaves. The G-buffer and motion vectors share the result. Shadows, portals,
-  physics, animated geometry and the earlier spatial HLOD selection remain
-  independent. The original fine indices stay available during streaming.
+  leaves. The G-buffer and motion vectors share the result. Large main sun
+  cascades use the same hierarchy with an independent orthographic cut and
+  light-space depth pyramid, as described in [Daylight shadows](Performance.md#daylight-shadows-in-large-scenes).
+  Portal views, physics, animation and the earlier spatial HLOD selection
+  remain independent. The original fine indices stay available during streaming.
 
 The first eligible frame builds the hierarchy on CPU workers. Large inputs
 cache partitioning and levels in `Intermediate/ClusterLodCache`. A content

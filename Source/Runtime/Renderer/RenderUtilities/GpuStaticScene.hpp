@@ -51,15 +51,18 @@ struct GpuStaticScene {
     uint32_t taskCount = 0, leafCount = 0, leafRuns = 0;
     bool layered = false;
 
-    uint32_t SourceSlot(const RenderBatch& b) const {
-        if (b.materialInstance || !b.entityId) return UINT32_MAX;
-        const auto key = uint32_t(b.entityId);
+    uint32_t Lookup(uint32_t key) const {
         uint32_t slot = UINT32_MAX;
         if (key < lookup.size()) slot = lookup[key];
         if (slot == UINT32_MAX && !sparseLookup.empty()) {
             const auto it = sparseLookup.find(key);
             if (it != sparseLookup.end()) slot = it->second;
         }
+        return slot;
+    }
+    uint32_t SourceSlot(const RenderBatch& b) const {
+        if (b.materialInstance || !b.entityId) return UINT32_MAX;
+        const auto slot = Lookup(uint32_t(b.entityId));
         if (slot >= sources.size()) return UINT32_MAX;
         const auto& src = sources[slot];
         // Include generation, since Flecs reuses the low entity index.

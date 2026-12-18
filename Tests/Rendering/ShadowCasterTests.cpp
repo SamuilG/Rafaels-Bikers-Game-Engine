@@ -481,6 +481,24 @@ static void TestDirectionalReceivers() {
     const auto projection = glm::perspectiveRH_ZO(fov, 1.f, 0.1f, 1000.f);
     const auto light = glm::orthoRH_ZO(-32.f, 32.f, -32.f, 32.f, -20.f, 60.f);
     const auto box = [](float x, float z) { return RenderBounds{{x, 0.f, z}, glm::vec3(.01f)}; };
+    // Large-scene reduction may retain extra tiles, but it must cover
+    // every in-slice receiver, including one in a refitted leaf.
+    std::vector<RenderBatch> rows(2048);
+    for (size_t i = 0; i < rows.size(); ++i)
+        rows[i].bounds = box(float(i % 64) - 31.f, -float(i / 64) - 1.f);
+    RigidSpatialIndex index;
+    index.Update(rows, rows.size());
+    for (int frame = 0; frame < 2; ++frame) {
+        DirectionalShadowReceivers coverage(light, view, projection, 10.f, 30.f, .2f, 2.f, 4096, viewport);
+        index.VisitReceiverClusters(coverage.FrustumBounds(), [&](const RenderBounds& b) { coverage.AddVisible(b); });
+        Require(coverage.Active(), "Reduced receiver coverage invalidated a finite view");
+        for (const auto& row : rows)
+            if (IntersectsBounds(coverage.FrustumBounds(), row.bounds))
+                Require(coverage.Intersects(box(row.bounds.center.x, -1)), "Cluster reduction lost a receiver");
+        rows.front().bounds = box(3.5f, -19.f);
+        index.Invalidate(0);
+        index.Update(rows, 0);
+    }
     DirectionalShadowReceivers mask(light, view, projection, 10.f, 30.f, .2f, 2.f, 4096, viewport);
     Require(mask.Active() && !mask.Intersects(box(0, -5)), "Empty receiver tiles must reject casters");
     mask.Add(box(0, -6));
@@ -596,6 +614,34 @@ static void TestReceiverGather() {
     check(right, false);
     check(left, true);
     check(right, false);
+
+    // One immutable caster can be needed only for a moving receiver. It
+    // must appear in the overlay, without invalidating the static prefix.
+    const auto tower = Import(scene, "static tower", {0, 30, -10}, 1);
+    const auto other = Import(scene, "right static tower", {4, 30, -10}, 2);
+    const auto moving = scene.create_dynamic_entity("moving receiver", 0, 0, pose(4, 0));
+    moving.set<LayerComponent>({RenderLayer::Emissive});
+    SunCasterSelection plan;
+    auto split = [&](bool reachesTower) {
+        scene.PrepareRigidRenderCandidates();
+        DirectionalShadowReceivers mask(light, view, projection, 0, 30, .1f, 2.f, 4096, {1280, 720});
+        uint32_t rejected = 0;
+        scene.GatherDirectionalCasters(volume, nullptr, selected, 0, &mask, &rejected, &plan);
+        const auto has = [&](auto e) {
+            return std::ranges::any_of(selected, [&](const auto* b) { return b->entityId == e.id(); });
+        };
+        Require(plan.generation && plan.staticCount == 1 && selected[0]->entityId == other.id() &&
+            has(tower) == reachesTower && has(left) == reachesTower && has(right),
+            "Cached receiver tiles did not preserve the correct static prefix and dynamic overlay");
+        return plan.generation;
+    };
+    const auto generation = split(false);
+    moving.get_mut<WorldTransform>().matrix = pose(0, 0);
+    Require(split(true) == generation, "moving a receiver rebuilt the static caster list");
+    moving.get_mut<WorldTransform>().matrix = pose(4, 0);
+    Require(split(false) == generation, "departing receiver left a stale shadow or invalidated static geometry");
+    other.get_mut<WorldTransform>().matrix = pose(4, 28);
+    Require(split(false) != generation, "editing a static caster reused a stale shadow cut");
 }
 
 static void TestFrustumPlanes() {
