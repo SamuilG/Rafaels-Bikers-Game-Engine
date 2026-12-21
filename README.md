@@ -102,7 +102,7 @@ validation details.
 | **Architecture** | Pure ECS paradigm ensuring high-performance entity management with negligible CPU bottlenecks and optimized memory contiguity. |
 | **Physics** | Jolt Physics integration featuring a specialized Vehicle Constraint system for robust and tunable bicycle control alongside deterministic rigid-body resting states. |
 | **Tooling** | Custom UI framework leveraging ImGui for real-time visibility into ECS states, rendering batches, and specialized runtime debugging. |
-| **Assets & Animation** | Dynamic GLTF model loading and native support for complex humanoid skeletal animations using compute skinning and Inverse Kinematics. |
+| **Assets & Animation** | glTF loading, GPU vertex skinning and an [animation editor](./Docs/Animation.md) with state machines, 1D blend trees, root motion, events and two-bone IK. |
 
 ## Project Media
 

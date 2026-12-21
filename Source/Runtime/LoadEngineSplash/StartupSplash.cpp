@@ -32,7 +32,7 @@ namespace engine {
     namespace {
 
         constexpr char kDefaultMediaPath[] = "Assets/Splash/Splash.png";
-        constexpr int kVideoFps = 30;
+        constexpr int kVideoFps = 60;
 
         //  ffmpeg / ffprobe 
         constexpr char kBundledFfmpegDir[] = "ThirdParty/ffmpeg/bin";
@@ -538,6 +538,27 @@ namespace engine {
             return { 1280, 720 };
         }
 
+        void WaitForVideoFrame(std::chrono::steady_clock::time_point deadline) {
+#if defined(_WIN32) && defined(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)
+            // 普通 Windows 休眠粒度可能接近一整帧。计时器随播放线程退出而释放。
+            thread_local std::unique_ptr<void, decltype(&CloseHandle)> timer(
+                CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_MODIFY_STATE | SYNCHRONIZE),
+                &CloseHandle);
+            // 相对时间以负的 100 纳秒为单位。
+            LARGE_INTEGER due{};
+            due.QuadPart = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - deadline).count() / 100;
+            if (due.QuadPart >= 0) {
+                return;
+            }
+            if (timer && SetWaitableTimer(timer.get(), &due, 0, nullptr, nullptr, FALSE)
+                && WaitForSingleObject(timer.get(), INFINITE) == WAIT_OBJECT_0) {
+                return;
+            }
+#endif
+            std::this_thread::sleep_until(deadline);
+        }
+
         // 打开 ffmpeg 视频输出管道，并要求它持续输出 RGBA 原始帧。
         // 这里会把视频缩放到 splash 当前窗口大小，以减少运行时额外处理。
         VideoProcessPipe OpenVideoPipe(const std::filesystem::path& path, int width, int height) {
@@ -757,7 +778,11 @@ namespace engine {
         const double scaleY = static_cast<double>(maxHeight) / static_cast<double>(std::max(mediaHeight, 1));
         const double scale = std::min(scaleX, scaleY);
         mImpl->windowWidth = std::max(minWidth, static_cast<int>(static_cast<double>(mediaWidth) * scale));
-        mImpl->windowHeight = std::max(minHeight, static_cast<int>(static_cast<double>(mediaHeight) * scale));
+        const bool isVideo = mediaKind == MediaKind::Video;
+        // 给视频单独留出进度区域，避免遮住下方的引擎标志。
+        const int videoFooterHeight = isVideo ? 38 : 0;
+        const int imageHeight = std::max(minHeight - videoFooterHeight, static_cast<int>(static_cast<double>(mediaHeight) * scale));
+        mImpl->windowHeight = imageHeight + videoFooterHeight;
 
         int monitorX = 0;
         int monitorY = 0;
@@ -828,16 +853,18 @@ namespace engine {
         }
         else if (mediaKind == MediaKind::Video) {
             mImpl->textureWidth = mImpl->windowWidth;
-            mImpl->textureHeight = mImpl->windowHeight;
+            mImpl->textureHeight = imageHeight;
             mImpl->texturePixels.resize(static_cast<std::size_t>(mImpl->textureWidth) * static_cast<std::size_t>(mImpl->textureHeight) * 4u);
             mImpl->videoPipe = OpenVideoPipe(mediaPath, mImpl->textureWidth, mImpl->textureHeight);
             mImpl->videoActive = IsVideoPipeOpen(mImpl->videoPipe);
             mImpl->videoFinished = !mImpl->videoActive;
+            mImpl->firstVideoFrameLogged = false;
             mImpl->nextVideoFrameAt = std::chrono::steady_clock::now();
             AppendSplashLog(mImpl->videoActive ? "Splash video playback initialized" : "Splash video playback failed to initialize");
         }
 
-        const auto frameDuration = std::chrono::milliseconds(1000 / kVideoFps);
+        constexpr auto frameDuration = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            std::chrono::seconds(1)) / kVideoFps;
 
         // splash 主循环：
         // 1. 处理关闭请求
@@ -854,8 +881,10 @@ namespace engine {
 
             glfwPollEvents();
 
-            // 视频模式按固定帧率从 ffmpeg 管道中拉取一帧 RGBA 数据。
-            if (mImpl->videoActive && std::chrono::steady_clock::now() >= mImpl->nextVideoFrameAt) {
+            // 落后时只上传最新帧。限制每轮读取次数，避免卡顿后长时间阻塞事件处理。
+            constexpr int maxFramesPerTick = 4;
+            const auto now = std::chrono::steady_clock::now();
+            for (int i = 0; i < maxFramesPerTick && mImpl->videoActive && now >= mImpl->nextVideoFrameAt; ++i) {
                 const std::size_t frameBytes =
                     static_cast<std::size_t>(mImpl->textureWidth) * static_cast<std::size_t>(mImpl->textureHeight) * 4u;
                 std::size_t readBytes = ReadFromVideoPipe(mImpl->videoPipe, mImpl->texturePixels.data(), frameBytes);
@@ -863,10 +892,12 @@ namespace engine {
                     if (!mImpl->firstVideoFrameLogged) {
                         AppendSplashLog("Received first video frame");
                         mImpl->firstVideoFrameLogged = true;
+                        // 从首帧就绪开始计时，排除 ffmpeg 启动耗时。
+                        mImpl->nextVideoFrameAt = std::chrono::steady_clock::now();
                     }
                     mImpl->textureDirty = true;
                     mImpl->showTexture = true;
-                    mImpl->nextVideoFrameAt = std::chrono::steady_clock::now() + frameDuration;
+                    mImpl->nextVideoFrameAt += frameDuration;
                 }
                 else {
                     AppendSplashLog("Video playback finished, keeping the last decoded frame visible");
@@ -904,19 +935,11 @@ namespace engine {
                 glBegin(GL_QUADS);
                 glTexCoord2f(0.0f, 0.0f); glVertex2f(0.0f, 0.0f);
                 glTexCoord2f(1.0f, 0.0f); glVertex2f(static_cast<float>(mImpl->windowWidth), 0.0f);
-                glTexCoord2f(1.0f, 1.0f); glVertex2f(static_cast<float>(mImpl->windowWidth), static_cast<float>(mImpl->windowHeight));
-                glTexCoord2f(0.0f, 1.0f); glVertex2f(0.0f, static_cast<float>(mImpl->windowHeight));
+                glTexCoord2f(1.0f, 1.0f); glVertex2f(static_cast<float>(mImpl->windowWidth), static_cast<float>(imageHeight));
+                glTexCoord2f(0.0f, 1.0f); glVertex2f(0.0f, static_cast<float>(imageHeight));
                 glEnd();
                 glDisable(GL_TEXTURE_2D);
             }
-
-            // 底部半透明黑条，用来衬托进度条和文字，提高视频/图片背景上的可读性。
-            DrawFilledRect(
-                0.0f,
-                static_cast<float>(mImpl->windowHeight - 70),
-                static_cast<float>(mImpl->windowWidth),
-                140.0f,
-                { 0.0f, 0.0f, 0.0f, 0.55f });
 
             float progress = 0.0f;
             std::string titleText;
@@ -930,31 +953,62 @@ namespace engine {
                 statusText = mStatus;
             }
 
-            const float barMargin = 28.0f;
-            const float barHeight = 12.0f;
-            const float barBottom = 24.0f;
-            const float barY = static_cast<float>(mImpl->windowHeight) - barBottom - barHeight;
+            if (isVideo) {
+                const float width = static_cast<float>(mImpl->windowWidth);
+                const float top = static_cast<float>(imageHeight);
+                const float barY = static_cast<float>(mImpl->windowHeight) - 3.0f;
+                const Color ink{ 0.27f, 0.32f, 0.34f, 1.0f };
+                DrawFilledRect(0.0f, top, width, videoFooterHeight, { 0.965f, 0.949f, 0.906f, 1.0f });
+                DrawFilledRect(0.0f, barY, width, 3.0f, { 0.82f, 0.82f, 0.78f, 1.0f });
+                DrawFilledRect(0.0f, barY, width * progress, 3.0f, ink);
 
-            // 先画进度条底色，再按加载进度绘制前景填充。
-            DrawFilledRect(barMargin, barY, static_cast<float>(mImpl->windowWidth) - barMargin * 2.0f, barHeight, { 0.12f, 0.12f, 0.12f, 1.0f });
-            DrawFilledRect(barMargin, barY, (static_cast<float>(mImpl->windowWidth) - barMargin * 2.0f) * progress, barHeight, { 0.84f, 0.47f, 0.18f, 1.0f });
+                const std::string label = titleText.empty() ? versionText : titleText + "  " + versionText;
+                const float totalWidth = MeasureTextWidth(statusText, 2.0f) + MeasureTextWidth(label, 2.0f);
+                const float textScale = totalWidth <= width - 48.0f ? 2.0f : 1.0f;
+                const float textY = top + (textScale == 2.0f ? 10.0f : 14.0f);
+                DrawText(statusText, 16.0f, textY, textScale, ink);
+                DrawText(label, width - 16.0f, textY, textScale, ink, true);
+            }
+            else {
+                // 底部半透明黑条，用来衬托进度条和文字，提高图片背景上的可读性。
+                DrawFilledRect(
+                    0.0f,
+                    static_cast<float>(mImpl->windowHeight - 70),
+                    static_cast<float>(mImpl->windowWidth),
+                    140.0f,
+                    { 0.0f, 0.0f, 0.0f, 0.55f });
 
-            // 给进度条补一个细边框，让深色背景下也更清晰。
-            glColor4f(0.96f, 0.96f, 0.96f, 1.0f);
-            glBegin(GL_LINE_LOOP);
-            glVertex2f(barMargin, barY);
-            glVertex2f(static_cast<float>(mImpl->windowWidth) - barMargin, barY);
-            glVertex2f(static_cast<float>(mImpl->windowWidth) - barMargin, barY + barHeight);
-            glVertex2f(barMargin, barY + barHeight);
-            glEnd();
+                const float barMargin = 28.0f;
+                const float barHeight = 12.0f;
+                const float barBottom = 24.0f;
+                const float barY = static_cast<float>(mImpl->windowHeight) - barBottom - barHeight;
 
-            DrawText(titleText, 28.0f, 24.0f, 3.2f, { 0.98f, 0.98f, 0.98f, 1.0f });
-            DrawText(versionText, static_cast<float>(mImpl->windowWidth) - 28.0f, barY - 28.0f, 2.0f, { 0.90f, 0.90f, 0.90f, 1.0f }, true);
-            DrawText(statusText, 28.0f, barY - 28.0f, 2.0f, { 0.90f, 0.90f, 0.90f, 1.0f });
+                // 先画进度条底色，再按加载进度绘制前景填充。
+                DrawFilledRect(barMargin, barY, static_cast<float>(mImpl->windowWidth) - barMargin * 2.0f, barHeight, { 0.12f, 0.12f, 0.12f, 1.0f });
+                DrawFilledRect(barMargin, barY, (static_cast<float>(mImpl->windowWidth) - barMargin * 2.0f) * progress, barHeight, { 0.84f, 0.47f, 0.18f, 1.0f });
+
+                // 给进度条补一个细边框，让深色背景下也更清晰。
+                glColor4f(0.96f, 0.96f, 0.96f, 1.0f);
+                glBegin(GL_LINE_LOOP);
+                glVertex2f(barMargin, barY);
+                glVertex2f(static_cast<float>(mImpl->windowWidth) - barMargin, barY);
+                glVertex2f(static_cast<float>(mImpl->windowWidth) - barMargin, barY + barHeight);
+                glVertex2f(barMargin, barY + barHeight);
+                glEnd();
+
+                DrawText(titleText, 28.0f, 24.0f, 3.2f, { 0.98f, 0.98f, 0.98f, 1.0f });
+                DrawText(versionText, static_cast<float>(mImpl->windowWidth) - 28.0f, barY - 28.0f, 2.0f, { 0.90f, 0.90f, 0.90f, 1.0f }, true);
+                DrawText(statusText, 28.0f, barY - 28.0f, 2.0f, { 0.90f, 0.90f, 0.90f, 1.0f });
+            }
 
             glfwSwapBuffers(mImpl->window);
-            // 稍微睡一会儿，避免 splash 线程空转占满一个 CPU 核心。
-            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            if (mImpl->videoActive) {
+                // 解码和垂直同步都计入本帧耗时，只等待到下一帧的播放时间。
+                WaitForVideoFrame(mImpl->nextVideoFrameAt);
+            }
+            else {
+                std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            }
         }
 
         // 统一清理视频进程、OpenGL 纹理和窗口对象。

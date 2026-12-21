@@ -127,7 +127,7 @@ m_currentScene->Init(renderSystem, sceneManager, physicsSystem, inputSystem, eve
 - `LayerComponent`：渲染层，如 default/emissive/transparent。
 - `OpacityComponent`：第三人称遮挡物的 dither fade 覆盖率。
 - `RiderBinding`：角色跟随自行车座位。
-- `AnimationComponent` / `SkinComponent`：骨骼动画。
+- `AnimatorComponent` 控制角色播放，`SkinComponent` 引用角色实例和蒙皮矩阵。
 - `LightComponent`：灯光组件。
 
 ### 模型加载路径
@@ -303,23 +303,12 @@ m_currentScene->Init(renderSystem, sceneManager, physicsSystem, inputSystem, eve
 
 ## 14. 动画和 IK
 
-`AnimationSystem` 管理 glTF 动画：
+[动画编辑器与运行时接入](Docs/Animation.md) 介绍了预览、状态机、事件和场景保存流程。
 
-- 注册模型节点、skin、animation。
-- 采样 animation sampler。
-- 根据节点层级计算 global transform。
-- 输出每个 skin 的 bone matrix。
-- 支持 rest pose 下仍然做 IK。
-
-骑手 IK 的数据流：
-
-1. 关卡找到角色 skinned entity 和自行车部件实体。
-2. 给角色实体加 `RiderBinding` 和 `RiderIKComponent`。
-3. `SceneManager::Update()` 根据车身、车把、踏板更新 IK world target/pole。
-4. `AnimationSystem::Update()` 应用 spine lean，然后做 2-bone analytic IK。
-5. `RenderSystem` 把 bone matrices 上传到 SSBO，skinned pipeline 渲染角色。
-
-面试亮点：角色不是简单 parent 到车上，而是通过 IK 让手脚贴住车把/踏板，提升真实感。
+1. 导入模型时，`ModelAsset` 持有只读的 `SkeletonAsset`，其中包含节点层级、静止姿态、skin 和片段。每个角色单独创建 `SkeletonInstance`，多个蒙皮部件共享一次姿态求解。
+2. `Animator` 采样片段，处理条件过渡、一维混合树和交叉淡入淡出。`AnimationSystem` 将根运动应用于由动画驱动的部件，并在运行时派发事件标记。
+3. 骑手的 `RiderBinding` 负责跟随车辆，`SceneManager::Update()` 更新手脚的世界空间目标。动画系统计算脊椎倾斜、骑手 IK、通用双骨 IK 和关节旋转限制。没有片段的角色也可以从静止姿态开始求解。
+4. 每个关节的模型空间变换乘以逆绑定矩阵，得到蒙皮矩阵。`SceneManager::get_skinned_batches()` 为同一角色的相同 skin 分配一个共享区间，主渲染和阴影顶点着色器使用同一组矩阵。
 
 ## 15. 渲染系统概览
 

@@ -89,6 +89,8 @@ struct Context {
     flecs::entity_t authoredMesh = 0;
     flecs::entity_t authoredCamera = 0;
     uint32_t authoredBody = JPH::BodyID::cInvalidBodyID;
+    std::string walkerIdentity;
+    float pausedAnimationTime = 0.f;
     std::string dynamicIdentity;
     std::string staticBeaconIdentity;
     MaterialInstance beaconSource;
@@ -513,6 +515,34 @@ void SeedAuthoring(Context& context) {
     staticBeacon.set<MaterialComponent>(material);
     CheckBeaconMaterials(scene, context);
 
+    // Two imports share immutable resources, not playback data. Remove the
+    // original owner on one before saving to exercise component promotion.
+    auto walker = scene.LoadModel(&renderer, "Assets/Models/walkingCharacter.glb", ModelPhysicsType::Static);
+    auto other = scene.LoadModel(&renderer, "Assets/Models/walkingCharacter.glb", ModelPhysicsType::Dynamic,
+        1.f, glm::translate(glm::mat4(1), {2.f, 0.f, 0.f}));
+    const auto firstRig = walker.get<SkinComponent>().instance;
+    const auto otherRig = other.get<SkinComponent>().instance;
+    Require(firstRig != otherRig && firstRig->asset == otherRig->asset, "Skeleton asset ownership");
+    context.walkerIdentity = walker.get<SceneEntityIdentity>().value;
+    auto& animator = firstRig->animator;
+    animator.states = {{"Walk", 0, true, "speed", {{0.f, 0}, {1.f, 0}}}, {"Fast", 0, true}};
+    animator.transitions = {{"Walk", "Fast", .2f, {{"speed", AnimatorCompare::Greater, .9f}}}};
+    animator.parameters["speed"] = .4f;
+    animator.events = {{0, .15f, "step"}};
+    Require(animator.PlayState(firstRig->asset->clips, "Walk"), "Failed to set initial state");
+    firstRig->preview.emplace(animator);
+    firstRig->preview->speed = 3.f;
+    firstRig->preview->currentTime = .75f;
+    const int arm = otherRig->asset->FindNode("mixamorig:LeftArm");
+    const int elbow = otherRig->asset->FindNode("mixamorig:LeftForeArm");
+    const int hand = otherRig->asset->FindNode("mixamorig:LeftHand");
+    otherRig->chains.push_back({arm, elbow, hand, {.3f, 1.f, .2f}, {0.f, 1.f, 0.f}, .5f});
+    otherRig->constraints.push_back({elbow, glm::vec3(-60.f), glm::vec3(60.f)});
+    otherRig->animator.Pause();
+    scene.DestroyEntity(other);
+    Require(scene.get_world().count<AnimatorComponent>() == 2 && scene.get_world().count<SkinComponent>() == 3,
+        "Deleting a mesh must preserve the remaining animation player");
+
     const auto parentPose = glm::translate(glm::mat4(1.0f), {5.0f, 1.0f, 0.0f});
     const auto parent = scene.get_world().entity("AuthoredParent")
         .set<LocalTransform>({parentPose})
@@ -620,18 +650,30 @@ void DriveTransport(Context& context) {
         if (++context.phaseFrames < 4) break;
         Require(EntityByIdentity(*context.runtime, context.dynamicIdentity).get<LocalTransform>().matrix[3].y <
             context.initialDynamicY - 0.0001f, "Generic Play did not simulate the imported dynamic body");
+        {
+            auto runtimeRig = EntityByIdentity(*context.runtime, context.walkerIdentity).get<SkinComponent>().instance;
+            auto editorRig = EntityByIdentity(*context.authoring, context.walkerIdentity).get<SkinComponent>().instance;
+            Require(runtimeRig != editorRig && runtimeRig->asset == editorRig->asset && !runtimeRig->preview &&
+                runtimeRig->animator.currentTime > 0 && editorRig->animator.currentTime == 0 &&
+                runtimeRig->animator.speed == 1.f && editorRig->preview && editorRig->preview->currentTime == .75f,
+                "Play must advance only the runtime animator and ignore the editor preview");
+        }
         Require(play.RequestPause(), "Pause request rejected");
         context.phase = Phase::AwaitPause;
         break;
     case Phase::AwaitPause:
         Require(play.IsPaused(), "Pause did not commit");
         context.paused = CaptureSceneDocument(*context.runtime, *context.renderer);
+        context.pausedAnimationTime = EntityByIdentity(*context.runtime, context.walkerIdentity)
+            .get<AnimatorComponent>().Controller().currentTime;
         context.pausedCamera = context.renderer->GetGameCameraState().camera2world;
         context.phaseFrames = 0;
         context.phase = Phase::Paused;
         break;
     case Phase::Paused:
         EqualDocument(context.paused, CaptureSceneDocument(*context.runtime, *context.renderer));
+        Require(context.pausedAnimationTime == EntityByIdentity(*context.runtime, context.walkerIdentity)
+            .get<AnimatorComponent>().Controller().currentTime, "Animator advanced while paused");
         Require(context.renderer->GetGameCameraState().camera2world == context.pausedCamera,
             "Paused runtime camera continued moving");
         if (++context.phaseFrames < 3) break;
@@ -771,6 +813,9 @@ void TestPlayAndDocumentReopen(const fs::path& outputDirectory) {
         Application application(std::move(options));
         EqualDocument(authored, CaptureSceneDocument(*reopened.authoring, *reopened.renderer));
         CheckBeaconMaterials(*reopened.authoring, context);
+        Require(reopened.authoring->get_world().count<AnimatorComponent>() == 2 &&
+            reopened.authoring->get_world().count<SkinComponent>() == 3, "Missing actors after re-opening");
+        std::puts("PASS skinned imports, independent animators, IK, constraints, graph, preview and Play isolation");
         Require(reopened.renderer->GetGameCameraState().cameraFov == 63.0f,
             "Reopening did not restore authored camera settings");
         Require(reopened.renderer->GetRenderSettings() == savedSettings,
@@ -1399,7 +1444,13 @@ void TestBikersLevel2(const fs::path& outputDirectory) {
     }
     std::cout << "[PASS] Bikers workspace selected Level 2 from Level 1" << std::endl;
 
-    const auto document = second.project->ReadScene("level2");
+    auto document = second.project->ReadScene("level2");
+    // Older Leeds materials predate distance fading. Require the new writer
+    // to emit exactly its legacy default while still comparing every field.
+    for (auto& item : document.at("entities")) if (item.contains("materialInstance")) {
+        auto& properties = item.at("materialInstance").at("properties");
+        if (!properties.contains("fadeOutDistance")) properties["fadeOutDistance"] = 0.f;
+    }
     const auto expectedSettings = ReadSceneRenderSettings(document);
     const auto& entities = document.at("entities");
     const auto sun = std::find_if(entities.begin(), entities.end(), [](const Json& e) { return e.at("name") == "MainSun"; });

@@ -75,6 +75,9 @@
 
 #include "../AudioSystem/AudioSystem.hpp"
 #include "VisualUIEditor/UIEditorWindow.hpp"
+#ifndef STEER_PLAYER_ONLY
+#include "AnimationEditor.hpp"
+#endif
 
 
 namespace fs = std::filesystem;
@@ -112,6 +115,7 @@ namespace engine {
         };
         WorkspaceDialog s_WorkspaceDialog;
         GamePackageWindow s_PackageWindow;
+        animation_editor::Window s_AnimationEditor;
 
         const char* SceneName(const EditorProjectActions& project, const std::string& id) {
             for (const auto& entry : project.scenes)
@@ -1101,6 +1105,11 @@ namespace engine {
 
 #ifndef STEER_PLAYER_ONLY
 	void EngineUi::DrawSceneViewport(VkDescriptorSet sceneTexId, RenderSystem* renderSys, SceneManager* sceneManager, EditorSceneAdapter& editorScene, glm::mat4& view, glm::mat4& proj, flecs::entity_t& selected_id, EditorState& editor, const RenderSettings& render) {
+        // This panel stays accessible when both hierarchy and inspector are closed.
+        if (editor.showEngineUi) {
+            auto* play = renderSys ? renderSys->GetEditorPlayController() : nullptr;
+            s_AnimationEditor.Draw(editorScene.SelectedEntity(), !play || play->IsPlaying(), play && play->IsPaused());
+        }
 		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
 		ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, editor.showEngineUi ? 1.0f : 0.0f);
 		ImGui::PushStyleColor(ImGuiCol_WindowBg, editor.showEngineUi
@@ -1327,6 +1336,8 @@ namespace engine {
 			drawList->PopClipRect();
 		}
 
+        if (editor.showEngineUi && editor.gizmos.visible)
+            s_AnimationEditor.Overlay(editorScene.SelectedEntity(), proj * view, s_SceneViewportPos, s_SceneViewportSize);
         if (editor.showEngineUi && DrawLightGizmos(editorScene, proj * view, editor))
             editor.isSceneViewportHovered = false;
 
@@ -3495,6 +3506,7 @@ namespace engine {
                     const auto entity = editorScene.SelectedEntity();
                     const auto* saved = scene_numeric_baseline::Entity(entity);
                     const bool isCamera = entity.has<GameCameraComponent>();
+                    s_AnimationEditor.Inspector(entity);
                     if (ImGui::CollapsingHeader(_SL("Scene Viewport Camera")))
                         editor_gizmo::DrawSceneCameraSpeed(editor.sceneCamera, savedEditor);
                     const numeric_edit::DomainScope domain(numeric_edit::Domain::Scene);
@@ -3992,6 +4004,7 @@ namespace engine {
             ImGui::MenuItem(_SL("Lighting"), nullptr, &editor.showLightPanel);
             ImGui::MenuItem(_SL("Camera"), nullptr, &editor.showCameraPanel);
             ImGui::MenuItem(_SL("Particles"), nullptr, &editor.showParticlePanel);
+            ImGui::MenuItem(_SL("Animation Editor"), nullptr, &s_AnimationEditor.open);
             ImGui::MenuItem(_SL("Audio"), nullptr, &editor.showAudioPanel);
             ImGui::MenuItem(_SL("Diagnostics"), nullptr, &editor.showDebugPanel);
             ImGui::MenuItem("Frame Graph", nullptr, &editor.showFrameGraph);
@@ -4175,6 +4188,7 @@ namespace engine {
         ResetFrameGraphPanel();
         s_WorkspaceDialog = {};
         s_PackageWindow = {};
+        s_AnimationEditor = {};
         s_RecentProjects.reset();
         s_ResetEditorLayout = false;
         s_CurrentDirectory = "Assets";

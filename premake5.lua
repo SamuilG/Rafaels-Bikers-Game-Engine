@@ -353,15 +353,23 @@ workspace (player and playerName or "EngineWorkspace")
         files { "Source/Projects/Bikers/**.cpp", "Source/Projects/Bikers/**.hpp" }
         files(bikersFiles)
 
+    project "BadmintonProject"
+        location (projects)
+        kind "StaticLib"
+        targetdir (libraries)
+        engineCompileSettings()
+        files { "Source/Projects/Badminton/**.cpp", "Source/Projects/Badminton/**.hpp" }
+
     local function applicationSettings()
         location (projects)
         kind "ConsoleApp"
         targetdir "Bin/%{cfg.buildcfg}-%{cfg.platform}"
         debugdir "%{wks.location}"
         files { "Source/Applications/ApplicationPaths.hpp" }
+        files { "Source/Applications/SceneProjectOptions.hpp" }
         engineCompileSettings()
 
-        links { "BikersProject", "Engine", "GLFW", "JoltPhysics", "ImGui" }
+        links { "BikersProject", "BadmintonProject", "Engine", "GLFW", "JoltPhysics", "ImGui" }
         dependson { "Shaders" }
 
         filter "system:windows"

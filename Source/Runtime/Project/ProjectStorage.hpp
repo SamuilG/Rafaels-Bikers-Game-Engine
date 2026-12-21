@@ -53,6 +53,7 @@ inline nlohmann::json Manifest(const ProjectDescriptor& project) {
         {"name", project.name}, {"contentModule", "scene"},
         {"startupScene", project.startupScene}, {"assetRoot", relative(project.assetRoot)}
     };
+    if (!project.runtimeModule.empty()) manifest["runtimeModule"] = project.runtimeModule;
     // Keep single Main projects readable by earlier releases until the first
     // additional level is created. Never write two sources of scene selection.
     if (project.scenes.size() == 1 && project.startupScene == "main" &&
@@ -148,6 +149,7 @@ inline ProjectDescriptor Commit(const fs::path& requested, const fs::path& activ
     target.assetRoot = package / "Assets";
     target.startupScene = current ? current->startupScene : "main";
     if (current) {
+        target.runtimeModule = current->runtimeModule;
         target.scenes = current->scenes;
         if (!inPlace) for (auto& entry : target.scenes) {
             const auto file = entry.path.filename();

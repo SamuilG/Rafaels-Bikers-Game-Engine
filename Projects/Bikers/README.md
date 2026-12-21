@@ -35,6 +35,11 @@ brake or reverse. Pick up the spring to jump with **Space**, the horn to honk
 with **F**, and the radio to switch tracks with **N** or mute with **M**
 after the opening broadcast.
 
+Press **8** (top row or numeric keypad) to toggle **Day / night cycle** when
+the atmosphere and solar clock are enabled. This also works in the editor;
+typing in an editor field does not toggle it. Turning
+the cycle off keeps the current solar time. Holding the key toggles only once.
+
 Press **C** to place a beacon. At extreme speed, hold **R** for 1.5 seconds
 to open a portal ahead of the bike linked to the beacon. The speed threshold
 is 36 m/s in Level 1 and 27 m/s in Leeds. Press **Q** while riding to close

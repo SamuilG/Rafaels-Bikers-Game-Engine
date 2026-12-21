@@ -133,6 +133,8 @@ namespace engine {
 
         // --- Game Systems & Effects ---
         MapKeyboardAction("DEPLOY", GLFW_KEY_R);
+        MapKeyboardAction("ToggleDayNightCycle", GLFW_KEY_8);
+        MapKeyboardAction("ToggleDayNightCycle", GLFW_KEY_KP_8);
         
         // MapGamepadButtonAction("ToggleParticles", GLFW_GAMEPAD_BUTTON_X);
 
@@ -359,6 +361,12 @@ namespace engine {
 
     void InputSystem::MapMouseButtonAction(const std::string& actionName, int glfwMouseButton) {
         mActionBindings[actionName].mouseButtons.push_back(glfwMouseButton);
+    }
+
+    void InputSystem::UnmapMouseButtonAction(const std::string& actionName, int glfwMouseButton) {
+        auto binding = mActionBindings.find(actionName);
+        if (binding != mActionBindings.end())
+            std::erase(binding->second.mouseButtons, glfwMouseButton);
     }
 
     void InputSystem::UpdateMouseStates() {

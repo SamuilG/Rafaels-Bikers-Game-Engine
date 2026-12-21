@@ -1,7 +1,7 @@
 #include "Projects/Bikers/BikersProject.hpp"
 #include "Runtime/Core/Application.hpp"
 #include "Runtime/LoadEngineSplash/StartupSplash.hpp"
-#include "Runtime/Project/GenericProject.hpp"
+#include "../SceneProjectOptions.hpp"
 #include "Runtime/Project/ProjectDescriptor.hpp"
 #include "../ApplicationPaths.hpp"
 #include <windows.h>
@@ -28,7 +28,7 @@ int RunPlayer(bool validate) {
         throw std::runtime_error("Missing packaged scene: " + engine::ProjectPathText(project.snapshotPath));
     labut2::set_engine_asset_directory(project.assetRoot);
     auto options = project.contentModule == "scene"
-        ? engine::GenericProjectOptions(project, false)
+        ? engine::apps::SceneProjectOptions(project, false)
         : engine::bikers::CreateOptions(project, false);
     options.imguiIniPath.clear();
     // The exporter invokes the packaged executable with redirected streams.

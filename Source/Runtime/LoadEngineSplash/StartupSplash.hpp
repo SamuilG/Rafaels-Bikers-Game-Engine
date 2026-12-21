@@ -51,7 +51,7 @@ namespace engine {
         std::filesystem::path mMediaPath = "Assets/Splash/Splash.png";
         //std::filesystem::path mMediaPath = "Assets/Splash/video.mp4";
 
-        std::string mTitleText = "project name:xx";
+        std::string mTitleText;
         std::string mVersionText = "v0.0.1";
         std::string mStatus = "Preparing startup...";
         float mProgress = 0.0f;

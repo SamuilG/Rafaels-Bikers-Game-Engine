@@ -7,12 +7,12 @@ namespace engine {
     }
 
     void EventSystem::Update(float /*dt*/) {
-        std::lock_guard<std::mutex> lock(m_QueueMutex);
-        
-        // swap queues so new events can be queued during the dispatching phase
-        m_EventQueueSwap = std::move(m_EventQueue);
-        m_EventQueue.clear();
-
+        // Animation listeners may enqueue follow-up gameplay events. Hold
+        // the queue lock only during the hand-off, never across callbacks.
+        {
+            std::lock_guard<std::mutex> lock(m_QueueMutex);
+            m_EventQueueSwap.swap(m_EventQueue);
+        }
 
         // dispatch all deferred events for this frame
         for (auto& eventPtr : m_EventQueueSwap) {

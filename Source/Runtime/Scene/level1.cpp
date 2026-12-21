@@ -442,12 +442,7 @@ namespace engine {
 		const auto riderSpawn = m_externalTerrain
 			? glm::scale(bodyPose, glm::vec3(m_bikeScale))
 			: glm::translate(glm::mat4(1.0f), glm::vec3(218.83f, 91.0f, -197.74f));
-		std::unordered_set<uint64_t> existingSkins;
-		if (m_externalTerrain) {
-			m_scene->get_world().query<const SkinComponent>().each(
-				[&](flecs::entity e, const SkinComponent&) { existingSkins.insert(e.id()); });
-		}
-		m_render->load_animated_model("Assets/Models/character.glb", riderSpawn);
+		auto charEntity = m_render->load_animated_model("Assets/Models/character.glb", riderSpawn);
 		m_bikeEntity = m_scene->LoadModel(m_render, "Assets/Models/tbikeWithAnchor.glb",
 			engine::ModelPhysicsType::CustomC, 90.0f, bikeSpawn);
 		const auto bikeEntity = m_bikeEntity;
@@ -483,13 +478,6 @@ namespace engine {
 		glm::mat4 bikeAnchorWorld = glm::mat4(0.0f); // sentinel: [3][3]==0 means anchor not found
 
 		{
-			// --- Find the first skinned entity (the character) ---
-			flecs::entity charEntity;
-			m_scene->get_world().query<SkinComponent>()
-				.each([&](flecs::entity e, SkinComponent&) {
-				if (!existingSkins.contains(e.id()) && !charEntity.is_valid()) charEntity = e;
-					});
-
 			// --- Find specific bike-part entities by name substring ---
 			// Names are GLTF node name + "_N" counter suffix set by load_C_model.
 			flecs::entity handleLEntity;  // handle_left_4  �C left handlebar grip
@@ -518,7 +506,7 @@ namespace engine {
 				pedalLEntity.is_valid(), pedalREntity.is_valid());
 
 			if (charEntity.is_valid() && bikeEntity.is_valid()) {
-				// Bone names confirmed from debug_print_nodes() output (Mixamo rig):
+				// Names in the rider skeleton (Mixamo rig):
 				//   Arms:  LeftArm / LeftForeArm / LeftHand
 				//          RightArm / RightForeArm / RightHand
 				//   Legs:  LeftUpLeg / LeftLeg / LeftFoot
@@ -613,31 +601,14 @@ namespace engine {
 					rik.chains.push_back(c);
 				}
 
-				// Apply binding + IK to ALL skinned character entities (character has 2 mesh parts).
-				// Also add a dummy AnimationComponent (animIndex=-1) so AnimationSystem's query
-				// picks them up even though this character has no animation clips.
-				// 1. ��ʽ��ȡ��������
-				flecs::world& world = m_scene->get_world();
-
-				// 2. �����ӳ��޸Ķ���
+				// One IK solver per rider, one placement binding per mesh part.
+				const auto rider = charEntity.get<SkinComponent>().instance;
+				charEntity.set<RiderIKComponent>(rik);
+				auto& world = m_scene->get_world();
 				world.defer_begin();
-
-				// 3. ִ�б�������ʱ���е� set ��������������Ч�����Ǳ�ѹ����У�
-				world.query<SkinComponent>()
-					.each([&](flecs::entity e, SkinComponent&) {
-					if (existingSkins.contains(e.id())) return;
-					e.set<RiderBinding>({ bikeEntity.id(), seatOffset });
-					e.set<RiderIKComponent>(rik);   // copy to each mesh part
-					if (!e.has<AnimationComponent>()) {
-						AnimationComponent ac{};
-						ac.animIndex = -1;   // no clip �� rest pose; IK still runs
-						ac.playing = false;
-						ac.looping = false;
-						e.set<AnimationComponent>(ac);
-					}
-						});
-
-				// 4. �����ӳ٣������ϲ��޸ģ�����ʱ�ѽ�������ȫ��
+				world.query<const SkinComponent>().each([&](flecs::entity e, const SkinComponent& skin) {
+					if (skin.instance == rider) e.set<RiderBinding>({bikeEntity.id(), seatOffset});
+				});
 				world.defer_end();
 
 				printf("[App] Rider bound (2 mesh parts) -> bike '%s'\n",
@@ -867,9 +838,9 @@ namespace engine {
 					// Hide bike and character
 					if (m_bikeEntity.is_valid())
 						m_bikeEntity.set<EntityStatus>({ false, false });
-					m_scene->get_world().query<SkinComponent>()
-						.each([](flecs::entity e, SkinComponent&) {
-							e.set<EntityStatus>({ false, false });
+					m_scene->get_world().query<const RiderBinding>()
+						.each([&](flecs::entity e, const RiderBinding& binding) {
+							if (binding.bikeEntityId == m_bikeEntity.id()) e.set<EntityStatus>({ false, false });
 						});
 					// Switch to rocket-follow camera
 					m_rocketCameraActive = true;

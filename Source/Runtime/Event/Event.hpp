@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <cstdint>
 #include <memory>
 #include <any>
 #include <glm/glm.hpp>
@@ -22,7 +23,8 @@ namespace engine {
         GameStateChanged,
         ItemCollected,      // single item
         AllItemsCollected,  // all items
-        Custom
+        Custom,
+        AnimationMarker
     };
 
     // Base Event Class
@@ -98,6 +100,16 @@ namespace engine {
         bool        m_HasContactPoint = false;
     };
 
+
+    class AnimationMarkerEvent final : public Event {
+    public:
+        AnimationMarkerEvent(std::uint64_t entity, const std::string& name)
+            : entityId(entity), marker(name) {}
+        EventType GetType() const override { return EventType::AnimationMarker; }
+        const char* GetName() const override { return "AnimationMarkerEvent"; }
+        std::uint64_t entityId;
+        std::string marker;
+    };
 
     class CustomEvent : public Event {
     public:

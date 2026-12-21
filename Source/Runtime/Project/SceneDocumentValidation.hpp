@@ -16,6 +16,7 @@
 #include <unordered_set>
 #include <glm/glm.hpp>
 #include "ThirdParty/json/json.hpp"
+#include "AnimatorSerialization.hpp"
 #include "RenderSettingsSerialization.hpp"
 #include "Runtime/Scene/CameraSerialization.hpp"
 #include "Runtime/Scene/LightSerialization.hpp"
@@ -244,6 +245,10 @@ inline std::optional<RenderSettings> ValidateSceneDocument(const nlohmann::json&
         const auto mass = Number(model["mass"], "model.mass", -1, 100000000);
         if (model["physicsType"].get<int>() == 1 && mass == 0) Invalid("model.mass", "dynamic mass must be positive, or -1 to disable physics");
         Matrix(model["transform"], "model.transform");
+        if (model.contains("animator")) {
+            try { (void)DeserializeSceneAnimation(model["animator"]); }
+            catch (const std::exception& error) { Invalid("model " + id + ".animator", error.what()); }
+        }
     }
     std::unordered_map<std::string, std::string> parents;
     std::unordered_map<std::string, glm::mat4> transforms;

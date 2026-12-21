@@ -195,6 +195,27 @@ int main() {
         Require(input.IsActionPressed("ToggleRestrictedPlayerView"), "Keypad zero also toggles the restricted view");
         keys.clear(); input.Update(0.016f);
 
+        for (int key : {GLFW_KEY_8, GLFW_KEY_KP_8}) {
+            keys[key] = GLFW_PRESS;
+            input.Update(0.016f);
+            Require(input.IsActionPressed("ToggleDayNightCycle") && input.IsActionHeld("ToggleDayNightCycle"),
+                "Top-row and keypad eight each expose the day/night cycle toggle");
+            for (const char* action : {"Default", "DebugMipmap", "DebugDepth", "DebugDerivatives", "DebugMosaic",
+                                      "DebugOverdraw", "DebugOvershading", "ZoomIn", "ZoomOut", "ToggleRestrictedPlayerView"})
+                Require(!input.IsActionHeld(action), "Eight must not trigger another numeric debug or camera action");
+            input.Update(0.016f);
+            Require(input.IsActionHeld("ToggleDayNightCycle") && !input.IsActionPressed("ToggleDayNightCycle"),
+                "Holding eight must not repeatedly toggle the day/night cycle");
+            keys.clear(); input.Update(0.016f);
+            Require(!input.IsActionHeld("ToggleDayNightCycle") && !input.IsActionPressed("ToggleDayNightCycle"),
+                "Releasing eight resets the day/night toggle action");
+            keys[key] = GLFW_PRESS;
+            input.Update(0.016f);
+            Require(input.IsActionPressed("ToggleDayNightCycle"), "Repressing eight must toggle the day/night cycle again");
+            keys.clear(); input.Update(0.016f);
+        }
+        std::cout << "PASS top-row/keypad eight day-night binding, press edges and independent numeric controls\n";
+
         input.SetGameplayInputEnabled(true);
         keys[GLFW_KEY_Y] = GLFW_PRESS;
         input.Update(0.016f);

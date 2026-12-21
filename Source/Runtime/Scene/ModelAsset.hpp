@@ -7,11 +7,14 @@
 
 namespace engine {
 
+struct SkeletonAsset;
+
 // Immutable geometry/materials are shared by instances and editor/play worlds.
 // Texture pixels are discarded after upload; dimensions remain for diagnostics.
 struct ModelAsset {
     std::string key;
     EngineModel model;
+    std::shared_ptr<const SkeletonAsset> skeleton;
     uint32_t firstTexture = 0;
     uint32_t firstMaterial = 0;
     uint32_t firstMesh = 0;

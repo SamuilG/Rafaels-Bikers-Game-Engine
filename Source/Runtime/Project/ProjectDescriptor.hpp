@@ -67,6 +67,8 @@ struct ProjectDescriptor {
     // Always the startup scene (or native snapshot), even while editing another scene.
     std::filesystem::path snapshotPath;
     std::vector<ProjectScene> scenes;
+    // Optional executable-registered gameplay for a document-backed project.
+    std::string runtimeModule;
 
     const ProjectScene& Scene(const std::string& id) const {
         for (const auto& scene : scenes) if (scene.id == id) return scene;
@@ -115,6 +117,7 @@ struct ProjectDescriptor {
         };
         project.name = text("name");
         project.contentModule = text("contentModule");
+        if (document.contains("runtimeModule")) project.runtimeModule = text("runtimeModule");
         project.startupScene = text("startupScene");
         const fs::path assets = fs::u8path(text("assetRoot"));
         if (assets.has_root_path())

@@ -255,6 +255,8 @@ private:
         auto asset = std::make_shared<ModelAsset>();
         asset->key = key;
         asset->model = std::move(model);
+        if (!asset->model.skins.empty())
+            asset->skeleton = std::make_shared<SkeletonAsset>(asset->model);
         const auto textures = asset->model.textures.size();
         const auto materials = asset->model.materials.size();
         const auto meshes = asset->model.meshes.size();

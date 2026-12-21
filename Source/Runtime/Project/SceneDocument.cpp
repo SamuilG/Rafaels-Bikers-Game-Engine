@@ -8,6 +8,7 @@
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
+#include "../Animation/AnimationSystem.hpp"
 #include "../Scene/SceneManager.hpp"
 #include "../Scene/CameraSerialization.hpp"
 #include "../Physics/PhysicsSystem.hpp"
@@ -101,10 +102,16 @@ void RestoreParticle(const Json& value, RenderSystem& renderer) {
     renderer.ResizeParticleGroup(renderer.GetParticles().size() - 1, value["count"].get<std::uint32_t>());
 }
 
-std::unordered_map<std::string, std::shared_ptr<const EngineModel>> DecodeModels(
+struct DecodedModel {
+    std::shared_ptr<const EngineModel> model;
+    std::optional<SceneAnimation> animation;
+    bool hasRetainedSkin = false;
+};
+
+std::unordered_map<std::string, DecodedModel> DecodeModels(
     const Json& document, const fs::path& assetRoot, RenderSystem* renderer = nullptr) {
     ValidateSceneDocumentAssets(document, assetRoot);
-    std::unordered_map<std::string, std::shared_ptr<const EngineModel>> decoded;
+    std::unordered_map<std::string, DecodedModel> decoded;
     std::unordered_map<std::string, std::shared_ptr<const EngineModel>> sources;
     for (const auto& value : document["models"]) {
         const auto source = fs::u8path(value["asset"].get<std::string>()).lexically_relative("Assets");
@@ -122,13 +129,29 @@ std::unordered_map<std::string, std::shared_ptr<const EngineModel>> DecodeModels
         for (const auto& part : model.scenes)
             if (part.meshIndex >= model.meshes.size() || model.meshes[part.meshIndex].materialIndex >= model.materials.size())
                 throw std::runtime_error("Model contains an invalid mesh/material reference: " + value["asset"].get<std::string>());
-        decoded.emplace(value["id"].get<std::string>(), shared);
+        const auto id = value["id"].get<std::string>();
+        auto& entry = decoded[id];
+        entry.model = shared;
+        if (value.contains("animator")) {
+            auto& config = entry.animation.emplace(DeserializeSceneAnimation(value["animator"]));
+            try {
+                ValidateSceneAnimationBindings(config.animator, config.chains, config.constraints, model.nodes, model.animations);
+            } catch (const std::exception& error) {
+                scene_document_detail::Invalid("model " + id + ".animator", error.what());
+            }
+        }
     }
     for (const auto& value : document["entities"]) if (value.contains("model")) {
         const auto& model = value["model"];
-        if (model["part"].get<std::uint32_t>() >= decoded.at(model["instance"].get<std::string>())->scenes.size())
+        auto& entry = decoded.at(model["instance"].get<std::string>());
+        const auto part = model["part"].get<std::uint32_t>();
+        if (part >= entry.model->scenes.size())
             throw std::runtime_error("Saved model node no longer exists: " + value["name"].get<std::string>());
+        if (entry.model->scenes[part].skinIndex >= 0) entry.hasRetainedSkin = true;
     }
+    for (const auto& [id, entry] : decoded)
+        if (entry.animation && !entry.hasRetainedSkin)
+            scene_document_detail::Invalid("model " + id + ".animator", "no skinned part remains in this scene");
     return decoded;
 }
 } // namespace
@@ -174,12 +197,25 @@ Json CaptureSceneDocument(SceneManager& scene, RenderSystem& renderer) {
     }
     std::unordered_set<std::string> imported;
     std::unordered_map<std::string, const ModelImportSource*> sources;
+    std::unordered_map<std::string, const SkeletonInstance*> players;
     for (const auto& source : scene.ModelImports()) sources[source.id] = &source;
     for (auto entity : entities) {
         const std::string name = entity.name().c_str() ? entity.name().c_str() : "";
-        if (entity.has<CompoundParent>() || entity.has<SkinComponent>() || entity.has<AnimationComponent>() ||
-            entity.has<RiderBinding>())
+        if (entity.has<CompoundParent>() || entity.has<RiderBinding>() || entity.has<RiderIKComponent>())
             throw std::runtime_error("Entity '" + name + "' uses native animation or compound physics. Save it through its native project.");
+        if (entity.has<AnimatorComponent>() && !entity.has<SkinComponent>())
+            throw std::runtime_error("Animator on '" + name + "' has no skinned model part.");
+        if (entity.has<SkinComponent>()) {
+            const auto& skin = entity.get<SkinComponent>();
+            if (!entity.has<MeshComponent>() || !entity.has<ModelPartSource>() || !skin.instance || !skin.instance->asset ||
+                skin.skinIndex < 0 || static_cast<std::size_t>(skin.skinIndex) >= skin.instance->asset->skins.size())
+                throw std::runtime_error("Cannot save unbound skin on '" + name + "'.");
+            const auto& import = entity.get<ModelPartSource>().instance;
+            const auto [it, added] = players.try_emplace(import, skin.instance.get());
+            if ((!added && it->second != skin.instance.get()) ||
+                (entity.has<AnimatorComponent>() && entity.get<AnimatorComponent>().instance != skin.instance))
+                throw std::runtime_error("Model parts have inconsistent animators on '" + name + "'.");
+        }
         const auto parent = entity.parent();
         if (parent.is_valid() && parent.is_alive() && !captured.contains(parent.id()))
             throw std::runtime_error("Entity '" + name + "' has a parent without an authored transform.");
@@ -220,6 +256,11 @@ Json CaptureSceneDocument(SceneManager& scene, RenderSystem& renderer) {
             throw std::runtime_error("Compound vehicle model imports require their original native content module.");
         result["models"].push_back({{"id", source.id}, {"asset", ResourcePath(source.asset)},
             {"physicsType", source.physicsType}, {"mass", source.mass}, {"transform", Matrix(source.transform)}});
+        if (const auto found = players.find(source.id); found != players.end()) {
+            const auto& rig = *found->second;
+            ValidateSceneAnimationBindings(rig.animator, rig.chains, rig.constraints, rig.asset->nodes, rig.asset->clips);
+            result["models"].back()["animator"] = SerializeSceneAnimation(rig.animator, rig.chains, rig.constraints);
+        }
     }
     for (std::size_t index = 0; index < renderer.GetParticles().size(); ++index) {
         if (renderer.IsParticleGroupSceneControlled(index) || renderer.IsParticleGroupTriggerControlled(index))
@@ -278,7 +319,19 @@ void InstantiateSceneDocument(const Json& document, SceneManager& scene, RenderS
         flecs::entity entity = flecs::entity::null();
         if (value.contains("model")) {
             const auto& model = value["model"];
-            entity = imported.at({model["instance"].get<std::string>(), model["part"].get<std::uint32_t>()});
+            const auto instance = model["instance"].get<std::string>();
+            entity = imported.at({instance, model["part"].get<std::uint32_t>()});
+            // Apply once to the shared player, even when its original owner
+            // mesh was deleted. Legacy scenes inherit the import defaults.
+            auto& config = decoded.at(instance).animation;
+            if (config && entity.has<SkinComponent>()) {
+                auto& rig = *entity.get<SkinComponent>().instance;
+                rig.animator = std::move(config->animator);
+                rig.animator.Rewind(rig.asset->clips);
+                rig.chains = std::move(config->chains);
+                rig.constraints = std::move(config->constraints);
+                config.reset();
+            }
         }
         else if (value.contains("camera")) entity = FindGameCameraEntity(world);
         if (!entity.is_valid() || !entity.is_alive()) entity = world.entity();

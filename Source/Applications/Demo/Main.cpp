@@ -2,7 +2,7 @@
 #include "Projects/Bikers/BikersProject.hpp"
 #include "Runtime/Core/Application.hpp"
 #include "Runtime/Project/ProjectDescriptor.hpp"
-#include "Runtime/Project/GenericProject.hpp"
+#include "../SceneProjectOptions.hpp"
 #include "Runtime/LoadEngineSplash/StartupSplash.hpp"
 #include <charconv>
 #include <filesystem>
@@ -68,7 +68,7 @@ int main(int argc, char** argv) try {
     if (!sceneId.empty() && project.contentModule != "bikers")
         throw std::runtime_error("--scene is only available for Bikers.");
     auto options = project.contentModule == "scene"
-        ? engine::GenericProjectOptions(project, false)
+        ? engine::apps::SceneProjectOptions(project, false)
         : engine::bikers::CreateOptions(project, false, sceneId);
     options.windowResolution = windowResolution;
     if (!sceneId.empty()) {

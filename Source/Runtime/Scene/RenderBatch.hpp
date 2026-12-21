@@ -28,6 +28,7 @@ struct RenderBatch {
     bool mainViewOnly = false;
     engine::RenderBounds bounds;
     std::optional<MaterialInstance> materialInstance;
+    std::uint32_t boneCount = 0; // length of this shared palette, independent of draw order
 };
 
 namespace engine {

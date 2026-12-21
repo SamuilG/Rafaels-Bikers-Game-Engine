@@ -10,7 +10,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File Tests/EditorUI/run-editor-th
 powershell -NoProfile -ExecutionPolicy Bypass -File Tests/EditorUI/run-camera-gizmo-tests.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File Tests/EditorUI/run-light-inspector-tests.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File Tests/EditorUI/run-entity-grouping-tests.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File Tests/EditorUI/run-animation-editor-tests.ps1
 ```
+
+The animation editor suite drives Dear ImGui controls and Flecs entities without
+a graphics backend. It checks group selection, preview isolation, timeline
+scrubbing, Play controls, event times for blended clips, IK, rotation limits,
+state transitions, skeleton overlays and serialization of disabled constraints.
+Outputs stay under `Intermediate/Diagnostics/animation-editor`.
 
 The light inspector suite submits production controls to real ImGui. Mouse and
 keyboard events edit intensity, cascade distances, receiver bias, strength and

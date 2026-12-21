@@ -140,7 +140,7 @@ void ImportedNodeNames() {
     scene.load_dynamic_model(model, -1, 0, 0, layer);
     scene.load_compound_model(model, 1, 0, 0, layer);
     scene.load_C_model(model, 1, 0, 0, layer);
-    scene.load_animated_model(model, 0, 0, 0, 0);
+    scene.load_animated_model(model, 0, 0);
     std::vector<flecs::entity_t> ids;
     world.each([&](flecs::entity entity, const MeshComponent&) {
         Check(!IsEntityAlive(entity.parent()) && scene.find_entity(entity.name().c_str()) == entity,

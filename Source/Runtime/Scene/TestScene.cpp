@@ -49,7 +49,7 @@ namespace engine {
 		glm::mat4 tbpos = glm::translate(BikeSpawnPos, glm::vec3(0.0f, 0.0f, -8.0f));
 		glm::mat4 bikeAnchorWorld = glm::mat4(0.0f); // sentinel: [3][3]==0 means anchor not found
 
-        m_render->load_animated_model("Assets/Models/character.glb", tbpos);
+        auto charEntity = m_render->load_animated_model("Assets/Models/character.glb", tbpos);
         m_scene->LoadModel(m_render, "Assets/Models/tbikeWithAnchor.glb", engine::ModelPhysicsType::CustomC, 90.0f, tbpos);
 
 		// 3. ��ʼ������������
@@ -65,13 +65,6 @@ namespace engine {
 		}
 
 		{
-			// --- Find the first skinned entity (the character) ---
-			flecs::entity charEntity;
-			m_scene->get_world().query<SkinComponent>()
-				.each([&](flecs::entity e, SkinComponent&) {
-				if (!charEntity.is_valid()) charEntity = e;
-					});
-
 			// --- Find specific bike-part entities by name substring ---
 			// Names are GLTF node name + "_N" counter suffix set by load_C_model.
 			flecs::entity handleLEntity;  // handle_left_4  �C left handlebar grip
@@ -93,7 +86,7 @@ namespace engine {
 				pedalLEntity.is_valid(), pedalREntity.is_valid());
 
 			if (charEntity.is_valid() && bikeEntity.is_valid()) {
-				// Bone names confirmed from debug_print_nodes() output (Mixamo rig):
+				// Names in the rider skeleton (Mixamo rig):
 				//   Arms:  LeftArm / LeftForeArm / LeftHand
 				//          RightArm / RightForeArm / RightHand
 				//   Legs:  LeftUpLeg / LeftLeg / LeftFoot
@@ -188,30 +181,14 @@ namespace engine {
 					rik.chains.push_back(c);
 				}
 
-				// Apply binding + IK to ALL skinned character entities (character has 2 mesh parts).
-				// Also add a dummy AnimationComponent (animIndex=-1) so AnimationSystem's query
-				// picks them up even though this character has no animation clips.
-
-				flecs::world& world = m_scene->get_world();
-
-				// 2. �����ӳ��޸Ķ���
+				// One IK solver per rider, one placement binding per mesh part.
+				const auto rider = charEntity.get<SkinComponent>().instance;
+				charEntity.set<RiderIKComponent>(rik);
+				auto& world = m_scene->get_world();
 				world.defer_begin();
-
-				// 3. ִ�б�������ʱ���е� set ��������������Ч�����Ǳ�ѹ����У�
-				world.query<SkinComponent>()
-					.each([&](flecs::entity e, SkinComponent&) {
-					e.set<RiderBinding>({ bikeEntity.id(), seatOffset });
-					e.set<RiderIKComponent>(rik);   // copy to each mesh part
-					if (!e.has<AnimationComponent>()) {
-						AnimationComponent ac{};
-						ac.animIndex = -1;   // no clip �� rest pose; IK still runs
-						ac.playing = false;
-						ac.looping = false;
-						e.set<AnimationComponent>(ac);
-					}
-						});
-
-				// 4. �����ӳ٣������ϲ��޸ģ�����ʱ�ѽ�������ȫ��
+				world.query<const SkinComponent>().each([&](flecs::entity e, const SkinComponent& skin) {
+					if (skin.instance == rider) e.set<RiderBinding>({bikeEntity.id(), seatOffset});
+				});
 				world.defer_end();
 
 				printf("[App] Rider bound (2 mesh parts) -> bike '%s'\n",

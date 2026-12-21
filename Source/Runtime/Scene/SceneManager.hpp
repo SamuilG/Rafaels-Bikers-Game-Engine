@@ -149,19 +149,13 @@ struct RiderBinding {
     glm::mat4 seatOffset = glm::mat4(1.0f); // character root in bike-local space
 };
 
-// Controls which animation clip plays and at what time
-struct AnimationComponent {
-    int   animIndex = -1;   // index into AnimationSystem's animation list
-    float currentTime = 0.0f;
-    bool  looping = true;
-    float speed = 1.0f;
-    bool  playing = true;
-};
+namespace engine { struct SkeletonInstance; }
 
-// Skinning component: bone matrices updated each frame by AnimationSystem
 struct SkinComponent {
-    int skinIndex = -1;                     // index into AnimationSystem's skin list
-    std::vector<glm::mat4> boneMatrices;    // one per joint, computed each frame
+    int skinIndex = -1; // local index into the skeleton resource
+    std::vector<glm::mat4> boneMatrices; // independent procedural/manual draws
+    std::shared_ptr<engine::SkeletonInstance> instance;
+    const std::vector<glm::mat4>& Palette() const;
 };
 
 
@@ -199,11 +193,12 @@ namespace engine {
         flecs::entity load_compound_model(const EngineModel& model, float mass, uint32_t baseMeshIdx, uint32_t baseMatIdx, RenderLayer layer);
         flecs::entity load_C_model(const EngineModel& model, float mass, uint32_t baseMeshIdx, uint32_t baseMatIdx, RenderLayer layer);
 
-        // Load a skinned/animated model: creates entities with AnimationComponent + SkinComponent.
-        void load_animated_model(const EngineModel& model,
-            uint32_t baseMeshIdx, uint32_t baseMatIdx,
-            uint32_t baseSkinIdx, uint32_t baseAnimIdx,
-            std::shared_ptr<const ModelAsset> asset = {});
+        // Each call creates a new player, even when the underlying asset is cached.
+        flecs::entity load_animated_model(const EngineModel& model, uint32_t baseMeshIdx,
+            uint32_t baseMatIdx, std::shared_ptr<const ModelAsset> asset = {},
+            const glm::mat4& placement = glm::mat4(1), RenderLayer layer = RenderLayer::Default);
+        void RefreshTransforms() { mTransformSystem.run(0.f); }
+        std::size_t SkippedSkinDraws() const { return mSkippedSkinDraws; }
 
         // Build render batches for skinned entities.
         std::vector<RenderBatch> get_skinned_batches(glm::mat4* boneBuffer, size_t maxBones, size_t& outBoneCount);
@@ -318,6 +313,7 @@ namespace engine {
         uint32_t mCompoundEntityCounter = 0;
         uint32_t mCustomEntityCounter = 0;
         uint32_t mAnimatedEntityCounter = 0;
+        size_t mSkippedSkinDraws = 0;
         std::vector<ModelImportSource> mModelImports;
         HlodSelection mHlod;
         uint64_t mStaticDrawRevision = 1;

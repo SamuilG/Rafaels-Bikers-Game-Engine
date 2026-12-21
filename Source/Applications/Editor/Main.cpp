@@ -5,7 +5,7 @@
 #include "Runtime/Core/Application.hpp"
 #include "Runtime/Project/ProjectDescriptor.hpp"
 #include "Runtime/Project/EditorProjectActions.hpp"
-#include "Runtime/Project/GenericProject.hpp"
+#include "../SceneProjectOptions.hpp"
 #include "Runtime/Renderer/RenderSystem.hpp"
 #include "Runtime/Scene/blank.hpp"
 #include "Projects/Bikers/BikersProject.hpp"
@@ -42,7 +42,7 @@ fs::path RecentProjectsPath(const fs::path& engineDirectory) {
 engine::ApplicationOptions ProjectOptions(const engine::ProjectDescriptor& project, const std::string& editingScene = {}) {
     // Executable-owned registry: Engine has no dependency on native game modules.
     if (project.contentModule == "bikers") return engine::bikers::CreateOptions(project, true, editingScene);
-    if (project.contentModule == "scene") return engine::GenericProjectOptions(project, true, editingScene);
+    if (project.contentModule == "scene") return engine::apps::SceneProjectOptions(project, true, editingScene);
     throw std::runtime_error("This editor has no registered content module: " + project.contentModule);
 }
 

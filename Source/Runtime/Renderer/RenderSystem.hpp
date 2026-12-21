@@ -267,6 +267,7 @@ namespace engine {
 
         void SetSkyboxPath(const std::filesystem::path& path) { mSkyboxPath = path; }
         void EnableSceneScanner() { mSceneScannerEnabled = true; }
+        void EnableDayNightCycleShortcut() { mDayNightCycleShortcutEnabled = true; }
         void EnableRestrictedPlayerView(std::string headlightPath = {}, std::string playerPath = {}) {
             mRestrictedPlayerViewAvailable = true;
             mRestrictedHeadlightPath = std::move(headlightPath);
@@ -1447,6 +1448,19 @@ namespace engine {
                 else glfwSetWindowShouldClose(mWindow.window, GLFW_TRUE);
             }
 
+            if (mDayNightCycleShortcutEnabled && !editorCapturesKeyboard && mInputSystem &&
+                !mState->editor.inputCapturesKeyboard && mInputSystem->IsActionPressed("ToggleDayNightCycle")) {
+                auto& sky = mState->render.environment.atmosphere;
+                if (sky.enabled && sky.useTimeOfDay) {
+                    sky.animateTime = !sky.animateTime;
+                    // Match the inspector: stopping keeps the live solar time
+                    // rather than jumping back to the scene's authored start.
+                    if (!sky.animateTime && mState->capabilities.skybox.dynamicSky)
+                        sky.timeHours = std::clamp(mState->capabilities.skybox.solarTime,
+                            0.f, atmosphere_limits::kMaxHours);
+                }
+            }
+
 #ifndef STEER_PLAYER_ONLY
             if (!editorCapturesKeyboard && mInputSystem && mInputSystem->IsActionPressed("BloomToggle")) {
                 mState->render.bloomEnabled = !mState->render.bloomEnabled;
@@ -2153,10 +2167,8 @@ namespace engine {
                                 const auto& batch = skins[j];
                                 if (batch.meshIndex >= mModel.meshes.size()) { receivers.reset(); break; }
                                 auto bones = std::span<const glm::mat4>(temporalBones);
-                                if (j + 1 < skins.size()) {
-                                    const auto next = skins[j + 1].boneBaseIndex;
-                                    if (next > batch.boneBaseIndex && next < bones.size()) bones = bones.first(next);
-                                }
+                                if (batch.boneCount && batch.boneBaseIndex < bones.size())
+                                    bones = bones.first(std::min(bones.size(), size_t(batch.boneBaseIndex) + batch.boneCount));
                                 receivers->AddSkinned(batch, mModel.meshes[batch.meshIndex], bones);
                             }
                         }
@@ -3166,36 +3178,15 @@ namespace engine {
         void SetGameContentUiEnabled(bool enabled) { mGameContentUiEnabled = enabled; }
         bool IsGameContentUiEnabled() const { return mGameContentUiEnabled; }
 
-        // Wire up the animation system so we can call register_model
+        // Keep the animation system paired with the active scene.
         void set_animation_system(engine::AnimationSystem* anim) { mAnimationSystem = anim; }
 
-        // Load a skinned GLB and register it with the animation system.
-        // Creates entities with AnimationComponent + SkinComponent.
-        void load_animated_model(const char* path,
-            const glm::mat4& initialTransform = glm::mat4(1.0f))
-        {
+        // Native content owns its own bindings. Document imports use SceneManager::LoadModel.
+        flecs::entity load_animated_model(const char* path,
+            const glm::mat4& initialTransform = glm::mat4(1.0f)) {
             auto asset = AcquireModelAsset(path);
-            EngineModel newModel = asset->model;
-            const auto baseMatIdx = asset->firstMaterial;
-            const auto baseMeshIdx = asset->firstMesh;
-
-            // 4. Apply initial transform
-            for (auto& inst : newModel.scenes)
-                inst.transform = initialTransform * inst.transform;
-
-            // 5. Register with AnimationSystem and create ECS entities
-            uint32_t baseSkinIdx = 0, baseAnimIdx = 0;
-            if (mAnimationSystem) {
-                auto reg = mAnimationSystem->register_model(newModel);
-                baseSkinIdx = reg.baseSkinIndex;
-                baseAnimIdx = reg.baseAnimIndex;
-            }
-
-            if (mSceneManager)
-                mSceneManager->load_animated_model(newModel, baseMeshIdx, baseMatIdx,
-                    baseSkinIdx, baseAnimIdx, asset);
-
-
+            return mSceneManager->load_animated_model(asset->model, asset->firstMesh,
+                asset->firstMaterial, asset, initialTransform);
         }
 
         void SetState(RendererStateView* state) { this->mState = state; }
@@ -4320,6 +4311,7 @@ namespace engine {
         TemporalAntiAliasing mTemporalAa;
         DeferredRendering mDeferred;
         bool mSceneScannerEnabled = false;
+        bool mDayNightCycleShortcutEnabled = false;
         bool mRestrictedPlayerViewAvailable = false;
         bool mRestrictedPlayerViewEnabled = false;
         std::string mRestrictedHeadlightPath;
@@ -4430,7 +4422,7 @@ namespace engine {
         std::unordered_map<uint32_t, lut::Buffer> mMeshJointWeights;
 
         // Skeletal animation / skinning GPU resources
-        static constexpr size_t kMaxBoneMatrices = 16 * 128; // 16 entities * 128 joints
+        static constexpr size_t kMaxBoneMatrices = 2048; // shared across distinct visible palettes
         struct BoneFrame {
             lut::Buffer buffer;
             VkDescriptorSet descriptor = VK_NULL_HANDLE;

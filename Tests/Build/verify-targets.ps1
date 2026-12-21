@@ -65,7 +65,7 @@ function Resolve-ProjectPath([string] $value, [string] $name, [string] $configur
 
 $projects = @{}
 $sources = @{}
-$targetNames = @('Engine', 'BikersProject', 'Editor', 'Demo')
+$targetNames = @('Engine', 'BikersProject', 'BadmintonProject', 'Editor', 'Demo')
 $bikersFiles = @(
     'source/runtime/scene/level1.cpp',
     'source/runtime/scene/testscene.cpp',
@@ -101,12 +101,12 @@ foreach ($name in $targetNames) {
     $sources[$name] = $sourceFiles
 
     foreach ($configuration in @('Debug', 'Release')) {
-        $expectedKind = if ($name -in @('Engine', 'BikersProject')) { 'StaticLibrary' } else { 'Application' }
+        $expectedKind = if ($name -in @('Engine', 'BikersProject', 'BadmintonProject')) { 'StaticLibrary' } else { 'Application' }
         $kind = Get-ConfigurationValue $project $configuration 'PropertyGroup' 'ConfigurationType'
         Assert-Target ($kind -eq $expectedKind) "$name/$configuration is $kind, expected $expectedKind."
         $targetName = Get-ConfigurationValue $project $configuration 'PropertyGroup' 'TargetName'
         $extension = Get-ConfigurationValue $project $configuration 'PropertyGroup' 'TargetExt'
-        $expectedExtension = if ($name -in @('Engine', 'BikersProject')) { '.lib' } else { '.exe' }
+        $expectedExtension = if ($expectedKind -eq 'StaticLibrary') { '.lib' } else { '.exe' }
         Assert-Target ($targetName -eq $name -and $extension -eq $expectedExtension) "$name/$configuration must produce $name$expectedExtension."
         $outDir = Get-ConfigurationValue $project $configuration 'PropertyGroup' 'OutDir'
         $intDir = Get-ConfigurationValue $project $configuration 'PropertyGroup' 'IntDir'
@@ -189,24 +189,26 @@ for ($first = 0; $first -lt $targetNames.Count; $first++) {
         Assert-Target (@($sources[$left] | Where-Object { $sources[$right] -contains $_ }).Count -eq 0) "$left and $right must not compile the same source."
     }
 }
-Write-Host '[PASS] Engine, BikersProject, Editor, and Demo source ownership and entry points.'
+Assert-Target ($sources.BadmintonProject -contains 'Source/Projects/Badminton/BadmintonProject.cpp') 'BadmintonProject must own the match scene.'
+Write-Host '[PASS] Engine, native projects, Editor, and Demo source ownership and entry points.'
 
 foreach ($name in $targetNames) {
     $references = @(Get-Nodes $projects[$name] '/msb:Project/msb:ItemGroup/msb:ProjectReference[@Include]' | ForEach-Object {
         [IO.Path]::GetFileNameWithoutExtension($_.GetAttribute('Include'))
     })
     if ($name -eq 'Engine') {
-        Assert-Target ($references -notcontains 'BikersProject' -and $references -notcontains 'Editor' -and $references -notcontains 'Demo') 'Engine must not depend on project content or either application.'
-    } elseif ($name -eq 'BikersProject') {
-        Assert-Target ($references -notcontains 'Editor' -and $references -notcontains 'Demo') 'BikersProject must not depend on either application.'
+        Assert-Target ($references -notcontains 'BikersProject' -and $references -notcontains 'BadmintonProject' -and $references -notcontains 'Editor' -and $references -notcontains 'Demo') 'Engine must not depend on project content or either application.'
+    } elseif ($name -in 'BikersProject', 'BadmintonProject') {
+        Assert-Target ($references -notcontains 'Editor' -and $references -notcontains 'Demo') "$name must not depend on either application."
     } else {
         Assert-Target ($references -contains 'Engine') "$name must reference Engine."
         Assert-Target ($references -contains 'BikersProject') "$name must reference BikersProject."
+        Assert-Target ($references -contains 'BadmintonProject') "$name must reference BadmintonProject."
         $other = if ($name -eq 'Editor') { 'Demo' } else { 'Editor' }
         Assert-Target ($references -notcontains $other) "$name must not depend on $other."
     }
 }
-Write-Host '[PASS] Applications share BikersProject and Engine without reverse content/application dependencies.'
+Write-Host '[PASS] Applications share native projects and Engine without reverse content/application dependencies.'
 
 foreach ($configuration in @('Debug', 'Release')) {
     $engineContract = $compileContracts["Engine/$configuration"]
@@ -219,7 +221,7 @@ foreach ($configuration in @('Debug', 'Release')) {
         Assert-Target ($ngxIncludes.Count -eq 1) "Engine/$configuration must include the NGX SDK when DLSS is enabled."
     }
     $sharedIncludes = @($engineContract.Includes | Where-Object { $_ -notin $ngxIncludes })
-    foreach ($name in @('BikersProject', 'Editor', 'Demo')) {
+    foreach ($name in @('BikersProject', 'BadmintonProject', 'Editor', 'Demo')) {
         $contract = $compileContracts["$name/$configuration"]
         Assert-Target (($engineContract.AbiDefinitions -join ';') -ceq ($contract.AbiDefinitions -join ';')) "$name/$configuration differs from Engine's FLECS/JPH/GLM definitions."
         foreach ($include in $sharedIncludes) {

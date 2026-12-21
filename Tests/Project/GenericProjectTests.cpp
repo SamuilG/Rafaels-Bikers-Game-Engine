@@ -365,6 +365,120 @@ static void ValidateDocuments() {
     std::puts("PASS scene schema: identity, hierarchy, matrix, camera and resource-reference validation");
 }
 
+static void AnimationDocuments() {
+    auto document = Document();
+    document["models"].push_back({{"id","actor"},{"asset","Assets/Models/character.glb"},
+        {"physicsType",0},{"mass",1},{"transform",Identity()}});
+    document["entities"][1]["model"] = {{"instance","actor"},{"part",1}};
+    ValidateSceneDocument(document); // Schema 1 models may omit the animator entirely.
+    Animator a;
+    a.animIndex = 0;
+    a.speed = -1.25f;
+    a.playing = false;
+    a.looping = false;
+    a.rootMotionNode = 0;
+    a.extractRootRotation = true;
+    a.currentState = "Move";
+    a.parameters = {{"speed", 0.7f}, {"grounded", 1.f}};
+    a.states = {{"Move", 0, false, "speed", {{0.f, 0}, {1.5f, 1}}}, {"Idle", 1, true, "", {}}};
+    a.transitions = {{"Move", "Idle", .25f, {{"speed", AnimatorCompare::Less, .15f},
+        {"grounded", AnimatorCompare::Equal, 1.f}}}, {"Idle", "Move", 0, {}}};
+    a.events = {{0, .5f, "Step"}, {1, 0, "Start"}};
+    a.currentTime = .7f;
+    a.firedEvents = {"Transient"};
+    a.rootDelta = {2, 1, 0};
+    a.rootRotationDelta = {0, 0, 1, 0};
+    a.fade.duration = .5f;
+    const std::vector<TwoBoneIK> chains{{0,1,2, {1,2,3}, {0,1,0}, .7f, true, true, true}};
+    const std::vector<BoneConstraint> constraints{{1, {-30,-20,-10}, {5,10,15}, true}};
+    auto& config = document["models"][0]["animator"];
+    config = SerializeSceneAnimation(a, chains, constraints);
+    ValidateSceneDocument(document);
+    const auto saved = Json::parse(config.dump());
+    auto legacy = saved;
+    legacy.erase("extractRootRotation");
+    Require(!DeserializeSceneAnimation(legacy).animator.extractRootRotation,
+        "legacy animation unexpectedly extracted root rotation");
+    auto decoded = DeserializeSceneAnimation(saved);
+    Require(SerializeSceneAnimation(decoded.animator, decoded.chains, decoded.constraints) == saved,
+        "animation configuration did not round trip");
+    const auto& restored = decoded.animator;
+    Require(restored.currentState == "Move" && restored.parameters == a.parameters && restored.speed == a.speed &&
+        !restored.playing && !restored.looping && restored.rootMotionNode == 0 && restored.extractRootRotation &&
+        restored.events.at(1).name == "Start" &&
+        restored.states.at(0).blendTree.at(1).threshold == 1.5f &&
+        restored.transitions.at(0).conditions.at(1).comparison == AnimatorCompare::Equal &&
+        restored.transitions.at(1).conditions.empty() && decoded.chains.at(0).target == chains[0].target &&
+        decoded.chains.at(0).worldSpace && decoded.chains.at(0).stretch &&
+        decoded.constraints.at(0).maxDegrees == constraints[0].maxDegrees,
+        "authored animator or rig values changed");
+    Require(decoded.animator.currentTime == 0 && !decoded.animator.Fading() && decoded.animator.firedEvents.empty() &&
+        decoded.animator.rootDelta == glm::vec3(0) && decoded.animator.rootRotationDelta == glm::quat(1, 0, 0, 0),
+        "transient animation state was persisted");
+    std::vector<EngineNode> nodes(3);
+    nodes[1].parentIndex = 0;
+    nodes[2].parentIndex = 1;
+    std::vector<EngineAnimation> clips(2);
+    clips[0].duration = 2.f;
+    clips[1].duration = 1.f;
+    const auto bind = [&](const SceneAnimation& s) {
+        ValidateSceneAnimationBindings(s.animator, s.chains, s.constraints, nodes, clips);
+    };
+    bind(decoded);
+    decoded.animator.Rewind(clips);
+    Require(decoded.animator.currentTime == 2.f && !decoded.animator.playing,
+        "reverse playback lost its starting phase or playing flag");
+    const auto bad = [&](auto mutate) {
+        auto invalid = document;
+        mutate(invalid["models"][0]["animator"]);
+        Reject([&] { ValidateSceneDocument(invalid); }, "accepted invalid animator configuration");
+    };
+    bad([](Json& j) { j.erase("events"); });
+    bad([](Json& j) { j["playing"] = 1; });
+    bad([](Json& j) { j["speed"] = std::numeric_limits<double>::infinity(); });
+    bad([](Json& j) { j["rootMotionNode"] = -2; });
+    bad([](Json& j) { j["rootMotionNode"] = -1; });
+    bad([](Json& j) { j["extractRootRotation"] = 1; });
+    bad([](Json& j) { j["animIndex"] = 4294967296ULL; });
+    bad([](Json& j) { j["currentState"] = "Missing"; });
+    bad([](Json& j) { j["parameters"]["speed"] = true; });
+    bad([](Json& j) { j["states"][1]["name"] = "Move"; });
+    bad([](Json& j) { j["states"][1]["animIndex"] = -1; });
+    bad([](Json& j) { j["states"][0]["blendTree"][1]["threshold"] = 0; });
+    bad([](Json& j) { j["states"][0]["blendParameter"] = ""; });
+    bad([](Json& j) { j["states"][0]["blendParameter"] = "undeclared"; });
+    bad([](Json& j) { j["parameters"].erase("grounded"); });
+    bad([](Json& j) { j["transitions"][0]["conditions"][0]["comparison"] = 6; });
+    bad([](Json& j) { j["transitions"][0]["fadeSeconds"] = -.1f; });
+    bad([](Json& j) { j["transitions"][0]["to"] = "Unknown"; });
+    bad([](Json& j) { j["events"][0]["time"] = -1; });
+    bad([](Json& j) { j["events"][0]["name"] = ""; });
+    bad([](Json& j) { j["chains"][0]["mid"] = -1; });
+    bad([](Json& j) { j["chains"][0]["target"] = {1,2}; });
+    bad([](Json& j) { j["chains"][0]["weight"] = 1.1f; });
+    bad([](Json& j) { j["constraints"][0]["minDegrees"][0] = 6; });
+    bad([](Json& j) { j["constraints"][0]["maxDegrees"][0] = 181; });
+    const auto stale = [&](auto mutate) {
+        auto invalid = decoded;
+        mutate(invalid);
+        Reject([&] { bind(invalid); }, "accepted animation binding to a missing GLB resource");
+    };
+    stale([](auto& s) { s.animator.events[0].time = 2.1f; });
+    stale([](auto& s) { s.animator.rootMotionNode = 3; });
+    stale([](auto& s) { s.animator.states[0].blendTree[0].animIndex = 2; });
+    stale([](auto& s) { std::swap(s.chains[0].mid, s.chains[0].end); });
+    stale([](auto& s) { s.constraints[0].node = 3; });
+    config["chains"][0]["enabled"] = false;
+    config["chains"][0]["mid"] = -1;
+    config["constraints"][0]["enabled"] = false;
+    config["constraints"][0]["node"] = -1;
+    bind(DeserializeSceneAnimation(config));
+    config = SerializeSceneAnimation(Animator{}, {}, {});
+    ValidateSceneDocument(document);
+    bind(DeserializeSceneAnimation(config));
+    std::puts("PASS scene animator, graph, events, root motion, IK, constraints, transient isolation and GLB references");
+}
+
 static void SkyboxAssets() {
     Fixture fixture;
     const auto assets = fixture.root / "source/Assets";
@@ -970,7 +1084,7 @@ static void RecentProjectHistory() {
 }
 
 int main() try {
-    ValidateDocuments(); SkyboxAssets(); SunEffects(); AtmosphereAssets(); SaveRoundTrip(); ResourcePreflight(); FailurePreservesFiles();
+    ValidateDocuments(); AnimationDocuments(); SkyboxAssets(); SunEffects(); AtmosphereAssets(); SaveRoundTrip(); ResourcePreflight(); FailurePreservesFiles();
     MultipleScenesRoundTrip(); MultipleSceneFailures();
     ImportExternalAssets();
     RecentProjectHistory();

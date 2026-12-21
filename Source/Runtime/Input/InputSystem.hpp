@@ -70,6 +70,7 @@ namespace engine {
         void MapGamepadAxisAction(const std::string& actionName, int glfwGamepadAxis, float direction = 1.0f, float deadzone = 0.1f);
         // map a mouse button to an action
         void MapMouseButtonAction(const std::string& actionName, int glfwMouseButton);
+        void UnmapMouseButtonAction(const std::string& actionName, int glfwMouseButton);
 
         // 获取当前帧的滚轮滚动量
         float GetScrollY() const { return mScrollDeltaY; }

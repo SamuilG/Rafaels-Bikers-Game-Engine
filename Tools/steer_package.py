@@ -48,9 +48,11 @@ class Selection:
     assets: Path
     entry: dict
     document: dict
+    runtime_module: str = ""
 
     def descriptor(self):
         return {"schemaVersion": 2, "name": self.name, "contentModule": self.module,
+                **({"runtimeModule": self.runtime_module} if self.runtime_module else {}),
                 "assetRoot": "Assets", "startupScene": self.entry["id"], "scenes": [self.entry]}
 
 
@@ -107,7 +109,7 @@ def select_scene(project, scene_id):
             entities.append(camera)
         camera.setdefault("Camera", {}).update(Mode="Follow", Yaw=math.pi, Pitch=math.radians(15))
     entry = {"id": scene_id, "kind": kind, "name": entry["name"], "path": "Scenes/" + filename}
-    return Selection(data["name"], module, assets, entry, document)
+    return Selection(data["name"], module, assets, entry, document, data.get("runtimeModule", ""))
 
 
 class Job:
@@ -172,6 +174,9 @@ def build_player(job):
 
 def runtime_assets(selection):
     assets = collect_assets(ROOT, selection.assets, selection.module, selection.entry["id"], selection.document)
+    if selection.runtime_module == "badminton":
+        for path in (selection.assets / "Sounds").glob("*.wav"):
+            assets["Sounds/" + path.name] = path
     if selection.entry["kind"] == "document":
         # The engine also resolves an implicit skybox by scene filename.
         sky = "Skybox/" + Path(selection.entry["path"]).name.removesuffix(".scene.json") + ".png"

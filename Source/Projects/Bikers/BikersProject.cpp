@@ -66,6 +66,7 @@ ApplicationOptions CreateOptions(const ProjectDescriptor& project, bool editor, 
         options.editorCameraTarget = {-152.0f, 3.0f, -84.0f};
     }
     options.configureRenderer = [](RenderSystem& renderer) {
+        renderer.EnableDayNightCycleShortcut();
 #ifndef STEER_PLAYER_ONLY
         renderer.EnableSceneScanner();
         renderer.EnableRestrictedPlayerView("Bike_0::headlight", "Bike_0");

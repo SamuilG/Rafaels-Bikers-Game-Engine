@@ -22,29 +22,29 @@
 #include <glm/gtc/quaternion.hpp>
 #include <glm/gtc/type_ptr.hpp>
 
-// Get the memory address of the data buffer
-// Address = Buffer Start + BufferView Offset + Accessor Offset
-static const uint8_t* accessorPtr(const tinygltf::Model& m,
-    const tinygltf::Accessor& acc)
-{
-    auto& bv = m.bufferViews[acc.bufferView];
-    auto& buf = m.buffers[bv.buffer];
-    return buf.data.data() + bv.byteOffset + acc.byteOffset;
+static size_t accessorStride(const tinygltf::Model& m, const tinygltf::Accessor& acc) {
+    const auto& view = m.bufferViews.at(acc.bufferView);
+    const int stride = acc.ByteStride(view);
+    if (stride <= 0) throw std::runtime_error("Invalid glTF accessor stride");
+    return size_t(stride);
 }
 
-// Get the byte stride (step size between elements)
-static size_t accessorStride(const tinygltf::Model& m,
-    const tinygltf::Accessor& acc)
-{
-    auto& bv = m.bufferViews[acc.bufferView];
-
-    // Use the stride defined in the file, or calculate tightly packed size
-    if (bv.byteStride > 0) return bv.byteStride;
-    return tinygltf::GetComponentSizeInBytes(acc.componentType)
-        * tinygltf::GetNumComponentsInType(acc.type);
+static const uint8_t* accessorPtr(const tinygltf::Model& m, const tinygltf::Accessor& acc) {
+    if (acc.sparse.isSparse) throw std::runtime_error("Sparse glTF accessors are not supported");
+    const auto& view = m.bufferViews.at(acc.bufferView);
+    const auto& bytes = m.buffers.at(view.buffer).data;
+    const auto stride = accessorStride(m, acc);
+    const int components = tinygltf::GetNumComponentsInType(acc.type);
+    const int width = tinygltf::GetComponentSizeInBytes(acc.componentType);
+    if (components <= 0 || width <= 0) throw std::runtime_error("Invalid glTF accessor format");
+    const auto size = size_t(components) * width;
+    if (stride < size || view.byteOffset > bytes.size() || view.byteLength > bytes.size() - view.byteOffset ||
+        acc.byteOffset > view.byteLength || !acc.count || size > view.byteLength - acc.byteOffset ||
+        acc.count - 1 > (view.byteLength - acc.byteOffset - size) / stride)
+        throw std::runtime_error("glTF accessor exceeds its buffer view");
+    return bytes.data() + view.byteOffset + acc.byteOffset;
 }
 
-// gltf.texture.index �� image index
 static int texIndex(const tinygltf::Model& gltf, int texIdx) {
     if (texIdx < 0 || static_cast<size_t>(texIdx) >= gltf.textures.size()) return -1;
     return gltf.textures[texIdx].source; // image index
@@ -374,6 +374,62 @@ static void loadTextures(tinygltf::Model& gltf, const MaterialImageUsage& usage,
     }
 }
 
+// Vulkan draws use four joint indices per vertex. Merge all supplied sets
+// before reducing them, then restore a unit weight sum after quantization.
+static void loadInfluences(const tinygltf::Model& model, const tinygltf::Primitive& primitive, EngineMesh& mesh) {
+    for (unsigned set = 0;; ++set) {
+        const auto js = primitive.attributes.find("JOINTS_" + std::to_string(set));
+        const auto ws = primitive.attributes.find("WEIGHTS_" + std::to_string(set));
+        if (js == primitive.attributes.end() && ws == primitive.attributes.end()) break;
+        if (js == primitive.attributes.end() || ws == primitive.attributes.end())
+            throw std::runtime_error("Skin requires paired joint and weight attributes");
+        const auto& joints = model.accessors.at(js->second);
+        const auto& weights = model.accessors.at(ws->second);
+        const auto integer = [](int type) {
+            return type == TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE || type == TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT;
+        };
+        if (joints.count != mesh.positions.size() || weights.count != joints.count ||
+            joints.type != TINYGLTF_TYPE_VEC4 || weights.type != TINYGLTF_TYPE_VEC4 ||
+            !integer(joints.componentType) || (!integer(weights.componentType) && weights.componentType != TINYGLTF_COMPONENT_TYPE_FLOAT))
+            throw std::runtime_error("Invalid skin attributes");
+        const auto read = [](const uint8_t* src, int type, int slot) -> uint32_t {
+            if (type == TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE) return src[slot];
+            uint16_t v;
+            std::memcpy(&v, src + slot * sizeof(v), sizeof(v));
+            return v;
+        };
+        const auto* j = accessorPtr(model, joints);
+        const auto* w = accessorPtr(model, weights);
+        const size_t jsz = accessorStride(model, joints), wsz = accessorStride(model, weights);
+        mesh.jointIndices.resize(joints.count, glm::uvec4(0));
+        mesh.jointWeights.resize(joints.count, glm::vec4(0));
+        for (size_t i = 0; i < joints.count; ++i) {
+            auto& indices = mesh.jointIndices[i];
+            auto& values = mesh.jointWeights[i];
+            for (int k = 0; k < 4; ++k) {
+                uint32_t joint = read(j + i * jsz, joints.componentType, k);
+                float weight;
+                if (weights.componentType == TINYGLTF_COMPONENT_TYPE_FLOAT)
+                    std::memcpy(&weight, w + i * wsz + k * sizeof(float), sizeof(float));
+                else
+                    weight = read(w + i * wsz, weights.componentType, k) /
+                        (weights.componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE ? 255.f : 65535.f);
+                if (!std::isfinite(weight) || weight < 0 || weight > 1)
+                    throw std::runtime_error("Invalid skin weight");
+                for (int slot = 0; slot < 4 && weight > 0; ++slot) if (weight > values[slot]) {
+                    std::swap(weight, values[slot]);
+                    std::swap(joint, indices[slot]);
+                }
+            }
+        }
+    }
+    for (auto& weights : mesh.jointWeights) {
+        const float total = weights.x + weights.y + weights.z + weights.w;
+        weights = total > 0.f ? weights / total : glm::vec4(1, 0, 0, 0);
+    }
+    mesh.isSkinned = !mesh.jointWeights.empty();
+}
+
 static std::vector<EngineMesh> loadMeshes(
     const tinygltf::Model& gltf,
     std::vector<std::vector<uint32_t>>& meshMap)
@@ -450,46 +506,7 @@ static std::vector<EngineMesh> loadMeshes(
                 }
             }
 
-            // JOINTS_0 (bone indices per vertex, up to 4)
-            auto jointsIt = prim.attributes.find("JOINTS_0");
-            if (jointsIt != prim.attributes.end()) {
-                auto& acc = gltf.accessors[jointsIt->second];
-                auto* data = accessorPtr(gltf, acc);
-                size_t stride = accessorStride(gltf, acc);
-                mesh.jointIndices.resize(acc.count, glm::uvec4(0));
-                for (size_t k = 0; k < acc.count; ++k) {
-                    const uint8_t* src = data + k * stride;
-                    if (acc.componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE) {
-                        mesh.jointIndices[k] = glm::uvec4(src[0], src[1], src[2], src[3]);
-                    } else if (acc.componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT) {
-                        auto* s = reinterpret_cast<const uint16_t*>(src);
-                        mesh.jointIndices[k] = glm::uvec4(s[0], s[1], s[2], s[3]);
-                    }
-                }
-            }
-
-            // WEIGHTS_0 (influence weights per vertex, sum to 1.0)
-            auto weightsIt = prim.attributes.find("WEIGHTS_0");
-            if (weightsIt != prim.attributes.end()) {
-                auto& acc = gltf.accessors[weightsIt->second];
-                auto* data = accessorPtr(gltf, acc);
-                size_t stride = accessorStride(gltf, acc);
-                mesh.jointWeights.resize(acc.count, glm::vec4(0.0f));
-                for (size_t k = 0; k < acc.count; ++k) {
-                    const uint8_t* src = data + k * stride;
-                    if (acc.componentType == TINYGLTF_COMPONENT_TYPE_FLOAT) {
-                        mesh.jointWeights[k] = *reinterpret_cast<const glm::vec4*>(src);
-                    } else if (acc.componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE) {
-                        mesh.jointWeights[k] = glm::vec4(src[0], src[1], src[2], src[3]) / 255.0f;
-                    } else if (acc.componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT) {
-                        auto* s = reinterpret_cast<const uint16_t*>(src);
-                        mesh.jointWeights[k] = glm::vec4(s[0], s[1], s[2], s[3]) / 65535.0f;
-                    }
-                }
-            }
-
-            if (!mesh.jointIndices.empty() && !mesh.jointWeights.empty())
-                mesh.isSkinned = true;
+            loadInfluences(gltf, prim, mesh);
 
             // Frustum culling AABB
             if (!mesh.positions.empty()) {
@@ -519,15 +536,27 @@ static std::vector<EngineNode> loadNodes(const tinygltf::Model& gltf)
     // First pass: set default local transforms
     for (size_t i = 0; i < gltf.nodes.size(); ++i) {
         nodes[i].name = gltf.nodes[i].name;
-        nodes[i].localTransform = getNodeTransform(gltf.nodes[i]);
+        const auto& source = gltf.nodes[i];
+        nodes[i].localTransform = getNodeTransform(source);
+        if (!gltf.skins.empty() && source.matrix.empty()) {
+            auto& pose = nodes[i].authoredPose.emplace();
+            if (source.translation.size() == 3) pose.translation = glm::vec3(glm::make_vec3(source.translation.data()));
+            if (source.scale.size() == 3) pose.scale = glm::vec3(glm::make_vec3(source.scale.data()));
+            if (source.rotation.size() == 4) {
+                const glm::quat q(glm::make_quat(source.rotation.data()));
+                if (!(glm::dot(q, q) > 1e-12f)) throw std::runtime_error("Invalid node rotation");
+                pose.rotation = glm::normalize(q);
+            }
+        }
         nodes[i].parentIndex = -1;
     }
 
     // Second pass: assign parent indices from children lists
     for (size_t i = 0; i < gltf.nodes.size(); ++i) {
         for (int child : gltf.nodes[i].children) {
-            if (child >= 0 && child < (int)nodes.size())
-                nodes[child].parentIndex = (int)i;
+            if (child < 0 || size_t(child) >= nodes.size() || nodes[child].parentIndex >= 0)
+                throw std::runtime_error("Invalid glTF child or duplicate parent");
+            nodes[child].parentIndex = (int)i;
         }
     }
 
@@ -544,15 +573,20 @@ static std::vector<EngineSkin> loadSkins(const tinygltf::Model& gltf)
         EngineSkin skin;
         skin.skeletonRoot = gltfSkin.skeleton;
         skin.joints = gltfSkin.joints;
+        if (skin.joints.empty() || std::any_of(skin.joints.begin(), skin.joints.end(), [&](int j) {
+                return j < 0 || size_t(j) >= gltf.nodes.size();
+            })) throw std::runtime_error("Invalid skin joint index");
 
         // Load inverse bind matrices
         if (gltfSkin.inverseBindMatrices >= 0) {
-            auto& acc = gltf.accessors[gltfSkin.inverseBindMatrices];
+            auto& acc = gltf.accessors.at(gltfSkin.inverseBindMatrices);
+            if (acc.type != TINYGLTF_TYPE_MAT4 || acc.componentType != TINYGLTF_COMPONENT_TYPE_FLOAT ||
+                acc.count < skin.joints.size()) throw std::runtime_error("Invalid inverse bind matrices");
             auto* data = accessorPtr(gltf, acc);
             size_t stride = accessorStride(gltf, acc);
-            skin.inverseBindMatrices.resize(acc.count, glm::mat4(1.0f));
-            for (size_t k = 0; k < acc.count; ++k)
-                skin.inverseBindMatrices[k] = *reinterpret_cast<const glm::mat4*>(data + k * stride);
+            skin.inverseBindMatrices.resize(skin.joints.size());
+            for (size_t k = 0; k < skin.joints.size(); ++k)
+                std::memcpy(&skin.inverseBindMatrices[k], data + k * stride, sizeof(glm::mat4));
         } else {
             // Default: identity matrices for each joint
             skin.inverseBindMatrices.resize(skin.joints.size(), glm::mat4(1.0f));
@@ -578,26 +612,33 @@ static std::vector<EngineAnimation> loadAnimations(const tinygltf::Model& gltf)
             EngineAnimSampler sampler;
 
             // Interpolation mode
-            if (gltfSampler.interpolation == "STEP")
-                sampler.interp = 1;
-            else
-                sampler.interp = 0; // LINEAR (default)
+            if (gltfSampler.interpolation == "STEP") sampler.interp = 1;
+            else if (gltfSampler.interpolation == "CUBICSPLINE") sampler.interp = 2;
+            else sampler.interp = 0;
 
             // Input: timestamps
             if (gltfSampler.input >= 0) {
-                auto& acc = gltf.accessors[gltfSampler.input];
+                auto& acc = gltf.accessors.at(gltfSampler.input);
+                if (acc.type != TINYGLTF_TYPE_SCALAR || acc.componentType != TINYGLTF_COMPONENT_TYPE_FLOAT)
+                    throw std::runtime_error("Invalid animation timestamps");
                 auto* data = accessorPtr(gltf, acc);
                 size_t stride = accessorStride(gltf, acc);
                 sampler.times.resize(acc.count);
-                for (size_t k = 0; k < acc.count; ++k)
-                    sampler.times[k] = *reinterpret_cast<const float*>(data + k * stride);
+                for (size_t k = 0; k < acc.count; ++k) {
+                    std::memcpy(&sampler.times[k], data + k * stride, sizeof(float));
+                    if (!std::isfinite(sampler.times[k]) || sampler.times[k] < 0 ||
+                        (k && sampler.times[k] <= sampler.times[k - 1]))
+                        throw std::runtime_error("Animation timestamps must increase");
+                }
                 if (!sampler.times.empty())
                     anim.duration = glm::max(anim.duration, sampler.times.back());
             }
 
             // Output: TRS values
             if (gltfSampler.output >= 0) {
-                auto& acc = gltf.accessors[gltfSampler.output];
+                auto& acc = gltf.accessors.at(gltfSampler.output);
+                if (acc.componentType != TINYGLTF_COMPONENT_TYPE_FLOAT)
+                    throw std::runtime_error("Invalid animation value format");
                 auto* data = accessorPtr(gltf, acc);
                 size_t stride = accessorStride(gltf, acc);
                 sampler.values.resize(acc.count, glm::vec4(0.0f));
@@ -624,6 +665,18 @@ static std::vector<EngineAnimation> loadAnimations(const tinygltf::Model& gltf)
             else if (path == "rotation")    chan.path = 1;
             else if (path == "scale")       chan.path = 2;
             else continue; // skip unknown paths (e.g., "weights" for morph targets)
+            if (chan.nodeIndex < 0 || size_t(chan.nodeIndex) >= gltf.nodes.size() ||
+                chan.samplerIndex < 0 || size_t(chan.samplerIndex) >= anim.samplers.size())
+                throw std::runtime_error("Invalid animation channel reference");
+            const auto& samp = anim.samplers[chan.samplerIndex];
+            const auto& output = gltf.accessors.at(gltfAnim.samplers[chan.samplerIndex].output);
+            if (output.type != (chan.path == 1 ? TINYGLTF_TYPE_VEC4 : TINYGLTF_TYPE_VEC3))
+                throw std::runtime_error("Animation channel and output disagree");
+            for (const auto& v : samp.values)
+                if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z) || !std::isfinite(v.w))
+                    throw std::runtime_error("Non-finite animation keyframe");
+            if (samp.times.empty() || samp.values.size() != samp.times.size() * (samp.interp == 2 ? 3 : 1))
+                throw std::runtime_error("Animation value count does not match keyframes");
             anim.channels.push_back(chan);
         }
 
@@ -666,8 +719,10 @@ static void processNode(
     const glm::mat4& parentMatrix,
     const std::vector<std::vector<uint32_t>>& meshMap,
     std::vector<EngineInstance>& outInstances,
-    std::map<std::string, glm::mat4>& namedTransforms)
+    std::map<std::string, glm::mat4>& namedTransforms, size_t depth = 0)
 {
+    if (depth >= gltf.nodes.size() || depth > 1024)
+        throw std::runtime_error("Invalid or excessively deep glTF hierarchy");
     if (nodeIdx < 0 || nodeIdx >= (int)gltf.nodes.size()) return;
     const tinygltf::Node& node = gltf.nodes[nodeIdx];
 
@@ -692,7 +747,7 @@ static void processNode(
     }
 
     for (int childIdx : node.children) {
-        processNode(gltf, childIdx, globalMatrix, meshMap, outInstances, namedTransforms);
+        processNode(gltf, childIdx, globalMatrix, meshMap, outInstances, namedTransforms, depth + 1);
     }
 }
 
@@ -795,5 +850,15 @@ EngineModel load_engine_model_glb(const char* path)
         }
     }
 
+    for (const auto& part : model.scenes) {
+        if (part.skinIndex < 0) continue;
+        const auto& mesh = model.meshes.at(part.meshIndex);
+        if (!mesh.isSkinned || size_t(part.skinIndex) >= model.skins.size())
+            throw std::runtime_error("Skinned mesh missing skin or joint attributes");
+        const size_t joints = model.skins[part.skinIndex].joints.size();
+        for (const auto& ids : mesh.jointIndices)
+            for (int i = 0; i < 4; ++i)
+                if (ids[i] >= joints) throw std::runtime_error("Vertex joint outside skin palette");
+    }
     return model;
 }

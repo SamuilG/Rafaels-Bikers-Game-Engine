@@ -116,6 +116,7 @@ namespace engine {
         mLoadingAsset.reset();
         mStaticEntityCounter = mDynamicEntityCounter = mCompoundEntityCounter = 0;
         mCustomEntityCounter = mAnimatedEntityCounter = 0;
+        mSkippedSkinDraws = 0;
         m_world = new flecs::world();
 
         mRigidRenderQuery = m_world->query_builder<const WorldTransform, const MeshComponent, const MaterialComponent,
@@ -185,10 +186,16 @@ namespace engine {
     flecs::entity SceneManager::InstantiateModelAsset(RenderSystem* renderSystem, const char* path,
         std::shared_ptr<const ModelAsset> asset, ModelPhysicsType physicsType, float mass,
         const glm::mat4& initialTransform, RenderLayer layer, BodyCreation bodies) {
-        if (physicsType == ModelPhysicsType::Static && layer == RenderLayer::Default)
+        const bool animated = (physicsType == ModelPhysicsType::Static || physicsType == ModelPhysicsType::Dynamic)
+            && asset->skeleton && std::any_of(asset->model.scenes.begin(), asset->model.scenes.end(),
+                [](const EngineInstance& part) { return part.skinIndex >= 0; });
+        if (!animated && physicsType == ModelPhysicsType::Static && layer == RenderLayer::Default)
             renderSystem->EnsureHlod(asset);
-        EngineModel newModel = asset->model;
-        for (auto& instance : newModel.scenes) instance.transform = initialTransform * instance.transform;
+        EngineModel newModel;
+        if (!animated) {
+            newModel = asset->model;
+            for (auto& instance : newModel.scenes) instance.transform = initialTransform * instance.transform;
+        }
         const auto baseMeshIdx = asset->firstMesh;
         const auto baseMaterialIdx = asset->firstMaterial;
         mLoadingAsset = std::move(asset);
@@ -199,7 +206,10 @@ namespace engine {
         mLoadingPart = 0;
         flecs::entity result = flecs::entity::null();
         try {
-            switch (physicsType) {
+            if (animated) {
+                result = load_animated_model(mLoadingAsset->model, baseMeshIdx, baseMaterialIdx,
+                    mLoadingAsset, initialTransform, layer);
+            } else switch (physicsType) {
             case ModelPhysicsType::Compound:
                 result = load_compound_model(newModel, mass, baseMeshIdx, baseMaterialIdx, layer); break;
             case ModelPhysicsType::CustomC:
@@ -240,6 +250,7 @@ namespace engine {
         // Batch hierarchy deletion: scan remaining leases/imports once, rather
         // than once per primitive of a large imported model.
         std::unordered_map<const ModelAsset*, std::shared_ptr<const ModelAsset>> removedAssets;
+        std::unordered_map<SkeletonInstance*, std::optional<RiderIKComponent>> orphaned;
         const std::function<void(flecs::entity)> destroy = [&](flecs::entity current) {
             if (!current.is_valid() || !current.is_alive()) return;
             std::vector<flecs::entity> children;
@@ -261,9 +272,25 @@ namespace engine {
                 const auto& asset = current.get<ModelAssetReference>().asset;
                 if (asset) removedAssets.try_emplace(asset.get(), asset);
             }
+            if (current.has<AnimatorComponent>()) {
+                auto& rider = orphaned[current.get<AnimatorComponent>().instance.get()];
+                if (current.has<RiderIKComponent>()) rider = current.get<RiderIKComponent>();
+            }
             current.destruct();
         };
         destroy(entity);
+        if (!orphaned.empty()) {
+            std::unordered_map<SkeletonInstance*, flecs::entity> survivors;
+            m_world->each([&](flecs::entity part, const SkinComponent& skin) {
+                if (!skin.instance || !orphaned.contains(skin.instance.get())) return;
+                auto [it, inserted] = survivors.emplace(skin.instance.get(), part);
+                if (!inserted && part.id() < it->second.id()) it->second = part;
+            });
+            for (const auto& [instance, part] : survivors) {
+                part.set<AnimatorComponent>({part.get<SkinComponent>().instance});
+                if (const auto& rider = orphaned.at(instance)) part.set<RiderIKComponent>(*rider);
+            }
+        }
         std::unordered_set<const ModelAsset*> referenced;
         m_world->each([&](const ModelAssetReference& reference) { referenced.insert(reference.asset.get()); });
         for (const auto& [pointer, asset] : removedAssets) if (!referenced.contains(pointer)) {
@@ -528,59 +555,36 @@ namespace engine {
         return hitEntity;
     }
 
-    void SceneManager::load_animated_model(
-        const EngineModel& model,
-        uint32_t baseMeshIdx, uint32_t baseMatIdx,
-        uint32_t baseSkinIdx, uint32_t baseAnimIdx, std::shared_ptr<const ModelAsset> asset)
+    flecs::entity SceneManager::load_animated_model(const EngineModel& model,
+        uint32_t baseMeshIdx, uint32_t baseMatIdx, std::shared_ptr<const ModelAsset> asset,
+        const glm::mat4& placement, RenderLayer layer)
     {
-        std::print("Loading animated model with {} instances, {} skins, {} anims\n",
-            model.scenes.size(), model.skins.size(), model.animations.size());
-        for (size_t i = 0; i < model.meshes.size(); ++i) {
-            std::print("  mesh[{}]: {} verts, {} indices, isSkinned={}\n",
-                i, model.meshes[i].positions.size(),
-                model.meshes[i].indices.size(),
-                model.meshes[i].isSkinned);
-        }
-
+        auto skeleton = asset && asset->skeleton ? asset->skeleton : std::make_shared<SkeletonAsset>(model);
+        auto player = std::make_shared<SkeletonInstance>(skeleton);
         cache_model_for_culling(model, baseMeshIdx, baseMatIdx);
-
-        for (const auto& instance : model.scenes) {
-            uint32_t globalMeshIdx = instance.meshIndex + baseMeshIdx;
-            auto e = CreateModelPart(*m_world, instance.name, "AnimatedObject", mAnimatedEntityCounter)
+        flecs::entity owner = flecs::entity::null();
+        for (const auto& part : model.scenes) {
+            // Skin matrices already include the complete glTF hierarchy. An
+            // extra mesh-node transform would apply that transform twice.
+            const auto transform = part.skinIndex >= 0 ? placement : placement * part.transform;
+            auto e = CreateModelPart(*m_world, part.name, "AnimatedObject", mAnimatedEntityCounter)
                 .add<DynamicObject>()
-                .set<EntityStatus>({ true, false })  // no individual physics by default
-                .set<LocalTransform>({ instance.transform })
-                .set<WorldTransform>({ instance.transform })
-                .set<MeshComponent>({ globalMeshIdx });
-
-            uint32_t matIdx = model.meshes[instance.meshIndex].materialIndex + baseMatIdx;
-            e.set<MaterialComponent>({ matIdx });
-            if (asset) e.set<ModelAssetReference>({asset});
-
-            std::print("  entity '{}': globalMesh={}, mat={}, skinIdx={}\n",
-                e.name().c_str(), globalMeshIdx, matIdx, instance.skinIndex);
-
-            if (instance.skinIndex >= 0) {
-                SkinComponent sc{};
-                sc.skinIndex = (int)(baseSkinIdx + instance.skinIndex);
-                // Pre-size bone matrices (actual count set by AnimationSystem on first update)
-                if (instance.skinIndex < (int)model.skins.size())
-                    sc.boneMatrices.resize(model.skins[instance.skinIndex].joints.size(), glm::mat4(1.0f));
-                std::print("    SkinComponent: skinIdx={}, joints={}\n",
-                    sc.skinIndex, sc.boneMatrices.size());
-                e.set<SkinComponent>(std::move(sc));
-
-                // Auto-assign first available animation (if any)
-                if (!model.animations.empty()) {
-                    AnimationComponent ac{};
-                    ac.animIndex = (int)baseAnimIdx; // first animation
-                    ac.playing = true;
-                    ac.looping = true;
-                    ac.speed = 1.0f;
-                    e.set<AnimationComponent>(std::move(ac));
-                }
+                .set<EntityStatus>({true, false})
+                .set<LayerComponent>({layer})
+                .set<LocalTransform>({transform})
+                .set<WorldTransform>({transform})
+                .set<MeshComponent>({baseMeshIdx + part.meshIndex})
+                .set<MaterialComponent>({baseMatIdx + model.meshes.at(part.meshIndex).materialIndex});
+            RecordModelPart(e);
+            if (asset && !mLoadingAsset) e.set<ModelAssetReference>({asset});
+            if (part.skinIndex < 0) continue;
+            e.set<SkinComponent>({part.skinIndex, {}, player});
+            if (!owner.is_valid()) {
+                owner = e;
+                owner.set<AnimatorComponent>({player});
             }
         }
+        return owner;
     }
 
     std::vector<RenderBatch> SceneManager::get_skinned_batches(
@@ -588,6 +592,8 @@ namespace engine {
     {
         std::vector<RenderBatch> batches;
         size_t boneOffset = 0;
+        if (boneBuffer) mSkippedSkinDraws = 0;
+        std::unordered_map<const std::vector<glm::mat4>*, uint32_t> offsets;
 
         m_world->query<WorldTransform, MeshComponent, MaterialComponent, SkinComponent, const OpacityComponent*>()
             .each([&](flecs::entity e,
@@ -599,14 +605,20 @@ namespace engine {
                 {
                     if (!scene_hierarchy::Visible(e))
                         return;
-                    if (sc.boneMatrices.empty())
-                        return;
-
-                    size_t boneCount = sc.boneMatrices.size();
-                    if (boneBuffer && (boneOffset + boneCount) <= maxBones) {
-                        std::memcpy(boneBuffer + boneOffset,
-                            sc.boneMatrices.data(),
-                            boneCount * sizeof(glm::mat4));
+                    const auto& palette = sc.Palette();
+                    if (palette.empty()) return;
+                    auto found = offsets.find(&palette);
+                    if (found == offsets.end()) {
+                        // Never submit a batch for a palette that did not fit.
+                        // A later, smaller palette may still fit the remaining space.
+                        if (boneBuffer && palette.size() > maxBones - boneOffset) {
+                            ++mSkippedSkinDraws;
+                            return;
+                        }
+                        found = offsets.emplace(&palette, static_cast<uint32_t>(boneOffset)).first;
+                        if (boneBuffer)
+                            std::memcpy(boneBuffer + boneOffset, palette.data(), palette.size() * sizeof(glm::mat4));
+                        boneOffset += palette.size();
                     }
 
                     RenderBatch batch{};
@@ -617,13 +629,12 @@ namespace engine {
                     batch.ditherFade = op ? op->currentFade : 1.0f;
                     batch.entityId = e.id();
                     batch.isSkinned = true;
-                    batch.boneBaseIndex = static_cast<uint32_t>(boneOffset);
+                    batch.boneBaseIndex = found->second;
+                    batch.boneCount = static_cast<uint32_t>(palette.size());
                     if (e.has<RiderBinding>()) {
                         batch.attachedEntityId = e.get<RiderBinding>().bikeEntityId;
                     }
                     batches.push_back(batch);
-
-                    boneOffset += boneCount;
                 });
 
         outBoneCount = boneOffset;
@@ -699,12 +710,14 @@ namespace engine {
             replica.rigid.push_back(frozen);
         }
         size_t unusedBoneCount = 0;
+        std::unordered_map<uint32_t, uint32_t> frozenOffsets;
         for (const auto& batch : get_skinned_batches(nullptr, 0, unusedBoneCount)) {
             if (batch.attachedEntityId != bike.id()) continue;
-            const auto& bones = m_world->entity(batch.entityId).get<SkinComponent>().boneMatrices;
+            const auto& bones = m_world->entity(batch.entityId).get<SkinComponent>().Palette();
             auto frozen = freeze(batch);
-            frozen.boneBaseIndex = static_cast<uint32_t>(replica.bones.size());
-            replica.bones.insert(replica.bones.end(), bones.begin(), bones.end());
+            const auto [offset, first] = frozenOffsets.emplace(batch.boneBaseIndex, static_cast<uint32_t>(replica.bones.size()));
+            frozen.boneBaseIndex = offset->second;
+            if (first) replica.bones.insert(replica.bones.end(), bones.begin(), bones.end());
             replica.skinned.push_back(frozen);
             if (frozen.meshIndex >= mModel.meshes.size()) continue;
             const auto& mesh = mModel.meshes[frozen.meshIndex];

@@ -69,6 +69,7 @@ namespace engine {
 
         animationSystem = AddSystem<AnimationSystem>();
         animationSystem->set_scene_manager(sceneManager);
+        animationSystem->SetEventSystem(eventSystem);
 
         renderSystem = AddSystem<RenderSystem>(Running, sceneManager);
         renderSystem->SetState(&mRendererState);
@@ -191,8 +192,10 @@ namespace engine {
                 sceneManager->Update(dt);
                 // A paused Play session retains its exact runtime camera.
                 // Only the authoring world follows edits without simulation.
-                if (mOptions.editingProject && !mEditorPlay.IsPlaying() && m_currentScene)
+                if (mOptions.editingProject && !mEditorPlay.IsPlaying() && m_currentScene) {
+                    animationSystem->UpdateEditor(dt);
                     m_currentScene->RefreshEditorCameraPreview();
+                }
                 RefreshGameCameraEntity();
             },
             .animation = [this](float dt) { animationSystem->Update(dt); },
@@ -399,6 +402,7 @@ namespace engine {
             sceneManager->SetState(&mSceneState);
             sceneManager->Init();
             animationSystem->set_scene_manager(sceneManager);
+            animationSystem->SetEventSystem(eventSystem);
             animationSystem->Init();
             renderSystem->SetActiveScene(sceneManager, animationSystem);
             renderSystem->SetAudioSystem(audioSystem);
@@ -631,6 +635,7 @@ namespace engine {
             animationSystem->Shutdown();
             animationSystem->Init();
             animationSystem->set_scene_manager(sceneManager);
+            animationSystem->SetEventSystem(eventSystem);
         }
 
         mState.ResetSession();
@@ -661,6 +666,7 @@ namespace engine {
             animationSystem->Shutdown();
             animationSystem->Init();
             animationSystem->set_scene_manager(sceneManager);
+            animationSystem->SetEventSystem(eventSystem);
             sceneManager->Shutdown();
             sceneManager->Init();
             return false;

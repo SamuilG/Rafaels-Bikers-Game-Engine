@@ -1,0 +1,9 @@
+{
+  "assetRoot": "Badminton.steer/Assets",
+  "contentModule": "scene",
+  "runtimeModule": "badminton",
+  "name": "Badminton",
+  "sceneSnapshot": "Badminton.steer/Scenes/Main.scene.json",
+  "schemaVersion": 1,
+  "startupScene": "main"
+}
