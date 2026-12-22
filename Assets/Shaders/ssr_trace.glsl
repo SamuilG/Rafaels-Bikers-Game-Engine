@@ -183,7 +183,7 @@ void main() {
     // 【保留优化】：硬性距离剔除，挽救你的 FPS！
     // =========================================================
     float pixelDist = length(viewPos);
-    float safeMaxDist = max(pc.maxDistance, 50.0);
+    float safeMaxDist = max(abs(pc.maxDistance), 50.0);
     if (pixelDist > safeMaxDist) { oSsrColor = vec4(0.0); return; }
 
     vec3 normalView = normalize(mat3(SSR_VIEW) * normalWorld);
@@ -227,6 +227,12 @@ void main() {
         // 终极 Alpha 混合：把边缘裁剪和视角衰减全部乘进去
         float confidence = edgeFactor * distFade * roughnessFade;
 #ifdef DEFERRED_SSR
+        // The hybrid variant defers the GGX and roughness weights. An
+        // intentionally weak glossy response is not a screen-space miss.
+        if (pc.maxDistance < 0.0) {
+            oSsrColor = vec4(refColor, edgeFactor * distFade);
+            return;
+        }
         ivec2 pixel = ivec2(gl_FragCoord.xy);
         vec4 albedo = texelFetch(gAlbedo, pixel, 0);
         float metalness = texelFetch(gEmissiveMetallic, pixel, 0).a;

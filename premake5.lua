@@ -432,20 +432,20 @@ workspace (player and playerName or "EngineWorkspace")
             buildoutputs { "%{wks.location}/Assets/Shaders/spirv/%{file.name}.spv" }
 
         -- Filters select Premake settings; they do not condition Lua assignments.
-        filter { "system:windows", shader_filter, "files:not Assets/Shaders/ray_query.comp", "files:not Assets/Shaders/ddgi_trace.comp", "files:not Assets/Shaders/ddgi_placement.comp", "files:not Assets/Shaders/ddgi_emitters.comp" }
+        filter { "system:windows", shader_filter, "files:not Assets/Shaders/ray_query.comp", "files:not Assets/Shaders/ddgi_trace.comp", "files:not Assets/Shaders/ddgi_placement.comp", "files:not Assets/Shaders/ddgi_emitters.comp", "files:not Assets/Shaders/reflection_trace.frag", "files:not Assets/Shaders/reflection_ddgi.frag" }
             buildcommands {
                 "{MKDIR} \"%{wks.location}/Assets/Shaders/spirv\"",
                 "\"%{wks.location}/glslc.exe\" \"%{file.abspath}\" -o \"%{wks.location}/Assets/Shaders/spirv/%{file.name}.spv\""
             }
 
-        filter { "system:linux", shader_filter, "files:not Assets/Shaders/ray_query.comp", "files:not Assets/Shaders/ddgi_trace.comp", "files:not Assets/Shaders/ddgi_placement.comp", "files:not Assets/Shaders/ddgi_emitters.comp" }
+        filter { "system:linux", shader_filter, "files:not Assets/Shaders/ray_query.comp", "files:not Assets/Shaders/ddgi_trace.comp", "files:not Assets/Shaders/ddgi_placement.comp", "files:not Assets/Shaders/ddgi_emitters.comp", "files:not Assets/Shaders/reflection_trace.frag", "files:not Assets/Shaders/reflection_ddgi.frag" }
             buildcommands {
                 "{MKDIR} \"%{wks.location}/Assets/Shaders/spirv\"",
                 "glslc \"%{file.abspath}\" -o \"%{wks.location}/Assets/Shaders/spirv/%{file.name}.spv\""
             }
 
         -- RayQueryKHR needs a newer SPIR-V target than glslc's default.
-        local ray_filter = "files:Assets/Shaders/ray_query.comp or files:Assets/Shaders/ddgi_trace.comp or files:Assets/Shaders/ddgi_placement.comp or files:Assets/Shaders/ddgi_emitters.comp"
+        local ray_filter = "files:Assets/Shaders/ray_query.comp or files:Assets/Shaders/ddgi_trace.comp or files:Assets/Shaders/ddgi_placement.comp or files:Assets/Shaders/ddgi_emitters.comp or files:Assets/Shaders/reflection_trace.frag or files:Assets/Shaders/reflection_ddgi.frag"
         filter { "system:windows", ray_filter }
             buildcommands {
                 "{MKDIR} \"%{wks.location}/Assets/Shaders/spirv\"",
@@ -456,6 +456,12 @@ workspace (player and playerName or "EngineWorkspace")
                 "{MKDIR} \"%{wks.location}/Assets/Shaders/spirv\"",
                 "glslc --target-env=vulkan1.3 \"%{file.abspath}\" -o \"%{wks.location}/Assets/Shaders/spirv/%{file.name}.spv\""
             }
+        filter "files:Assets/Shaders/reflection_ddgi.frag or files:Assets/Shaders/reflection_trace.frag or files:Assets/Shaders/reflection_resolve.frag"
+            buildinputs { "Assets/Shaders/reflection_common.glsl", "Assets/Shaders/pbr_scene.glsl", "Assets/Shaders/sky_clouds.glsl", "Assets/Shaders/pbr_common.glsl", "Assets/Shaders/pbr_specular_ibl.glsl", "Assets/Shaders/environment.glsl" }
+        filter "files:Assets/Shaders/reflection_ddgi.frag or files:Assets/Shaders/reflection_trace.frag"
+            buildinputs { "Assets/Shaders/reflection_trace.glsl", "Assets/Shaders/reflection_hit.glsl", "Assets/Shaders/ddgi_material.glsl" }
+        filter "files:Assets/Shaders/reflection_ddgi.frag"
+            buildinputs { "Assets/Shaders/ddgi_common.glsl", "Assets/Shaders/ddgi_sampling.glsl", "Assets/Shaders/ddgi_surface.glsl", "Assets/Shaders/ddgi_reflection.glsl" }
         filter "files:Assets/Shaders/ddgi_trace.comp"
             buildinputs { "Assets/Shaders/ddgi_common.glsl", "Assets/Shaders/sky_clouds.glsl", "Assets/Shaders/ddgi_material.glsl", "Assets/Shaders/ddgi_emitters.glsl", "Assets/Shaders/ddgi_sampling.glsl", "Assets/Shaders/environment.glsl" }
         filter "files:Assets/Shaders/ddgi_integrate.comp or files:Assets/Shaders/ddgi_filter.comp or files:Assets/Shaders/ddgi_placement.comp or files:Assets/Shaders/ddgi_probes.vert or files:Assets/Shaders/ddgi_scroll.comp"
@@ -463,7 +469,7 @@ workspace (player and playerName or "EngineWorkspace")
         filter "files:Assets/Shaders/ddgi_emitters.comp"
             buildinputs { "Assets/Shaders/ddgi_common.glsl", "Assets/Shaders/sky_clouds.glsl", "Assets/Shaders/ddgi_emitters.glsl", "Assets/Shaders/ddgi_receivers.glsl" }
         filter "files:Assets/Shaders/ddgi_composite.frag"
-            buildinputs { "Assets/Shaders/ddgi_common.glsl", "Assets/Shaders/sky_clouds.glsl", "Assets/Shaders/ddgi_receivers.glsl", "Assets/Shaders/ddgi_sampling.glsl", "Assets/Shaders/deferred_screen_effects.glsl", "Assets/Shaders/pbr_common.glsl", "Assets/Shaders/environment.glsl" }
+            buildinputs { "Assets/Shaders/ddgi_surface.glsl", "Assets/Shaders/ddgi_common.glsl", "Assets/Shaders/sky_clouds.glsl", "Assets/Shaders/ddgi_receivers.glsl", "Assets/Shaders/ddgi_sampling.glsl", "Assets/Shaders/deferred_screen_effects.glsl", "Assets/Shaders/pbr_common.glsl", "Assets/Shaders/environment.glsl" }
         filter "files:Assets/Shaders/debug_mip.frag or files:Assets/Shaders/debug_depth.frag or files:Assets/Shaders/debug_deriv.frag or files:Assets/Shaders/overdraw.frag or files:Assets/Shaders/debug_albedo.frag or files:Assets/Shaders/debug_shadow.frag or files:Assets/Shaders/debug_wireframe.frag or files:Assets/Shaders/restricted_player_depth.frag"
             buildinputs { "Assets/Shaders/debug_common.glsl" }
         filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/debug_shadow.frag"

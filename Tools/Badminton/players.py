@@ -78,33 +78,67 @@ SWITCH_FRAMES = 20
 # two wrists, shaft and face normal. Elbow poles are in model space.
 GUARDS = {
     'GuardLowUp': LOW_GUARD[:4] + [
-        -27,6,-1,0,  .177,1.463,-.532, -.317,1.056,-.472,
-        -.335,.941,.016, .47,.19,.86],
+        -23,5,-3,0, .245,1.321,-.515, -.333,1.091,-.436,
+        -.133,.973,-.023, .48,.06,.82],
     'GuardLowLeft': LOW_GUARD[:4] + [
-        -31,25,-3,4,  .018,1.161,-.604, -.349,.954,-.394,
-        -.989,.090,-.13, -.15,-.34,.93],
+        -26,30,-3,7, .007,1.108,-.585, -.414,1.033,-.333,
+        -.969,.232,-.038, .04,-.226,.962],
     'GuardLowRight': LOW_GUARD[:4] + [
-        -30,-6,1,-3, .509,1.024,-.418, -.263,1.055,-.519,
-        .115,.981,-.157, -.06,.17,.98],
+        -25,-10,2,-6, .417,1.063,-.508, -.361,1.103,-.433,
+        .533,.668,-.518, .042,-.088,.96],
+    # Overhead guard stays in front; raise the free hand to sight the
+    # shuttle and draw the racket behind the shoulder only in the stroke.
     'GuardHighUp': HIGH_GUARD[:4] + [
-        -3,-54,5,-12, .58,1.578,.103, -.206,1.782,-.474,
-        -.29,.934,.213, -.24,-.27,.93],
+        -9,-44,3,-8, .484,1.418,-.127, -.194,1.376,-.552,
+        -.167,.983,.078, -.091,-.08,.981],
     'GuardHighLeft': HIGH_GUARD[:4] + [
-        -12,-21,1,-4, .065,1.287,-.465, -.326,1.073,-.381,
-        -.805,.582,-.115, -.07,.1,.985],
+        -14,-9,-2,5, .046,1.227,-.462, -.389,1.133,-.305,
+        -.807,.514,-.025, .025,.185,.962],
     'GuardHighRight': HIGH_GUARD[:4] + [
-        -10,-46,0,-6, .526,1.011,-.049, -.173,1.249,-.521,
-        .938,-.262,-.201, .28,.07,.96]
+        -14,-35,1,-7, .473,1.182,-.302, -.257,1.244,-.502,
+        .712,.592,-.364, .15,-.092,.953]
 }
 ELBOW = {
-    'GuardLowUp': (.82,-.15,.43),
-    'GuardLowLeft': (.60,-.51,.93),
-    'GuardHighUp': (.74,-.38,.98),
-    'GuardHighLeft': (1,-.52,.12),
+    'GuardLowUp': (.71,-.55,.48),
+    'GuardLowLeft': (.68,-.52,1.01),
+    'GuardLowRight': (.84,-.85,.81),
+    'GuardHighUp': (.71,-.55,.96),
+    'GuardHighLeft': (.86,-.57,.39),
+    'GuardHighRight': (.84,-.85,.86),
 }
 
 
-def breathing(pose):
+def breathing(pose, guard=None):
+    if guard:
+        # Keep the feet planted. Load the stance first, then let the two
+        # hands react on different beats. A pulse through the knees lifts
+        # the tip last. The two half cycles have different depths.
+        side = -1 if guard.endswith('Left') else 1
+        high = guard.startswith('GuardHigh')
+        keys = [(0,pose)]
+        for f in range(12,96,12):
+            t = tau*f/96
+            sway, sink, spring = sin(t), .5*(1-cos(t)), sin(2*t)
+            p = pose.copy()
+            p[0] += side*(.021*sway-.006*spring)
+            p[1] += .011*spring-(.021 if high else .028)*sink
+            p[2] -= .021*sink+.007*sway
+            p[3] -= side*2.9*sway
+            p[4] += 1.1*sway-1.6*sink
+            p[5] += side*(1.3*spring-1.8*sway)
+            p[6] -= 1.4*side*sway
+            p[7] += side*(.7*spring-1.1*sink)
+            p[8] += side*(.019*sway+.012*sink)
+            p[9] += .027*sway-.012*spring+.022*sink
+            p[10] -= .034*sink-.014*spring
+            p[11] -= side*(.020*sway+.019*sink)
+            p[12] += .017*spring-.019*sway-.010*sink
+            p[13] += .024*sink-.011*sway
+            p[14] -= side*(.042*sink-.019*spring)
+            p[15] += .046*sway+.032*sink
+            p[16] += .032*spring-.032*side*sway
+            keys.append((f,p))
+        return [*keys,(96,pose)]
     # Shift pressure slightly between the feet without moving either sole.
     def shift(s):
         p = pose.copy()
@@ -173,17 +207,7 @@ CLIPS = {
         (20,[.016,.846,-.013,-7, -16,-7,-3,0, .415,1.30,-.514, -.309,1.096,-.422, .463,.839,-.211, -.085,.16,.965]),
         (25,[.01,.855,.047,-10, -17,-14,-2,-4, .393,1.15,-.383, -.296,1.1,-.436, .416,.889,-.242, .013,.1,.988]),
         (30,READY)],
-    # The counter-arm rises first. The elbow draws back and up as the
-    # torso turns, then the hand leads and the racket folds over the top.
-    'Overhead': [
-        (0, READY),
-        (4, [.027,.865,.069,-19, -7,-25,3,-12, .504,1.486,-.16, -.208,1.461,-.581, .368,.919,.044, -.19,.09,.95]),
-        (8, [.074,.869,.052,-15, 3,-36,10,-22, .519,1.727,.139, -.174,1.56,-.537, .36,.832,.439, -.14,-.23,.896]),
-        (11,[.033,.913,-.028,6, -6,4,11,-11, .308,1.815,-.33, -.411,1.249,-.405, .315,.936,-.17, -.07,.03,.996]),
-        (15,[-.019,.883,-.097,17, -20,32,3,-1, .067,1.33,-.78, -.54,1.102,-.109, .526,.436,-.721, .59,.32,.77]),
-        (20,[-.059,.815,-.098,15, -21,37,4,5, -.189,1.087,-.668, -.518,1.058,-.047, -.21,.865,-.34, .66,.19,.81]),
-        (26,[-.02,.85,.02,0, -17,6,1,0, .133,1.07,-.543, -.407,1.054,-.287, -.112,.871,-.507, .477,.084,.885]),
-        (32,READY)],
+    'Overhead': [],  # Populated with the overhead stroke library below.
     # A short service push with the string bed below the hand. Release
     # the shuttle with the left hand before the racket comes through.
     'Serve': [
@@ -215,7 +239,7 @@ CLIPS = {
         (10,[-.009,.853,.164,-17, -21,-14,1,-4, .358,1.105,-.289, -.242,1.147,-.410, .37,.84,-.46, .19,.29,.96]),
         (15,[.057,.897,.102,-38, -12,-44,3,-8, .507,1.281,-.038, -.159,1.267,-.538, .29,.95,-.08, .059,.07,.98]),
         (SWITCH_FRAMES,HIGH_GUARD)],
-    **{name:breathing(pose) for name,pose in GUARDS.items()}
+    **{name:breathing(pose,name) for name,pose in GUARDS.items()}
 }
 
 
@@ -292,9 +316,6 @@ def pose_at(clip, f):
                 pose.extend(footwork(f))
             elif clip == 'Move':
                 pose.extend((0,0,0,0,0,f))
-            elif clip == 'Overhead':
-                rise = sin(pi*min(f,22)/22)**2
-                pose.extend((0,0,.32*rise,.79*rise,rise))
             return pose
 
 
@@ -307,7 +328,21 @@ def leg(hips, sole, s, planted):
     return thigh, shin
 
 
-def rig(p, small, stance=None, guard=None):
+def limit_grip(hand, elbow):
+    """Limit wrist bend while keeping the grip rigid on the shaft."""
+    wrist = hand.translation
+    along = (wrist-elbow).normalized()
+    palm = -hand.to_3x3().col[2]
+    angle = palm.angle(along)
+    if angle > radians(54):
+        limit = radians(54)+radians(4)*(1-exp(-(angle-radians(54))/radians(4)))
+        adjust = Quaternion(palm.cross(along), angle-limit)
+        hand = adjust.to_matrix().to_4x4() @ hand
+        hand.translation = wrist
+    return hand
+
+
+def rig(p, small, stance=None, guard=None, *, stroke=False):
     bones = {}
     parents = {}
 
@@ -334,10 +369,23 @@ def rig(p, small, stance=None, guard=None):
         add(side+'Foot', side+'LowerLeg', sole)
         add(side+'Toes', side+'Foot', sole @ transform((0,-.053,-.128)))
 
-        clavicle = add(side+'Shoulder', 'Chest', chest @ transform((s*.074,.213,0)))
-        shoulder = clavicle @ V((s*(.103 if small else .126), 0, .0))
         wrist = V(p[8:11] if s == 1 else p[11:14])
+        pivot = (s*.074,.213,0)
+        span = V((s*(.103 if small else .126), 0, 0))
+        advance = elevate = 0
+        if stroke or guard in GUARDS:
+            # Swing the collarbone around its sternum end, preserving
+            # its length and the wrist target in space.
+            reach = (chest.inverted() @ wrist)-V(pivot)-span
+            advance = s*max(-10,min(12,30*(-reach.z-.20)))
+            elevate = s*max(-5,min(13,22*reach.y))
+        clavicle = add(side+'Shoulder', 'Chest', chest @ transform(pivot,y=advance,z=elevate))
+        shoulder = clavicle @ span
         pole = (.61+.46*wind, -1+.63*wind, .36+.41*wind) if s==1 else (-.61,-1,.36+.54*wind)
+        if stroke and s==-1:
+            # Counter-arm trails the chest. Keep the elbow pole behind it
+            # even while the forearm folds across the body.
+            pole = (-.62,-.64,1.58)
         if s==1 and guard in ELBOW:
             pole = ELBOW[guard]
         if s == 1 and rise:
@@ -346,6 +394,8 @@ def rig(p, small, stance=None, guard=None):
         add(side+'UpperArm', side+'Shoulder', upper)
         if s == 1:
             hand = frame(wrist, p[14:17], p[17:20])
+            if stroke:
+                hand = limit_grip(hand,lower.translation)
             # Split pronation between forearm and hand. Rotation about the
             # long axis leaves both elbow and wrist positions unchanged.
             shaft = lower.to_3x3().transposed() @ hand.to_3x3().col[1]
@@ -354,6 +404,8 @@ def rig(p, small, stance=None, guard=None):
             # distributing the rotation across the forearm and hand.
             if rise and twist > pi:
                 twist -= tau
+            if stroke:
+                twist = max(-1.45,min(1.45,twist))
             lower = lower @ M.Rotation(.55*twist, 4, 'Y')
         add(side+'LowerArm', side+'UpperArm', lower)
         if s == 1:
@@ -398,6 +450,9 @@ def layer_guard(base, parents, low, high, weight, yaw=0):
 def animations_for_player(small, parents):
     guards = {}
     for name,keys in CLIPS.items():
+        if name=='Overhead':
+            yield name,swing_frames(name,None,keys,small,parents)
+            continue
         poses = []
         for f in range(keys[-1][0]+1):
             if name in GUARDS:
@@ -416,8 +471,9 @@ def animations_for_player(small, parents):
         for f in range(33):
             pose = pose_at('Move',f)
             world,_ = rig(pose,small)
-            upper = poses[3*f]
-            steps.append(layer_guard(world,parents,upper,upper,0,(pose[3]-READY[3])*.32))
+            # A footwork cycle is one third as long as an idle breath.
+            # Attenuate the guard sway when sampling at three times its rate.
+            steps.append(layer_guard(world,parents,poses[0],poses[3*f],.36,(pose[3]-READY[3])*.32))
         yield name.replace('Guard','Move'),steps
 
     # Keep the selected direction all the way through a reversible Tab step.
@@ -431,127 +487,387 @@ def animations_for_player(small, parents):
         yield 'Switch'+direction,steps
 
     for name,(guard,keys) in SWINGS.items():
-        yield name, swing_frames(guard,keys,small,parents)
+        yield name, swing_frames(name,guard,keys,small,parents)
 
 
-# Direct strokes use the same feet and start/end pose as the selected guard.
-# Keys describe load, contact and follow-through. For side strokes both
-# weights pass the same contact point but the lift drops under the cork
-# first and finishes much higher. Coordinates are model-space metres.
-SWINGS = {}
-SWING_CONTACTS = {}
-for stance in ('Low','High'):
-    for direction in ('Left','Right','Up'):
-        guard = 'Guard'+stance+direction
-        for heavy in (False,True):
-            if direction=='Up':
-                action = 'Clear' if heavy else 'Drive'
-                if heavy:
-                    load = CLIPS['Overhead'][2][1] + [0,0,.26,.6,.9]
-                    hit = CLIPS['Overhead'][3][1] + [0,0,.32,.79,1.]
-                    follow = CLIPS['Overhead'][4][1] + [0,0,.21,.50,.65]
-                    finish = CLIPS['Overhead'][5][1]
+
+# BWF Shuttle Time, hitting skills (net, lift, drive, clear, smash).
+# Author the torso and both arms together. The shot marker is a constraint:
+# preserve its original string centre so feed geometry and reach stay stable.
+# Frames are sampled at 60 Hz, including the completed return to the guard.
+OVERHEAD_SHAFT = [.315,.936,-.17]
+
+
+def overhead_keys(smash):
+    # Counter-arm sighting, pelvis leading, elbow rising ahead of the grip,
+    # then forearm rotation. The clear reaches through the shuttle on the
+    # way up. The smash breaks down sooner and finishes across the body.
+    draw = [.075,.841,.102,-48, 3,-66,7,-14, .546,1.53,.193, -.113,1.79,-.527,
+            .05,.884,.46, -.16,-.32,.92, 0,0,.22,.45,.24]
+    cock = [.084,.855,.091,-34, 10,-61,13,-19, .519,1.681,.235, -.147,1.767,-.437,
+            .04,.55,.87, -.19,-.49,.79, 0,0,.26,.57,.52]
+    lead = [.069,.900,.041,-8, 8,-32,15,-15, .518,1.805,.085, -.274,1.565,-.475,
+            .18,.54,.86, -.35,-.53,.71, 0,0,.32,.72,.83]
+    hit = [.033,.913,-.028,6, -6,4,11,-11, .308,1.815,-.33, -.411,1.249,-.405,
+           *OVERHEAD_SHAFT, -.07,.03,.996, 0,0,.32,.79,1.]
+    if smash:
+        hit[:8] = [.01,.902,.028,-3, -4,-5,7,-12]
+        through = [-.022,.834,-.106,24, -26,41,2,0, .102,1.443,-.779, -.551,1.073,-.069,
+                   .39,.34,-.87, .5,.50,.45, 0,0,.25,.68,.60]
+        sweep = [-.086,.812,-.16,30, -32,62,-7,4, -.239,1.093,-.747, -.569,1.042,.085,
+                 -.27,-.54,-.78, .56,.26,.62, 0,0,.16,.41,.24]
+        stop = [-.106,.798,-.142,27, -28,58,-6,5, -.361,.961,-.567, -.560,1.003,.087,
+                -.63,-.52,-.477, .33,-.31,.86]
+        return [(4,draw),(8,cock),(11,lead),(14,hit),(17,through),(21,sweep),(25,stop),
+                (32,[-.039,.831,-.068,7, -18,20,2,-1, .033,1.133,-.624, -.484,1.025,-.217,
+                     -.35,.89,-.229, .572,.085,.84]), (37,READY)]
+    lead[9] -= .075
+    lead[15] -= .153
+    # Open face, longer reach. Invert the shaft lever about the old centre.
+    shaft,back = [.10,.97,.08],[.02,-.12,.98]
+    old = frame(hit[8:11],hit[14:17],hit[17:20])
+    wrist = old @ V((0,.462,-.062))-frame((0,0,0),shaft,back).to_3x3() @ V((0,.462,-.062))
+    hit[8:11],hit[14:17],hit[17:20] = wrist,shaft,back
+    return [(5,draw),(8,cock),(11,lead),(14,hit),
+            (17,[-.019,.862,-.062,20, -10,31,6,-7, .202,1.82,-.596, -.54,1.139,-.13,
+                 .24,.783,-.51, .43,.36,.8, 0,0,.21,.52,.68]),
+            (21,[-.068,.852,-.099,22, -18,44,2,3, -.146,1.341,-.782, -.535,1.087,-.078,
+                 -.38,.384,-.83, .72,.35,.69, 0,0,.13,.3,.25]),
+            (26,[-.069,.819,-.094,17, -20,37,3,6, -.299,1.078,-.598, -.531,1.091,-.053,
+                 -.74,.159,-.353, .77,.11,.75]),
+            (33,READY)]
+
+
+def push_keys(kill):
+    # Short preparation in front of the chest. A drive stays level after
+    # impact. A net kill rolls down immediately and checks in front.
+    load = [.05,.832,.065,-15, -9,-32,3,-8, .464,1.382,-.278, -.23,1.290,-.496,
+            .37,.901,.15, -.17,-.11,.99]
+    punch = [.068,.848,.013,-5, -12,-15,3,-6, .448,1.394,-.462, -.322,1.25,-.468,
+             .58,.804,.09, -.20,.02,.92]
+    hit = [.045,.865,-.05,5, -14,11,1,-7, .306,1.342,-.692, -.389,1.181,-.336,
+           .26,.51,-.34, .23,.34,.91]
+    if kill:
+        hit[2] += .012
+        hit[5] += 1
+        hit[11:14] = [-.484,1.102,-.245]
+        return [(4,load),(7,punch),(10,hit),
+                (13,[.008,.831,-.116,17, -24,31,-4,1, .177,1.233,-.808, -.523,1.069,-.094,
+                     .162,-.145,-.96, .62,.51,.68]),
+                (16,[-.019,.789,-.113,20, -28,34,-4,0, .074,1.094,-.796, -.552,1.019,-.058,
+                     -.16,-.06,-.88, .512,.667,.73]),
+                (21,[-.008,.79,-.033,11, -29,18,0,1, .13,1.158,-.661, -.388,.992,-.291,
+                     -.292,.58,-.57, .56,.29,.86])]
+    return [(4,load),(7,punch),(10,hit),
+            (13,[.024,.866,-.079,13, -15,26,3,-3, .126,1.344,-.774, -.486,1.105,-.209,
+                 -.216,.62,-.76, .57,.33,.78]),
+            (16,[-.001,.843,-.071,14, -18,29,3,0, .03,1.246,-.731, -.482,1.083,-.179,
+                 -.471,.655,-.57, .589,.11,.87]),
+            (20,[.0,.849,-.009,2, -14,0,2,0, .246,1.264,-.526, -.386,1.104,-.354,
+                 -.073,.93,-.385, .38,.23,.92])]
+
+
+def side_keys(left, action):
+    # Racket foot brakes at the cork. On the backhand the elbow comes
+    # forward first, with the thumb behind the handle. On the forehand
+    # the free arm opens away from the reach to counterbalance the lunge.
+    if left:
+        prep = [-.052,.799,.046,16, -20,37,4,11, -.089,1.132,-.486, -.477,1.053,-.193,
+                -.883,.459,.057, .27,-.108,.942]
+        hit = [-.105,.774,-.075,15, -24,32,7,9, -.271,1.024,-.719, -.541,1.107,-.061,
+               -.967,-.082,-.29, .17,-.08,.98]
+        reach = [-.09,.765,-.047,19, -23,40,7,11, -.238,1.029,-.613, -.532,1.134,-.018,
+                 -.97,-.139,-.068, .234,-.216,.981]
+        net = [-.125,.76,-.114,12, -25,29,8,5, -.316,1.047,-.764, -.547,1.111,-.045,
+               -.928,.029,-.316, .093,-.239,.97]
+        rise = [-.099,.788,-.081,12, -22,27,6,4, -.231,1.131,-.705, -.535,1.086,-.069,
+                -.85,.334,-.278, .121,-.16,.98]
+        drop = [-.112,.732,-.013,23, -27,50,9,15, -.208,.969,-.518, -.535,1.103,.069,
+                -.72,-.61,.232, .34,-.27,.96]
+        lift = [-.102,.796,-.118,8, -22,21,5,5, -.186,1.228,-.799, -.548,1.078,-.044,
+                -.708,.55,-.435, .071,.025,.98]
+        stop = [-.072,.83,-.127,1, -17,8,1,-1, -.046,1.336,-.748, -.52,1.063,-.14,
+                -.52,.846,-.183, .111,.106,.986]
+        cut = [-.124,.752,-.138,7, -27,24,6,4, -.224,.956,-.764, -.591,1.113,-.018,
+               -.63,-.47,-.627, .05,.17,.899]
+        finish = [-.107,.762,-.106,6, -25,18,6,4, -.126,.938,-.706, -.551,1.067,-.072,
+                  -.576,-.47,-.594, .184,.153,.94]
+    else:
+        prep = [.078,.798,.075,-14, -22,-26,-6,-13, .545,1.093,-.303, -.305,1.134,-.42,
+                .906,.404,.055, -.156,-.137,.98]
+        hit = [.103,.77,-.061,4, -25,4,-7,-10, .423,1.052,-.673, -.414,1.092,-.348,
+               .785,-.111,-.531, .32,-.26,.92]
+        reach = [.108,.768,-.022,-6, -25,-8,-8,-11, .495,1.022,-.548, -.41,1.142,-.293,
+                 .867,-.155,-.423, .232,-.29,.92]
+        net = [.133,.758,-.115,10, -27,13,-7,-5, .385,1.083,-.749, -.516,1.104,-.177,
+               .746,-.031,-.63, .37,-.30,.93]
+        rise = [.095,.794,-.078,8, -21,13,-4,-4, .399,1.157,-.637, -.445,1.081,-.251,
+                .63,.319,-.635, .34,-.21,.95]
+        drop = [.137,.735,.025,-13, -26,-25,-13,-14, .583,.947,-.275, -.391,1.145,-.308,
+                .792,-.571,.142, -.29,-.126,.93]
+        lift = [.077,.794,-.12,16, -21,24,-1,-2, .283,1.209,-.81, -.491,1.116,-.178,
+                .402,.541,-.748, .49,.193,.82]
+        stop = [.025,.841,-.136,20, -17,33,4,3, .108,1.35,-.799, -.537,1.102,-.111,
+                .087,.87,-.43, .56,.171,.85]
+        cut = [.108,.767,-.124,17, -30,25,-8,-5, .286,.984,-.749, -.514,1.102,-.115,
+               .451,-.48,-.741, .52,.08,.83]
+        finish = [.064,.761,-.137,18, -28,31,-5,0, .202,.926,-.756, -.526,1.096,-.083,
+                  .185,-.592,-.774, .556,.09,.882]
+    # Separate torso loading and counterbalance for each stroke while
+    # retaining the same measured bed centre and the input's reach.
+    if action=='Net':
+        hit[11:14] = [-.567,1.13,.025] if left else [-.51,1.093,-.205]
+        if not left:
+            rise[8:11] = [.428,1.127,-.608]
+            rise[14:17] = [.824,.127,-.474]
+        return [(7,reach),(10,hit),(13,net),(16,rise)]
+    if action=='Lift':
+        hit[1] -= .024
+        hit[3] += 3 if left else -5
+        hit[5] += 6 if left else -7
+        hit[11:14] = [-.495,1.034,.03] if left else [-.355,1.162,-.39]
+        return [(5,prep),(10,drop),(14,hit),(18,lift),(22,stop),(28,rise)]
+    # The net interception checks sharply. The side smash loads higher,
+    # carries further across the front and needs an extra recovery step.
+    if action=='Kill':
+        hit[2] -= .009 if left else .021
+        hit[4] -= 1 if left else 4
+        hit[11:14] = [-.578,1.01,.062] if left else [-.56,1.015,-.145]
+        return [(5,prep),(10,hit),(13,cut),(16,finish),(21,rise)]
+    hit[1] += .024
+    hit[4] -= 1
+    hit[5] += 2 if left else 7
+    hit[11:14] = [-.534,1.166,-.042] if left else [-.512,1.154,-.192]
+    attack = prep.copy()
+    attack[9] += .14
+    attack[15] += .28
+    return [(5,attack),(10,hit),(13,cut),(18,finish),(26,reach),(32,rise)]
+
+
+# Keyboard, controller and opponent use the same overhead sequence from
+# neutral, with a shorter throw and a pivot around the back toe.
+CLIPS['Overhead'] = [(0,READY),
+                     *zip((3,6,8,11,14,18,22,29),(v for _,v in overhead_keys(True)[:-1]),strict=True),
+                     (39,READY)]
+SWINGS, SWING_CONTACTS = {}, {}
+for attack in (False, True):
+    for stance in ('Low','High'):
+        for direction in ('Left','Right','Up'):
+            guard = 'Guard'+stance+direction
+            variants = ('Kill' if stance=='Low' else 'Smash',) if attack else (
+                ('Drive','Clear') if direction=='Up' else ('Net','Lift'))
+            for action in variants:
+                high_arc = direction=='Up' and action in ('Smash','Clear')
+                if high_arc:
+                    keys = overhead_keys(action=='Smash')
+                elif direction=='Up':
+                    keys = push_keys(attack)
                 else:
-                    load = [.05,.857,.083,-17, -9,-28,2,-8, .49,1.449,-.241, -.24,1.332,-.483,
-                            .41,.886,.189, -.13,-.11,.99]
-                    hit = [.045,.865,-.05,5, -14,11,1,-7, .306,1.342,-.692, -.389,1.181,-.336,
-                           .26,.51,-.34, .23,.34,.91]
-                    follow = [-.008,.869,-.075,14, -15,29,4,-2, .055,1.278,-.79, -.49,1.074,-.194,
-                              -.42,.703,-.59, .29,.34,.85]
-                    finish = CLIPS['Drive'][5][1]
-            elif direction=='Left':
-                action = 'Lift' if heavy else 'Net'
-                load = [-.075,.778,.041,19, -22,43,7,15, -.156,1.038,-.484, -.529,1.155,.014,
-                        -.946,-.28 if heavy else .11,.167, .18,-.19,.96]
-                hit = [-.105,.774,-.075,15, -24,32,7,9, -.271,1.024,-.719, -.541,1.107,-.061,
-                       -.967,-.082,-.29, .17,-.08,.98]
-                follow = [-.094,.801,-.092,9, -20,23,5,2, -.193,1.24 if heavy else 1.081,-.782,
-                          -.538,1.103,-.14, -.752,.79 if heavy else .245,-.49, .035,.08,.94]
-                finish = CLIPS['Backhand'][5][1] if heavy else CLIPS['Backhand'][3][1]
-            else:
-                action = 'Lift' if heavy else 'Net'
-                load = [.092,.771,.053,-15, -20,-28,-9,-15, .538,.987,-.252, -.26,1.096,-.401,
-                        .927,-.36 if heavy else .09,.197, -.16,-.11,.97]
-                hit = [.103,.77,-.061,4, -25,4,-7,-10, .423,1.052,-.673, -.414,1.092,-.348,
-                       .785,-.111,-.531, .32,-.26,.92]
-                follow = [.072,.802,-.082,12, -21,20,-3,-4, .214,1.264 if heavy else 1.08,-.795,
-                          -.48,1.137,-.174, .383,.584 if heavy else .143,-.846, .54,.28,.83]
-                finish = CLIPS['Drive'][5][1] if heavy else CLIPS['Low'][5][1]
-            name = stance+direction+action
-            contact = 14 if heavy else 10
-            SWING_CONTACTS[name] = contact
-            SWINGS[name] = guard, [
-                (0,GUARDS[guard]), (contact-(4 if heavy else 5),load), (contact,hit),
-                (contact+(4 if heavy else 5),follow), (26 if heavy else 20,finish),
-                (41 if heavy else 30,GUARDS[guard])]
+                    keys = side_keys(direction=='Left',action)
+                end = dict(Net=25,Lift=36,Drive=24,Clear=41,Kill=26,Smash=46 if high_arc else 40)[action]
+                name = stance+direction+action
+                SWING_CONTACTS[name] = 14 if high_arc or action=='Lift' else 10
+                SWINGS[name] = guard, [(0,GUARDS[guard]), *keys, (end,GUARDS[guard])]
 
 
-def swing_frames(guard, keys, small, parents):
+def swing_clock(path, hit, peak, soft):
+    """Change the sampling clock, never the poses or the contact marker.
+
+    Use racket travel as well as time so an unloaded recovery cannot
+    accidentally outrun the strike. A small time term keeps the elbow
+    and the turning body moving while the racket pauses at the top.
+    """
+    u = np.arange(len(path))/4
+    length = np.linalg.norm(np.diff(path, axis=0),axis=1)
+    # Braking into a reversal takes time even when the racket head has
+    # little distance to travel. Look one frame either side of each
+    # sub-sample so a check at the opposite hip cannot snap back.
+    bed = np.asarray(path)[:,:3]
+    delta = bed[4:]-bed[:-4]
+    tangent = delta/np.maximum(np.linalg.norm(delta,axis=1,keepdims=True),1e-6)
+    turn = np.linalg.norm(tangent[4:]-tangent[:-4],axis=1)
+    turn = np.pad(turn,(4,3))
+    turn[:4*(hit+2)] = 0
+    # Net shots already ease into the contact; keep their small push soft.
+    if not soft:
+        length += .040*turn**2
+    s = np.r_[0.,np.cumsum(length+.012)]
+    clock = []
+    for start,end in ((0,hit),(hit,len(path)//4)):
+        t = np.arange(start,end)+.5
+        l,r = start*4,end*4
+        # The racket carries on after contact. Recover through the elbow
+        # more slowly, easing into the stance without a dead frame.
+        width = 1.42 if start==0 else 2.15
+        through = np.exp(-((t-hit)/width)**2)
+        phase = (t-start)/(end-start)
+        recovery = np.sin(pi*phase)
+        if start==hit and not soft:
+            recovery = (1-through)*np.sin(.5*pi*np.minimum(1,(1-phase)/.34))
+        reach = s[r]-s[l]
+        burst = min(peak/FPS+.06,.86*reach/through.sum())
+        speed = burst*through + recovery*((reach-burst*through.sum())/recovery.sum())
+        mapped = np.interp(s[l]+np.cumsum(speed),s,u)
+        clock.extend([float(start),*mapped[:-1]])
+    return clock+[u[-1]]
+
+
+def release_racket(world, name, f, hit, end):
+    """Time the forearm roll before the hand catches up to the stroke.
+
+    Work about the elbow-to-wrist line and the wrist pivot, never about
+    the head of the racket. The socket travels rigidly with the palm.
+    """
+    if f <= 0 or f >= end:
+        return
+    left = 'Left' in name
+    soft = name.endswith('Net')
+    lift = name.endswith('Lift')
+    high = name.endswith(('UpSmash','Clear'))
+    # Degrees of roll, flexion and deviation. The high point of a lift
+    # follows the hand. A net hold has almost no snap.
+    if soft:
+        roll, flex, deviation = 8, 3, 3
+    elif lift:
+        roll, flex, deviation = 26, 10, 14
+    elif high:
+        roll, flex, deviation = (29,16,6) if name.endswith('Smash') else (21,10,4)
+    else:
+        roll, flex, deviation = 19, 9, -6
+    side = -1 if left else 1
+    phase = f-hit
+    def pulse(t, width):
+        u = min(1,max(0,t/width))
+        return sin(pi*u)**2
+    # Leading axial rotation and delayed hand release. Do not move the
+    # racket at the marker. The backswing and follow-through lobes have
+    # opposite signs about the same local axes.
+    load = pulse(-phase, min(hit,8))
+    carry = pulse(phase,min(end-hit,10))
+    angle = side*radians(roll)*(pulse(phase+2,11)-pulse(2-phase,9))
+    wrist = world['RightHand'].translation
+    forearm = world['RightLowerArm']
+    axis = wrist-forearm.translation
+    world['RightLowerArm'] = forearm @ M.Rotation(-angle,4,'Y')
+    hand = world['RightHand']
+    lag = load-.64*carry
+    local = M.Rotation(radians(flex)*lag,4,'X') @ M.Rotation(-side*radians(deviation)*lag,4,'Z')
+    grip = M.Rotation(-.26*side*radians(roll)*lag,4,axis) @ hand @ local
+    grip.translation = wrist
+    world['RacketSocket'] = grip @ hand.inverted() @ world['RacketSocket']
+    world['RightHand'] = grip
+
+
+def swing_frames(name, guard, keys, small, parents):
     # Cubic interpolation of joint-local translations and unit quaternions.
     # Keep the signs continuous and solve the knees again after moving the
     # hips, so a diagonal backhand does not pull the player's heels along.
-    stance = SWITCH_FRAMES if guard.startswith('GuardHigh') else 0
+    stance = None if guard is None else (SWITCH_FRAMES if guard.startswith('GuardHigh') else 0)
+    initial = GUARDS[guard] if guard else READY
     scale = .932 if small else 1.
+    hit = SWING_CONTACTS[name] if guard else STROKES[name][0]
     controls = []
     for f,p in keys:
         pose = p.copy()
-        if p is not GUARDS[guard]:
-            pose[3] = .66*p[3]+.34*GUARDS[guard][3]
-        world,_ = rig(pose,small,stance,guard if p is GUARDS[guard] else None)
+        if small and name.endswith('Clear') and f==hit:
+            # Only the hand scales with the athlete. Account for the full
+            # length shaft when preserving the smaller rig's contact point.
+            # Shift through the front leg to keep the elbow off full lock.
+            pose[0] += .014
+            pose[2] -= .022
+            residual = .462*(1/scale-1)
+            pose[8:11] = V(pose[8:11])+residual*(V(OVERHEAD_SHAFT).normalized()-V(pose[14:17]).normalized())
+        if guard and p is not initial:
+            pose[3] = .66*p[3]+.34*initial[3]
+        world,_ = rig(pose,small,stance,guard if p is initial else None,stroke=p is not initial)
         local = np.asarray([t+q for t,q in local_poses(world,parents)])
         if controls:
             reverse = np.sum(local[:,3:]*controls[-1][1][:,3:],axis=1)<0
             local[reverse,3:] *= -1
         controls.append((f,local))
-    result = []
-    for i in range(1,len(controls)):
+    def evaluate(f):
+        i = next(i for i,(t,_) in enumerate(controls) if i>0 and t>=f)
         ta,a = controls[max(0,i-2)]
         tb,b = controls[i-1]
         tc,c = controls[i]
         td,d = controls[min(i+1,len(controls)-1)]
-        for f in range(tb,tc+int(i==len(controls)-1)):
-            u = (f-tb)/(tc-tb)
-            local = b + (c-b)*u*u*(3-2*u)
-            if ta!=tb: local += (c-a)*u*(1-u)**2*(tc-tb)/(tc-ta)
-            if td!=tc: local -= (d-b)*u*u*(1-u)*(tc-tb)/(td-tb)
-            world = {}
-            for (name,parent),values in zip(parents.items(),local):
-                q = Quaternion((values[6],*values[3:6])).normalized()
-                m = q.to_matrix().to_4x4()
-                m.translation = V(values[:3])
-                world[name] = world[parent] @ m if parent else m
-            hips = world['Hips'].copy()
-            hips.translation /= scale
-            for side,s in SIDES:
+        u = (f-tb)/(tc-tb)
+        local = b + (c-b)*u*u*(3-2*u)
+        if ta!=tb: local += (c-a)*u*(1-u)**2*(tc-tb)/(tc-ta)
+        if td!=tc: local -= (d-b)*u*u*(1-u)*(tc-tb)/(td-tb)
+        world = {}
+        for (joint,parent),values in zip(parents.items(),local):
+            q = Quaternion((values[6],*values[3:6])).normalized()
+            m = q.to_matrix().to_4x4()
+            m.translation = V(values[:3])
+            world[joint] = world[parent] @ m if parent else m
+        if guard:
+            release_racket(world,name,f,hit,keys[-1][0])
+        # Cubic interpolation can overshoot the wrist constraint between
+        # poses. Correct it about the wrist, carrying the rigid socket.
+        hand = world['RightHand']
+        shaft = limit_grip(hand,world['RightLowerArm'].translation)
+        if shaft is not hand:
+            world['RacketSocket'] = shaft @ hand.inverted() @ world['RacketSocket']
+            world['RightHand'] = shaft
+        return world
+
+    speeds = dict(Net=9,Lift=15,Clear=23,Drive=17,Smash=26 if 'Up' in name else 15,Kill=15)
+    peak = next((v for k,v in speeds.items() if name.endswith(k)),24)
+    path = []
+    for i in range(4*keys[-1][0]+1):
+        pose = evaluate(i/4)
+        socket = pose['RacketSocket']
+        # Include both elbows and the face normal: rotating the racket on
+        # a stationary wrist must still consume time.
+        palm = pose['RightLowerArm'].to_3x3().transposed() @ pose['RightHand'].to_3x3()
+        wrist_weight = .2 if name.endswith('Clear') else .13
+        path.append([*(socket @ V((0,.462,0))), *(wrist_weight*palm.col[1]), *(wrist_weight*palm.col[2]),
+                     *(.20*socket.to_3x3().col[2]),
+                     *(.4*pose['RightLowerArm'].translation), *(.65*pose['LeftLowerArm'].translation),
+                     *(.45*pose['LeftHand'].translation),
+                     *(.105*pose['RightLowerArm'].to_3x3().col[0])])
+    result = []
+    for t in swing_clock(path,hit,peak,name.endswith('Net')):
+        world = evaluate(t)
+        hips = world['Hips'].copy()
+        hips.translation /= scale
+        for side,s in SIDES:
+            if guard:
                 sole = stance_shoe(side,stance)
-                thigh,shin = leg(hips,sole,s,True)
-                for suffix,m in zip(('UpperLeg','LowerLeg','Foot'),(thigh,shin,sole)):
-                    m.translation *= scale
-                    world[side+suffix] = m
-                world[side+'Toes'] = sole @ transform((0,-.053*scale,-.128*scale))
-            result.append(world)
+            else:
+                pivot = sin(pi*min(t,23)/23)**2
+                sole = shoe(side,(0,0,.32*pivot,.79*pivot))
+            thigh,shin = leg(hips,sole,s,bool(guard))
+            for suffix,m in zip(('UpperLeg','LowerLeg','Foot'),(thigh,shin,sole)):
+                m.translation *= scale
+                world[side+suffix] = m
+            world[side+'Toes'] = sole @ transform((0,-.053*scale,-.128*scale))
+        result.append(world)
     return result
 
 
 class Body:
-    """Segmented shells with material seams and a flexing waist."""
+    """Test dummy and court kit in the original seven body slots, followed by the five racket slots."""
     def __init__(self, small):
         self.small = small
         self.bones, self.parents = rig(READY, small)
         self.scale = .932 if small else 1
-        self.parts = defaultdict(lambda: ([],[],[],[],[]))
+        # Part numbers and names are referenced by the saved scene. Keep their
+        # order independent of the order in which the surfaces are generated.
         self.palette = {
-            'Shell': ('#cbd9eb' if small else '#f8ede0', .39, .085),
-            'Joint': ('#20283b', .48, .12),
-            'Glass': ('#101a30', .19, .42),
-            'Kit': ('#1554eb' if small else '#ee3b19', .66, 0),
-            'Trim': ('#21f2ee' if small else '#ff9838', .48, .01),
-            'Lining': ('#0a2054' if small else '#302b38', .69, 0),
-            'Chalk': ('#fbfafa', .62, 0)
+            'Lining': ('#152541' if small else '#292630', .83, 0),
+            'Joint': ('#303338', .46, .16),    # flexible neck and hinge barrels
+            'Kit': ('#23539c' if small else '#c64029', .82, 0),
+            'Trim': ('#44b5d6' if small else '#f87a3e', .79, 0),
+            'Chalk': ('#f2f3ee', .74, 0),
+            'Shell': ('#ffca0b', .39, 0),      # moulded dummy shell
+            'Glass': ('#101216', .5, .06)      # insets and registration marks
         }
+        self.parts = {name: ([],[],[],[],[]) for name in self.palette}
 
     def append(self, bone, mat, points, normals, triangles, blend=None):
-        positions, ns, joints, weights, indices = self.parts[mat]
+        positions, ns, joints, weights, indices = self.parts.setdefault(mat, ([],[],[],[],[]))
         offset = len(positions)
         matrix = self.bones[bone]
         rot = matrix.to_3x3()
@@ -560,7 +876,7 @@ class Body:
         for point, n in zip(points, normals):
             positions.append(tuple(matrix @ (V(point)*unit)))
             ns.append(tuple((rot @ V(n)).normalized()))
-            other, alpha = blend(point) if blend else (None, 0)
+            other, alpha = next(blend) if blend is not None else (None, 0)
             secondary = list(self.bones).index(other) if alpha else 0
             if alpha == 1:
                 joints.append((secondary,0,0,0))
@@ -570,7 +886,7 @@ class Body:
                 weights.append((1-alpha,alpha,0,0))
         indices.extend(offset+i for i in triangles)
 
-    def loft(self, bone, mat, rows, segments=20, at=None, contour=None, blend=None):
+    def loft(self, bone, mat, rows, segments=20, at=None, contour=None, skin=None):
         """Elliptic rings, bottom to top. Optional offsets along Z then X."""
         at = M.Identity(4) if at is None else at
         rings = []
@@ -607,165 +923,434 @@ class Body:
         for name,tris in groups.items():
             remap = {idx:k for k,idx in enumerate(dict.fromkeys(tris))}
             self.append(bone, name, (points[idx] for idx in remap),
-                        (normals[idx] for idx in remap), (remap[idx] for idx in tris), blend)
+                        (normals[idx] for idx in remap), (remap[idx] for idx in tris),
+                        (skin[idx//segments] for idx in remap) if skin else None)
+        return rings
 
     def oval(self,bone,mat,xyz,radii,segments=16,angles=(0,0,0)):
         x,y,z = radii
         rows = [(y*sin(a),x*cos(a),z*cos(a)) for a in np.linspace(-1.53,1.53,9)]
         self.loft(bone,mat,rows,segments,transform(xyz,*angles))
 
+    def relative(self,bone,source):
+        """Map unscaled design coordinates from source into bone space."""
+        m = self.bones[bone].inverted() @ self.bones[source]
+        m.translation /= self.scale
+        return m
+
     def torso(self):
-        b = self.small
-        w = .89 if b else 1
-        self.loft('Hips','Lining', [(-.111,.092,.064),(-.07,.163,.098,.012),(-.015,.177,.11,.01),(.057,.154*w,.103*w),(.091,.125*w,.081*w)])
-        self.loft('Hips','Joint',[(.002,.158*w,.105*w),(.031,.16*w,.111*w),(.049,.157*w,.107*w),(.053,.15*w,.102*w)])
-        # Bias-cut slash across the jersey, mirrored between the two kits.
+        small = self.small
+        w = .90 if small else 1.
+        # Jersey drapes outside the waistband. The lower rings move with the
+        # spine, with a small fold above the bottom seam and a narrow neck rib.
+        hips = self.relative('Chest','Hips')
+        neck = self.relative('Chest','Neck')
+        tuck = [1,1,1,.92,.66,.3,.08]
+        hemline = [.022,.027,.045,.069,.093,.117,.159]
+
         def cut(i,a,p):
-            if 4 <= i <= 7:
-                p.y += (.056 if b else -.056)*sin(a)
+            if i < 7:
+                ripple = sin(a*5+.34*i)+.56*cos(9*a-.6*i)
+                p.z -= .0028*ripple*cos(a)
+                p.x += .0035*ripple*sin(a)
+                p.y += .003*sin(3*a-.75*i)+.008*sin(a)**2
+                hem = V((p.x+.005*sin(a), hemline[i]+.005*cos(a)+.003*sin(3*a-.4*i),
+                         p.z+.008-.006*cos(a)))
+                p.xyz = p.lerp(hips @ hem,tuck[i])
+            if i>=23:
+                p.xyz = neck @ p
+            elif i >= 18:
+                p.y -= .042*max(0,cos(a))**4 * min(1,(i-17)/2)
+                if i==18:
+                    p.y -= .016*abs(sin(a))**2
+            if 7 <= i <= 13:
+                # Split the diagonal into tapered bands on the front only.
+                shift = (.063*sin(a)+.012*abs(sin(a)))*min(1,max(0,.67+cos(a)))
+                p.y += shift*(1 if i>7 else .72)
+                # The cut follows the rib cage on both sides of the print.
+                t = (p.y+.100)/.217
+                p.x = (.164+.029*t)*w*sin(a)
+                p.z = -(.112+.009*t)*cos(a)
+                p.z -= (.012 if small else .003)*max(0,cos(a))**2*sin(pi*t)
+            if 2 <= i <= 7:
+                p.x *= 1 - (.044 if small else .012)*sin((i-2)*pi/5)
 
         def dye(i,j):
-            if i >= 11:
-                return 'Trim' if b else 'Chalk'
-            if i in (0,1,10):
+            if i>=22:
+                return 'Joint'
+            if i==19:
+                return 'Chalk'
+            if i in (0,20,21):
                 return 'Lining'
-            if i == 4:
+            if j in (7,8,23,24) and i<17:
+                return 'Lining'
+            if j in (6,9,22,25) and 2<=i<16:
                 return 'Trim'
-            if i == 6:
-                return 'Trim' if b else 'Chalk'
-            if j in (6,7,20,21) and i <= 3:
+            if j<7 or j>=25:
+                if i in (8,11):
+                    return 'Trim'
+                if i==12 or (i==9 and j<5):
+                    return 'Chalk'
+            if i==18:
                 return 'Lining'
             return 'Kit'
 
-        def flex(p):
-            return 'Spine', min(1, max(0, .42-p.y*4.7))
+        rows = [(-.256,.180,.128),(-.251,.182,.129),(-.235,.180,.127),
+                (-.201,.174,.119),(-.171,.177,.121),(-.143,.169,.116),
+                (-.100,.164,.112),(-.048,.170,.111),(-.026,.173,.111),
+                (-.016,.175,.112),(-.011,.175,.113),(.002,.177,.114),
+                (.029,.180,.117),(.035,.181,.118),(.117,.193,.121),
+                (.145,.200,.115),(.163,.203,.111),(.195,.196,.101),
+                (.23,.176,.089),(.258,.089,.076),(.259,.083,.071),
+                (.266,.073,.063),(.265,.069,.061),
+                (.005,.049,.048),(.043,.044,.044),(.079,.046,.044),(.099,.047,.044)]
+        skin = [('Spine', min(1,max(0,(.022-y)/.166))) for y,_,_ in rows]
+        skin[:7] = [('Hips',t) for t in tuck]
+        skin[23:] = [('Neck',t) for t in (.12,.64,1,1)]
+        cloth = self.loft('Chest',dye,[(y,x*(w if i>=6 else .98 if small else 1),z)
+                                       for i,(y,x,z) in enumerate(rows)],
+                          32,contour=cut,skin=skin)
+        self.print_kit(cloth)
+        self.loft('Neck',lambda i,j: 'Glass' if i%2 else 'Joint',
+                  [(i*.008,.046+.004*(i%2),.046+.004*(i%2)) for i in range(9)],20)
 
-        rows = [(-.195,.157,.111),(-.183,.163,.114),(-.163,.158,.112),
-                (-.087,.141,.107),(-.044,.15,.113),(-.032,.151,.114),
-                (-.018,.155,.114),(.028,.17,.12),(.128,.191,.126),(.191,.191,.111),
-                (.237,.159,.091),(.255,.103,.085),(.271,.084,.078),(.274,.064,.062)]
-        self.loft('Chest',dye,[(y,w*x,z*w) for y,x,z in rows],28,contour=cut,blend=flex)
-        self.loft('Neck', 'Joint', [(-.063,.067,.065),(.02,.057,.052),(.106,.06,.056)])
-        # One and two short bars above the back panel, readable in chase view.
-        for k in ([-1,1] if b else [0]):
-            self.oval('Chest','Chalk',(.021*k,.144,.119*w),(.013,.058,.011),12,(-8,0,-11))
+    def print_kit(self,cloth):
+        """Fit the chest crest and squad numbers to the curved cloth surface."""
+        def surface(x,y,back):
+            angle = (pi if back else 0)-x/.19
+            u = angle*len(cloth[0])/tau
+            j = int(u//1)
+            def sample(row):
+                return row[j].lerp(row[j+1],u-j)
+            lo = sample(cloth[7])
+            for row in cloth[8:19]:
+                hi = sample(row)
+                if hi.y>=y:
+                    p = lo.lerp(hi,(y-lo.y)/(hi.y-lo.y))
+                    n = V((sin(angle),0,-cos(angle)))
+                    return p+n*.002,n
+                lo = hi
+            raise ValueError('Print outside shirt front')
 
-    def helmet(self):
-        b = self.small
-        def color(i,j):
-            if 4 <= i <= 6 and (j >= 26 or j < 10):
+        def band(x,y,width,height,lean=0,back=True,mat='Chalk'):
+            points,normals,indices = [],[],[]
+            nx,ny = 1+int(width/.010),1+int(height/.012)
+            for j in range(ny+1):
+                for i in range(nx+1):
+                    p,n = surface(x+width*i/nx+lean*j/ny,y+height*j/ny,back)
+                    points.append(p)
+                    normals.append(n)
+                    if i and j:
+                        b = len(points)-1
+                        indices.extend([b-nx-2,b-nx-1,b, b-nx-2,b,b-1])
+            self.append('Chest',mat,points,normals,indices)
+
+        # A feathered shuttle crest opposite the short team bars.
+        for i in (-1,0,1):
+            band(.082+.009*i,.145,.007,.022,.006*i,False)
+        band(.074,.135,.023,.007,0,False)
+        for i in range(3):
+            band(-.103+.012*i,.14,.008,.010+.006*i,.007,False)
+        # Angular court numerals 01 and 02, just below the back yoke.
+        def digit(x,value):
+            if value==1:
+                band(x+.024,.047,.019,.126)
+                band(x+.002,.141,.021,.032,.022)
+                return
+            for y in (.047,.155):
+                band(x,y,.068,.018)
+            if value==0:
+                for dx in (0,.050):
+                    band(x+dx,.065,.018,.090)
+            else:
+                band(x+.050,.119,.018,.036)
+                band(x,.101,.068,.018)
+                band(x,.065,.018,.036)
+        digit(-.077,0)
+        digit(.009,2 if self.small else 1)
+        band(-.031,.19,.062,.007,mat='Trim')
+
+    def target(self,bone,center,normal,radius):
+        """Flush, four-quadrant registration target on a rigid shell."""
+        mount = frame(center,normal,(0,1,0))
+        def print_sector(i,j):
+            if i<2:
                 return 'Glass'
-            if i == 7:
-                return 'Trim' if b else 'Kit'
-            if i == 8:
-                return 'Chalk' if b else 'Trim'
-            if i > 8 and b:
-                return 'Lining'
-            return 'Shell'
+            return 'Chalk' if j//6%2 else 'Glass'
+        self.loft(bone,print_sector,[(h*radius,r*radius,r*radius) for h,r in [
+            (-.28,.96),(0,1),(.05,.91),(.06,.03)]],24,at=mount)
 
-        def rim(i,a,p):
-            if 4 <= i <= 8:
-                p.y += .014*(1-cos(a))
+    def head(self):
+        # Single-piece moulded head, with shallow, unpainted facial relief.
+        small = self.small
+        w = .96 if small else 1.
+        rows = [(-.016,.019,.026,-.065),(-.009,.036,.040,-.055),
+                (.003,.050,.056,-.039),(.018,.061,.068,-.029),
+                (.026,.064,.073,-.025),(.029,.065,.073,-.024),
+                (.033,.066,.076,-.023),
+                (.04,.068,.078,-.019),(.048,.070,.081,-.016),
+                (.056,.072,.086,-.012),(.069,.075,.09,-.009),
+                (.081,.076,.093,-.004),(.085,.076,.093,-.004),(.089,.076,.094,-.003),
+                (.099,.076,.096,-.003),(.11,.077,.097,-.002),
+                (.131,.078,.096,0),(.151,.076,.092,.001),
+                (.170,.067,.081,.003),(.187,.048,.063,.001),
+                (.196,.03,.04,0),(.199,.012,.018,0)]
 
-        self.loft('Head',color,[
-            (-.02,.034,.042,-.052),(-.011,.055,.073,-.03),(.023,.077,.094,-.016),
-            (.052,.09,.101,-.008),(.059,.092,.107,-.008),(.073,.095,.111,-.007),
-            (.1,.096,.113,-.006),(.122,.096,.112,-.005),(.141,.098,.113,-.004),
-            (.149,.098,.111,-.003),(.174,.089,.103),(.194,.066,.081),(.209,.032,.044),
-            (.211,.012,.015)],36,contour=rim)
+        def sculpt(i,a,p):
+            if cos(a) < 0:
+                return
+            # Flatten the midface, leaving a recessed orbit under the brow.
+            x,y = abs(p.x),p.y
+            p.z -= .016*sin(a)**2*cos(a)
+            p.z += .006*exp(-((x-.031)/.017)**2-((y-.086)/.012)**2)
+            p.z -= .004*exp(-((x-.032)/.023)**2-((y-.067)/.016)**2)
+            p.z -= (.017 if small else .020)*exp(-(x/.011)**2-((y-.055)/.012)**2)
+            p.z -= .010*exp(-(x/.009)**2-((y-.075)/.024)**2)
+            p.z -= .004*exp(-((x-.031)/.021)**2-((y-.1)/.007)**2)
+            p.z -= .004*exp(-((x-.031)/.015)**2-((y-.081)/.004)**2)
+            p.z += .002*exp(-((x-.031)/.018)**2-((y-.088)/.005)**2)
+            if i in (4,5,6):
+                p.z += (.0015 if i==5 else -.003)*exp(-(x/.021)**4)
+        self.loft('Head','Shell',[(y,x*w,z,d) for y,x,z,d in rows],48,contour=sculpt)
+
         for side,s in SIDES:
-            self.oval('Head','Joint',(s*.09,.093,.013),(.014,.037,.029))
-            self.oval('Head','Trim',(s*.10,.093,.013),(.008,.024,.019))
-        if b:
-            self.oval('Head','Trim',(0,.193,.067),(.049,.042,.046))
-            self.oval('Head','Lining',(0,.221,.105),(.069,.066,.073),20)
+            self.target('Head',(s*.077*w,.102,-.004),(s,0,-.10),.028)
+        self.target('Head',(0,.105,.096),(0,0,1),.024)
+
+    def hinge(self,upper,lower,r):
+        # Pivot around the flexion axis. The shell ends are rigidly skinned
+        # to their respective segments, leaving the recessed pin exposed.
+        origin = self.relative(upper,lower).translation
+        def barrel(i,j):
+            return 'Glass' if i in (0,1,3,7,9,10) else 'Joint'
+        cross = [(-1.04,.30),(-1.07,.36),(-1.06,.57),(-1.01,.65),
+                 (-.98,.81),(-.75,.97),(.75,.97),(.98,.81),
+                 (1.01,.65),(1.06,.57),(1.07,.36),(1.04,.30)]
+        self.loft(upper,barrel,[(x*r,d*r,d*r) for x,d in cross],16,
+                  at=transform(origin,z=-90))
+        for bone,y in [(upper,origin.y),(lower,0)]:
+            d = r if bone==upper else -r
+            rows = [(y+t*d,r*u,r*u) for t,u in [(0,.71),(.94,.76),(1.3,.64)]]
+            self.loft(bone,'Joint',rows if d>0 else rows[::-1],12)
+
+    def sleeve(self,side,s):
+        # Fit the outer ring to the arm. The inner ring disappears into
+        # the jersey and follows the clavicle when the racket goes overhead.
+        small = self.small
+        upper,shoulder = side+'UpperArm',side+'Shoulder'
+        space = self.relative(upper,'Chest')
+        back = space.to_3x3() @ V((0,0,1))
+        at = frame((0,0,0),V((0,1,0)),back)
+        hem = -.138 if small else -.162
+        w = .92 if small else 1
+        rows = [(hem,.064,.065),(hem+.005,.067,.068),(hem+.010,.067,.068),
+                (hem+.025,.067,.069),(-.082,.070,.074),(-.034,.074,.078),
+                (-.006,.072,.080),(.021,.066,.075),(.044,.054,.064),(.057,.030,.038)]
+        shares = [0,0,0,0,0,.035,.16,.38,.74,1]
+        def cap(i,a,p):
+            p.xyz = at @ p
+            if i>=5:
+                x = (.177 if small else .20) - (.012+.080*shares[i])
+                seam = V((s*x,.182+s*.067*sin(a),-.074*cos(a)))
+                p.xyz = p.lerp(space @ seam,shares[i])
+        def panel(i,j):
+            outer = j if s==1 else 19-j
+            if i==1 or (outer==1 and 3<=i<=6):
+                return 'Chalk'
+            if i in (0,2,7,8) or (2<=outer<=7 and i>2):
+                return 'Lining'
+            if i==3 or outer in (0,8):
+                return 'Trim'
+            return 'Kit'
+        # Interior of the sleeve cap keeps the shoulder round at full extension.
+        self.oval(upper,'Lining',(0,0,0),(.046*w,.044*w,.052*w),16)
+        self.loft(upper,panel,[(y,w*x,w*z) for y,x,z in rows],20,
+                  contour=cap,skin=[(shoulder,t) for t in shares])
 
     def arms(self,side,s):
-        b = self.small
         upper,lower,hand = (side+name for name in ('UpperArm','LowerArm','Hand'))
-        size = .93 if b else 1
-        self.oval(upper,'Joint',(0,0,0),(.077,.077,.077))
-        self.loft(upper,'Shell',[(h,r*size,r*size) for h,r in [
-            (-.298,.033),(-.271,.044),(-.17,.058),(-.11,.056),(-.05,.066),(.01,.066)]])
-        hem = -.063 if b else -.152
-        self.loft(upper,lambda i,j: ('Trim','Chalk','Lining','Kit','Kit','Kit','Kit','Kit','Kit')[i],
-            [(hem,.067,.067),(hem+.009,.073,.073),(hem+.015,.074,.074),
-             (hem+.026,.075,.075),(-.022,.086,.086),(.014,.085,.085),
-             (.051,.069,.069),(.072,.051,.051),(.083,.026,.026),(.085,.009,.009)])
-        self.oval(lower,'Joint',(0,0,0),(.049,.049,.049))
-        self.loft(lower,'Shell',[(h,r*size,r*.92*size) for h,r in [
-            (-.255,.027),(-.228,.033),(-.16,.037),(-.098,.049),
-            (-.069,.05),(-.036,.046),(-.02,.035)]])
+        w = .90 if self.small else 1
+        self.hinge(upper,lower,.036*w)
+        self.loft(upper,'Shell',[(y,w*x,w*z) for y,x,z in [
+            (-.286,.030,.031),(-.282,.038,.039),(-.271,.039,.041),
+            (-.196,.047,.050),(-.137,.050,.054),(-.075,.048,.049)]],16)
+        self.loft(lower,'Shell',[(y,w*x,w*z) for y,x,z in [
+            (-.261,.023,.022),(-.258,.029,.026),(-.245,.030,.027),
+            (-.128,.038,.036),(-.073,.044,.043),(-.045,.042,.041),
+            (-.039,.039,.038),(-.036,.029,.029)]],16)
+        self.sleeve(side,s)
+        if s>0:
+            # Terry sweatband and stitched team stripe on the racket arm.
+            self.loft(lower,lambda i,j: 'Kit' if i==2 else 'Chalk',
+                      [(y,x*w,z*w) for y,x,z in [(-.253,.030,.026),(-.25,.035,.031),
+                       (-.244,.036,.031),(-.24,.036,.031),(-.213,.037,.033),
+                       (-.21,.036,.032),(-.208,.031,.027)]],16)
+        self.loft(lower,'Joint',[(-.284,.019,.019),(-.269,.024,.023),
+                                (-.266,.026,.025),(-.252,.023,.021)],14)
+        # Keep the racket socket centred in the curled fingers.
+        self.oval(hand,'Joint',(0,0,-.005),(.027*w,.026*w,.031),12)
         if s > 0:
-            self.loft(lower,lambda i,j: ('Lining','Kit','Chalk','Kit','Lining')[i],[
-                (-.251,.033,.033),(-.24,.037,.036),(-.215,.04,.039),
-                (-.205,.04,.039),(-.188,.041,.04),(-.185,.04,.039)])
-        self.oval(hand,'Joint',(0,0,0),(.035,.034,.035))
-        if s > 0:
-            self.oval(hand,'Shell',(.009,0,-.044),(.032,.048,.04))
+            self.oval(hand,'Shell',(.009,0,-.042),(.027,.043,.038),14)
             for i in range(4):
-                self.oval(hand,'Shell',(.003,.031-.021*i,-.075),(.032,.012,.016),12)
-            self.oval(hand,'Joint',(-.022,.022,-.062),(.014,.031,.016),12,(45,0,-23))
+                self.oval(hand,'Joint',(.003,.030-.019*i,-.075),(.029-i*.001,.0105,.014),10)
+            self.oval(hand,'Shell',(-.020,.018,-.061),(.012,.031,.015),12,(44,0,-23))
         else:
-            self.oval(hand,'Shell',(0,0,-.046),(.023,.043,.055))
-            for i in range(4):
-                self.oval(hand,'Shell',(.009,.031-.02*i,-.11+.005*abs(i-1)),(.011,.011,.04),12,
-                          ((1.5-i)*4,-18-2*i,0))
-            self.oval(hand,'Shell',(.024,.021,-.056),(.013,.02,.036),12,(18,-25,0))
+            self.oval(hand,'Shell',(0,0,-.049),(.020*w,.039*w,.054),14)
+            for i,length in enumerate((.039,.043,.04,.033)):
+                center = (.009,(.028-.0185*i)*w,-.075-length)
+                finger = transform(center,-90+(1.5-i)*5,-15-i*2)
+                self.loft(hand,'Joint',[(-length,.007,.007*w),(-length+.006,.009,.009*w),
+                          (.002,.009,.009*w),(length-.006,.008,.008*w),
+                          (length,.006,.006*w),(length+.002,.003,.003*w)],10,at=finger)
+            self.oval(hand,'Shell',(.022,.022,-.060),(.011,.013,.036),10,(22,-27,0))
+
+    def short_length(self):
+        return .211 if self.small else .25
+
+    def shorts(self):
+        """Join both leg openings to the same seat and waistband.
+
+        Each top arc has eighteen outer edges and six along the inseam.
+        Share those six edges and compute normals before splitting the trim.
+        """
+        points, weights, faces = [], [], []
+        def vertex(p,bone='Hips',amount=0):
+            points.append(p)
+            weights.append((bone,amount))
+            return len(points)-1
+
+        def stitch(a,b,s,hem=False):
+            for i in range(len(b)-1):
+                quad = [a[i],b[i],b[i+1],a[i+1]]
+                mat = 'Lining'
+                if i in (8,9):
+                    mat = 'Kit'
+                elif i==7:
+                    mat = 'Chalk'
+                elif hem:
+                    mat = 'Trim'
+                faces.append((mat,quad if s>0 else quad[::-1]))
+
+        waist = []
+        for h,w,d,lift in [(-.064,.207,.128,.051),(-.026,.189,.125,.030),
+                           (.010,.174,.115,.013),(.056,.162,.106,0)]:
+            arc = []
+            for i in range(36):
+                x,z = sin(i*pi/18),cos(i*pi/18)
+                y = h + lift*x*x
+                arc.append(vertex(V((w*x,y,.008-d*z*(1+.14*x*x)))))
+            waist.append(arc)
+        crotch = [vertex(V((0,-.064-.049*sin(i*pi/6),.008+.126*cos(i*pi/6))))
+                  for i in range(1,6)]
+        hem = -self.short_length()
+        for side,s in SIDES:
+            upper = side+'UpperLeg'
+            leg = self.relative('Hips',upper)
+            axis = frame(leg.translation,leg.to_3x3().col[1],(0,0,1))
+            arcs = [[row[s*i] for i in range(19)] for row in waist]
+            seam = arcs[0]+crotch
+            last = None
+            for h,w,d,t in [(hem+.012,.068,.075,0),(hem,.093,.101,0),
+                            (hem+.006,.097,.106,0),
+                            (hem+.021,.098,.108,.01),(hem+.034,.102,.12,.25),
+                            (hem+.046,.102,.125,.52),(hem+.057,.10,.127,.8)]:
+                ring = []
+                for j in range(24):
+                    a = (j-3)*tau/24
+                    lift = .01*max(0,sin(a))**6
+                    p = axis @ V((s*w*sin(a),h+lift,-d*cos(a)))
+                    q = p.lerp(points[seam[j]],t)
+                    q.z -= .011*cos(a)*sin(pi*t)
+                    ring.append(vertex(q,upper,1-t))
+                if last:
+                    stitch(last,ring+[ring[0]],s,h==hem+.006)
+                last = ring+[ring[0]]
+            stitch(last,seam+[seam[0]],s)
+            for a,b in zip(arcs,arcs[1:]):
+                stitch(a,b,s)
+        normals = [V((0,0,0)) for p in points]
+        groups = defaultdict(list)
+        for mat,(a,b,c,d) in faces:
+            for i,j,k in ((a,b,c),(a,c,d)):
+                n = (points[j]-points[i]).cross(points[k]-points[i]).normalized()
+                for v in (i,j,k):
+                    normals[v] += n
+                    groups[mat].append(v)
+        for mat,indices in groups.items():
+            remap = {v:k for k,v in enumerate(dict.fromkeys(indices))}
+            self.append('Hips',mat,(points[v] for v in remap),
+                        (normals[v] for v in remap),(remap[v] for v in indices),
+                        (weights[v] for v in remap))
 
     def legs(self,side,s):
-        b = self.small
         upper,lower,foot,toe = (side+name for name in ('UpperLeg','LowerLeg','Foot','Toes'))
-        size = .95 if b else 1
-        self.loft(upper,'Shell',[(h,r*size,r*1.12*size) for h,r in [
-            (-.424,.042),(-.395,.06),(-.348,.068),(-.23,.084),
-            (-.135,.092),(-.065,.085),(-.041,.065)]])
-        hem = -.182 if b else -.255
+        w = .96 if self.small else 1
+        edge = .45-self.short_length()
+        self.hinge(upper,lower,.049*w)
+        self.loft(upper,'Shell',[(y-.45,x*w,z*w) for y,x,z in [
+            (.046,.037,.039),(.050,.051,.054),(.061,.054,.058),
+            (.127,.064,.069),(edge,.074,.08),(edge+.028,.062,.069)]],20)
+        self.target(upper,(s*.019*w,-.322,-.067*w),(s*.32,-.15,-.94),.020*w)
+        self.loft(lower,'Shell',[(y,x*w,z*w,d) for y,x,z,d in [
+            (-.398,.029,.031,.004),(-.315,.033,.037,.004),(-.245,.041,.046,.009),
+            (-.167,.054,.061,.013),(-.121,.054,.059,.010),(-.067,.048,.052,.002),
+            (-.054,.047,.051,0),(-.05,.038,.041,0)]],20)
+        # Mid-calf court socks, ribbed top and a single narrow team stripe.
+        top = -.272 if self.small else -.312
+        cuff = .041 if self.small else .037
+        self.loft(lower,lambda i,j: 'Kit' if i==4 else 'Lining' if i==6 else 'Chalk',[
+            (-.477,.034,.039),(-.434,.036,.04),(-.396,.033,.037,.003),
+            (top-.031,cuff,.043,.005),(top-.021,cuff+.001,.044,.005),
+            (top-.016,cuff+.001,.044,.005),(top-.004,cuff+.002,.045,.005),
+            (top,cuff+.001,.044,.005),(top+.001,cuff-.003,.04,.005)],16)
 
-        def shorts(i,j):
-            if i in (0,2):
-                return 'Kit'
-            if i == 1:
+        # Low-profile non-marking outsole, rounded toe, white upper and
+        # contrasting heel counter. The contact patch stays at -88 mm.
+        def shoe(i,a,p):
+            p.x *= 1+.22*abs(cos(a))-.12*cos(a) if cos(a)<0 else 1+.69*abs(cos(a))**2
+            if i < 6:
+                p.y += .009*max(0,cos(a))**13
+            if i > 7:
+                p.y -= .007*sin(a)**2
+            if 4<=i<=8:
+                p.z += .009*(i-6)*sin(a)**2
+        def panels(i,j):
+            if i<=1:
+                return 'Glass'
+            if i==2 and 9<=j<=18:
+                return 'Lining'
+            if i==2 and 2<=j<=25:
                 return 'Trim'
-            if j in ((4,5) if s > 0 else (14,15)) and i <= 4:
-                return 'Kit' if b else 'Chalk'
-            return 'Lining'
-
-        self.loft(upper,shorts,[
-            (hem,.089,.102),(hem+.008,.099,.111),(hem+.018,.099,.111),
-            (hem+.027,.1,.112),(-.102,.105,.122),(-.026,.103,.116),
-            (.032,.096,.105),(.067,.076,.09),(.094,.041,.051)])
-        self.oval(lower,'Joint',(0,0,0),(.061,.061,.061))
-        self.oval(lower,'Lining',(0,-.004,-.037),(.054,.058,.032))
-        self.loft(lower,'Shell',[(h,r*size,r*1.12*size,z) for h,r,z in [
-            (-.442,.032,0),(-.395,.036,.003),(-.325,.038,.005),
-            (-.215,.052,.011),(-.157,.062,.017),(-.088,.061,.012),
-            (-.047,.052,0),(-.026,.044,0)]])
-        top = -.139 if b else -.243
-        self.loft(lower,lambda i,j: ('Chalk','Chalk','Lining','Kit','Chalk','Trim')[i],[
-            (-.462,.04,.045),(-.328,.042,.049,.005),(top-.045,.064 if b else .052,.073 if b else .056,.011),
-            (top-.033,.064 if b else .054,.073 if b else .06,.011),(top-.022,.065 if b else .055,.074 if b else .061,.011),
-            (top-.013,.066 if b else .056,.075 if b else .062,.011),(top,.066 if b else .056,.075 if b else .062,.011)])
-        self.oval(foot,'Joint',(0,.003,0),(.044,.043,.048))
-        # Continuous outsole, reinforced heel, toe bumper, lacing bands.
-        self.loft(foot,lambda i,j: ('Lining','Lining','Chalk','Chalk','Trim','Lining','Kit','Kit','Kit','Lining','Lining')[i],[
-            (-.088,.05,.131,-.06),(-.084,.059,.142,-.06),(-.078,.062,.144,-.06),
-            (-.068,.063,.144,-.06),(-.055,.063,.145,-.06),(-.049,.062,.144,-.06),
-            (-.042,.061,.142,-.06),(-.029,.06,.137,-.06),(-.016,.055,.106,-.034),
-            (.016,.052,.072,.001),(.028,.052,.062,.002),(.031,.039,.046,.002)],24)
-        self.oval(toe,'Chalk',(0,.008,-.03),(.053,.017,.05),20,(10,0,0))
-        for k in range(3):
-            self.oval(foot,'Chalk',(0,.011-.009*k,-.076-.018*k),(.036,.005,.007),12,(8,-8*s,0))
+            if 5<=i<=7 and (11<=j<=16 or j in (i,27-i)):
+                return 'Kit'
+            if 5<=i<=7 and j in (i-1,28-i):
+                return 'Trim'
+            if i==9:
+                return 'Lining'
+            if 5<=i<=7 and j in (7,8,19,20):
+                return 'Lining'
+            return 'Chalk'
+        self.loft(foot,panels,[
+            (-.088,.045,.128,-.061),(-.085,.051,.14,-.063),
+            (-.08,.052,.141,-.063),(-.072,.053,.142,-.063),
+            (-.061,.053,.142,-.063),(-.056,.051,.140,-.063),
+            (-.04,.05,.134,-.061),(-.027,.047,.117,-.05),
+            (-.007,.045,.086,-.024),(.013,.044,.062,-.004),
+            (.02,.043,.054,.002),(.022,.036,.040,.002)],28,contour=shoe)
+        self.oval(toe,'Chalk',(0,.014,-.025),(.045,.012,.043),16,(12,0,0))
+        for k in range(4):
+            self.oval(foot,'Chalk',(0,.009-.009*k,-.072-.015*k),(.031,.0038,.0044),10,(5,-7*s,0))
 
     def build(self):
         self.torso()
-        self.helmet()
+        self.head()
+        self.shorts()
         for side,s in SIDES:
             self.arms(side,s)
             self.legs(side,s)
         self.palette.update(gear.materials)
         if self.small:
-            self.palette['Flame'] = self.palette['Trim']
+            self.palette['Flame'] = ('#21f2ee', .48, .01)
         for name,(xyz,ns,indices) in gear.racket().items():
             self.append('RacketSocket',name,xyz,ns,indices)
 
@@ -819,16 +1404,24 @@ def save(body, name):
         samples = []
         racket = []
         for pose in poses:
-            if clip in STROKES:
+            if clip in STROKES or clip in SWINGS:
                 racket.append([pose['RacketSocket'] @ V((0,y,0)) for y in (.462,.595)])
             samples.append(list(local_poses(pose,parents)))
         if racket:
-            # At 60 Hz the central differences at the string bed and tip
-            # must both peak on the same sample as the gameplay event.
-            hit = STROKES[clip][0]
-            speed = np.linalg.norm(np.gradient(np.array(racket), 1/FPS, axis=0), axis=2)
+            hit = STROKES[clip][0] if clip in STROKES else SWING_CONTACTS[clip]
+            velocity = np.gradient(np.array(racket), 1/FPS, axis=0)
+            speed = np.linalg.norm(velocity, axis=2)
             peaks = speed.argmax(axis=0)
-            assert np.all(peaks == hit), (name, clip, 'contact / peak frames', hit, peaks)
+            if clip in STROKES:
+                assert np.all(peaks == hit), (name, clip, 'contact / peak frames', hit, peaks)
+            elif not clip.endswith('Net'):
+                # A soft net shot brakes into the cork. Power strokes should
+                # reach peak bed speed within one 60 Hz sample of contact.
+                assert abs(peaks[0]-hit)<=1, (name, clip, hit, peaks)
+            if clip.endswith(('Lift','Clear')):
+                assert velocity[hit,0,1]>0, (name,clip,'missing upward stroke')
+            if clip.endswith(('Smash','Kill','Overhead')):
+                assert velocity[hit,0,1]<0, (name,clip,'missing downward stroke')
             print(name, clip, 'contact', racket[hit][0], 'centre / tip m/s', speed[hit])
         times = put(np.arange(len(samples))/FPS,'SCALAR',bounds=True)
         channels,samplers = [],[]

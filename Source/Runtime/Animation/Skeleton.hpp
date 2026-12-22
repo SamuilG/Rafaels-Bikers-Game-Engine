@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Animator.hpp"
+#include <functional>
 #include <memory>
 #include <optional>
 #include <unordered_map>
@@ -60,6 +61,10 @@ struct SkeletonInstance {
     std::optional<Animator> preview;
     bool previewPlaying = false;
     bool showSkeleton = false;
+
+    // Per-instance pose edits run after blending and IK, before joint limits
+    // and skinning. The callback receives current globals and edits local pose.
+    std::function<void(SkeletonInstance&, const glm::mat4&)> poseModifier;
 };
 
 // Placed on a single representative mesh for gameplay queries and events.

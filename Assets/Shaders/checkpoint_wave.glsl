@@ -2,10 +2,50 @@
 #define STEER_CHECKPOINT_WAVE
 
 const uint checkpointWaveDrawBit = 0x80000000u;
+const uint checkpointMarkerDrawBit = 0x40000000u;
+const uint checkpointParticleDrawBit = 0x20000000u;
 const float checkpointFullTurn = 6.28318530718;
 const float checkpointTearThreshold = 0.30;
 // Tilt the spiral so that it sweeps up the rider as well as around the bike.
 const vec3 checkpointAxis = vec3(0.0, 0.80, -0.60);
+
+// The pose and the loose flakes share one disturbed reflection. Long swells
+// run across the outline, with shorter counter-waves dying away first.
+// Use frozen coordinates so the crests stay continuous across material seams.
+vec3 checkpointRipplePhase(vec3 p, float age) {
+    float crossWave = dot(p.xz, vec2(2.6, -1.9));
+    float bend = sin(crossWave + p.y * 3.8 - age * 2.7);
+    return vec3(12.0 * p.y + 1.2 * bend + crossWave - 6.8 * age,
+                18.5 * p.y - 1.4 * bend - 0.7 * crossWave + 8.5 * age,
+                42.0 * p.y + 2.1 * bend + 1.6 * crossWave - 11.3 * age);
+}
+
+float checkpointChop(float age) {
+    return smoothstep(0.38, 1.05, age) * (1.0 - smoothstep(1.16, 3.02, age));
+}
+
+vec3 checkpointRipple(vec3 local, vec2 timing) {
+    float age = timing.x;
+    if (age >= 3.02 || age <= 0.30 || timing.y <= 0.0) return vec3(0);
+    vec3 phase = checkpointRipplePhase(local / timing.y, age);
+    vec3 waves = sin(phase);
+    waves.z *= 1.0 - smoothstep(1.10, 2.38, age);
+    vec2 drift = vec2(0.14, 0.094) * waves.x + vec2(-0.061, 0.10) * waves.y
+               + vec2(0.040, -0.021) * waves.z;
+    float bob = 0.026 * cos(phase.x) + 0.015 * waves.y;
+    return vec3(drift.x, bob, drift.y) * (timing.y * checkpointChop(age));
+}
+
+// Broad portions of the image resolve together as the water settles.
+float checkpointAssemblyOrder(vec3 local, float radius) {
+    vec3 p = local / max(0.1, radius);
+    return clamp(0.46 + 0.51 * p.y + 0.16 * sin(dot(p, vec3(3.6, 8.0, -2.1)))
+                 + 0.095 * cos(dot(p, vec3(-4.5, 16.0, 3.2))), 0.0, 1.0);
+}
+
+float checkpointArrival(float order) {
+    return 1.38 + 0.67 * order;
+}
 
 struct CheckpointSpiralPosition {
     float radius;
@@ -134,11 +174,12 @@ vec4 checkpointWaveSample(float radius, vec4 shape) {
 
 // xyz is the position used by both the material and motion passes. The last
 // component records the local tear before displacement for the material pass.
-vec4 displaceCheckpointVertex(vec3 world, vec4 centerAndRadius, vec4 shape) {
+vec4 displaceCheckpointVertex(vec3 world, vec4 centerAndRadius, vec4 shape, vec2 timing) {
     vec3 local = world - centerAndRadius.xyz;
     vec4 wave = checkpointWaveSample(centerAndRadius.w, shape);
     CheckpointSpiralPosition point = checkpointSpiralPosition(local);
     CheckpointMotion motion = checkpointMotion(local, point, wave);
-    return vec4(world + motion.pull + motion.jolt, checkpointTear(motion, shape.y));
+    return vec4(world + checkpointRipple(local, timing) + motion.pull + motion.jolt,
+                checkpointTear(motion, shape.y));
 }
 #endif

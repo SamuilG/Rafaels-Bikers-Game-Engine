@@ -33,6 +33,7 @@ layout( scalar, set = 0, binding = 0 ) uniform UScene
     vec4 directionalShadowRaster;
     vec4 checkpointCenterAndRadius;
     vec4 checkpointShape;
+    vec4 checkpointTiming; // x: seconds since placement, y: frozen pose radius
     layout(offset = 2208) vec4 occlusionTargetAndRadius;
     layout(offset = 2224) AtmosphereData atmosphere;
 } uScene;

@@ -6,6 +6,7 @@
 #include "deferred_screen_effects.glsl"
 
 #include "ddgi_sampling.glsl"
+#include "ddgi_surface.glsl"
 #include "ddgi_receivers.glsl"
 layout(std430, set = 0, binding = 2) readonly buffer ReceiverData { uvec4 receivers[]; };
 layout(set = 0, binding = 7) uniform samplerCube irradianceMap;
@@ -15,9 +16,8 @@ layout(set = 0, binding = 10) uniform sampler2D maskMap;
 layout(set = 0, binding = 11) uniform sampler2D albedo;
 layout(set = 0, binding = 12) uniform sampler2D emission;
 layout(set = 0, binding = 13) uniform sampler2D sceneColor;
-layout(set = 0, binding = 14) uniform sampler2D ssr;
-layout(set = 0, binding = 15) uniform sampler2D ssao;
-layout(set = 0, binding = 16) uniform sampler2D gMaterial;
+layout(set = 0, binding = 14) uniform sampler2D ssao;
+layout(set = 0, binding = 15) uniform sampler2D gMaterial;
 layout(location = 0) out vec4 color;
 
 // Reconstruct irradiance before applying full-resolution albedo and material
@@ -73,7 +73,7 @@ void main() {
         if (surface.r >= 0.0) {
             float metal = texelFetch(emission, pixel, 0).a;
             vec4 fresnel = pbrFresnelTerms(base.rgb, metal, pbrUnpackDielectric(surface.gba));
-            diffuse *= (1.0 - metal) * clamp(1.0 - fresnel.rgb, 0.0, 1.0);
+            diffuse = ddgiDiffuse(base.rgb, metal, fresnel);
             if (traceSky()) {
                 float NoV = clamp(dot(n, normalize(grid.eye.xyz - world)), 0.0001, 1.0);
                 skyResponse *= pbrDiffuseIblWeight(fresnel, metal, normalRoughness.a, NoV) * surface.r;
@@ -93,26 +93,15 @@ void main() {
         if (pc.flags.z != 0u) local += emitterLight(pixel, p.w, n);
         indirect = local * diffuse * base.a * grid.settings.w;
         if (traceSky()) {
-            // Keep the first sweep on IBL. A per-corner hand-off alone leaves
-            // dark islands at the first few probes the scheduler happens to visit.
-            float progress = float(grid.work.z) + float(grid.work.x + grid.revision.z) / float(gridSize());
-            float weight = grid.sky.x * coverage * smoothstep(1.0, 2.0, progress);
-            vec3 gain = skyResponse * base.a * grid.environment.x * grid.environment.y;
-            skyIndirect = sky.rgb * (grid.sky.y * weight) * gain;
+            vec3 fallback;
+            skyIndirect = ddgiDiffuseSky(n, sky, coverage, skyResponse, base.a, irradianceMap, isolated, fallback);
             visibility = sky.a * coverage;
-            // The fallback is the remainder of the same diffuse lobe. Never
-            // substitute IBL simply because a covered surface has zero light.
-            if (!isolated && weight < 1.0) {
-                vec3 direction = environmentDirection(n, grid.environment.w);
-                vec3 fallback = environmentColor(textureLod(irradianceMap, direction, 0.0).rgb, grid.tint);
-                color.rgb += fallback * gain * (1.0 - weight);
-            }
+            color.rgb += fallback;
         }
     }
     vec3 hdr = indirect + skyIndirect;
     if (!isolated) {
-        hdr = indirect + applyDeferredScreenEffects(color.rgb + skyIndirect,
-            texelFetch(ssr, pixel, 0).rgb, texelFetch(ssao, pixel, 0).r);
+        hdr = indirect + applyDeferredScreenEffects(color.rgb + skyIndirect, vec3(0), texelFetch(ssao, pixel, 0).r);
     } else if (pc.flags.x == 2u) hdr = skyIndirect;
     else if (pc.flags.x == 3u) hdr = vec3(visibility);
     color.rgb = clamp(hdr, 0.0, 65504.0);

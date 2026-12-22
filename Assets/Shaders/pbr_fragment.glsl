@@ -155,9 +155,10 @@ float cameraOcclusionCoverage()
     return coverage + (2.0 * noise - 1.0) * 0.85 * coverage * (1.0 - coverage);
 }
 
-float checkpointSurfaceCoverage(vec4 frozen)
+float checkpointSurfaceCoverage(vec4 frozen, inout vec3 emissive)
 {
-    if (frozen.w <= checkpointTearThreshold) return 1.0;
+    bool placing = uScene.checkpointShape.z < 1.0;
+    if (!placing && frozen.w <= checkpointTearThreshold) return 1.0;
     // Split each skewed cell into six tetrahedra by sorting its fractional
     // coordinates. Each chip keeps the same threshold as the surface stretches.
     vec3 p = frozen.xyz * 20.0;
@@ -167,8 +168,64 @@ float checkpointSurfaceCoverage(vec4 frozen)
     vec3 cell = 3.0 * floor(p) + order - order.zxy;
     vec3 h = fract(cell * vec3(0.1031, 0.1030, 0.0973));
     h += dot(h, h.yzx + 33.33);
-    float threshold = checkpointTearThreshold + 2.15 * fract((h.x + h.y) * h.z);
-    return 1.0 - smoothstep(threshold, threshold + 0.16, frozen.w);
+    float chip = fract((h.x + h.y) * h.z);
+    float threshold = checkpointTearThreshold + 2.15 * chip;
+    float coverage = 1.0 - smoothstep(threshold, threshold + 0.16, frozen.w);
+    if (placing) {
+        // Reveal patches of the disturbed image under the returning flakes.
+        // A moving silver glint fades with the waves, exposing the original material.
+        float t = uScene.checkpointTiming.x;
+        float radius = max(0.1, uScene.checkpointTiming.y);
+        float arrival = checkpointArrival(checkpointAssemblyOrder(frozen.xyz, radius));
+        float clarity = smoothstep(arrival - 0.27, arrival + 0.26, t);
+        vec3 phase = checkpointRipplePhase(frozen.xyz / radius, t);
+        float light = 0.68 * cos(phase.x) + 0.32 * sin(phase.y);
+        float crest = smoothstep(0.38, 0.96, light);
+        emissive += vec3(0.61, 0.85, 0.99) * checkpointChop(t) *
+                    (0.12 + 0.56 * crest + 0.26 * (1.0 - clarity));
+        coverage *= smoothstep(chip * 0.62, chip * 0.62 + 0.38, clarity);
+    }
+    return coverage;
+}
+
+// Two tapered segments: sky to the captured rider, then the remaining
+// filament travelling through the scattering silhouette to the contact.
+void drawCheckpointFilament()
+{
+    vec2 p = v2fTexCoord;
+    float t = uScene.checkpointTiming.x;
+    bool lower = v2fCheckpoint.x > 0.5;
+    vec2 strike = v2fCheckpoint.yz;
+    float travel = lower ? (t - strike.x) / (strike.y - strike.x) : t / strike.x;
+    float tail = travel - p.y;
+    float energy = smoothstep(-0.022, 0.010, tail) *
+        (1.0 - smoothstep(0.0, lower ? 0.19 : 0.72, tail));
+    // Let the outlines carry most of the light through the middle of the pose.
+    if (lower) energy *= 0.16 + 0.84 * smoothstep(0.48, 0.94, travel);
+    float x = abs(p.x);
+    float pixel = min(0.65, fwidth(p.x));
+    float line = 1.0 - smoothstep(0.025, 0.082 + pixel * 0.64, x);
+    float glow = exp(-4.4 * x);
+    float sinceHit = t - (lower ? strike.y : strike.x);
+    float impact = exp(-7.0 * length(vec2(p.x, (1.0 - p.y) * 18.0)))
+        * smoothstep(-0.012, 0.0, sinceHit) * (1.0 - smoothstep(0.0, 0.14, sinceHit));
+    float light = (line + 0.36 * glow) * energy + impact;
+    if (light < 0.045) discard;
+    vec3 color = vec3(1.0, 1.025, 1.065) * (0.56 + 6.5 * light);
+#ifdef PBR_GBUFFER
+    oGAlbedo = vec4(0, 0, 0, 1);
+    oGNormal = vec4(v2fNormal, 1.0);
+    oGEmissive = vec4(color, 0.0);
+    oGMaterial = vec4(1, 0, 0, 0);
+#else
+    oColor = vec4(kLdrOutput ? linearToSrgb(toneMapAces(color)) : color, 1.0);
+    oSceneMask = vec4(1, 0, 0, 1);
+#ifdef PBR_TRANSPARENT
+    oReactive = 1.0;
+#else
+    oNormal = vec4(v2fNormal, 1.0);
+#endif
+#endif
 }
 
 vec3 getNormalFromMap(vec2 uv, out float normalMapVariance, out float footprintSquared)
@@ -213,6 +270,10 @@ vec3 getNormalFromMap(vec2 uv, out float normalMapVariance, out float footprintS
 
 void main()
 {
+    if ((pc.drawFlags & checkpointMarkerDrawBit) != 0u) {
+        drawCheckpointFilament();
+        return;
+    }
     // --- 1. 材质属性采样 ---
     vec2 uv = v2fTexCoord;
     mat3 frame;
@@ -229,6 +290,12 @@ void main()
 
     vec3 emissive = texture(uTexEmissive, uv).rgb * pc.emissiveFactor.rgb;
     emissive *= uMaterial.strengths.z;
+    if ((pc.drawFlags & checkpointParticleDrawBit) != 0u && uScene.checkpointShape.z < 1.0) {
+        vec3 b = v2fCheckpoint.xyz;
+        vec3 pixels = b / max(fwidth(b), vec3(0.0001));
+        float rim = 1.0 - smoothstep(0.025, 0.58, min(pixels.x, min(pixels.y, pixels.z)));
+        emissive += vec3(0.93, 0.97, 1.0) * (0.075 + rim) * v2fCheckpoint.w;
+    }
 
     // --- ORM 贴图解析 ---
     vec4 pbrSample = texture(uTexRoughness, uv);
@@ -291,7 +358,7 @@ void main()
 
     float coverage = cameraOcclusionCoverage() * clamp(v2fCoverage, 0.0, 1.0);
     if ((pc.drawFlags & checkpointWaveDrawBit) != 0u)
-        coverage *= checkpointSurfaceCoverage(v2fCheckpoint);
+        coverage *= checkpointSurfaceCoverage(v2fCheckpoint, emissive);
     if (uMaterial.volume.w > 0.0) {
         float range = distance(uScene.cameraPos.xyz, v2fPos) / uMaterial.volume.w;
         // Dim luminous details before dithering their silhouettes to avoid bright speckles.

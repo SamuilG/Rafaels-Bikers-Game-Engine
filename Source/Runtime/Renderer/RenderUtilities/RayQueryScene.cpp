@@ -169,7 +169,7 @@ struct Build {
             vkCmdBuildAccelerationStructuresKHR(cmd, count, infos.data(), ranges.data());
             // Protect scratch reuse and publish completed structures before
             // any dependent TLAS build or ray traversal on the same queue.
-            Barrier(cmd, kBuild, kRead | kWrite, kBuild | kCompute, kRead | kWrite);
+            Barrier(cmd, kBuild, kRead | kWrite, kBuild | kCompute | kFragment, kRead | kWrite);
         }
     }
 };

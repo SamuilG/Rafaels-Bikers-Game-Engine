@@ -13,7 +13,6 @@ layout(set = SSGI_SET, binding = 8) uniform sampler2D filteredIndirect;
 layout(set = SSGI_SET, binding = 9) uniform sampler2D albedo;
 layout(set = SSGI_SET, binding = 10) uniform sampler2D emissiveMetallic;
 layout(set = SSGI_SET, binding = 11) uniform sampler2D sceneColor;
-layout(set = SSGI_SET, binding = 12) uniform sampler2D ssr;
 layout(set = SSGI_SET, binding = 13) uniform sampler2D ssao;
 layout(set = SSGI_SET, binding = 14) uniform sampler2D gMaterial;
 layout(location = 0) out vec4 color;
@@ -94,8 +93,8 @@ void main() {
 
     float coverage = (ssgi.flags & 2u) != 0u ? clamp(color.a, 0.0, 1.0) : 1.0;
     if (coverage < 0.0001) return;
-    // Apply screen effects once to the same HDR terms as legacy deferred IBL.
+    // The completed, non-reflective HDR image is the source of the SSR trace.
     float ao = texelFetch(ssao, pixel, 0).r;
-    vec3 hdr = applyDeferredScreenEffects(color.rgb + sky, texelFetch(ssr, pixel, 0).rgb, ao);
+    vec3 hdr = applyDeferredScreenEffects(color.rgb + sky, vec3(0), ao);
     color.rgb = clamp(hdr + bounced, vec3(0.0), vec3(65504.0));
 }

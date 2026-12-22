@@ -95,6 +95,16 @@ static void ValidateDocuments() {
     bad([](Json& j) { j[kSceneRenderSettings]["clusterLodPixelError"] = 4.01; }, "accepted too large a cluster LOD error");
     bad([](Json& j) { j[kSceneRenderSettings]["hlodEnabled"] = 1; }, "accepted a non-boolean HLOD flag");
     bad([](Json& j) { j[kSceneRenderSettings]["hlodPixelError"] = 0.0; }, "accepted a zero HLOD threshold");
+    bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["mode"] = -1; }, "accepted negative reflection mode");
+    bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["mode"] = 3; }, "accepted unknown reflection mode");
+    bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["mode"] = 1.5; }, "accepted fractional reflection mode");
+    bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["halfResolution"] = 1; }, "accepted numeric reflection resolution flag");
+    bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["maxRoughness"] = 0.04; }, "accepted low reflection roughness");
+    bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["maxRoughness"] = 0.81; }, "accepted high reflection roughness");
+    bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["maxDistance"] = 0.99; }, "accepted low reflection distance");
+    bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["maxDistance"] = 501; }, "accepted high reflection distance");
+    bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["strength"] = -0.01; }, "accepted negative reflection strength");
+    bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["strength"] = 2.01; }, "accepted excessive reflection strength");
     bad([](Json& j) { j[kSceneRenderSettings]["ambientOcclusionMode"] = 2; }, "accepted an unknown AO mode");
     bad([](Json& j) { j[kSceneRenderSettings]["ssaoRadius"] = 0; }, "accepted an out-of-range SSAO radius");
     bad([](Json& j) { j[kSceneRenderSettings]["ssaoPower"] = 0.5; }, "accepted an out-of-range SSAO power");
@@ -203,6 +213,18 @@ static void ValidateDocuments() {
     Require(legacySettings && !legacySettings->ssgi.enabled &&
         legacySettings->ssgi.method == ScreenSpaceGiMethod::VisibilitySlices, "changed the default GI mode");
     Require(legacySettings->ddgi == DdgiSettings{} && !legacySettings->ddgi.enabled, "legacy scene activated DDGI");
+    Require(legacySettings->reflections == ReflectionSettings{} && legacySettings->reflections.mode == ReflectionMode::Ssr &&
+        !SerializeRenderSettings(*legacySettings).contains("reflections"), "legacy scene lost default SSR");
+    const auto hybrid = DeserializeRenderSettings({{"ssrEnabled", false}, {"reflections", {{"mode", 1}, {"debug", 2}}}});
+    Require(!hybrid.ssrEnabled && hybrid.reflections == ReflectionSettings{.mode = ReflectionMode::Hybrid} &&
+        DeserializeRenderSettings(SerializeRenderSettings(hybrid)) == hybrid,
+        "partial reflection settings lost the master switch or restored a transient view");
+    for (bool upper : {false, true}) {
+        const auto rt = DeserializeRenderSettings({{"reflections", {{"mode", 2},
+            {"maxRoughness", upper ? 0.8 : 0.05}, {"maxDistance", upper ? 500 : 1}, {"strength", upper ? 2 : 0}}}});
+        Require(rt.ssrEnabled && rt.reflections.mode == ReflectionMode::RayTraced &&
+            DeserializeRenderSettings(SerializeRenderSettings(rt)) == rt, "reflection parameter bounds failed to round trip");
+    }
     const auto partialDdgi = DeserializeRenderSettings({{"ddgi", {{"enabled", true}}}});
     Require(partialDdgi.ddgi == DdgiSettings{.enabled = true} && !partialDdgi.ssgi.enabled,
         "partial DDGI configuration lost defaults or changed the SSGI switch");
@@ -650,6 +672,8 @@ static void SaveRoundTrip() {
     settings.shadowMapResolution = 2048;
     settings.superResolution = SuperResolution::Dlaa;
     settings.environment.tint = {1.125f, 0.6f, 0.8f};
+    settings.reflections = {.mode = ReflectionMode::RayTraced, .halfResolution = false,
+        .maxRoughness = 0.6f, .maxDistance = 85.f, .strength = 1.25f};
     settings.ambientOcclusionMode = AmbientOcclusionMode::Gtao;
     settings.ssaoHalfResolution = false;
     settings.ssao = {.radius = 1.25f, .strength = 0.5f, .bias = 0.07f, .power = 6.0f};
@@ -671,6 +695,7 @@ static void SaveRoundTrip() {
         .adaptiveUpdates = false, .convergenceThreshold = 0.015f, .rapidRelight = false,
         .skyMode = DdgiSkyMode::Ddgi, .skyIntensity = 1.75f, .skyContribution = 0.65f, .skyRadianceClamp = 5.5f};
     auto diagnostics = settings;
+    diagnostics.reflections.debug = ReflectionDebug::Source;
     diagnostics.ddgi.showProbes = diagnostics.ddgi.showInactive = true;
     Require(diagnostics.ddgi.DebugView() == 1, "DDGI isolation did not select the indirect view");
     diagnostics.ddgi.skyOnly = true;
@@ -678,6 +703,8 @@ static void SaveRoundTrip() {
     diagnostics.ddgi.skyOcclusion = true;
     Require(diagnostics.ddgi.DebugView() == 3, "DDGI sky visibility did not select the occlusion view");
     const auto snapshot = SerializeRenderSettings(diagnostics);
+    Require(!snapshot.at("reflections").contains("debug") && DeserializeRenderSettings(snapshot).reflections == settings.reflections,
+        "reflection diagnostics must stay out of saved scenes");
     Require(!snapshot.at("ddgi").contains("showProbes") && !snapshot.at("ddgi").contains("showInactive") &&
         !snapshot.at("ddgi").contains("skyOnly") &&
         !snapshot.at("ddgi").contains("skyOcclusion") && DeserializeRenderSettings(snapshot).ddgi == settings.ddgi,

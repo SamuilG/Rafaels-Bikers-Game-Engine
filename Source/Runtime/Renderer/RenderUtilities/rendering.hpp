@@ -16,7 +16,7 @@
 #include "AoTraceParameters.hpp"
 #include "VolumetricLighting.hpp"
 #include "PortalShadowCache.hpp"
-namespace engine { struct RigidInstancing; class RayQueryScene; class DdgiRenderer; class SunGpuDraw; struct SunShadowStatistics; }
+namespace engine { struct RigidInstancing; class RayQueryScene; class DdgiRenderer; class SunGpuDraw; struct SunShadowStatistics; class RayReflections; }
 #include "../../Scene/PortalShardEmitter.hpp"
 #include "camera.hpp"
 #include "../../Rhi/vkobject.hpp"
@@ -102,12 +102,16 @@ struct SsaoPass {
 };
 
 struct CheckpointSurfacePass {
+	static constexpr glm::vec4 strike{0.14f, 0.62f, 0.0f, 0.0f}; // Crown and road contact times.
 	std::span<const engine::CheckpointSurfaceParticle> particles;
 	bool upload;
 	VkBuffer buffer;
 	VkPipeline pipeline;
 	VkPipelineLayout layout;
 	VkDescriptorSet descriptor;
+	glm::vec4 crownAndHeight; // Local crown, distance down to wheels. w is zero after placement.
+	glm::vec3 groundOffset;
+	glm::vec3 groundNormal;
 };
 
 struct VolumetricLightingFrame {
@@ -168,21 +172,26 @@ struct PortalNestedView {
 
 using PortalNestedViews = std::array<std::optional<PortalNestedView>, 2>;
 
-struct PortalWavePass {
+struct PortalGroundPass {
 	engine::PortalWaveVisual wave;
 	VkDescriptorSet descriptor;
-	VkImage maskImage;
-	VkImage sceneCopy;
-	VkPipeline groundPipeline;
-	VkPipelineLayout groundLayout;
 	VkBuffer groundBuffer;
 	VkBuffer groundMaterialBuffer;
-	std::array<VkDescriptorSet, 4> portalDescriptors;
-	VkPipeline surfacePipeline;
 	float groundSpacing = 0.0f;
 	std::span<const float> groundUpload;
 	std::span<const glsl::PortalGroundMaterialMapping> groundMaterialUpload;
 	std::span<const PortalGroundDraw> groundDraws;
+};
+
+struct PortalWavePass {
+	PortalGroundPass crossing;
+	PortalGroundPass checkpoint;
+	VkImage maskImage;
+	VkImage sceneCopy;
+	VkPipeline groundPipeline;
+	VkPipelineLayout groundLayout;
+	std::array<VkDescriptorSet, 4> portalDescriptors;
+	VkPipeline surfacePipeline;
 	VkImage portalSceneCopy = VK_NULL_HANDLE;
 	// Camera post reuses binding 3 for the previous aperture instead of refraction.
 	VkDescriptorSet cameraDescriptor = VK_NULL_HANDLE;
@@ -350,7 +359,8 @@ void record_commands(
 	const engine::RigidInstancing* aInstancing = nullptr,
 	engine::RayQueryScene* aRayQuery = nullptr,
 	engine::DdgiRenderer* aDdgi = nullptr,
-	engine::UiRecording* aUi = nullptr
+	engine::UiRecording* aUi = nullptr,
+	engine::RayReflections* aReflections = nullptr
 );
 
 

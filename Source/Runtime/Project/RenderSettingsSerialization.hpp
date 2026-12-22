@@ -122,6 +122,15 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
     root.Boolean("giEnabled", settings.giEnabled);
     root.Boolean("bloomEnabled", settings.bloomEnabled);
     root.Boolean("ssrEnabled", settings.ssrEnabled);
+    if (const auto reflections = root.Object("reflections")) {
+        using R = ReflectionSettings;
+        auto& r = settings.reflections;
+        reflections->Choice("mode", r.mode, ReflectionMode::RayTraced);
+        reflections->Boolean("halfResolution", r.halfResolution);
+        reflections->Number("maxRoughness", r.maxRoughness, R::kMinRoughness, R::kMaxRoughness);
+        reflections->Number("maxDistance", r.maxDistance, R::kMinDistance, R::kMaxDistance);
+        reflections->Number("strength", r.strength, 0.f, R::kMaxStrength);
+    }
     root.Boolean("ssaoEnabled", settings.ssaoEnabled);
     root.Choice("ambientOcclusionMode", settings.ambientOcclusionMode, AmbientOcclusionMode::Gtao);
     root.Boolean("ssaoHalfResolution", settings.ssaoHalfResolution);
@@ -377,6 +386,15 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
             {"gaussianScanTemplate", static_cast<std::uint32_t>(scanner.gaussianScanTemplate)},
             {"gaussianCenterDensity", scanner.gaussianCenterDensity}}}
     };
+    auto reflections = settings.reflections;
+    reflections.debug = ReflectionDebug::Off;
+    if (reflections != ReflectionSettings{}) {
+        value["reflections"] = {
+            {"mode", static_cast<std::uint32_t>(reflections.mode)}, {"halfResolution", reflections.halfResolution},
+            {"maxRoughness", reflections.maxRoughness}, {"maxDistance", reflections.maxDistance},
+            {"strength", reflections.strength}
+        };
+    }
     if (ddgi.viewBias != 0.0f) value["ddgi"]["viewBias"] = ddgi.viewBias;
     // Leave the original document shape unchanged for legacy environments.
     if (env.backgroundEv != 0.0f) value["environment"]["backgroundEv"] = env.backgroundEv;

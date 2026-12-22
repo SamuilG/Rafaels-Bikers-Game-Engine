@@ -7,6 +7,7 @@
 #include "../../Rhi/load.hpp"
 #include "../../Rhi/error.hpp"
 #include "../../Rhi/descriptors.hpp"
+#include "../../Rhi/synch.hpp"
 
 namespace {
 namespace lut = labut2;
@@ -55,6 +56,13 @@ void SceneComposition::Configure(const lut::VulkanWindow& window, const lut::All
         layoutInfo.pushConstantRangeCount = 1; layoutInfo.pPushConstantRanges = &push;
         VkPipelineLayout layout{}; Check(vkCreatePipelineLayout(window.device, &layoutInfo, nullptr, &layout), "Composition layout"); mLayout = lut::PipelineLayout(window.device, layout);
         mHdrEffects = CreateFullscreenEffectPipeline(window, layout, "Assets/Shaders/spirv/scene_effects.frag.spv", VK_FORMAT_R16G16B16A16_SFLOAT);
+        VkPipelineColorBlendAttachmentState add{};
+        add.blendEnable = VK_TRUE;
+        add.srcColorBlendFactor = add.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        add.colorBlendOp = VK_BLEND_OP_ADD;
+        constexpr auto rgb = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT;
+        mReflectionAdd = CreateFullscreenEffectPipeline(window, layout, "Assets/Shaders/spirv/reflection_add.frag.spv",
+            VK_FORMAT_R16G16B16A16_SFLOAT, rgb, 1, VK_FORMAT_UNDEFINED, &add);
         mSeed = CreateFullscreenEffectPipeline(window, layout, "Assets/Shaders/spirv/temporal_reactive.frag.spv", VK_FORMAT_R8_UNORM, VK_COLOR_COMPONENT_R_BIT);
         // Set 2 stays reserved for bones even on rigid draws. The background
         // belongs to a view, never to the shared glTF material set.
@@ -127,7 +135,8 @@ void SceneComposition::SetPortalView(uint32_t view, const ImageAndView& color,
 }
 void SceneComposition::Shutdown() {
     mPool = {}; mSets = {}; mHdrScratch = {}; for (auto& mask : mReactive) mask = {};
-    mHdrEffects = {}; mSeed = {}; mRigid = {}; mSkinned = {}; mLayout = {}; mSetLayout = {}; mSampler = {};
+    mHdrEffects = {}; mReflectionAdd = {}; mSeed = {}; mRigid = {}; mSkinned = {};
+    mLayout = {}; mSetLayout = {}; mSampler = {};
     mTransparencyLayout = {}; mBackgroundLayout = {}; mBackgroundSampler = {}; mHalfBackground = {};
     mFallbackSet = mFullSet = mHalfSet = VK_NULL_HANDLE;
     mAllocator = nullptr; mWindow = nullptr;
@@ -147,7 +156,7 @@ void SceneComposition::Fullscreen(VkCommandBuffer cmd, uint32_t view, VkPipeline
     vkCmdPushConstants(cmd, mLayout.handle, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float), &parameter);
     vkCmdDraw(cmd, 3, 1, 0, 0); vkCmdEndRendering(cmd);
 }
-void SceneComposition::ApplyHdrEffects(VkCommandBuffer cmd, bool backdrop, FrameGraph* frameGraph,
+void SceneComposition::ComposeLighting(VkCommandBuffer cmd, bool backdrop, FrameGraph* frameGraph,
     const ScreenSpaceGiFrame* gi, DdgiRenderer* ddgi) {
     FrameGraphCapture graph(frameGraph); using Access = FrameGraph::Access;
     graph.Image(mHdrScratch.image, "HDR screen-space composition", mExtent);
@@ -166,6 +175,32 @@ void SceneComposition::ApplyHdrEffects(VkCommandBuffer cmd, bool backdrop, Frame
     } else {
         Fullscreen(cmd, 0, mHdrEffects.handle, output, VK_ATTACHMENT_LOAD_OP_DONT_CARE, backdrop ? 1.f : 0.f);
     }
+}
+void SceneComposition::PublishLighting(VkCommandBuffer cmd) {
+    lut::image_barrier(cmd, mHdrScratch.image,
+        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+        VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+}
+void SceneComposition::AddReflections(VkCommandBuffer cmd, bool backdrop, FrameGraph* frameGraph) {
+    FrameGraphCapture graph(frameGraph);
+    graph.Pass("GI reflection correction", "Reflections");
+    graph.Viewport(mExtent);
+    for (const auto image : {mColors[0].image, mSceneMasks[0].image, mSsr.image, mSsao.image})
+        graph.Use(image, FrameGraph::Access::Sample);
+    graph.Use(mHdrScratch.image, FrameGraph::Access::LoadColor);
+    // Wait for the screen trace to finish sampling before adding its signed
+    // correction in place. The completed HDR image is also the glass background.
+    lut::image_barrier(cmd, mHdrScratch.image,
+        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+        VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+        VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    Fullscreen(cmd, 0, mReflectionAdd.handle, HdrScratch(), VK_ATTACHMENT_LOAD_OP_LOAD, backdrop ? 1.f : 0.f);
+}
+void SceneComposition::FinishHdrEffects(VkCommandBuffer cmd, FrameGraph* frameGraph) {
+    FrameGraphCapture graph(frameGraph); using Access = FrameGraph::Access;
     Barrier(cmd, mHdrScratch.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     Barrier(cmd, mColors[0].image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     graph.Pass("Copy HDR effects to scene", "Transfer"); graph.Use(mHdrScratch.image, Access::CopySource); graph.Use(mColors[0].image, Access::CopyDestination);

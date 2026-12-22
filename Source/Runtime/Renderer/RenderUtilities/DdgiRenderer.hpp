@@ -13,7 +13,7 @@ class FrameGraph;
 class DdgiRenderer {
 public:
     struct Inputs {
-        ImageAndView depth, normal, mask, albedo, emission, scene, ssr, ao, material;
+        ImageAndView depth, normal, mask, albedo, emission, scene, ao, material;
         VkImageView irradiance, skybox;
         VkSampler environmentSampler;
         AtmosphereData skySnapshot{}; // Published cube, which can lag the live sun.
@@ -27,6 +27,8 @@ public:
         const glsl::SceneUniform&, VkExtent2D, const Inputs&, std::span<const RayQueryGeometry>,
         const EngineModel&, std::span<const DdgiTexture>, DdgiStatus&);
     bool IndirectOnly() const;
+    // A read-only view of this slot's published atlas, grid and placement data.
+    std::array<VkDescriptorBufferInfo, 3> ReflectionProbes() const;
     void RecordProbes(VkCommandBuffer, const glm::mat4& viewProjection, FrameGraph*);
     void RecordComposite(VkCommandBuffer, const ImageAndView& output, bool backdrop, FrameGraph*);
 private:

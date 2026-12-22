@@ -79,7 +79,7 @@ struct Readback {
 static_assert(offsetof(Readback, drift) == sizeof(Counters));
 
 auto Images(const DdgiRenderer::Inputs& in) {
-    return std::array{in.depth, in.normal, in.mask, in.albedo, in.emission, in.scene, in.ssr, in.ao, in.material};
+    return std::array{in.depth, in.normal, in.mask, in.albedo, in.emission, in.scene, in.ao, in.material};
 }
 
 lut::Pipeline Compute(VkDevice device, VkPipelineLayout layout, const char* path) {
@@ -546,16 +546,16 @@ Pipelines::Pipelines(const lut::VulkanWindow& window, const lut::Allocator& allo
 
     constexpr auto cs = VK_SHADER_STAGE_COMPUTE_BIT;
     constexpr auto fs = VK_SHADER_STAGE_FRAGMENT_BIT;
-    std::array<VkDescriptorSetLayoutBinding, 19> entries{};
+    std::array<VkDescriptorSetLayoutBinding, 18> entries{};
     entries[0] = {0, kAs, 1, cs};
     for (std::uint32_t i = 1; i <= 5; ++i)
         entries[i] = {i, kStorage, 1, VkShaderStageFlags(i == 2 || i == 3 ? cs | fs : cs)};
     entries[6] = {6, kUniform, 1, cs | kGraphics};
     entries[7] = {7, kTexture, 1, cs | fs};
-    for (std::uint32_t i = 8; i < 17; ++i)
+    for (std::uint32_t i = 8; i < 16; ++i)
         entries[i] = {i, kTexture, 1, VkShaderStageFlags(i <= 9 ? cs | fs : fs)};
-    entries[17] = {17, kStorage, 1, cs | kGraphics};
-    entries[18] = {18, kTexture, 1, cs};
+    entries[16] = {17, kStorage, 1, cs | kGraphics};
+    entries[17] = {18, kTexture, 1, cs};
     VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     setInfo.bindingCount = static_cast<std::uint32_t>(entries.size());
     setInfo.pBindings = entries.data();
@@ -614,7 +614,7 @@ void Pipelines::Bind(VkDevice device, const Frame& frame, const RayQueryScene::I
     VkWriteDescriptorSetAccelerationStructureKHR top{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
     top.accelerationStructureCount = 1;
     top.pAccelerationStructures = &rays.world;
-    std::array<VkWriteDescriptorSet, 19> writes{};
+    std::array<VkWriteDescriptorSet, 18> writes{};
     for (std::uint32_t i = 0; i < writes.size(); ++i) {
         writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
         writes[i].dstSet = frame.set;
@@ -633,7 +633,7 @@ void Pipelines::Bind(VkDevice device, const Frame& frame, const RayQueryScene::I
         writes[i+1].pBufferInfo = &buffers[i];
     }
     const auto views = Images(inputs);
-    VkDescriptorImageInfo images[10]{};
+    VkDescriptorImageInfo images[9]{};
     images[0] = {inputs.environmentSampler, inputs.irradiance, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     for (std::size_t i = 0; i < views.size(); ++i)
         images[i+1] = {sampler.handle, views[i].view, i == 0
@@ -643,11 +643,13 @@ void Pipelines::Bind(VkDevice device, const Frame& frame, const RayQueryScene::I
         writes[i+7].pImageInfo = &images[i];
     }
     const VkDescriptorBufferInfo placementBuffer{frame.volume->placements.buffer, 0, VK_WHOLE_SIZE};
-    writes[17].descriptorType = kStorage;
-    writes[17].pBufferInfo = &placementBuffer;
+    writes[16].dstBinding = 17;
+    writes[16].descriptorType = kStorage;
+    writes[16].pBufferInfo = &placementBuffer;
     const VkDescriptorImageInfo sky{inputs.environmentSampler, inputs.skybox, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    writes[18].descriptorType = kTexture;
-    writes[18].pImageInfo = &sky;
+    writes[17].dstBinding = 18;
+    writes[17].descriptorType = kTexture;
+    writes[17].pImageInfo = &sky;
     vkUpdateDescriptorSets(device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
 }
 } // namespace
@@ -1006,6 +1008,13 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
 }
 
 bool DdgiRenderer::IndirectOnly() const { return mImpl->composite.flags.x != 0; }
+
+std::array<VkDescriptorBufferInfo, 3> DdgiRenderer::ReflectionProbes() const {
+    const auto& frame = mImpl->pipelines->frames[mImpl->slot];
+    return {{{frame.volume->probes.buffer, 0, VK_WHOLE_SIZE},
+             {frame.parameters.buffer, 0, sizeof(Parameters)},
+             {frame.volume->placements.buffer, 0, VK_WHOLE_SIZE}}};
+}
 
 void DdgiRenderer::RecordProbes(VkCommandBuffer cmd, const glm::mat4& viewProjection, FrameGraph* frameGraph) {
     auto& state = *mImpl;

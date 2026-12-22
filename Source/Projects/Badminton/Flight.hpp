@@ -7,7 +7,7 @@
 
 namespace badminton {
 
-enum class Shot { Clear, Drop, Drive, Smash, ShortServe, LongServe, NetShot, Lift };
+enum class Shot { Clear, Drop, Drive, Smash, ShortServe, LongServe, NetShot, Lift, NetKill, SpinNet, Precision };
 enum class Impact { None, Net, Floor };
 
 // SI units, +Y up. The particle is at the centre of the rounded cork.
@@ -62,7 +62,10 @@ inline Arc arc(Shot shot, double range) {
     case Shot::ShortServe: return { .72 + extra, .13};
     case Shot::LongServe:  return {4.60, .36};
     case Shot::NetShot:    return { .42, .075};
+    case Shot::SpinNet:    return { .34, .035};
     case Shot::Lift:       return {4.25, .24};
+    case Shot::NetKill:    return { .14 + extra, .045};
+    case Shot::Precision:  break; // direct velocity, never solved from a landing target
     }
     return {3.85, .28};
 }

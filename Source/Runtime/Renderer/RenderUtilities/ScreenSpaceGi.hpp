@@ -12,7 +12,7 @@ class SsrDepthHierarchy;
 class ScreenSpaceGi {
 public:
     struct Inputs {
-        ImageAndView depth, normal, bright, albedo, emissiveMetallic, motion, color, ssr, ssao, material;
+        ImageAndView depth, normal, bright, albedo, emissiveMetallic, motion, color, ssao, material;
         const SsrDepthHierarchy* hierarchy{};
         VkDescriptorSetLayout sceneLayout{};
     };

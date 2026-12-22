@@ -1076,7 +1076,7 @@ namespace engine {
                 }
                 else if (paused || (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_NoMouse) != 0) {
                     const char* message = paused ? "Simulation paused"
-                        : "Mouse captured - Shift+F1 / middle mouse to release";
+                        : "Mouse captured - Shift+F1 to release";
                     const ImVec2 labelPos(s_GameViewportPos.x + 10.0f, s_GameViewportPos.y + 10.0f);
                     const ImVec2 textSize = ImGui::CalcTextSize(message);
                     s_GameViewportDrawList->AddRectFilled(ImVec2(labelPos.x - 4, labelPos.y - 4),
@@ -2233,6 +2233,63 @@ namespace engine {
             static_cast<unsigned long long>(stats.blasBuilds), static_cast<unsigned long long>(stats.tlasBuilds));
     }
 
+    static void DrawReflectionSettings(RenderSettings& render, const EditorState& editor,
+        const RenderCapabilities& capabilities) {
+        using R = ReflectionSettings;
+        auto& settings = render.reflections;
+        ImGui::Checkbox(_SL("Reflections"), &render.ssrEnabled);
+        if (!render.ssrEnabled) {
+            settings.debug = ReflectionDebug::Off;
+            return;
+        }
+
+        const char* modes[] = {"SSR", _SL("Hybrid SSR + RT"), _SL("Ray Traced")};
+        static_assert(IM_ARRAYSIZE(modes) == static_cast<int>(ReflectionMode::RayTraced) + 1);
+        int mode = static_cast<int>(settings.mode);
+        ImGui::TextUnformatted(_SL("Reflection Mode"));
+        ImGui::SetNextItemWidth(-1.0f);
+        if (ImGui::Combo("##ReflectionMode", &mode, modes, IM_ARRAYSIZE(modes))) {
+            settings.mode = static_cast<ReflectionMode>(mode);
+            if (settings.mode == ReflectionMode::Ssr) settings.debug = ReflectionDebug::Off;
+        }
+        ImGui::SetItemTooltip("%s", _SL("Hybrid keeps screen-space hits and traces missing reflections. Ray Traced skips SSR."));
+        if (settings.mode == ReflectionMode::Ssr) return;
+
+        const auto& status = capabilities.reflections;
+        if (render.path != RenderPath::Deferred || !capabilities.rayQueryEnabled)
+            ImGui::TextWrapped("%s", _SL("Using SSR. Ray-traced reflections require Deferred rendering and Vulkan Ray Query."));
+        else if (editor.rayQueryView != RayQueryView::Off)
+            ImGui::TextWrapped("%s", _SL("Set Ray view to Off to see ray-traced reflections."));
+        else if (!status.message.empty())
+            ImGui::TextWrapped("%s", _SL(status.message.c_str()));
+        else if (status.active)
+            ImGui::TextDisabled("%s", _SL("Ray-traced reflections active"));
+
+        ImGui::PushID("ReflectionSettings");
+        ImGui::Checkbox(_SL("Half-resolution RT"), &settings.halfResolution);
+        ImGui::SetItemTooltip("%s", _SL("Trace at half width and height. SSR keeps its original resolution."));
+        ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.47f);
+        constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
+        numeric_edit::SliderFloat(_SL("Max roughness"), &settings.maxRoughness, R::kMinRoughness, R::kMaxRoughness, "%.2f", clamp);
+        ImGui::SetItemTooltip("%s", _SL("Skip reflection rays on surfaces rougher than this value."));
+        numeric_edit::SliderFloat(_SL("Ray distance"), &settings.maxDistance, R::kMinDistance, R::kMaxDistance, "%.1f", clamp);
+        ImGui::SetItemTooltip("%s", _SL("Maximum reflection ray length in scene units."));
+        numeric_edit::SliderFloat(_SL("Reflection strength"), &settings.strength, 0.f, R::kMaxStrength, "%.2f", clamp);
+        const char* views[] = {_SL("Off"), _SL("Reflection source"), _SL("RT hit distance")};
+        static_assert(IM_ARRAYSIZE(views) == static_cast<int>(ReflectionDebug::HitDistance) + 1);
+        int view = static_cast<int>(settings.debug);
+        ImGui::BeginDisabled(!status.active);
+        if (ImGui::Combo(_SL("Reflection debug"), &view, views, IM_ARRAYSIZE(views)))
+            settings.debug = static_cast<ReflectionDebug>(view);
+        ImGui::EndDisabled();
+        ImGui::PopItemWidth();
+        if (status.active && settings.debug == ReflectionDebug::Source)
+            ImGui::TextWrapped("%s", _SL("Cyan shows SSR, orange shows RT, blue shows IBL and black marks excluded pixels."));
+        if (status.active && settings.debug == ReflectionDebug::HitDistance)
+            ImGui::TextWrapped("%s", _SL("Yellow is near, blue is far. Only ray-traced hits are shown."));
+        ImGui::PopID();
+    }
+
     static void DrawScreenSpaceGiSettings(RenderSettings& render, const RenderOverrides& overrides) {
         using S = ScreenSpaceGiSettings;
         auto& gi = render.ssgi;
@@ -2549,7 +2606,7 @@ namespace engine {
             ImGui::EndDisabled();
             ImGui::EndDisabled();
             ImGui::SeparatorText("Rendering");
-            ImGui::Checkbox("Screen-space Reflections (SSR)", &render.ssrEnabled);
+            DrawReflectionSettings(render, editor, capabilities);
             ImGui::Checkbox(_SL("Ambient Occlusion (AO)"), &render.ssaoEnabled);
             ImGui::EndDisabled();
             ImGui::BeginDisabled(diagnosticsActive && activeRenderMode != view_mode::SSAO);
@@ -4064,7 +4121,7 @@ namespace engine {
             ImGui::TextUnformatted("W / E / R: translate / rotate / scale in viewport");
             ImGui::TextUnformatted("Q: select. F: frame selection. Ctrl+drag: snap.");
             ImGui::TextUnformatted("Scene toolbar: World/Local, snap steps, component Gizmos.");
-            ImGui::TextUnformatted("Click Game to capture mouse. Shift+F1 or middle mouse: release.");
+            ImGui::TextUnformatted("Click Game to capture mouse. Shift+F1 releases it. Middle mouse toggles capture unless used by the game.");
             ImGui::TextUnformatted("Drag models from Assets into the scene.");
             ImGui::TextUnformatted("Window: open panels. View: reset docking layout.");
             ImGui::EndMenu();

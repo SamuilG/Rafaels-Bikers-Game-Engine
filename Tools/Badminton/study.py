@@ -73,8 +73,15 @@ def install(model):
             anim = ob.animation_data
             swing = next(t.strips[0].action for t in anim.nla_tracks if t.name.startswith('Forehand'))
             ready = next(t.strips[0].action for t in anim.nla_tracks if t.name.startswith('Ready'))
+            # The runtime indexes GLB clips, while Blender names NLA tracks.
+            animator = model['animator']
+            states = {s['animIndex']:s['name'] for s in animator['states']}
+            contacts = {states[e['animIndex']]:round(scene.render.fps*e['time'])
+                        for e in animator['events'] if e['name']=='RacketContact'}
             for track in anim.nla_tracks:
                 action = track.strips[0].action
+                if track.name in contacts:
+                    action.pose_markers.new('RacketContact').frame = contacts[track.name]
                 action.name = name+' | '+track.name
                 action.use_fake_user = True
                 track.mute = True

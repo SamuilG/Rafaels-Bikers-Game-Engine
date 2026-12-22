@@ -143,8 +143,9 @@ namespace labut2
 			reads |= VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
 		}
 		if (usage & VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR) {
-			// Positions and indices also feed BLAS builds and compute hit shading.
-			stages |= VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+			// Device-address vertex streams feed BLAS, probe and reflection hits.
+			stages |= VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR |
+				VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
 			reads |= VK_ACCESS_2_SHADER_READ_BIT;
 		}
 		buffer_barrier(command, buffer.buffer, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,

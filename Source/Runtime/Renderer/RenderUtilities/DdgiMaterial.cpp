@@ -36,15 +36,16 @@ std::uint32_t AppendMap(std::vector<std::uint32_t>& dst, const EngineMaterial& m
     const auto* emission = lookup(mat.emissiveTexture);
     if (!base && !mr && !emission) return 0;
 
-    // One uvec2 per texel, shared by all instances of this material. Store
-    // factors separately so per-entity edits also affect textured surfaces.
+    // One uvec2 per texel. Pack glTF metallic (B) and roughness (G) into
+    // the spare alpha channels. Entity factors stay in the instance record.
     const auto first = dst.size() / 2;
     if (first > UINT32_MAX - kTexels) throw std::length_error("DDGI texture table too large");
     for (int i = 0; i < kTexels; ++i) {
         const std::uint32_t color = base ? base[i] : 0xffffffffu;
-        const std::uint32_t metal = mr ? (mr[i] >> 16) & 255u : 255u;
-        dst.push_back((color & 0xffffffu) | (metal << 24));
-        dst.push_back(emission ? emission[i] : 0xffffffffu);
+        const std::uint32_t orm = mr ? mr[i] : 0xffffffffu;
+        const std::uint32_t glow = emission ? emission[i] : 0xffffffffu;
+        dst.push_back((color & 0xffffffu) | (((orm >> 16) & 255u) << 24));
+        dst.push_back((glow & 0xffffffu) | (((orm >> 8) & 255u) << 24));
     }
     return static_cast<std::uint32_t>(first);
 }
@@ -256,6 +257,7 @@ DdgiMaterialData BuildDdgiMaterials(std::span<const RenderBatch* const> batches,
         const auto& source = model.materials[batch->materialIndex];
         const auto factors = SurfaceFactors(*batch, source);
         material.baseMetallic = glm::vec4(glm::vec3(factors.baseColorFactor), factors.metallicFactor);
+        material.roughness = factors.roughnessFactor;
         material.emission = glm::vec4(factors.emissiveFactor * factors.properties.emissiveStrength, 0.f);
         if (batch->meshIndex >= geometry.size()) continue;
         if (sampleEmitters && SampleEmitter(*batch, source, glm::vec3(material.emission)) &&

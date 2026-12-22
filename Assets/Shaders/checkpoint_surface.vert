@@ -15,6 +15,11 @@ layout(set = 0, binding = 0) uniform Scene {
     vec4 dustHistory[dustHistorySize];
 } scene;
 
+layout(push_constant) uniform SurfaceDraw {
+    mat4 transform;
+    layout(offset = 108) uint drawFlags;
+} pc;
+
 struct SurfaceParticle {
     vec4 aAndSize;
     vec4 bAndWeightB;
@@ -93,8 +98,107 @@ vec3 accumulatedPush(vec3 localAnchor, CheckpointSpiralPosition point, vec3 norm
     return shift * min(1.0, 0.52 / max(length(shift), 0.001));
 }
 
+const vec2 corners[3] = vec2[3](vec2(-0.75, -0.52), vec2(0.75, -0.38), vec2(-0.10, 0.91));
+
+void drawFilament() {
+    const vec2 quad[6] = vec2[6](vec2(-1,0), vec2(1,0), vec2(1,1),
+                                vec2(-1,0), vec2(1,1), vec2(-1,1));
+    vec2 p = quad[gl_VertexIndex % 6];
+    bool lower = gl_VertexIndex >= 6;
+    vec3 center = scene.waveCenterAndRadius.xyz;
+    float radius = scene.dustTiming.y;
+    vec3 head = center + pc.transform[0].xyz;
+    vec3 floorPoint = center + (pc.transform[1].w > 0.0 ? pc.transform[1].xyz : vec3(0, -pc.transform[0].w, 0));
+    vec3 from = lower ? head : head + vec3(0, 1.65 * radius, 0);
+    vec3 to = lower ? floorPoint : head;
+    vec3 side = cross(to - from, scene.cameraPosition.xyz - from);
+    side = dot(side, side) > 1e-8 ? normalize(side) : transpose(mat3(scene.view))[0];
+    v2fPos = mix(from, to, p.y) + side * p.x * radius * 0.058;
+    v2fNormal = normalize(scene.cameraPosition.xyz - v2fPos);
+    v2fTexCoord = p;
+    v2fCheckpoint = vec4(lower ? 1.0 : 0.0, pc.transform[2].xy, 0.0);
+    v2fCoverage = 1.0;
+    gl_Position = scene.viewProjection * vec4(v2fPos, 1.0);
+}
+
+// Each triangle first catches the descending white edge at its own height.
+// Its birth position, UV and final destination stay locked to the frozen pose.
+void drawPlacementChip(SurfaceParticle particle, uint chip, vec3 ab, vec3 ac, vec3 normal) {
+    uint key = uint(gl_InstanceIndex) * 151u + chip * 23u;
+    vec3 seed = vec3(particleRandom(key), particleRandom(key + 1u), particleRandom(key + 2u));
+    vec2 weights = vec2(particle.bAndWeightB.w, particle.cAndWeightC.w);
+    vec2 other = vec2(seed.x, 1.0 - seed.x) * sqrt(seed.y);
+    weights = mix(weights, other, chip == 0u ? 0.0 : 0.52);
+    vec3 local = particle.aAndSize.xyz + ab * weights.x + ac * weights.y;
+    float t = scene.dustTiming.x;
+    float radius = scene.dustTiming.y;
+    vec4 crown = pc.transform[0];
+    float down = clamp((crown.y - local.y) / max(crown.y + crown.w, 0.01), 0.0, 1.0);
+    vec2 strike = pc.transform[2].xy;
+    float sweep = mix(strike.x, strike.y - 0.024, down) + 0.024 * seed.x;
+    float arrival = checkpointArrival(checkpointAssemblyOrder(local, radius)) + (seed.x - 0.5) * 0.20;
+    float form = smoothstep(sweep - 0.025, sweep + 0.043, t);
+    float settle = smoothstep(arrival - 0.18, arrival + 0.53, t);
+    if (form <= 0.0 || settle >= 1.0) return;
+
+    // Disturb the silhouette sideways. Each patch shears into a fan of
+    // reflections, then slows into the same rolling surface as the mesh.
+    float release = smoothstep(sweep + 0.065, 0.97 + 0.14 * seed.x, t);
+    float gather = smoothstep(1.00 + 0.12 * seed.z, arrival + 0.29, t);
+    float spread = release * (1.0 - gather);
+    float angle = checkpointFullTurn * seed.y;
+    vec3 phase = checkpointRipplePhase(local / radius, t);
+    float swell = sin(phase.x);
+    float eddy = 0.78 * release + 0.38 * swell + 0.26 * sin(phase.y);
+    vec2 radial = local.xz / radius;
+    radial += vec2(cos(angle), sin(angle)) * (0.08 + 0.48 * seed.x);
+    radial /= max(0.02, length(radial));
+    vec2 flow = mat2(cos(eddy), sin(eddy), -sin(eddy), cos(eddy)) * radial;
+    // A sparse fringe travels farther. Keep most of the surface together
+    // so the rider can be read through the turbulent parts of the image.
+    float fringe = smoothstep(0.66, 0.96, seed.z);
+    float reach = 0.06 + 0.18 * seed.z + 1.07 * fringe;
+    vec3 pos = local + checkpointRipple(local, scene.dustTiming.xy);
+    pos.xz += spread * (radius * reach * flow - 0.56 * fringe * local.xz);
+    pos.y += spread * radius * (0.034 + 0.064 * cos(phase.x + seed.x) + 0.045 * sin(angle));
+    pos.y = max(pos.y, min(local.y, -crown.w + 0.013 * radius));
+    if (scene.waveShape.z > 0.0) {
+        vec4 wave = checkpointWaveSample(scene.waveCenterAndRadius.w, scene.waveShape);
+        CheckpointMotion motion = checkpointMotion(local, checkpointSpiralPosition(local), wave);
+        pos += gather * (motion.pull + motion.jolt);
+    }
+
+    vec3 right = transpose(mat3(scene.view))[0];
+    vec3 up = transpose(mat3(scene.view))[1];
+    // Keep slivers aligned with the surface until they have faded away.
+    float streak = smoothstep(sweep + 0.05, sweep + 0.38, t);
+    float spin = mix(angle - 3.14, 0.10 * swell + 0.055 * sin(phase.z), streak);
+    vec2 aspect = mix(vec2(1.0, 0.48 + 0.48 * seed.z), vec2(2.05 + seed.z, 0.26), streak);
+    vec2 corner = mat2(cos(spin), sin(spin), -sin(spin), cos(spin)) *
+                  (corners[gl_VertexIndex % 3] * aspect);
+    float size = particle.aAndSize.w * mix(0.75, 1.62, fract(3.0 * seed.x)) * mix(1.0, 0.70, streak);
+    size *= sqrt(form * (1.0 - settle));
+    vec3 world = scene.waveCenterAndRadius.xyz + pos;
+    v2fPos = world + size * (right * corner.x + up * corner.y);
+    v2fNormal = dot(scene.cameraPosition.xyz - world, normal) < 0.0 ? -normal : normal;
+    v2fTexCoord = particle.uvA + (particle.uvB - particle.uvA) * weights.x
+        + (particle.uvC - particle.uvA) * weights.y + corner * 0.004;
+
+    // Interpolate barycentric coordinates for a true per-triangle hairline.
+    float scan = 1.0 - smoothstep(0.025, 0.20, abs(t - sweep - 0.055));
+    float glint = smoothstep(0.34, 0.97, 0.68 * cos(phase.x) + 0.32 * sin(phase.y + seed.y));
+    float rim = 0.24 + 2.62 * scan + streak * (0.29 + 1.60 * glint + 0.45 * pow(seed.y, 4.0));
+    v2fCheckpoint = vec4(vec3(0), rim);
+    v2fCheckpoint[gl_VertexIndex % 3] = 1.0;
+    v2fCoverage = form * (1.0 - settle);
+    gl_Position = scene.viewProjection * vec4(v2fPos, 1.0);
+}
+
 void main() {
-    const vec2 corners[3] = vec2[3](vec2(-0.75, -0.52), vec2(0.75, -0.38), vec2(-0.10, 0.91));
+    if ((pc.drawFlags & checkpointMarkerDrawBit) != 0u) {
+        drawFilament();
+        return;
+    }
     // The first three chips detach together. The rest form a continuous
     // spray carried by the moving edge, only while the local fold is open.
     uint chip = uint(gl_VertexIndex) / 3u;
@@ -102,8 +206,7 @@ void main() {
     bool splinter = chip >= 3u;
     bool ambient = particleRandom(emitter + 8u) < 0.14;
     gl_Position = vec4(2.0, 0.0, 0.0, 1.0);
-    if (ambient && chip != 0u) return;
-    if (splinter && scene.waveShape.z <= 0.0) return;
+    if (chip < 12u && (scene.waveShape.z <= 0.0 || (ambient && chip != 0u))) return;
     SurfaceParticle particle = particles[gl_InstanceIndex];
     vec3 center = scene.waveCenterAndRadius.xyz;
     vec3 a = particle.aAndSize.xyz;
@@ -113,6 +216,10 @@ void main() {
     vec3 ac = c - a;
     vec3 face = cross(ab, ac);
     if (dot(face, face) < 1e-14) return;
+    if (chip >= 12u) {
+        drawPlacementChip(particle, chip - 12u, ab, ac, normalize(face));
+        return;
+    }
 
     float lifetime = ambient ? mix(1.26, 2.20, particleRandom(emitter))
         : mix(0.67, 1.23, particleRandom(emitter));
@@ -178,7 +285,7 @@ void main() {
     vec3 flight = pull * mix(0.58, 1.68, random.x);
     drift += release * flight * min(1.0, 0.54 * modelScale / max(length(flight), 0.001));
     vec3 push = splinter ? vec3(0.0) : accumulatedPush(localAnchor, point, normal, birth, lifetime);
-    v2fCoverage = fade * edge * (1.0 - smoothstep(0.74, 1.22, length(drift + push)));
+    v2fCoverage = scene.waveShape.z * fade * edge * (1.0 - smoothstep(0.74, 1.22, length(drift + push)));
     if (v2fCoverage <= 0.0) return;
 
     vec3 grainCenter = localAnchor + startOffset + drift + push;

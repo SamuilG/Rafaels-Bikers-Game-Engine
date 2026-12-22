@@ -75,7 +75,7 @@ public:
         const std::vector<RenderBatch>& opaque, const std::vector<RenderBatch>& skinned,
         const std::vector<glm::mat4>& bones, VkImageView currentColor, VkImageView depth,
         const glsl::CheckpointWaveParameters& checkpointWave = {}, VkImageView reactive = VK_NULL_HANDLE,
-        std::span<const EngineMaterial> materials = {}, bool portal = false);
+        std::span<const EngineMaterial> materials = {}, bool portal = false, glm::vec2 checkpointTiming = {});
     // Call once after Prepare on a retired frame slot. The ticket borrows
     // geometry until RecordMotion, Resolve or scope exit.
     struct MotionRecording {
@@ -107,7 +107,7 @@ private:
         glm::mat4 inverseViewProjection;
         glm::vec4 currentCameraPosition, previousCameraPosition;
         glsl::CheckpointWaveParameters checkpointWave;
-        glm::vec4 options; // Reactive mask is bound, reserved.
+        glm::vec4 options; // Reactive mask bound, checkpoint age and pose radius, reserved.
     };
     struct alignas(16) Object {
         glm::mat4 currentModel, previousModel;

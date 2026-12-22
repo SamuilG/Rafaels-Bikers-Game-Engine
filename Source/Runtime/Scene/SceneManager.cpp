@@ -709,6 +709,7 @@ namespace engine {
             }
             replica.rigid.push_back(frozen);
         }
+        glm::vec3 riderTop(0.0f, -std::numeric_limits<float>::max(), 0.0f);
         size_t unusedBoneCount = 0;
         std::unordered_map<uint32_t, uint32_t> frozenOffsets;
         for (const auto& batch : get_skinned_batches(nullptr, 0, unusedBoneCount)) {
@@ -739,6 +740,7 @@ namespace engine {
                 // point before using the pose for world-space distances.
                 const auto world = glm::vec3(frozen.transform * (posed.w > 1e-6f ? posed / posed.w : local));
                 includeBounds(world, world);
+                if (world.y > riderTop.y) riderTop = world;
                 posedPositions.push_back(world);
             }
             addMeshTriangles(mesh, frozen.materialIndex, [&](uint32_t vertex) { return posedPositions[vertex]; });
@@ -746,6 +748,13 @@ namespace engine {
         if (glm::all(glm::lessThanEqual(boundsMin, boundsMax))) {
             replica.origin = (boundsMin + boundsMax) * 0.5f;
             replica.radius = std::max(glm::length(boundsMax - boundsMin) * 0.5f, 0.5f);
+            // A rotated wheel's transformed bounding box can extend below the road.
+            float lowest = replica.origin.y;
+            for (const auto& face : surface)
+                lowest = std::min({lowest, face.a.y, face.b.y, face.c.y});
+            replica.bottomOffset = replica.origin.y - (surface.empty() ? boundsMin.y : lowest);
+            replica.crown = riderTop.y >= boundsMin.y ? riderTop - replica.origin
+                : glm::vec3(0.0f, boundsMax.y - replica.origin.y, 0.0f);
             // Geometry and pose are frozen now. Only the particle projection
             // needs the distance field, and it can use this owned snapshot
             // while the first frame of the checkpoint wave is displayed.

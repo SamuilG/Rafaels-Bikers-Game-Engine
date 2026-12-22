@@ -50,6 +50,10 @@ public:
     void Update(float dt) override { Step(dt, false); }
     void UpdateEditor(float dt) { Step(dt, true); }
     static void EvaluatePreview(SkeletonInstance& instance, const glm::mat4& world);
+    // Refresh globals after local edits and before solving a dependent chain.
+    // SolveChain leaves globals current. Neither operation advances playback.
+    static void RefreshGlobals(SkeletonInstance& instance);
+    static void SolveChain(SkeletonInstance& instance, const TwoBoneIK& chain, const glm::mat4& world);
     void set_scene_manager(SceneManager* sm) { mSceneManager = sm; }
     void SetEventSystem(EventSystem* events) { mEvents = events; }
 

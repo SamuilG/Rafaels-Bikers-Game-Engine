@@ -311,7 +311,7 @@ void TemporalAntiAliasing::Prepare(const lut::VulkanContext& context, const lut:
     const glm::mat4& vp, const glm::mat4& projection, const std::vector<RenderBatch>& opaque,
     const std::vector<RenderBatch>& skinned, const std::vector<glm::mat4>& bones, VkImageView color, VkImageView depth,
     const glsl::CheckpointWaveParameters& checkpointWave, VkImageView reactive,
-    std::span<const EngineMaterial> materials, bool portal) {
+    std::span<const EngineMaterial> materials, bool portal, glm::vec2 checkpointTiming) {
     auto& frame = mFrames.at(slot); frame.colorView = color; frame.draws.clear();
     frame.portal = portal;
     const auto count = opaque.size() + skinned.size();
@@ -354,7 +354,8 @@ void TemporalAntiAliasing::Prepare(const lut::VulkanContext& context, const lut:
     const auto extent = ActiveExtent();
     Uniform uniform{vp, mHistoryValid ? mPreviousViewProjection : vp, glm::inverse(projection),
         {std::clamp(mLastSettings.taaHistoryWeight, 0.0f, 0.98f), mHistoryValid ? 1.0f : 0.0f, float(extent.width), float(extent.height)},
-        glm::inverse(vp), glm::inverse(mLastView)[3], mPreviousCameraPosition, checkpointWave, {reactive ? 1.f : 0.f, 0, 0, 0}};
+        glm::inverse(vp), glm::inverse(mLastView)[3], mPreviousCameraPosition, checkpointWave,
+        {reactive ? 1.f : 0.f, checkpointTiming.x, checkpointTiming.y, 0.f}};
     upload(allocator, frame.uniform, &uniform, sizeof(uniform));
     upload(allocator, frame.objects, objects.data(), objects.size() * sizeof(Object));
     upload(allocator, frame.bones, packedBones.data(), packedBones.size() * sizeof(glm::mat4));

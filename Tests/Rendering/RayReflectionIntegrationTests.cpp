@@ -1,0 +1,592 @@
+#include "Applications/ApplicationPaths.hpp"
+#include "Runtime/Project/ProjectDescriptor.hpp"
+#include "Runtime/Project/SceneDocument.hpp"
+#include "Runtime/Renderer/RenderSystem.hpp"
+#include "Runtime/Renderer/RenderUtilities/DdgiMaterial.hpp"
+#include "Runtime/Scene/RenderBatch.hpp"
+#include "Runtime/Scene/model_loader/stb_image_write.h"
+#include "Runtime/UserState/UserState.hpp"
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <vector>
+
+using namespace engine;
+namespace fs = std::filesystem;
+
+static void Require(bool ok, const char* reason) {
+    if (!ok) throw std::runtime_error(reason);
+}
+static void Check(VkResult code, const char* reason) {
+    if (code != VK_SUCCESS) throw std::runtime_error(std::string(reason) + " (" + std::to_string(code) + ")");
+}
+
+// The hit shader reads metallic and roughness from separate high bytes.
+// Sharing image texels between instances must preserve their scalar overrides.
+static void CheckHitMaterials() {
+    EngineTexture tex;
+    tex.width = tex.height = 1;
+    tex.pixels = {128,255,0,255};
+    tex.space = ETextureSpace::srgb;
+    std::vector<DdgiTexture> maps{DownsampleDdgiTexture(tex)};
+    tex.pixels = {0,71,128,255};
+    tex.space = ETextureSpace::unorm;
+    maps.push_back(DownsampleDdgiTexture(tex));
+    EngineModel model;
+    auto& m = model.materials.emplace_back();
+    m.fromGltf = true;
+    m.roughnessFactor = .6f;
+    m.baseColorTexture = m.emissiveTexture = 0;
+    m.metalRoughTexture = 1;
+    m.emissiveFactor = {0,1,0,0};
+    m.imported.emissiveStrength = 3;
+    RayQueryGeometry geometry{};
+    geometry.texcoords = 128;
+    RenderBatch a{}, b{};
+    b.materialInstance = MakeMaterialInstance(m);
+    b.materialInstance->roughnessFactor = .35f;
+    b.materialInstance->properties.emissiveStrength = 2;
+    const RenderBatch* parts[]{&a,&b};
+    const auto table = BuildDdgiMaterials(parts, std::span{&geometry,1}, model, maps);
+    Require(table.materials.size() == 2 && table.materials[0].firstTexel == 1 &&
+        table.materials[1].firstTexel == 1 && table.texels.size() == 514 &&
+        table.texels[2] == 0x8000ff37u && table.texels[3] == 0x4700ff37u,
+        "Expected linear base/emission with packed metallic and roughness");
+    Require(table.materials[0].roughness == .6f && table.materials[1].roughness == .35f &&
+        table.materials[0].emission.g == 3 && table.materials[1].emission.g == 2,
+        "Hit records lost material instance overrides");
+}
+
+struct Capture {
+    glm::dvec3 center{}; // RGB8 mean over a patch on the mirror, well inside its reflected emitter.
+    std::vector<uint8_t> rgb;
+};
+
+static double MeanDelta(const Capture& a, const Capture& b) {
+    Require(a.rgb.size() == b.rgb.size() && !a.rgb.empty(), "Mismatched reflection images");
+    double sum = 0;
+    for (size_t i = 0; i < a.rgb.size(); ++i) sum += std::abs(int(a.rgb[i]) - int(b.rgb[i]));
+    return sum / a.rgb.size();
+}
+
+namespace engine {
+struct RayQueryTestAccess {
+    // Buffer diagnostics bypass the HDR composite. Read the final viewport
+    // in every mode and opt only this test's image into transfer source use.
+    static void EnableCapture(RenderSystem& renderer) {
+        renderer.WaitForGpuIdle();
+        renderer.mFinalScene = create_offscreen_buffer(renderer.mWindow, renderer.mAllocator,
+            renderer.mSceneOutputExtent, VK_IMAGE_USAGE_TRANSFER_SRC_BIT, renderer.mWindow.swapchainFormat);
+        const VkDescriptorImageInfo image{renderer.mDefaultSampler.handle, renderer.mFinalScene.view,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        const VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+            renderer.m_sceneViewportTexId, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &image};
+        vkUpdateDescriptorSets(renderer.mWindow.device, 1, &write, 0, nullptr);
+    }
+
+    static Capture Read(RenderSystem& renderer, const fs::path& path) {
+        const auto& window = renderer.mWindow;
+        const auto& allocator = renderer.mAllocator;
+        const auto size = renderer.mSceneOutputExtent;
+        const auto image = renderer.mFinalScene.image;
+        Require(size.width == 1280 && size.height == 720, "Unexpected reflection benchmark extent");
+        std::vector<uint8_t> pixels(size_t(size.width) * size.height * 4);
+        const size_t bytes = pixels.size();
+        auto dst = lut::create_buffer(allocator, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT);
+        auto pool = lut::create_command_pool(window);
+        auto cmd = lut::alloc_command_buffer(window, pool.handle);
+        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        Check(vkBeginCommandBuffer(cmd, &begin), "Begin readback");
+        constexpr auto sampled = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        constexpr auto src = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        constexpr VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        lut::image_barrier(cmd, image, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+            VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_MEMORY_READ_BIT, sampled,
+            VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, src, range);
+        VkBufferImageCopy copy{};
+        copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        copy.imageExtent = {size.width, size.height, 1};
+        vkCmdCopyImageToBuffer(cmd, image, src, dst.buffer, 1, &copy);
+        lut::buffer_barrier(cmd, dst.buffer, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+        lut::image_barrier(cmd, image, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, src,
+            VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT, sampled, range);
+        Check(vkEndCommandBuffer(cmd), "End readback");
+        VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        submit.commandBufferCount = 1;
+        submit.pCommandBuffers = &cmd;
+        Check(vkQueueSubmit(window.graphicsQueue, 1, &submit, VK_NULL_HANDLE), "Submit readback");
+        Check(vkQueueWaitIdle(window.graphicsQueue), "Finish readback");
+        Check(vmaCopyAllocationToMemory(allocator.allocator, dst.allocation, 0, pixels.data(), bytes), "Map readback");
+
+        Capture frame;
+        frame.rgb.resize(3 * (bytes/4));
+        const auto format = window.swapchainFormat;
+        const bool bgra = format == VK_FORMAT_B8G8R8A8_SRGB || format == VK_FORMAT_B8G8R8A8_UNORM;
+        Require(bgra || format == VK_FORMAT_R8G8B8A8_SRGB || format == VK_FORMAT_R8G8B8A8_UNORM,
+            "Unsupported viewport format");
+        for (size_t i = 0; i < bytes/4; ++i) {
+            frame.rgb[3*i] = pixels[4*i + (bgra ? 2 : 0)];
+            frame.rgb[3*i+1] = pixels[4*i+1];
+            frame.rgb[3*i+2] = pixels[4*i + (bgra ? 0 : 2)];
+        }
+        for (int y = -16; y < 16; ++y) for (int x = -16; x < 16; ++x) {
+            const size_t i = 3 * ((size.height/2 + y) * size.width + size.width/2 + x);
+            frame.center += glm::dvec3(frame.rgb[i], frame.rgb[i+1], frame.rgb[i+2]) / 1024.0;
+        }
+        std::ofstream file(path, std::ios::binary);
+        const auto write = [](void* user, void* data, int length) {
+            static_cast<std::ofstream*>(user)->write(static_cast<const char*>(data), length);
+        };
+        Require(stbi_write_png_to_func(write, &file, size.width, size.height, 3, frame.rgb.data(), 0) &&
+            file.good(), "Save reflection image");
+        return frame;
+    }
+
+    // Everything is attached only to the live test world. The plane faces
+    // the camera and the light is entirely behind the eye, so the G-buffer
+    // contains neither the source pixels nor any screen-space route to them.
+    struct Targets { flecs::entity mirror, card; };
+
+    static Targets AddTargets(RenderSystem& renderer, SceneManager& scene, const glm::mat4& camera,
+                              const std::string& name) {
+        EngineModel model;
+        model.materials.resize(3);
+        model.meshes.resize(3);
+        for (uint32_t i = 0; i < 3; ++i) {
+            auto& m = model.materials[i];
+            m.fromGltf = true;
+            m.metallicFactor = i == 2 ? 0.f : 1.f;
+            m.roughnessFactor = i == 0 ? .12f : i == 1 ? .22f : 1.f;
+            m.baseColorFactor = i == 2 ? glm::vec4(0, 0, 0, 1) : glm::vec4(.85f,.85f,.85f,1);
+            model.meshes[i].materialIndex = i;
+        }
+        const auto quad = [&](uint32_t slot, float facing) {
+            auto& mesh = model.meshes[slot];
+            for (auto p : {glm::vec2(-1,-1), glm::vec2(1,-1), glm::vec2(1,1), glm::vec2(-1,1)}) {
+                mesh.positions.emplace_back(p.x * facing, p.y, 0.f);
+                mesh.normals.emplace_back(0.f, 0.f, facing);
+                mesh.texcoords.push_back(p * .5f + .5f);
+            }
+            mesh.indices = {0,1,2,0,2,3};
+            mesh.localAabbMin = {-1,-1,0};
+            mesh.localAabbMax = {1,1,0};
+        };
+        quad(0, 1);
+        quad(2, -1);
+        auto& sphere = model.meshes[1];
+        constexpr uint32_t rows = 24, cols = 48;
+        for (uint32_t y = 0; y <= rows; ++y) for (uint32_t x = 0; x <= cols; ++x) {
+            const float u = float(x) / cols, v = float(y) / rows;
+            const float phi = 6.2831853f*u, theta = 3.14159265f*v;
+            const glm::vec3 n(std::sin(theta)*std::cos(phi), std::cos(theta), std::sin(theta)*std::sin(phi));
+            sphere.positions.push_back(n);
+            sphere.normals.push_back(n);
+            sphere.texcoords.emplace_back(u,v);
+            if (y < rows && x < cols) {
+                const uint32_t a = y*(cols+1)+x, b = a+cols+1;
+                if (y) sphere.indices.insert(sphere.indices.end(), {a,a+1,b});
+                if (y+1 < rows) sphere.indices.insert(sphere.indices.end(), {a+1,b+1,b});
+            }
+        }
+        sphere.localAabbMin = glm::vec3(-1);
+        sphere.localAabbMax = glm::vec3(1);
+
+        const auto asset = renderer.UploadModelAsset("@runtime/reflection-" + name, std::move(model));
+        scene.load_static_model(asset->model, asset->firstMesh, asset->firstMaterial, RenderLayer::Default);
+        auto add = [&](uint32_t i, glm::vec3 pos, glm::vec3 scale) {
+            const auto transform = glm::scale(glm::translate(camera, pos), scale);
+            auto e = scene.create_dynamic_entity(nullptr, asset->firstMesh+i, asset->firstMaterial+i, transform);
+            e.remove<DynamicObject>().add<StaticObject>().set<ModelAssetReference>({asset});
+            return e;
+        };
+        const float h = 1.6f * std::tan(.5f * glm::radians(renderer.RenderCameraState().cameraFov));
+        auto mirror = add(0, {-.32f*h,0,-1.6f}, {.82f*h,.54f*h,1});
+        add(1, {1.02f*h,-.14f*h,-1.6f}, glm::vec3(.39f*h));
+        auto light = add(2, {0,0,.35f}, {.82f*h,.36f*h,1});
+        const auto toEye = glm::inverse(camera) * light.get<WorldTransform>().matrix;
+        for (auto p : asset->model.meshes[2].positions)
+            Require((toEye*glm::vec4(p,1)).z > 0.f, "The test emitter is on screen");
+        return {mirror, light};
+    }
+};
+} // namespace engine
+
+static bool HasPass(const FrameGraph& graph, const char* name) {
+    return std::any_of(graph.passes.begin(), graph.passes.end(), [&](const auto& p) { return p.name == name; });
+}
+
+static void Measure(const FrameGraph& graph, const fs::path& output, const std::string& label, auto& tick) {
+    std::ofstream csv(output/(label+"-timings.csv"));
+    csv << "frame,ssr_ms,trace_ms,resolve_ms,gi_correction_ms,total_ms\n";
+    auto previous = graph.frame;
+    std::vector<double> times;
+    for (int i = 0; i < 72 && times.size() < 32; ++i) {
+        tick();
+        if (graph.frame == previous || graph.timingState != FrameGraph::TimingState::Ready) continue;
+        previous = graph.frame;
+        double ssr = 0, trace = 0, resolve = 0, correction = 0;
+        for (const auto& pass : graph.passes) {
+            const auto t = pass.gpu.milliseconds.value_or(0);
+            if (pass.name == "SSR" || pass.name.starts_with("SSR depth hierarchy")) ssr += t;
+            if (pass.name == "RT reflections trace") trace += t;
+            if (pass.name == "RT reflections resolve") resolve += t;
+            if (pass.name == "GI reflection correction") correction += t;
+        }
+        const double total = ssr + trace + resolve + correction;
+        if (total <= 0) continue;
+        times.push_back(total);
+        csv << previous << ',' << ssr << ',' << trace << ',' << resolve << ',' << correction << ',' << total << '\n';
+    }
+    if (times.empty()) {
+        std::cout << "GPU timestamps unavailable" << std::endl;
+        return;
+    }
+    std::sort(times.begin(), times.end());
+    std::cout << label << " n=" << times.size() << " median_ms="
+        << (times[times.size()/2] + times[(times.size()-1)/2])*.5
+        << " p95_ms=" << times[(times.size()*95-1)/100] << std::endl;
+}
+
+// Exercise the actual DDGI sky composite. The card reflects diffuse light only.
+// With specular IBL, sun and emission all at zero, the pure metal has no
+// other way to acquire a signal. Keep the hardware fallback test separate.
+static void CheckIndirectMetal(SceneManager& scene, UserState& state, const glm::mat4& camera,
+                               flecs::entity mirror, flecs::entity card, auto& capture, auto& tick) {
+    auto& render = state.render;
+    auto& rt = render.reflections;
+    auto& gi = render.ddgi;
+    rt = {};
+    render.environment.specularIntensity = 0.f;
+    render.environment.diffuseIntensity = 4.f;
+    render.bloomExposure = 4.5f;
+    render.ssgi.enabled = false;
+    gi.enabled = true;
+    gi.skyMode = DdgiSkyMode::Ddgi;
+    gi.skyContribution = 1.f;
+    gi.intensity = 0.f;
+    // Keep both receiver positions well inside the grid even in the large atrium.
+    gi.autoBounds = false;
+    gi.center = {camera[3].x, camera[3].y, camera[3].z};
+    gi.size = {12.f, 8.f, 12.f};
+    scene.get_world().each([](LightComponent& light) { light.intensity = 0; });
+
+    auto setSurface = [](flecs::entity e, glm::vec3 color, float metal) {
+        auto& mat = e.get_mut<MaterialComponent>().instance.emplace();
+        mat.baseColorFactor = glm::vec4(color, 1);
+        mat.metallicFactor = metal;
+        mat.roughnessFactor = 1.f - metal;
+        mat.emissiveFactor = glm::vec3(0.f);
+        e.modified<MaterialComponent>();
+    };
+    setSurface(mirror, glm::vec3(.85f), 1.f);
+    setSurface(card, {.85f,.45f,.12f}, 0.f);
+
+    auto pose = [&](flecs::entity e, glm::vec3 translation, float pitch, glm::vec3 scale) {
+        auto rotation = glm::rotate(glm::translate(camera, translation), glm::radians(pitch), glm::vec3(1,0,0));
+        auto matrix = glm::scale(rotation, scale);
+        e.set<LocalTransform>({matrix}).set<WorldTransform>({matrix});
+    };
+    // Aim the center mirror ray 30 degrees below the plane of the screen
+    // toward a horizontal card that is also directly visible to the camera.
+    pose(mirror, {0,0,-1.6f}, 60, {.95f,.85f,1});
+    pose(card, {0,-1.1f,-2.235f}, 90, {.9f,.72f,1});
+
+    auto check = [&](const std::string& label, ReflectionMode mode, bool screen) {
+        rt.mode = mode;
+        gi.skyIntensity = 0;
+        const auto dark = capture(label+"-dark");
+        gi.skyIntensity = 1;
+        const auto lit = capture(label, true);
+        Require(state.capabilities.ddgi.active && state.capabilities.ddgi.valid > 0,
+            "Indirect mirror has no valid DDGI probes");
+        Require(glm::length(dark.center) < 5, "Indirect mirror has a non-sky light source");
+        Require(glm::length(lit.center - dark.center) > 15, "Indirect light missing in pure metal reflection");
+        if (mode == ReflectionMode::Hybrid) {
+            rt.debug = ReflectionDebug::Source;
+            const auto source = capture(label+"-source");
+            rt.debug = ReflectionDebug::Off;
+            Require(screen ? source.center.b > source.center.r + 90 : source.center.r > source.center.b + 90,
+                "Hybrid mode did not use the expected reflection source");
+        }
+    };
+    for (int i=0; i<40; ++i) tick();
+    check("metal-ssr", ReflectionMode::Ssr, true);
+    check("metal-hybrid", ReflectionMode::Hybrid, true);
+    check("metal-rt", ReflectionMode::RayTraced, true);
+
+    // Now only a world-space ray can see the diffuse target.
+    pose(mirror, {0,0,-1.6f}, 0, {.95f,.75f,1});
+    pose(card, {0,0,.35f}, 0, {.9f,.52f,1});
+    for (int i=0; i<40; ++i) tick();
+    rt.mode = ReflectionMode::Ssr;
+    Require(glm::length(capture("metal-offscreen-ssr").center) < 5, "Offscreen card leaks into SSR");
+    check("metal-offscreen-hybrid", ReflectionMode::Hybrid, false);
+    check("metal-offscreen-rt", ReflectionMode::RayTraced, false);
+
+    // A real dark hit must still occlude the sky. With a nonzero environment
+    // the same mirror should revert to IBL only when the ray actually misses.
+    setSurface(card, glm::vec3(0), 1.f);
+    render.environment.specularIntensity = .5f;
+    for (auto mode : {ReflectionMode::Hybrid, ReflectionMode::RayTraced}) {
+        rt.mode = mode;
+        const std::string label = mode == ReflectionMode::Hybrid ? "black-hybrid" : "black-rt";
+        const auto black = capture(label);
+        rt.maxDistance = 1.f;
+        const auto miss = capture(label+"-miss");
+        rt.maxDistance = 40.f;
+        Require(glm::length(black.center) < 5 && glm::length(miss.center) > 25,
+            "A dark ray hit was treated as a miss or the miss lost specular IBL");
+    }
+    render.environment.specularIntensity = 0.f;
+    setSurface(card, {.85f,.45f,.12f}, 0.f);
+
+    // Replace sky light with a broad red panel to the right of the camera.
+    // It cannot be reflected directly into our patch. Only the diffuse
+    // card receiving local probe light can turn the center red.
+    render.environment.diffuseIntensity = 0;
+    gi.skyMode = DdgiSkyMode::LegacyIbl;
+    const auto side = glm::rotate(glm::translate(camera, glm::vec3(1.9f,.6f,-.9f)),
+        glm::radians(90.f), glm::vec3(0,1,0));
+    auto panel = scene.create_dynamic_entity(nullptr, card.get<MeshComponent>().meshIndex,
+        card.get<MaterialComponent>().materialIndex, glm::scale(side, glm::vec3(1.5f,1.5f,1)));
+    panel.remove<DynamicObject>().add<StaticObject>().set<ModelAssetReference>(card.get<ModelAssetReference>());
+    auto& material = panel.get_mut<MaterialComponent>().instance.emplace();
+    material.baseColorFactor = glm::vec4(0,0,0,1);
+    material.metallicFactor = 0;
+    material.emissiveFactor = glm::vec3(1,0,0);
+    material.properties.emissiveStrength = 6;
+    panel.modified<MaterialComponent>();
+    gi.intensity = 1;
+    auto bounce = [&](const std::string& label, ReflectionMode mode) {
+        rt.mode = mode;
+        const auto hit = capture(label);
+        Require(hit.center.r > 25 && hit.center.r > hit.center.b + 20,
+            "Local DDGI bounce did not reach the pure metal mirror");
+    };
+    for (int i=0; i<40; ++i) tick();
+    bounce("bounce-offscreen-rt", ReflectionMode::RayTraced);
+    pose(mirror, {0,0,-1.6f}, 60, {.95f,.85f,1});
+    pose(card, {0,-1.1f,-2.235f}, 90, {.9f,.72f,1});
+    for (int i=0; i<40; ++i) tick();
+    bounce("bounce-ssr", ReflectionMode::Ssr);
+    bounce("bounce-hybrid", ReflectionMode::Hybrid);
+    bounce("bounce-rt", ReflectionMode::RayTraced);
+    gi.intensity = 0;
+    Require(glm::length(capture("bounce-muted").center) < 5, "Direct emission leaked into the local bounce test");
+    std::cout << "PASS pure metal DDGI reflections for visible and offscreen targets" << std::endl;
+}
+
+static void CheckScene(RenderSystem& renderer, SceneManager& scene, UserState& state, const std::string& id,
+                       bool hardware, const fs::path& output) {
+    auto& render = state.render;
+    render.path = RenderPath::Deferred;
+    render.particlesEnabled = render.vsyncEnabled = render.taaEnabled = false;
+    render.superResolution = SuperResolution::Off;
+    render.volumetricLighting.enabled = render.eyeAdaptation.enabled = render.bloomEnabled = false;
+    render.bloomExposure = 1.f;
+    render.environment.ignoreSceneOverride = render.iblEnabled = true;
+    render.environment.specularIntensity = .12f;
+    render.ssaoEnabled = render.ssgi.enabled = render.ddgi.enabled = false;
+    render.ssrEnabled = true;
+    render.reflections = {};
+    auto& rt = render.reflections;
+    Require(rt.mode == ReflectionMode::Ssr, "Existing scenes must default to SSR");
+    state.editor.editorViewportGrid = state.editor.editorViewportBackdrop = false;
+    state.editor.editorViewportSkybox = true;
+    const glm::vec3 eye(-3.4663f, 5.7572f, -5.3805f);
+    const auto camera = glm::inverse(id == "main"
+        ? glm::lookAt(glm::vec3(-25.17f,5,-2.57f), glm::vec3(9.83f,3,-3.07f), glm::vec3(0,1,0))
+        : glm::lookAt(eye, eye + glm::vec3(.6053f,-.055f,-.794f), glm::vec3(0,1,0)));
+    const auto& graph = renderer.GetFrameGraph();
+    const auto& stats = state.capabilities.reflections;
+    auto tick = [&] {
+        glfwPollEvents();
+        renderer.BeginGameFrame();
+        scene.Update(0);
+        state.camera.RequestFree();
+        Require(state.camera.SetFreeTransform(camera), "Set camera");
+        renderer.Update(0);
+    };
+    auto capture = [&](const std::string& name, bool timed = false) {
+        for (int i=0; i<10; ++i) tick();
+        const bool active = hardware && render.ssrEnabled && rt.mode != ReflectionMode::Ssr;
+        if (active != stats.active) std::cerr << name << " " << stats.message << std::endl;
+        Require(stats.active == active && HasPass(graph, "RT reflections trace") == active &&
+            HasPass(graph, "RT reflections resolve") == active, "Unexpected RT reflection pass selection");
+        Require(HasPass(graph, "SSR") == (render.ssrEnabled && (!active || rt.mode == ReflectionMode::Hybrid)),
+            "Independent RT must skip SSR while hybrid and fallback modes keep it");
+        Require(state.capabilities.rayQuery.active == (active || state.capabilities.ddgi.active) &&
+            !HasPass(graph, "Ray Query trace"), "Reflections requested a separate diagnostic path");
+        for (const auto& warning : graph.warnings) std::cerr << warning << std::endl;
+        Require(graph.warnings.empty(), "Reflection frame graph warning");
+        const bool withGi = state.capabilities.ddgi.active || HasPass(graph, "SSGI upsample / HDR composition");
+        if (rt.debug == ReflectionDebug::Off) {
+            Require(HasPass(graph, "GI reflection correction") == (withGi && render.ssrEnabled),
+                "GI reflection correction did not obey the GI and reflection switches");
+            if (withGi && HasPass(graph, "SSR")) {
+                auto index = [&](const char* pass) {
+                    return std::find_if(graph.passes.begin(), graph.passes.end(),
+                        [&](const auto& p) { return p.name == pass; });
+                };
+                Require(index(state.capabilities.ddgi.active ? "DDGI composite" : "SSGI upsample / HDR composition") <
+                    index("SSR") && index("SSR") < index("GI reflection correction"),
+                    "Screen trace did not sample the current GI composite before reflection correction");
+            }
+        }
+        const std::string label = id + "-" + name;
+        if (timed && hardware) Measure(graph, output, label, tick);
+        auto image = RayQueryTestAccess::Read(renderer, output/(label+".png"));
+        std::cout << label << " center RGB8 " << image.center.r << " " << image.center.g << " " << image.center.b << std::endl;
+        return image;
+    };
+    for (int i=0; i<6; ++i) tick();
+    Require(state.capabilities.rayQueryEnabled == hardware, "Unexpected hardware support");
+    RayQueryTestAccess::EnableCapture(renderer);
+    std::cout << graph.profileContext.device << " 1280x720 " << id << std::endl;
+    const auto native = capture("ssr", true);
+    rt.mode = ReflectionMode::Hybrid;
+    const auto hybridScene = capture("hybrid", true);
+    rt.mode = ReflectionMode::RayTraced;
+    const auto rayScene = capture("rt", true);
+    if (!hardware) {
+        Require(!state.capabilities.rayQuery.bytes && MeanDelta(native, rayScene) < .5 &&
+            MeanDelta(native, hybridScene) < .5, "Unavailable ray queries did not fall back to SSR");
+    }
+
+    auto [mirror, light] = RayQueryTestAccess::AddTargets(renderer, scene, camera, id);
+    auto emit = [&](glm::vec3 color) {
+        auto& mat = light.get_mut<MaterialComponent>().instance.emplace();
+        mat.baseColorFactor = glm::vec4(0,0,0,1);
+        mat.metallicFactor = 0;
+        mat.emissiveFactor = color;
+        mat.properties.emissiveStrength = 4;
+        light.modified<MaterialComponent>();
+    };
+    rt.mode = ReflectionMode::Ssr;
+    emit({0,0,1});
+    const auto blueSsr = capture("mirror-ssr-blue");
+    emit({1,0,0});
+    const auto ssr = capture("mirror-ssr", true);
+    Require(MeanDelta(ssr, native) > 1, "Test mirror and sphere not visible in the raster pass");
+    Require(MeanDelta(ssr, blueSsr) < .2, "Offscreen emitter directly visible in SSR control");
+    rt.mode = ReflectionMode::Hybrid;
+    rt.halfResolution = true;
+    const auto hybrid = capture("mirror-hybrid-half", true);
+    rt.mode = ReflectionMode::RayTraced;
+    const auto half = capture("mirror-rt-half", true);
+    if (!hardware) {
+        rt.debug = ReflectionDebug::Source;
+        Require(MeanDelta(ssr, capture("no-device-debug")) < .5, "Inactive diagnostic replaced SSR fallback");
+        Require(MeanDelta(ssr, hybrid) < .5 && MeanDelta(ssr, half) < .5, "Fallback changed the mirror");
+        std::cout << "PASS " << id << " SSR fallback" << std::endl;
+        return;
+    }
+    rt.halfResolution = false;
+    const auto full = capture("mirror-rt-full", true);
+    const auto builds = state.capabilities.rayQuery.tlasBuilds;
+    emit({0,0,1});
+    const auto blue = capture("mirror-rt-blue");
+    Require(builds == state.capabilities.rayQuery.tlasBuilds, "An emission edit rebuilt the TLAS");
+    for (const auto* red : {&full, &half, &hybrid}) {
+        Require(red->center.r > red->center.b + 40 && red->center.r > ssr.center.r + 15,
+            "Missing reflected offscreen red light");
+    }
+    Require(blue.center.b > blue.center.r + 40 && blue.center.b > full.center.b + 40,
+        "Stale reflected emission after the blue edit");
+    Require(glm::length(half.center - full.center) < 12, "Half resolution changed mirror radiance");
+
+    rt.mode = ReflectionMode::Hybrid;
+    rt.debug = ReflectionDebug::Source;
+    auto source = capture("source");
+    Require(source.center.r > source.center.b + 35, "Ray source not marked on mirror");
+    rt.debug = ReflectionDebug::HitDistance;
+    auto distance = capture("distance");
+    Require(MeanDelta(source, distance) > .5 && glm::length(distance.center) > 1,
+        "Hit distance view has no independent output");
+    rt.debug = ReflectionDebug::Off;
+    rt.mode = ReflectionMode::RayTraced;
+    rt.maxDistance = 1.f; // The center emitter is 1.95 units from the mirror.
+    const auto shortRay = capture("short-ray");
+    rt.maxDistance = 40;
+    rt.maxRoughness = .05f;
+    const auto rough = capture("roughness-cutoff");
+    rt.maxRoughness = .45f;
+    rt.strength = 0;
+    const auto zero = capture("zero-strength");
+    rt.strength = 1;
+    render.ssrEnabled = false;
+    const auto off = capture("off");
+    for (const auto* fallback : {&shortRay, &rough, &zero}) {
+        Require(glm::length(fallback->center - off.center) < 4, "IBL fallback lost or multiplied the environment term");
+    }
+    render.ssrEnabled = true;
+    render.ddgi.enabled = true;
+    render.ddgi.skyMode = DdgiSkyMode::Ddgi;
+    const auto together = capture("ddgi");
+    Require(state.capabilities.ddgi.active && HasPass(graph, "DDGI composite") &&
+        together.center.b > together.center.r + 35, "DDGI suppressed the reflection");
+    render.ddgi.enabled = false;
+    render.ssgi.enabled = true;
+    render.ssgi.method = ScreenSpaceGiMethod::VisibilitySlices;
+    render.ssgi.indirectOnly = false;
+    const auto screenGi = capture("ssgi");
+    Require(HasPass(graph, "SSGI ray trace") && screenGi.center.b > screenGi.center.r + 35,
+        "SSGI suppressed the reflection");
+    render.ssgi.enabled = false;
+    rt.mode = ReflectionMode::Ssr;
+    Require(MeanDelta(blueSsr, capture("ssr-restored")) < .5, "Switching back changed SSR");
+    CheckIndirectMetal(scene, state, camera, mirror, light, capture, tick);
+    std::cout << "PASS " << id << " SSR, hybrid, ray reflections, GI and controls" << std::endl;
+}
+
+int main(int argc, char** argv) try {
+    const auto args = apps::CommandLinePaths(argc, argv);
+    const auto output = fs::absolute(args.at(1));
+    const bool hardware = args.at(2) == "hardware";
+    CheckHitMaterials();
+    apps::UseRepositoryAssets(args.front());
+    const auto project = ProjectDescriptor::Load("Projects/Sponza/Sponza.steerproj");
+    Require(project.scenes.at(0).id == "main" && project.scenes.at(2).id == "color-room",
+        "Expected Sponza levels 1 and 3");
+    fs::current_path(project.assetRoot.parent_path());
+    UserState state;
+    auto rendererState = state.Renderer();
+    auto sceneState = state.Scene();
+    SceneManager scene;
+    scene.SetState(&sceneState);
+    scene.Init();
+    bool running = true;
+    RenderSystem renderer(running, &scene);
+    renderer.SetState(&rendererState);
+    renderer.ConfigureHost(false, false, false);
+    renderer.SetSkyboxPath(SceneSkyboxPath(project.assetRoot, project.Scene("main").path));
+    renderer.Init();
+    ImGui::GetIO().IniFilename = nullptr;
+    auto window = renderer.GetGLFWWindow();
+    glfwSetWindowAttrib(window, GLFW_DECORATED, GLFW_FALSE);
+    glfwSetWindowSize(window, 1280, 720);
+    renderer.SetFrameGraphProfiling(true);
+    for (const std::string id : {"main", "color-room"}) {
+        if (id == "color-room") {
+            renderer.ClearSceneTransientResources();
+            scene.Shutdown();
+            scene.Init();
+            renderer.SetActiveScene(&scene, nullptr);
+        }
+        InstantiateSceneDocument(project.ReadScene(id), scene, renderer);
+        CheckScene(renderer, scene, state, id, hardware, output);
+        Require(running, "Renderer stopped");
+    }
+    renderer.Shutdown();
+    scene.Shutdown();
+    return 0;
+} catch (const std::exception& error) {
+    std::cerr << "FAIL " << error.what() << std::endl;
+    return 1;
+}

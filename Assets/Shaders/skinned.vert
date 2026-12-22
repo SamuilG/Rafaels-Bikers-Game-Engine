@@ -36,6 +36,7 @@ layout(scalar, set = 0, binding = 0) uniform UScene
     vec4      cascadeSplits;
     layout(offset = 1632) vec4 checkpointCenterAndRadius;
     vec4 checkpointShape;
+    vec4 checkpointTiming;
 } uScene;
 
 // Bone matrices SSBO (set = 2, binding = 0)
@@ -83,7 +84,8 @@ void main()
             finalMat = pc.transform;
             worldPos = finalMat * vec4(iPosition, 1.0);
         }
-        vec4 displaced = displaceCheckpointVertex(worldPos.xyz, uScene.checkpointCenterAndRadius, uScene.checkpointShape);
+        vec4 displaced = displaceCheckpointVertex(worldPos.xyz, uScene.checkpointCenterAndRadius,
+            uScene.checkpointShape, uScene.checkpointTiming.xy);
         v2fCheckpoint = vec4(worldPos.xyz - uScene.checkpointCenterAndRadius.xyz, displaced.w);
         worldPos.xyz = displaced.xyz;
     }

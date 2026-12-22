@@ -54,6 +54,9 @@ namespace engine {
         void ConfigureMouseCapture(bool allowed, std::optional<MouseCaptureRegion> region = {},
             MouseCaptureOwner owner = MouseCaptureOwner::Application);
         void SetMouseCaptured(bool captured);
+        // Reserve the middle button while gameplay has the cursor.
+        // Shift+F1 and Escape always retain their release behavior.
+        void SetGameplayUsesMiddleMouse(bool enabled) { mGameplayUsesMiddleMouse = enabled; }
 
         // Gamepad specific
         glm::vec2 GetGamepadRightStick() const { return glm::vec2(static_cast<float>(mGamepadRightX), static_cast<float>(mGamepadRightY)); }
@@ -120,6 +123,7 @@ namespace engine {
 
 
         bool mGameplayInputEnabled = true;
+        bool mGameplayUsesMiddleMouse = false;
 
         float mScrollDeltaY = 0.0f;       // 当前帧可用的滚轮变化量
         float mScrollAccumulatorY = 0.0f; // 累加器（因为回调在帧中间随时可能触发）

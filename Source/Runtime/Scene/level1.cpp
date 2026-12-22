@@ -12,6 +12,9 @@
 #include "../Animation/AnimationSystem.hpp"
 #include "../AudioSystem/AudioSystem.hpp"
 #include <Jolt/Physics/Body/BodyLock.h>
+#include <Jolt/Physics/Body/BodyFilter.h>
+#include <Jolt/Physics/Collision/RayCast.h>
+#include <Jolt/Physics/Collision/CastResult.h>
 #include <format>
 #include <filesystem>
 #include <algorithm>
@@ -22,6 +25,26 @@
 
 namespace engine {
 	namespace {
+		// Freeze the actual road contact once. The saved respawn height has a gameplay-only offset.
+		void CheckpointGround(JPH::PhysicsSystem& world, JPH::RVec3 position, float scale,
+			glm::vec3& point, glm::vec3& normal) {
+			struct RoadFilter final : JPH::BodyFilter {
+				bool ShouldCollideLocked(const JPH::Body& body) const override {
+					return body.IsStatic() && !body.IsSensor();
+				}
+			} road;
+			JPH::RRayCast ray{position + JPH::Vec3(0, 0.25f * scale, 0), JPH::Vec3(0, -12.0f * scale, 0)};
+			JPH::RayCastResult hit;
+			if (!world.GetNarrowPhaseQuery().CastRay(ray, hit, {}, {}, road)) return;
+			JPH::BodyLockRead lock(world.GetBodyLockInterface(), hit.mBodyID);
+			if (!lock.Succeeded()) return;
+			const auto p = ray.GetPointOnRay(hit.mFraction);
+			const auto n = lock.GetBody().GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, p);
+			if (n.GetY() < 0.45f) return;
+			point = {p.GetX(), p.GetY(), p.GetZ()};
+			normal = {n.GetX(), n.GetY(), n.GetZ()};
+		}
+
 		constexpr const char* kRespawnPromptUiPath = "Assets/ui/RespawnPrompt.ui.json";
 		constexpr const char* kAbilityUnlockUiPath = "Assets/ui/AbilityUnlock.ui.json";
 		constexpr const char* kWinUiPath = "Assets/ui/Win.ui.json";
@@ -1717,7 +1740,10 @@ namespace engine {
 
 					if (m_render) {
 						const auto position = glm::vec3(currentPos.GetX(), currentPos.GetY(), currentPos.GetZ());
-						m_render->CaptureCheckpointReplica(m_bikeEntity, bikeBodyID, position, currentYaw + glm::pi<float>());
+						glm::vec3 ground = position, normal(0.0f);
+						CheckpointGround(*m_physics->GetJoltSystem(), currentPos, m_bikeScale, ground, normal);
+						m_render->CaptureCheckpointReplica(m_bikeEntity, bikeBodyID, position, currentYaw + glm::pi<float>(),
+							ground, normal);
 					}
 
 					Log("[Checkpoint] Manual checkpoint set at current position.\n");

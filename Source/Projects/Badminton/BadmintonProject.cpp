@@ -3,12 +3,14 @@
 #include "Runtime/Animation/AnimationSystem.hpp"
 #include "Runtime/AudioSystem/AudioSystem.hpp"
 #include "Runtime/Input/InputSystem.hpp"
+#include "Runtime/Scene/GameCameraEntity.hpp"
 #include "Runtime/Scene/GameScene.hpp"
 #include "Runtime/Scene/SceneManager.hpp"
 #include "Runtime/UserState/GameplayState.hpp"
 #include "CourtCamera.hpp"
 #include "Guard.hpp"
 #include "Hud.hpp"
+#include "StrokePoseSolver.hpp"
 #include <glm/gtx/quaternion.hpp>
 #include <stdexcept>
 
@@ -49,14 +51,16 @@ Profile measure(const SkeletonInstance& actor) {
 
 struct Key { const char* action; int key; };
 constexpr Key bindings[] = {
+    {"Court.Focus",GLFW_KEY_Q},
     {"Court.Clear",GLFW_KEY_J}, {"Court.Drop",GLFW_KEY_K}, {"Court.Drive",GLFW_KEY_L},
     {"Court.Smash",GLFW_KEY_SPACE}, {"Court.Assist",GLFW_KEY_H}, {"Court.Restart",GLFW_KEY_ENTER},
     {"Court.Stance",GLFW_KEY_TAB}, {"Court.Trajectory",GLFW_KEY_F8}, {"Court.View",GLFW_KEY_V}
 };
 #ifndef STEER_PLAYER_ONLY
 constexpr Key gmBindings[] = {
+    {"Court.FocusSlower",GLFW_KEY_LEFT_BRACKET}, {"Court.FocusFaster",GLFW_KEY_RIGHT_BRACKET},
     {"Court.Mode",GLFW_KEY_F9}, {"Court.Repeat",GLFW_KEY_F7}, {"Court.ResetFeed",GLFW_KEY_BACKSPACE},
-    {"Court.Zones",GLFW_KEY_F6}
+    {"Court.Zones",GLFW_KEY_F6}, {"Court.Speed",GLFW_KEY_F3}, {"Court.Step",GLFW_KEY_F5}
 };
 constexpr std::array feedKeys{"Court.Feed0","Court.Feed1","Court.Feed2","Court.Feed3","Court.Feed4",
                               "Court.Feed5","Court.Feed6","Court.Feed7","Court.Feed8","Court.Feed9"};
@@ -69,6 +73,26 @@ constexpr Key renderKeys[] = {
 };
 #endif
 
+// A cut under the cork turns the skirt over the cork. Use shuttle time
+// so GM speed changes and single stepping preserve the same orientation.
+glm::vec3 featherAxis(const Match& m,glm::vec3 velocity,bool impact) {
+    const auto flight=-glm::normalize(velocity);
+    const auto& spin=m.spin;
+    constexpr float settle=.56f;
+    if (impact || m.lastShot!=Shot::SpinNet || spin.elapsed>=settle || glm::length(spin.outgoing)<.001f)
+        return flight;
+    const float t=spin.elapsed/settle;
+    const auto axis=glm::normalize(glm::vec3(1.f,.24f*spin.side,.44f*spin.side));
+    const auto outgoing=-glm::normalize(spin.outgoing);
+    const auto incoming=glm::length(spin.incoming)>.001f ? -glm::normalize(spin.incoming) : outgoing;
+    // Fix the turnover plane at launch even for a near-180-degree return.
+    // Two turns decay as the skirt comes back in line with the flight.
+    const auto turn=glm::slerp(glm::quat(1,0,0,0),glm::rotation(incoming,outgoing),
+                               glm::smoothstep(0.f,.36f,t));
+    const auto follow=glm::rotation(outgoing,flight);
+    return glm::angleAxis(2.f*glm::two_pi<float>()*t*(2-t),axis)*(follow*(turn*incoming));
+}
+
 class MatchScene final : public GameScene {
     SceneManager* scene = nullptr;
     InputSystem* input = nullptr;
@@ -77,9 +101,10 @@ class MatchScene final : public GameScene {
     AudioSystem* audio = nullptr;
     flecs::entity roots[3];
     std::shared_ptr<SkeletonInstance> actors[2];
-    std::unique_ptr<SkeletonInstance> armSample;
-    size_t armChain=0;
-    int racketSocket=-1;
+    StrokePoseSolver solver;
+    bool contactFrame=false;
+    float heldStrokeTime=0;
+    unsigned displayedSwing=0, displayedStep=0;
     std::optional<Match> match;
 #ifndef STEER_PLAYER_ONLY
     std::optional<Match> inactive;
@@ -88,18 +113,25 @@ class MatchScene final : public GameScene {
     GuardInput guardInput;
     bool firstUpdate = true;
     float accumulator = 0;
+    float fadeScale = 1;
     CourtCamera camera;
+    int handNode=-1, socketNode=-1, headNode=-1, chestNode=-1;
+    float cameraAdvance=0;
     float viewAspect = 16.f/9.f;
     bool previousPad[GLFW_GAMEPAD_BUTTON_LAST+1]{};
     std::array<Motion,2> current{Motion::Ready,Motion::Ready};
 
     std::string_view visualClip(int i) const {
         const auto& h=match->hud;
-        return guardClip(match->players[i].motion,i==0 ? h.guard : Guard::Neutral,h.highStance);
+        return guardClip(match->players[i].motion,i==0 ? h.readyGuard() : Guard::Neutral,h.highStance);
     }
 
     void syncActors() {
         guardInput.reset();
+        solver.reset();
+        heldStrokeTime=0;
+        contactFrame=false;
+        displayedSwing=match->contact ? match->contact->swing : 0;
         for (int i=0;i<2;++i) {
             const auto& p=match->players[i];
             current[i]=p.motion;
@@ -107,51 +139,28 @@ class MatchScene final : public GameScene {
             actor.animator.looping = !p.striking() && p.motion!=Motion::SwitchStance;
             if (!actor.animator.Play(actor.asset->clips,visualClip(i)))
                 throw std::runtime_error("Badminton: missing clip "+std::string(visualClip(i)));
-            actor.animator.currentTime = p.elapsed;
+            actor.animator.currentTime = !i && p.striking() ? match->strokePoseTime() : p.elapsed;
         }
     }
 
-    void setupArm() {
-        auto& rig=*actors[0];
-        const auto& asset=*rig.asset;
-        racketSocket=asset.FindNode("RacketSocket");
-        TwoBoneIK arm{asset.FindNode("RightUpperArm"),asset.FindNode("RightLowerArm"),
-                      asset.FindNode("RightHand")};
-        if (!asset.Valid(arm.root) || !asset.Valid(arm.mid) || !asset.Valid(arm.end)) return;
-        arm.weight=0;
-        armChain=rig.chains.size();
-        rig.chains.push_back(arm);
-        armSample=std::make_unique<SkeletonInstance>(rig.asset);
-    }
-
-    void updateArm() {
-        auto& rig=*actors[0];
-        if (!armSample || armChain>=rig.chains.size()) return;
-        auto& arm=rig.chains[armChain];
-        arm.weight=0;
-        const auto correction=match->racketCorrection();
-        if (glm::dot(correction,correction)<.000001f) return;
-
-        // Sample the unmodified stroke. Reading last frame's solved wrist
-        // would feed the IK back into itself as the player moves.
-        auto& raw=*armSample;
-        if (raw.animator.animIndex!=rig.animator.animIndex)
-            raw.animator.Play(rig.asset->clips,rig.animator.animIndex);
-        raw.animator.currentTime=match->players[0].elapsed;
-        AnimationSystem::EvaluatePreview(raw,glm::mat4(1));
-        const auto joint=[&](int node){return glm::vec3(raw.globals[node][3]);};
-        const auto shoulder=joint(arm.root);
-        const auto face=glm::vec3(raw.globals[racketSocket]*glm::vec4(0,.462f,0,1));
-        const auto from=face-shoulder, to=from+correction;
-        if (glm::length(from)<.001f || glm::length(to)<.001f) return;
-        // Aim the strings, keeping both the authored elbow bend and wrist
-        // grip. Limit the correction for balls at the edge of the volume.
-        const auto rotation=glm::rotation(glm::normalize(from),glm::normalize(to));
-        const auto turn=glm::slerp(glm::quat(1,0,0,0),rotation,
-            std::min(1.f,glm::radians(32.f)/std::max(.0001f,glm::angle(rotation))));
-        arm.target=shoulder+turn*(joint(arm.end)-shoulder);
-        arm.pole=shoulder+turn*(joint(arm.mid)-shoulder);
-        arm.weight=1.f;
+    void UpdatePresentation(float) override {
+        if (!match) return;
+        if (contactFrame && match->hud.gm)
+            solver.measure(*actors[0],*match);
+        if (!match->hud.focused && !camera.inCloseUp()) return;
+        // The wrist and racket only reach their rendered positions after
+        // footwork, clip blending and IK. Frame that same sample of the cork.
+        const auto& rig=*actors[0];
+        const auto& root=roots[0].get<WorldTransform>().matrix;
+        const FocusFrame frame{
+            glm::vec3(root*rig.globals[handNode][3]),
+            glm::vec3(root*rig.globals[socketNode]*glm::vec4(bedCenter,1)),
+            contactFrame ? match->contact->cork : match->shuttle.pos, contactFrame,
+            glm::vec3(root*rig.globals[headNode][3]),
+            glm::vec3(root*rig.globals[chestNode][3])
+        };
+        game->camera.SetCinematicTransform(camera.update(*match,cameraAdvance,viewAspect,&frame));
+        PublishGameCameraPose(scene->get_world(),game->camera);
     }
 
     void Init(RenderSystem* render,SceneManager* world,PhysicsSystem*,InputSystem* keys,EventSystem*,
@@ -177,7 +186,16 @@ class MatchScene final : public GameScene {
             if (!e.is_valid()) throw std::runtime_error("Badminton requires Player_A, Player_B and Shuttle in Main.");
         if (!actors[0] || !actors[1]) throw std::runtime_error("Badminton requires two animated players.");
         const Profiles profiles{measure(*actors[0]),measure(*actors[1])};
-        setupArm();
+        handNode=actors[0]->asset->FindNode("RightHand");
+        socketNode=actors[0]->asset->FindNode("RacketSocket");
+        headNode=actors[0]->asset->FindNode("Head");
+        chestNode=actors[0]->asset->FindNode("Chest");
+        if (handNode<0 || headNode<0 || chestNode<0)
+            throw std::runtime_error("Badminton: focus requires RightHand, Head and Chest.");
+        solver.bind(*actors[0]);
+        actors[0]->poseModifier=[this](SkeletonInstance& rig,const glm::mat4&) {
+            if (match) solver.modify(rig,*match,contactFrame);
+        };
 #ifdef STEER_PLAYER_ONLY
         match.emplace(profiles);
 #else
@@ -194,6 +212,7 @@ class MatchScene final : public GameScene {
         for (auto key:bindings) input->MapKeyboardAction(key.action,key.key);
         input->MapMouseButtonAction("Court.Light",GLFW_MOUSE_BUTTON_LEFT);
         input->MapMouseButtonAction("Court.Heavy",GLFW_MOUSE_BUTTON_RIGHT);
+        input->MapMouseButtonAction("Court.FocusShot",GLFW_MOUSE_BUTTON_MIDDLE);
         if (audio) for (const char* cue:{"serve","hit","smash","net","floor","point"})
             audio->LoadSound(cue,std::string("Assets/Sounds/")+cue+".wav");
         CameraSettings settings;
@@ -212,7 +231,19 @@ class MatchScene final : public GameScene {
             viewAspect=size.x/size.y;
             hud.viewProjection = glm::perspectiveRH_ZO(glm::radians(lens.cameraFov),viewAspect,
                 lens.nearPlane,lens.farPlane)*glm::inverse(lens.camera2world);
-            drawHud(hud,origin,size);
+            if (contactFrame && match->contact) {
+                // The renderer skipped the contact tick. Draw the same
+                // instant for both the shuttle mesh and its screen marker.
+                auto sample=hud;
+                sample.shuttle=match->contact->cork;
+                sample.player=match->contact->base;
+                sample.playerTurn=match->contact->turn;
+                sample.focusOffset=match->contact->focusOffset;
+                sample.jump=match->contact->jump;
+                sample.pathNext=1;
+                sample.tailCount=0;
+                drawHud(sample,origin,size);
+            } else drawHud(hud,origin,size);
         },{});
         present(0,false);
     }
@@ -262,6 +293,7 @@ class MatchScene final : public GameScene {
         const bool paused = h.paused || h.phase==Phase::Finished;
 #ifndef STEER_PLAYER_ONLY
         if (!paused && h.gm) {
+            buffered.focusSpeedSteps+=int(key("Court.FocusFaster"))-int(key("Court.FocusSlower"));
             if (key("Court.Repeat")) buffered.toggleRepeat=!buffered.toggleRepeat;
             if (key("Court.ResetFeed")) buffered.resetFeed=true;
             for (int n=0;n<int(feedKeys.size());++n)
@@ -271,7 +303,7 @@ class MatchScene final : public GameScene {
 #endif
         if (paused && (key("Court.Restart") || gamepadA)) {
             match->restart();
-            guardInput.reset();
+            syncActors();
             buffered={};
             accumulator=0;
         } else if ((key("MenuBack") || gamepadStart) && h.phase!=Phase::Finished) {
@@ -281,10 +313,26 @@ class MatchScene final : public GameScene {
         } else if (!paused) {
             // The mouse reports one delta per rendered frame, even if the
             // fixed-step simulation below advances several times.
-            h.guard=guardInput.sample(input->GetMouseDelta(),dt,h.guard);
-            const bool heavy=key("Court.Heavy");
-            if (heavy || key("Court.Light")) {
-                buffered.swing=Swing{h.guard,heavy};
+            // While locked, travel belongs to the shot and never to a
+            // guard change. Accumulate only until the middle press.
+            if (h.focusGuard!=Guard::Neutral || buffered.toggleFocus) guardInput.reset();
+            else h.guard=guardInput.sample(input->GetMouseDelta(),dt,h.guard);
+            if (key("Court.Focus")) buffered.toggleFocus=!buffered.toggleFocus;
+            const bool aiming=h.focused && !buffered.toggleFocus && !h.swinging;
+            const bool locked=buffered.swing && buffered.swing->button==Swing::Button::Precision;
+            if (aiming && !locked) {
+                buffered.aimDelta+=input->GetMouseDelta();
+                buffered.powerSteps+=input->GetScrollY();
+                if (buffered.aimDelta!=glm::vec2{} || buffered.powerSteps!=0) h.gamepad=false;
+            }
+            const bool left=key("Court.Light"),right=key("Court.Heavy");
+            if (aiming && key("Court.FocusShot")) {
+                buffered.swing=Swing{h.readyGuard(),Swing::Button::Precision};
+                h.gamepad=false;
+            } else if (!locked && (left || right)) {
+                const bool both=input->IsGameplayActionHeld("Court.Light") &&
+                                input->IsGameplayActionHeld("Court.Heavy");
+                bufferMouseSwing(buffered.swing,h.readyGuard(),left,right,both);
                 h.gamepad=false;
             }
             if (key("Court.Assist") || edge(GLFW_GAMEPAD_BUTTON_LEFT_BUMPER)) h.assisted=!h.assisted;
@@ -292,10 +340,19 @@ class MatchScene final : public GameScene {
             if (key("Court.Clear") || edge(GLFW_GAMEPAD_BUTTON_X)) buffered.stroke=Shot::Clear;
             if (key("Court.Drop") || gamepadA) buffered.stroke=Shot::Drop;
             if (key("Court.Drive") || edge(GLFW_GAMEPAD_BUTTON_B)) buffered.stroke=Shot::Drive;
-            if (key("Court.Smash") || edge(GLFW_GAMEPAD_BUTTON_Y)) buffered.stroke=Shot::Smash;
+            if (key("Court.Smash")) buffered.space=true;
+            if (edge(GLFW_GAMEPAD_BUTTON_Y)) buffered.stroke=Shot::Smash;
             buffered.direction = {input->GetActionValue("StrafeRight")-input->GetActionValue("StrafeLeft"),
                                   input->GetActionValue("MoveForward")-input->GetActionValue("MoveBackward")};
-            buffered.sprint = input->GetActionValue("Fast")>.25f;
+            // Fast includes RT. Only a keyboard Shift chord selects a stance.
+            // Latch the axis with the edge across sub-tick renders and GM steps.
+            const bool shift=input->IsGameplayActionHeld("ReleaseMouseModifier");
+            const bool chord=shift && (key("MoveForward") || key("MoveBackward"));
+            if ((key("Fast") || chord) && !input->IsGameplayActionHeld("ReleaseMouse")) {
+                buffered.dash=true;
+                buffered.dashAxis=shift ? buffered.direction.y : 0.f;
+                h.gamepad=!shift;
+            }
         }
         return buffered;
     }
@@ -321,19 +378,37 @@ class MatchScene final : public GameScene {
         }
         const auto hits=m.contacts, points=m.points;
         const auto previousPhase=m.hud.phase;
-        accumulator+=std::clamp(dt,0.f,.10f);
+        float advance=std::clamp(dt,0.f,.10f);
+#ifndef STEER_PLAYER_ONLY
+        if (m.hud.gm) {
+            auto& mode=m.hud.slowMode;
+            if (input->IsGameplayActionPressed("Court.Speed")) mode=(mode+1)%3;
+            const bool single=input->IsGameplayActionPressed("Court.Step");
+            if (single) mode=2;
+            if (mode==1) advance*=.25f;
+            if (mode==2) {
+                accumulator=0;
+                advance=single?tick:0;
+            }
+        }
+#endif
+        accumulator+=advance;
         while (accumulator>=tick) {
             m.stepFrame(c);
             accumulator-=tick;
             c.stroke.reset();
             c.swing.reset();
             c.toggleStance=c.toggleRepeat=c.resetFeed=false;
+            c.toggleFocus=c.space=c.dash=false;
+            c.focusSpeedSteps=0;
+            c.aimDelta={};
+            c.powerSteps=0;
             c.feed=-1;
             buffered={};
         }
         if (audio && hits!=m.contacts) {
             const auto shot=m.lastShot;
-            audio->PlayOneShot(shot==Shot::Smash ? "smash" :
+            audio->PlayOneShot(shot==Shot::Smash || shot==Shot::NetKill ? "smash" :
                 shot==Shot::ShortServe || shot==Shot::LongServe ? "serve" : "hit");
         }
         const bool feedEnded = m.hud.gm && previousPhase==Phase::Rally && m.hud.phase==Phase::Practice &&
@@ -342,18 +417,40 @@ class MatchScene final : public GameScene {
             audio->PlayOneShot(m.hud.verdict==Verdict::Net ? "net" : "floor");
             if (!feedEnded) audio->PlayOneShot("point");
         }
-        present(dt,false);
+        present(dt,advance==0,advance);
     }
 
-    void present(float dt,bool frozen) {
+    void present(float dt,bool frozen,float advance=0) {
         const auto& m=*match;
+        input->SetGameplayUsesMiddleMouse(m.hud.focused && !m.hud.paused);
+        const float scale=dt>0 && advance>0?advance/dt:fadeScale;
+        // Keep the contact for one rendered sample, including sub-tick
+        // redraws in GM slow motion. Never rewind or advance the simulation.
+        if (!m.contact || !m.hud.swinging) contactFrame=false;
+        else if (displayedSwing!=m.contact->swing) {
+            displayedSwing=m.contact->swing;
+            displayedStep=m.simulationStep;
+            heldStrokeTime=std::max(0.f,m.players[0].elapsed-m.contact->elapsed);
+            contactFrame=true;
+        } else if (m.simulationStep!=displayedStep) contactFrame=false;
         match->hud.player=m.players[0].pos;
         match->hud.playerTurn=m.players[0].turn;
         for (int i=0;i<2;++i) {
-            const auto& p=m.players[i];
+            auto p=m.players[i];
+            if (i==0 && p.striking()) p.elapsed=m.strokePoseTime(heldStrokeTime);
+            if (i==0 && contactFrame) {
+                p.pos=m.contact->base;
+                p.turn=m.contact->turn;
+                p.elapsed=m.contact->elapsed;
+            }
             const float yaw = (i==1 ? glm::pi<float>() : 0.f)+p.turn;
             scene->set_local_transform(roots[i],glm::rotate(glm::translate(glm::mat4(1),p.pos),yaw,{0,1,0}));
             auto& a = actors[i]->animator;
+            if (a.Fading() && scale!=fadeScale) {
+                // Fade consumes real dt, independently of clip playback rate.
+                a.fade.duration*=fadeScale/scale;
+                a.fade.elapsed*=fadeScale/scale;
+            }
             const auto& clips=actors[i]->asset->clips;
             const auto wanted=visualClip(i);
             // Repeated feeds may restart the same wind-up before it finishes.
@@ -366,17 +463,20 @@ class MatchScene final : public GameScene {
                 float fade = p.striking() ? .052f : .095f;
                 if (wasGuard || wasSwitch || toGuard) fade = p.striking() ? .088f : .14f;
                 if ((wasGuard && p.motion==Motion::SwitchStance) || (wasSwitch && toGuard)) {
-                    const bool turning=clips[a.animIndex].name!=guardClip(current[i],m.hud.guard,m.hud.highStance);
+                    const bool turning=clips[a.animIndex].name!=guardClip(current[i],m.hud.readyGuard(),m.hud.highStance);
                     fade = turning || a.Fading() ? .16f : .045f;
                 }
                 if (variant) fade = wasSwitch ? .15f : .21f;
                 if (isDirect(p.motion)) fade=.065f;
+                if (scale>0) fade/=scale;
                 if (!a.Play(clips,wanted,fade))
                     throw std::runtime_error("Badminton: missing clip "+std::string(wanted));
                 // Direction changes preserve the gait or breathing cycle.
                 if (variant) a.currentTime=phase;
                 // Do not advance an outgoing reverse step at the new clip's speed.
-                if (wasSwitch && !variant) a.fade.snapshot=actors[i]->pose;
+                // A focused snapshot already contains the post-animation extension.
+                if (wasSwitch && !variant && (i!=0 || m.hud.focusOffset==glm::vec3{}))
+                    a.fade.snapshot=actors[i]->pose;
                 a.looping=!p.striking() && p.motion!=Motion::SwitchStance;
                 current[i]=p.motion;
             }
@@ -390,30 +490,32 @@ class MatchScene final : public GameScene {
             }
             // Advance to the same contact clock as the fixed-step simulation.
             // The animation system runs after gameplay and dispatches the marker.
-            a.speed = p.striking() && dt>0 ? std::max(0.f,(p.elapsed-a.currentTime)/dt) : p.rate;
+            a.speed = p.striking() && dt>0 ? std::max(0.f,(p.elapsed-a.currentTime)/dt) : p.rate*scale;
         }
-        updateArm();
-        auto shuttle=glm::translate(glm::mat4(1),m.shuttle.pos);
-        if (glm::length(m.shuttle.vel)>.001f)
-            shuttle*=glm::mat4_cast(glm::rotation(glm::vec3(0,1,0),-glm::normalize(m.shuttle.vel)));
+        fadeScale=scale;
+        auto shuttle=glm::translate(glm::mat4(1),contactFrame?m.contact->cork:m.shuttle.pos);
+        // Keep the feathers on the incoming side at the instant of impact.
+        const auto velocity=contactFrame?m.contact->incoming:m.shuttle.vel;
+        if (glm::length(velocity)>.001f)
+            shuttle*=glm::mat4_cast(glm::rotation(glm::vec3(0,1,0),featherAxis(m,velocity,contactFrame)));
         scene->set_local_transform(roots[2],shuttle);
-        game->camera.SetCinematicTransform(camera.update(m,std::clamp(dt,0.f,.10f),viewAspect));
+        cameraAdvance=advance;
+        if (!m.hud.focused && !camera.inCloseUp())
+            game->camera.SetCinematicTransform(camera.update(m,advance,viewAspect));
     }
 
     void Shutdown() override {
-        if (armSample) {
-            auto& chains=actors[0]->chains;
-            if (armChain<chains.size()) chains.erase(chains.begin()+armChain);
-            armSample.reset();
-        }
+        if (actors[0]) actors[0]->poseModifier={};
         if (renderer) {
             renderer->SetGameHudCallbacks({},{});
             renderer->SetGameContentUiEnabled(false);
         }
         if (input) for (auto key:bindings) input->UnmapKeyboardAction(key.action,key.key);
         if (input) {
+            input->SetGameplayUsesMiddleMouse(false);
             input->UnmapMouseButtonAction("Court.Light",GLFW_MOUSE_BUTTON_LEFT);
             input->UnmapMouseButtonAction("Court.Heavy",GLFW_MOUSE_BUTTON_RIGHT);
+            input->UnmapMouseButtonAction("Court.FocusShot",GLFW_MOUSE_BUTTON_MIDDLE);
         }
 #ifndef STEER_PLAYER_ONLY
         if (input && inactive) {

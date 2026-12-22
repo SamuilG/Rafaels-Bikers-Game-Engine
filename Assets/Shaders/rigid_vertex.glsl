@@ -29,6 +29,7 @@ layout( scalar, set = 0, binding = 0 ) uniform UScene
 	vec4 portalClipPlane;
 	layout(offset = 1632) vec4 checkpointCenterAndRadius;
 	vec4 checkpointShape;
+	vec4 checkpointTiming;
 } uScene;
 
 layout( location = 0 ) out vec2 v2fTexCoord;
@@ -66,7 +67,8 @@ void main()
 	vec4 worldPos = objectToWorld * vec4(iPosition, 1.f);
 	v2fCheckpoint = vec4(0.0);
 	if ((pc.drawFlags & checkpointWaveDrawBit) != 0u) {
-		vec4 displaced = displaceCheckpointVertex(worldPos.xyz, uScene.checkpointCenterAndRadius, uScene.checkpointShape);
+		vec4 displaced = displaceCheckpointVertex(worldPos.xyz, uScene.checkpointCenterAndRadius,
+			uScene.checkpointShape, uScene.checkpointTiming.xy);
 		v2fCheckpoint = vec4(worldPos.xyz - uScene.checkpointCenterAndRadius.xyz, displaced.w);
 		worldPos.xyz = displaced.xyz;
 	}

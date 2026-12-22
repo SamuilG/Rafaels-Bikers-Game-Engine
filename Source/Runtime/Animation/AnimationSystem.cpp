@@ -150,6 +150,10 @@ void FinishPose(SkeletonInstance& rig, const glm::mat4& world, const RiderIKComp
         Solve(rig, chain, world);
     }
     for (const auto& chain : rig.chains) Solve(rig, chain, world);
+    if (rig.poseModifier) {
+        rig.poseModifier(rig, world);
+        Forward(rig);
+    }
     for (const auto& limit : rig.constraints) {
         if (!limit.enabled || !asset.Valid(limit.node)) continue;
         auto& rotation = rig.pose[limit.node].rotation;
@@ -190,6 +194,14 @@ glm::mat4 ModelMotion(SkeletonInstance& rig) {
 }
 
 } // namespace
+
+void AnimationSystem::RefreshGlobals(SkeletonInstance& instance) {
+    Forward(instance);
+}
+
+void AnimationSystem::SolveChain(SkeletonInstance& instance, const TwoBoneIK& chain, const glm::mat4& world) {
+    Solve(instance, chain, world);
+}
 
 void AnimationSystem::EvaluatePreview(SkeletonInstance& instance, const glm::mat4& world) {
     auto& player = instance.preview ? *instance.preview : instance.animator;

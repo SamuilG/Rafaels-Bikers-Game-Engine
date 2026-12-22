@@ -4,6 +4,17 @@
 
 namespace badminton {
 
+// Read the press edges once per rendered frame. Until the next physics
+// tick the first edge can still be in the buffer, including during F3 hold.
+inline void bufferMouseSwing(std::optional<Swing>& pending,Guard guard,
+                             bool leftPressed,bool rightPressed,bool bothHeld) {
+    if (!leftPressed && !rightPressed) return;
+    if (leftPressed && rightPressed) pending=Swing{guard,Swing::Button::Both};
+    else if (!bothHeld) pending=Swing{guard,rightPressed};
+    else if (pending) pending->button=Swing::Button::Both;
+    else pending=Swing{guard,Swing::Button::Join};
+}
+
 // Relative cursor travel, in window coordinates (+Y down). A completed
 // gesture latches the selection. Only unfinished gestures can expire.
 class GuardInput {

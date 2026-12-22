@@ -19,6 +19,7 @@
 #include "RenderUtilities/SceneScanSmoothing.hpp"
 #include "RenderUtilities/ScreenSpaceGi.hpp"
 #include "RenderUtilities/RayQueryScene.hpp"
+#include "RenderUtilities/RayReflections.hpp"
 #include "RenderUtilities/DdgiRenderer.hpp"
 #include "RenderUtilities/SkyEnvironment.hpp"
 #include "RenderUtilities/AtmosphereLighting.hpp"
@@ -321,9 +322,14 @@ namespace engine {
             editor_viewport::SelectSceneViewMode(mState->editor, view_mode::Default);
         }
         void StopPortalShardPreview() { mPortalShardPreview = {}; }
-        void CaptureCheckpointReplica(flecs::entity bike, std::uint32_t bodyId, const glm::vec3& position, float yaw) {
+        void CaptureCheckpointReplica(flecs::entity bike, std::uint32_t bodyId, const glm::vec3& position, float yaw,
+            const glm::vec3& ground, const glm::vec3& normal) {
             if (!mSceneManager) return;
             mCheckpointReplica = mSceneManager->CaptureCheckpointReplica(bike, bodyId, position, yaw);
+            mCheckpointReplica.groundOffset = ground - mCheckpointReplica.origin;
+            mCheckpointReplica.groundNormal = normal;
+            mCheckpointBodyId = bodyId;
+            mCheckpointGround.scene = nullptr;
             mCheckpointReplica.waveSeed = ++mCheckpointWaveSequence;
             mCheckpointSurfaceDirty = false;
             mCheckpointReplicaStartedAt = mState->effects.portalEffectTime;
@@ -446,6 +452,7 @@ namespace engine {
         }
         void SetActiveScene(SceneManager* scene, AnimationSystem* animation) {
             mRayQueryScene.Invalidate();
+            mRayReflections.Invalidate();
             mDdgi.Invalidate();
             ResetPerformanceHistory();
             ResetEyeAdaptation();
@@ -465,7 +472,7 @@ namespace engine {
             mVisibleBatches.clear();
             mShadowBatches.clear();
             for (auto& layer : mMainShadowCasters) layer.clear();
-            mPortalGroundScene = nullptr;
+            mPortalGround.scene = mCheckpointGround.scene = nullptr;
             mAnimationSystem = animation;
             mSceneRenderer.SetSource(scene);
             mEditorScene.SetScene(scene);
@@ -560,7 +567,7 @@ namespace engine {
             ClearCheckpointReplica();
             ClearModelPreview();
             mWorldModelAssets.clear();
-            mPortalGroundScene = nullptr;
+            mPortalGround.scene = mCheckpointGround.scene = nullptr;
             mRuntimeMatIndex = 0;
             allParticles.clear();
             mEditorScene.ClearSelection();
@@ -934,8 +941,6 @@ namespace engine {
             mPortalWaveMask = lut::load_image_texture2d(lut::engine_asset_path(cfg::kPortalWaveMaskPath), mWindow, mCmdPool.handle,
                 mAllocator, VK_FORMAT_R8G8B8A8_UNORM);
             mPortalWaveMaskView = lut::create_image_view_texture2d(mWindow, mPortalWaveMask.image, VK_FORMAT_R8G8B8A8_UNORM);
-            mPortalGroundBuffer = lut::create_buffer(mAllocator, sizeof(mPortalGroundSurface.heights),
-                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
             {
                 const auto slabs = BuildPortalGroundSlabs();
                 const auto bytes = slabs.size() * sizeof(PortalGroundSlab);
@@ -946,10 +951,15 @@ namespace engine {
                     throw lut::Error("Unable to upload portal ground slabs: {}", lut::to_string(result));
                 mPortalGroundMaterialPoints.reserve(slabs.size());
                 for (const auto& slab : slabs) mPortalGroundMaterialPoints.emplace_back(slab.centerAndHinge);
-                mPortalGroundMaterialBuffer = lut::create_buffer(mAllocator, slabs.size() * sizeof(glsl::PortalGroundMaterialMapping),
-                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
+                for (auto* ground : {&mPortalGround, &mCheckpointGround}) {
+                    constexpr auto usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+                    ground->heightBuffer = lut::create_buffer(mAllocator, sizeof(mPortalGroundSurface.heights),
+                        usage, 0, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
+                    ground->materialBuffer = lut::create_buffer(mAllocator, slabs.size() * sizeof(glsl::PortalGroundMaterialMapping),
+                        usage, 0, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
+                    ground->descriptor = lut::alloc_desc_set(mWindow, mDescPool.handle, mPortalWaveDescLayout.handle);
+                }
             }
-            mPortalWaveDesc = lut::alloc_desc_set(mWindow, mDescPool.handle, mPortalWaveDescLayout.handle);
             mCameraPostDesc = lut::alloc_desc_set(mWindow, mDescPool.handle, mPortalWaveDescLayout.handle);
             mHandoffPostDesc = lut::alloc_desc_set(mWindow, mDescPool.handle, mPortalWaveDescLayout.handle);
             WritePortalWaveDescriptors();
@@ -985,6 +995,7 @@ namespace engine {
                     mNormalImage.view,
                     mSceneUBO.buffer
                 ));
+                mSsrSources.push_back(mOffscreenImage.view);
 
                 mSsaoDescriptors.push_back(BuildSsaoDesc(mDepthBuffer.view));
             }
@@ -1565,7 +1576,7 @@ namespace engine {
                     {mDepthBuffer.image, mDepthBuffer.view}, {mNormalImage.image, mNormalImage.view},
                     {mBrightImage.image, mBrightImage.view}, mDeferred.Albedo(), mDeferred.EmissiveMetallic(),
                     {motion.image, motion.view}, {mOffscreenImage.image, mOffscreenImage.view},
-                    {mSsrOutputImage.image, mSsrOutputImage.view}, {mSsaoRawImage.image, mSsaoRawImage.view},
+                    {mSsaoRawImage.image, mSsaoRawImage.view},
                     mDeferred.Material(), &mSsrDepthHierarchy, mSceneLayout.handle};
                 const auto& gi = mState->render.ssgi;
                 if (mSceneTargetsDirty || mScreenSpaceGi.NeedsConfigure(mSceneExtent, inputs, gi)) {
@@ -2074,21 +2085,26 @@ namespace engine {
                 ? mState->editor.rayQueryView : RayQueryView::Off;
             const bool requestDdgi = defaultMode && !restrictedPlayerView && rayView == RayQueryView::Off &&
                 UsesDdgi(mState->render);
+            const auto& reflections = mState->render.reflections;
+            const bool requestReflections = defaultMode && !restrictedPlayerView && rayView == RayQueryView::Off &&
+                mState->render.path == RenderPath::Deferred && mState->render.ssrEnabled &&
+                reflections.mode != ReflectionMode::Ssr;
+            const bool requestRayLighting = requestDdgi || requestReflections;
             const auto& rigidChanges = mSceneManager ? mSceneManager->RigidChanges() : emptyChanges;
-            bool rayQueryActive = false, ddgiActive = false;
+            bool rayQueryActive = false, ddgiActive = false, reflectionsActive = false;
             // Visibility and lighting read the same immutable candidates. The worker
             // owns ray-query and DDGI state until we join before composing the view.
             const auto prepareLighting = [&](const glsl::SceneUniform& lightingUniforms) {
                 rayQueryActive = mRayQueryScene.Prepare(mWindow, mAllocator, mFrameIndex,
                     mCmdBuffers.size(), mRayQueryGeometry, rigidCandidates,
                     dlssActive ? mDlss.OutputExtent() : mSceneExtent, rayView,
-                    profileProjection * lightingUniforms.camera, camPosWorld, mState->capabilities.rayQuery, requestDdgi,
+                    profileProjection * lightingUniforms.camera, camPosWorld, mState->capabilities.rayQuery, requestRayLighting,
                     rigidChanges, mRayQueryGeneration);
                 DdgiRenderer::Inputs ddgiInputs{};
                 if (requestDdgi && rayQueryActive) {
                     ddgiInputs = {{mDepthBuffer.image, mDepthBuffer.view}, {mNormalImage.image, mNormalImage.view},
                         {mBrightImage.image, mBrightImage.view}, mDeferred.Albedo(), mDeferred.EmissiveMetallic(),
-                        {mOffscreenImage.image, mOffscreenImage.view}, {mSsrOutputImage.image, mSsrOutputImage.view},
+                        {mOffscreenImage.image, mOffscreenImage.view},
                         {mSsaoRawImage.image, mSsaoRawImage.view}, mDeferred.Material(),
                         skyViews.irradiance, skyViews.cube, skyViews.sampler, skyViews.skySnapshot};
                 }
@@ -2096,6 +2112,14 @@ namespace engine {
                     requestDdgi && rayQueryActive ? &mRayQueryScene : nullptr, mState->capabilities.rayQuery,
                     mState->render.ddgi, mState->editor.ddgiResetSequence, lightingUniforms, mSceneExtent, ddgiInputs,
                     mRayQueryGeometry, mModel, mDdgiTextures, mState->capabilities.ddgi);
+                RayReflections::Inputs targets{};
+                if (requestReflections && rayQueryActive) {
+                    targets = {{mDepthBuffer.image, mDepthBuffer.view}, {mNormalImage.image, mNormalImage.view},
+                        mDeferred.Albedo(), mDeferred.EmissiveMetallic(), mDeferred.Material(), ddgiActive ? &mDdgi : nullptr};
+                }
+                reflectionsActive = mRayReflections.Prepare(mWindow, mAllocator, mFrameIndex, mCmdBuffers.size(),
+                    requestReflections && rayQueryActive ? &mRayQueryScene : nullptr, reflections, mSceneLayout.handle,
+                    mSceneExtent, targets, mRayQueryGeometry, mModel, mDdgiTextures, mState->capabilities.reflections);
             };
             static const bool allowThreading = [] {
                 const char* disable = std::getenv("STEER_DISABLE_RENDER_THREAD");
@@ -2103,7 +2127,7 @@ namespace engine {
             }();
             mThreadedFrame = allowThreading && rigidCandidates.size() >= 1024 && mRenderWorker.TryStart();
             const bool parallelLighting = mThreadedFrame && mWindow.rayQueryEnabled &&
-                (requestDdgi || rayView != RayQueryView::Off);
+                (requestRayLighting || rayView != RayQueryView::Off);
             auto lightingJob = parallelLighting
                 ? mRenderWorker.Dispatch([&, uniforms = sceneUniforms] { prepareLighting(uniforms); })
                 : RenderWorker::Ticket{};
@@ -2278,7 +2302,8 @@ namespace engine {
             const auto& drawDescriptors = PrepareMaterialInstances(materialTable, *currentDescs);
             [[maybe_unused]] const float portalScratchCoverage = scratchCoverage[0];
             [[maybe_unused]] const float portal2ScratchCoverage = scratchCoverage[1];
-            const float checkpointAge = mState->effects.portalEffectTime - mCheckpointReplicaStartedAt;
+            const float checkpointAge = std::max(0.0f, mState->effects.portalEffectTime - mCheckpointReplicaStartedAt);
+            const bool placingCheckpoint = hasCheckpoint && checkpointAge < kCheckpointPlacementSeconds;
             if (hasCheckpoint) {
                 auto& pending = mCheckpointReplica.pendingParticles;
                 if (pending.valid() && pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
@@ -2290,6 +2315,8 @@ namespace engine {
                 if (!mCheckpointReplica.surfaceParticles.empty())
                     sceneUniforms.checkpointDust = SampleCheckpointDustMotion(mCheckpointReplica.radius, checkpointAge,
                         mCheckpointReplica.waveSeed);
+                else
+                    sceneUniforms.checkpointDust.timing = {checkpointAge, mCheckpointReplica.radius, 0.0f, 0.0f};
             }
             if (parallelLighting) lightingJob.Wait();
             else prepareLighting(sceneUniforms);
@@ -2314,8 +2341,18 @@ namespace engine {
                 mDlssCameraMode = mode;
                 mDlssCrossingSequence = crossing;
             }
-            const bool temporalEnabled = mState->render.taaEnabled && defaultMode && !dlssActive;
-            const bool indirectOnly = ddgiActive ? mDdgi.IndirectOnly() : giEnabled && screenGi.DebugOnly();
+            const bool reflectionDebug = reflectionsActive && mRayReflections.Diagnostic();
+            const bool indirectOnly = reflectionDebug || (ddgiActive ? mDdgi.IndirectOnly() : giEnabled && screenGi.DebugOnly());
+            // This frame slot's fence has signalled. Never change a descriptor
+            // referenced by another submitted frame on GI or view-mode changes.
+            const auto ssrSource = (ddgiActive || giEnabled) && !indirectOnly
+                ? mComposition.HdrScratch().view : mOffscreenImage.view;
+            if (mSsrSources[mFrameIndex] != ssrSource) {
+                UpdateSsrDesc(mSsrDescriptors[mFrameIndex], ssrSource, mDepthBuffer.view,
+                    mNormalImage.view, mSceneUBO.buffer);
+                mSsrSources[mFrameIndex] = ssrSource;
+            }
+            const bool temporalEnabled = mState->render.taaEnabled && defaultMode && !dlssActive && !reflectionDebug;
             if (sunSettings.lensFlareEnabled && defaultMode && !restrictedPlayerView && !editorBackdrop &&
                 !indirectOnly && rayView == RayQueryView::Off && !(giEnabled && screenGi.CascadeDebugActive())) {
                 sceneUniforms.sunDisk.w = sunSettings.flareIntensity;
@@ -2327,9 +2364,12 @@ namespace engine {
             const auto probeView = ddgiActive ? probes.DebugView() : 0u;
             // SSGI history alpha changes encoding when sky visibility is enabled.
             const bool skyTakeover = probeSky || screenSky;
-            if (ddgiActive != mDdgiWasActive || probeMarkers != mDdgiMarkerMode || nearGrid != mDdgiHadNearGrid ||
+            const auto reflectionState = reflectionsActive ? reflections : ReflectionSettings{};
+            if (reflectionState != mLastReflections || ddgiActive != mDdgiWasActive ||
+                probeMarkers != mDdgiMarkerMode || nearGrid != mDdgiHadNearGrid ||
                 probeView != mDdgiView || skyTakeover != mHadDeferredSky) {
                 mTemporalAa.ResetHistory();
+                mLastReflections = reflectionState;
                 mDdgiWasActive = ddgiActive;
                 mDdgiView = probeView;
                 mHadDeferredSky = skyTakeover;
@@ -2477,7 +2517,8 @@ namespace engine {
                 mTemporalAa.Prepare(mWindow, mAllocator, mFrameIndex, sceneUniforms.projCam, sceneUniforms.projection,
                     finalBatches, skinnedBatches, temporalBones,
                     deferred ? mOffscreenImage.view : mCompositeOutputImage.view, mDepthBuffer.view,
-                    sceneUniforms.checkpointWave, mComposition.Reactive(0).view, drawMaterials);
+                    sceneUniforms.checkpointWave, mComposition.Reactive(0).view, drawMaterials, false,
+                    glm::vec2(sceneUniforms.checkpointDust.timing));
                 const std::vector<RenderBatch>* portalDraws[]{&portalBatches, &portal2Batches};
                 for (size_t i = 0; i < mPortalTemporal.size(); ++i) if (portalTemporalEnabled[i]) {
                     const auto& camera = *portalCameras[i];
@@ -2532,6 +2573,10 @@ namespace engine {
                 configuration.Add(mSceneExtent.width); configuration.Add(mSceneExtent.height);
                 configuration.Add(mRenderingGameViewport); configuration.Add(editorBackdrop);
                 configuration.Add(settings.ssrEnabled); configuration.Add(settings.ssaoEnabled);
+                configuration.Add(reflectionsActive);
+                configuration.Add(reflectionState.mode); configuration.Add(reflectionState.halfResolution);
+                configuration.Add(reflectionState.maxRoughness); configuration.Add(reflectionState.maxDistance);
+                configuration.Add(reflectionState.strength); configuration.Add(reflectionState.debug);
                 configuration.Add(aoMode);
                 configuration.Add(aoParameters);
                 configuration.Add(restrictedPlayerView);
@@ -2684,8 +2729,19 @@ namespace engine {
                 capture.Image(colorTarget.image, "Swapchain", mWindow.swapchainExtent, mWindow.swapchainFormat, 1, false, true);
                 capture.Image(finalSceneTarget.image, "Viewport output", mSceneOutputExtent, mWindow.swapchainFormat);
             }
-            const auto portalEffects = CollectPortalEffects(dt, frameRenderMode, portalShardClipFromWorld);
-            auto portalWavePass = PreparePortalWavePass(portalEffects.wave, rigidCandidates);
+            PortalWaveTimeline checkpointWave;
+            if (hasCheckpoint && mCheckpointReplica.groundNormal.y > 0.0f) {
+                checkpointWave = {mCheckpointReplica.origin + mCheckpointReplica.groundOffset,
+                    checkpointAge - CheckpointSurfacePass::strike.y};
+            }
+            const auto portalEffects = CollectPortalEffects(dt, frameRenderMode, portalShardClipFromWorld, checkpointWave);
+            PortalWavePass portalWavePass{
+                PrepareGroundPass(mPortalGround, portalEffects.wave, rigidCandidates, mState->effects.portalTransition.bodyId),
+                PrepareGroundPass(mCheckpointGround, portalEffects.checkpointGround, rigidCandidates, mCheckpointBodyId),
+                mPortalWaveMask.image, mPortalShardSceneCopy.image, mPortalGroundPipe.handle, mPortalGroundLayout.handle,
+                {mPortalTargets[0].waveSet, mPortalTargets[1].waveSet, mPortalTargets[2].waveSet, mPortalTargets[3].waveSet},
+                mPortalWaveSurfacePipe.handle};
+            portalWavePass.portalSceneCopy = mPortalViewSceneCopy.image ? mPortalViewSceneCopy.image : portalWavePass.sceneCopy;
             PortalGradeHandoff::Blend grade{portalEffects.filter.amount};
             if (renderingGameCamera && defaultMode && !restrictedPlayerView && mPortalPreviewPairLinked) {
                 grade = mPortalGradeHandoff.Update(portalEffects.filter, mState->effects.portalOpeningSequence,
@@ -2719,10 +2775,13 @@ namespace engine {
                 handoffExit ? &*handoffExit : nullptr
             };
             const auto surfaceParticles = std::span<const CheckpointSurfaceParticle>(mCheckpointReplica.surfaceParticles);
-            const bool drawCheckpointSurface = hasCheckpoint && !surfaceParticles.empty();
+            // The locator is procedural and can be drawn while surface projection is pending.
+            const bool drawCheckpointSurface = placingCheckpoint || (hasCheckpoint && !surfaceParticles.empty());
             const CheckpointSurfacePass checkpointSurface{
                 surfaceParticles, mCheckpointSurfaceDirty, mCheckpointSurfaceBuffer.buffer,
-                mCheckpointSurfacePipe.handle, mSkinnedPipeLayout.handle, mCheckpointSurfaceDesc
+                mCheckpointSurfacePipe.handle, mSkinnedPipeLayout.handle, mCheckpointSurfaceDesc,
+                {mCheckpointReplica.crown, placingCheckpoint ? std::max(0.1f, mCheckpointReplica.bottomOffset) : 0.0f},
+                mCheckpointReplica.groundOffset, mCheckpointReplica.groundNormal
             };
             const bool gameCameraView = renderingGameCamera && defaultMode;
             const bool freeFlight = mState->camera.FreeFlightOwnsDriveInput();
@@ -2897,7 +2956,8 @@ namespace engine {
                     editorBackdrop,
                     mBufferViewPipe.handle,
                     mSpeedPostPipeLayout.handle,
-                    mBufferViewDescriptors[view_mode::IsBuffer(ActiveRenderMode()) ? ActiveRenderMode() - view_mode::SSAO : 0][mFrameIndex],
+                    mBufferViewDescriptors[reflectionDebug ? 1 : view_mode::IsBuffer(ActiveRenderMode()) ?
+                        ActiveRenderMode() - view_mode::SSAO : 0][mFrameIndex],
 
                     // 【新增】：将极速管线和目标传给 rendering.cpp
                     mSpeedPostPipe.handle,
@@ -2978,7 +3038,8 @@ namespace engine {
                     eyeActive ? &mEyeMeter : nullptr, volumeActive ? &volumeFrame : nullptr, &portalResolution, &portalShadowPass,
                     &mSsrDepthHierarchy, showScanner ? &scanFrame : nullptr,
                     restrictedPlayerView ? &restrictedView : nullptr, revealCapture.target.image ? &revealCapture : nullptr,
-                    &instancing, rayQueryActive ? &mRayQueryScene : nullptr, ddgiActive ? &mDdgi : nullptr, ui
+                    &instancing, rayQueryActive ? &mRayQueryScene : nullptr, ddgiActive ? &mDdgi : nullptr, ui,
+                    reflectionsActive ? &mRayReflections : nullptr
                 );
                 stream.Flush(mAllocator);
                 submit_commands(mWindow,
@@ -3034,6 +3095,7 @@ namespace engine {
             mUiCommands = {};
             mGpuTimer.Shutdown();
             mDdgi.Shutdown();
+            mRayReflections.Shutdown();
             mSkyEnvironment.Shutdown();
             mRayQueryScene.Shutdown();
             mPassTimer.Shutdown(); mPassGraphs.clear();
@@ -3408,7 +3470,7 @@ namespace engine {
             WritePortalSurfaceDesc(target.surfaceSet, target.color.view, target.bright.view);
             target.waveSet = lut::alloc_desc_set(mWindow, target.descriptors.handle, mPortalWaveDescLayout.handle);
             WritePortalWaveDescriptor(target.waveSet, target.depth.view,
-                mPortalViewSceneCopy.view ? mPortalViewSceneCopy.view : mPortalShardSceneCopy.view);
+                mPortalViewSceneCopy.view ? mPortalViewSceneCopy.view : mPortalShardSceneCopy.view, mPortalGround);
             target.compositionSet = mComposition.CreatePortalViewSet(mWindow, target.descriptors.handle,
                 {target.color.image, target.color.view}, {target.bright.image, target.bright.view});
             return target;
@@ -3628,6 +3690,7 @@ namespace engine {
                     mNormalImage.view,
                     mSceneUBO.buffer
                 );
+                mSsrSources[i] = mOffscreenImage.view;
 
                 UpdateSsaoDesc(mSsaoDescriptors[i], mDepthBuffer.view);
             }
@@ -3637,25 +3700,40 @@ namespace engine {
             ResetPerformanceHistory();
         }
 
+        // Both effects use the same slab geometry and terrain sampler, but a
+        // new beacon can be placed while a crossing is still animating.
+        struct GroundWaveCache {
+            const SceneRenderSource* scene = nullptr;
+            PortalWaveVisual sample;
+            float spacing = 0.0f;
+            std::vector<float> heights;
+            std::vector<glsl::PortalGroundMaterialMapping> mappings;
+            std::vector<PortalGroundDraw> draws;
+            lut::Buffer heightBuffer, materialBuffer;
+            VkDescriptorSet descriptor = VK_NULL_HANDLE;
+        };
+
         void WritePortalWaveDescriptors() {
             const auto depth = mState->capabilities.dlssActive ? mDlss.Depth().view : mDepthBuffer.view;
-            WritePortalWaveDescriptor(mPortalWaveDesc, depth, mPortalShardSceneCopy.view);
+            for (const auto* ground : {&mPortalGround, &mCheckpointGround})
+                WritePortalWaveDescriptor(ground->descriptor, depth, mPortalShardSceneCopy.view, *ground);
             // Binding 3 is refraction for the ground pass and history for camera post.
             // A regular frame must never bind the uninitialized snapshot for sampling.
-            WritePortalWaveDescriptor(mCameraPostDesc, depth, mDefaultBlackView.handle);
-            WritePortalWaveDescriptor(mHandoffPostDesc, depth, mPortalGradeMask.view);
+            WritePortalWaveDescriptor(mCameraPostDesc, depth, mDefaultBlackView.handle, mPortalGround);
+            WritePortalWaveDescriptor(mHandoffPostDesc, depth, mPortalGradeMask.view, mPortalGround);
         }
 
-        void WritePortalWaveDescriptor(VkDescriptorSet descriptor, VkImageView depth, VkImageView sceneCopy) {
+        void WritePortalWaveDescriptor(VkDescriptorSet descriptor, VkImageView depth, VkImageView sceneCopy,
+            const GroundWaveCache& ground) {
             const VkDescriptorImageInfo images[] = {
                 {mPostSampler.handle, depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
                 {mDefaultSampler.handle, mPortalWaveMaskView.handle, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
                 {mPostSampler.handle, sceneCopy, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
                 {mPostSampler.handle, mBrightImage.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             };
-            const VkDescriptorBufferInfo heights{mPortalGroundBuffer.buffer, 0, VK_WHOLE_SIZE};
+            const VkDescriptorBufferInfo heights{ground.heightBuffer.buffer, 0, VK_WHOLE_SIZE};
             const VkDescriptorBufferInfo slabs{mPortalGroundSlabBuffer.buffer, 0, VK_WHOLE_SIZE};
-            const VkDescriptorBufferInfo materials{mPortalGroundMaterialBuffer.buffer, 0, VK_WHOLE_SIZE};
+            const VkDescriptorBufferInfo materials{ground.materialBuffer.buffer, 0, VK_WHOLE_SIZE};
             const VkWriteDescriptorSet writes[] = {
                 {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, descriptor, 0, 0, 1,
                     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &images[0], nullptr, nullptr},
@@ -3675,28 +3753,25 @@ namespace engine {
             vkUpdateDescriptorSets(mWindow.device, uint32_t(std::size(writes)), writes, 0, nullptr);
         }
 
-        PortalWavePass PreparePortalWavePass(const PortalWaveVisual& wave, std::span<const RenderBatch> candidates) {
-            PortalWavePass pass{wave, mPortalWaveDesc, mPortalWaveMask.image, mPortalShardSceneCopy.image,
-                mPortalGroundPipe.handle, mPortalGroundLayout.handle, mPortalGroundBuffer.buffer,
-                mPortalGroundMaterialBuffer.buffer,
-                {mPortalTargets[0].waveSet, mPortalTargets[1].waveSet, mPortalTargets[2].waveSet, mPortalTargets[3].waveSet},
-                mPortalWaveSurfacePipe.handle};
-            pass.portalSceneCopy = mPortalViewSceneCopy.image ? mPortalViewSceneCopy.image : pass.sceneCopy;
+        PortalGroundPass PrepareGroundPass(GroundWaveCache& cache, const PortalWaveVisual& wave,
+            std::span<const RenderBatch> candidates, uint32_t riderBody) {
+            PortalGroundPass pass{wave, cache.descriptor, cache.heightBuffer.buffer, cache.materialBuffer.buffer};
             if (wave.strength <= 0.0f || wave.groundLift <= 0.0f) {
-                mPortalGroundScene = nullptr;
+                cache.scene = nullptr;
                 return pass;
             }
 
-            // Snapshot support geometry at the crossing so camera movement does not
+            // Snapshot support geometry at impact so camera movement does not
             // rebuild or move the fragments. A replay or a changed range takes a new sample.
             auto* source = mSceneRenderer.Source();
-            if (source != mPortalGroundScene || wave.origin != mPortalGroundSample.origin ||
-                wave.maxRadius != mPortalGroundSample.maxRadius || wave.width != mPortalGroundSample.width ||
-                wave.radius < mPortalGroundSample.radius) {
-                mPortalGroundScene = source;
-                mPortalGroundDraws.clear();
-                mPortalGroundMaterialMappings.clear();
-                if (mPortalGroundSurface.Build(wave, candidates, mModel, mState->effects.portalTransition.bodyId,
+            if (source != cache.scene || wave.origin != cache.sample.origin ||
+                wave.maxRadius != cache.sample.maxRadius || wave.width != cache.sample.width ||
+                wave.radius < cache.sample.radius) {
+                cache.scene = source;
+                cache.draws.clear();
+                cache.spacing = 0.0f;
+                cache.mappings.clear();
+                if (mPortalGroundSurface.Build(wave, candidates, mModel, riderBody,
                     mPortalGroundMaterialPoints)) {
                     const auto& samples = mPortalGroundSurface.materials;
                     std::vector<uint32_t> order;
@@ -3711,30 +3786,34 @@ namespace engine {
                     });
                     for (const auto slab : order) {
                         const auto& sample = samples[slab];
-                        if (mPortalGroundDraws.empty() || mPortalGroundDraws.back().materialIndex != sample.materialIndex) {
-                            mPortalGroundDraws.push_back({sample.materialIndex,
-                                static_cast<uint32_t>(mPortalGroundMaterialMappings.size()), 0});
+                        if (cache.draws.empty() || cache.draws.back().materialIndex != sample.materialIndex) {
+                            cache.draws.push_back({sample.materialIndex,
+                                static_cast<uint32_t>(cache.mappings.size()), 0});
                         }
-                        ++mPortalGroundDraws.back().slabCount;
-                        mPortalGroundMaterialMappings.push_back({
+                        ++cache.draws.back().slabCount;
+                        cache.mappings.push_back({
                             {sample.uv.x, sample.uvPerX.x, sample.uvPerZ.x, float(slab)},
                             {sample.uv.y, sample.uvPerX.y, sample.uvPerZ.y, 0.0f}});
                     }
-                    if (!mPortalGroundDraws.empty()) {
-                        pass.groundUpload = mPortalGroundSurface.heights;
-                        pass.groundMaterialUpload = mPortalGroundMaterialMappings;
+                    if (!cache.draws.empty()) {
+                        // The second wave may reuse the sampler before command recording.
+                        cache.heights.assign(mPortalGroundSurface.heights.begin(), mPortalGroundSurface.heights.end());
+                        cache.spacing = mPortalGroundSurface.spacing;
+                        pass.groundUpload = cache.heights;
+                        pass.groundMaterialUpload = cache.mappings;
                     }
                 }
             }
-            mPortalGroundSample = wave;
-            pass.groundSpacing = mPortalGroundSurface.spacing;
-            pass.groundDraws = mPortalGroundDraws;
+            cache.sample = wave;
+            pass.groundSpacing = cache.spacing;
+            pass.groundDraws = cache.draws;
             return pass;
         }
 
         struct PortalEffectsVisual {
             PortalFilterVisual filter;
             PortalWaveVisual wave;
+            PortalWaveVisual checkpointGround;
         };
 
         void AppendCheckpointShards(float age) {
@@ -3761,7 +3840,8 @@ namespace engine {
             AppendPortalShardVisuals(settings, age, transform, mPortalShardVisuals);
         }
 
-        PortalEffectsVisual CollectPortalEffects(float dt, int renderMode, const glm::mat4& clipFromWorld) {
+        PortalEffectsVisual CollectPortalEffects(float dt, int renderMode, const glm::mat4& clipFromWorld,
+            const PortalWaveTimeline& checkpointWave) {
             mPortalShardVisuals.clear();
             const auto openingSequence = mState->effects.portalOpeningSequence;
             const auto crossingSequence = mState->effects.portalShardCrossingSequence;
@@ -3833,7 +3913,8 @@ namespace engine {
             const auto& timeline = mState->effects.portalFilter;
             const auto& waveTimeline = mState->effects.portalWave;
             const bool hasShardPhase = elapsed >= 0.0f || crossingAge >= 0.0f;
-            if (!hasShardPhase && waveTimeline.age < 0.0f && timeline.Envelope(kPortalFilterMaxFade) <= 0.0f)
+            const bool checkpointActive = checkpointWave.age >= 0.0f && checkpointWave.age < kPortalWaveMaxDuration;
+            if (!hasShardPhase && !checkpointActive && waveTimeline.age < 0.0f && timeline.Envelope(kPortalFilterMaxFade) <= 0.0f)
                 return {};
             PortalEffectsVisual result;
             result.filter.time = mState->effects.portalEffectTime;
@@ -3849,6 +3930,10 @@ namespace engine {
                 result.filter.amount = std::max(result.filter.amount, emitter.screenFilter.Amount(timeline));
                 const auto wave = emitter.crossingWave.Visual(waveTimeline);
                 if (wave.strength > result.wave.strength) result.wave = wave;
+                if (checkpointActive) {
+                    const auto ground = emitter.crossingWave.Visual(checkpointWave);
+                    if (ground.strength > result.checkpointGround.strength) result.checkpointGround = ground;
+                }
                 const bool openingActive = elapsed >= 0.0f && elapsed < emitter.duration;
                 const bool crossingActive = crossingAge >= 0.0f && crossingAge < emitter.duration;
                 if (!openingActive && !crossingActive) return;
@@ -4326,6 +4411,8 @@ namespace engine {
         SceneScanSmoothing mSceneScanSmoothing;
         ScreenSpaceGi mScreenSpaceGi;
         RayQueryScene mRayQueryScene;
+        RayReflections mRayReflections;
+        ReflectionSettings mLastReflections{};
         DdgiRenderer mDdgi;
         bool mDdgiWasActive{}, mHadDeferredSky{}, mDdgiHadNearGrid{};
         std::uint32_t mDdgiView{}, mDdgiMarkerMode{};
@@ -4573,6 +4660,7 @@ namespace engine {
         };
         PortalShardPreview mPortalShardPreview;
         CheckpointReplica mCheckpointReplica;
+        uint32_t mCheckpointBodyId = UINT32_MAX;
         float mCheckpointReplicaStartedAt = 0.0f;
         uint32_t mCheckpointWaveSequence = 0;
         bool mCheckpointSurfaceDirty = false;
@@ -4591,21 +4679,15 @@ namespace engine {
         lut::Image mPortalWaveMask;
         lut::ImageView mPortalWaveMaskView;
         lut::DescriptorSetLayout mPortalWaveDescLayout;
-        VkDescriptorSet mPortalWaveDesc = VK_NULL_HANDLE;
         VkDescriptorSet mCameraPostDesc = VK_NULL_HANDLE;
         VkDescriptorSet mHandoffPostDesc = VK_NULL_HANDLE;
         lut::ImageWithView mPortalGradeMask;
         VkExtent2D mPortalGradeExtent{};
         PortalGradeHandoff mPortalGradeHandoff;
         PortalGroundSurface mPortalGroundSurface;
-        PortalWaveVisual mPortalGroundSample;
-        const SceneRenderSource* mPortalGroundScene = nullptr;
-        lut::Buffer mPortalGroundBuffer;
+        GroundWaveCache mPortalGround, mCheckpointGround;
         lut::Buffer mPortalGroundSlabBuffer;
-        lut::Buffer mPortalGroundMaterialBuffer;
         std::vector<glm::vec2> mPortalGroundMaterialPoints;
-        std::vector<glsl::PortalGroundMaterialMapping> mPortalGroundMaterialMappings;
-        std::vector<PortalGroundDraw> mPortalGroundDraws;
         lut::PipelineLayout mPortalGroundLayout;
         lut::Pipeline mPortalGroundPipe;
         lut::Pipeline mPortalWaveSurfacePipe;
@@ -4636,6 +4718,7 @@ namespace engine {
         lut::PipelineLayout mSsrPipeLayout;
         lut::Pipeline mSsrPipe;
         std::vector<VkDescriptorSet> mSsrDescriptors;
+        std::vector<VkImageView> mSsrSources;
         SsrDepthHierarchy mSsrDepthHierarchy;
 
         // =========================================================

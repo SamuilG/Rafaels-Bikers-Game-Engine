@@ -59,6 +59,10 @@ namespace engine {
         std::vector<CheckpointSurfaceParticle> surfaceParticles;
         std::future<std::vector<CheckpointSurfaceParticle>> pendingParticles;
         std::uint32_t waveSeed = 0;
+        float bottomOffset = 0.0f; // Distance down from the captured centre to the lowest posed vertex.
+        glm::vec3 crown{0.0f}; // Highest rider vertex relative to the frozen centre.
+        glm::vec3 groundOffset{0.0f};
+        glm::vec3 groundNormal{0.0f}; // No ground pulse when the placement ray misses.
     };
 
     enum class ModelPhysicsType {

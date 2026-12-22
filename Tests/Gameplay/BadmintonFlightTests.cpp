@@ -10,7 +10,7 @@ namespace {
 constexpr float tick = 1.f / 120.f;
 constexpr float cork = .013f;
 constexpr Shot shots[]{Shot::Clear, Shot::Drop, Shot::Drive, Shot::Smash,
-                       Shot::ShortServe, Shot::LongServe, Shot::NetShot, Shot::Lift};
+                       Shot::ShortServe, Shot::LongServe, Shot::NetShot, Shot::Lift, Shot::NetKill, Shot::SpinNet};
 
 void require(bool result, const char* message) {
     if (!result) {
@@ -71,7 +71,11 @@ void strokes() {
             "short serve should pass near the tape");
     require(step(longServe, .8f) == Impact::None && longServe.pos.y > 4.5f,
             "long serve should carry high");
-    for (Shot shot : {Shot::Smash, Shot::Drive}) {
+    const glm::vec3 nearTape{0,2.22f,.8f}, forecourt{0,0,-2.15f};
+    const auto kill=launch(nearTape,forecourt,Shot::NetKill);
+    const auto soft=launch(nearTape,forecourt,Shot::NetShot);
+    require(kill.vel.y<0 && kill.vel.z<soft.vel.z, "net kill should press down faster than a net shot");
+    for (Shot shot : {Shot::Smash, Shot::Drive, Shot::NetKill}) {
         auto low = launch({0, .6f, 1.3f}, target, shot);
         require(low.vel.y > 0, "low contact was not lifted");
         low.vel.y *= .22f;

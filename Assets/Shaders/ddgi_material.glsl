@@ -1,13 +1,16 @@
-// DDGI surface data for opaque, rigid mesh hits.
+// Shared probe and reflection surface data for opaque, rigid mesh hits.
 struct DdgiMaterial {
     vec4 baseMetallic;
     vec4 emission;
     uvec2 texcoords;
     uint firstTexel;
-    uint padding;
+    float roughness;
 };
 
-layout(std430, set = 0, binding = 4) readonly buffer DdgiMaterials { DdgiMaterial ddgiMaterials[]; };
+#ifndef DDGI_MATERIAL_SET
+#define DDGI_MATERIAL_SET 0
+#endif
+layout(std430, set = DDGI_MATERIAL_SET, binding = 4) readonly buffer DdgiMaterials { DdgiMaterial ddgiMaterials[]; };
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer DdgiUv { float v[]; };
 
 vec2 ddgiReadUv(DdgiUv stream, uint i) {
@@ -25,10 +28,10 @@ vec4 ddgiBilinear(uvec4 taps, vec2 f) {
                mix(unpackUnorm4x8(taps.z), unpackUnorm4x8(taps.w), f.x), f.y);
 }
 
-void ddgiMaterial(uint index, uvec3 vertexIndices, vec3 bary, out vec3 diffuse, out vec3 emissive) {
+void readRayMaterial(uint index, uvec3 vertexIndices, vec3 bary, out vec4 baseMetallic, out vec4 emissionRoughness) {
     DdgiMaterial mat = ddgiMaterials[index];
-    vec4 base = mat.baseMetallic;
-    emissive = mat.emission.rgb;
+    baseMetallic = mat.baseMetallic;
+    emissionRoughness = vec4(mat.emission.rgb, mat.roughness);
     if (mat.firstTexel != 0u) {
         DdgiUv stream = DdgiUv(mat.texcoords);
         vec2 uv = bary.x * ddgiReadUv(stream, vertexIndices.x)
@@ -41,8 +44,15 @@ void ddgiMaterial(uint index, uvec3 vertexIndices, vec3 bary, out vec3 diffuse, 
         uvec2 b = ddgiReadTexel(mat.firstTexel, cell + ivec2(1, 0));
         uvec2 c = ddgiReadTexel(mat.firstTexel, cell + ivec2(0, 1));
         uvec2 d = ddgiReadTexel(mat.firstTexel, cell + ivec2(1, 1));
-        base *= ddgiBilinear(uvec4(a.x, b.x, c.x, d.x), fract(p));
-        emissive *= ddgiBilinear(uvec4(a.y, b.y, c.y, d.y), fract(p)).rgb;
+        baseMetallic *= ddgiBilinear(uvec4(a.x, b.x, c.x, d.x), fract(p));
+        emissionRoughness *= ddgiBilinear(uvec4(a.y, b.y, c.y, d.y), fract(p));
     }
-    diffuse = clamp(base.rgb, 0.0, 1.0) * (1.0 - clamp(base.a, 0.0, 1.0));
+    baseMetallic = clamp(baseMetallic, 0.0, 1.0);
+}
+
+void ddgiMaterial(uint index, uvec3 vertexIndices, vec3 bary, out vec3 diffuse, out vec3 emissive) {
+    vec4 base, glow;
+    readRayMaterial(index, vertexIndices, bary, base, glow);
+    diffuse = base.rgb * (1.0 - base.a);
+    emissive = glow.rgb;
 }

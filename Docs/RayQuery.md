@@ -1,6 +1,6 @@
 # DDGI phase 1 · World-space ray queries
 
-For probe lighting built on this geometry, see [DDGI phase 6](DDGI.md).
+The same geometry supports [DDGI](DDGI.md) and [single-bounce reflections](RayReflections.md).
 
 Use **Render Settings → Ray Query diagnostics → Ray view** with **Default** shading.
 The selection is temporary and starts at **Off**. The controls are disabled when
@@ -35,7 +35,7 @@ The SSGI, SSR and lighting settings are independent of this diagnostic.
 - Vulkan Ray Query, acceleration structures, buffer device addresses and a graphics
   queue with compute support are required. Compatible devices register mesh buffer
   addresses during upload. The first active frame creates the pipelines and builds
-  the acceleration structures. With DDGI and diagnostics off there are no build or trace
+  the acceleration structures. With DDGI, ray-traced reflections and diagnostics off there are no build or trace
   passes. In-flight frames release their references after the corresponding fences.
 - Independent BLAS builds use disjoint, aligned scratch ranges. Each build
   call handles up to 256 meshes within a 16 MiB scratch budget. A single

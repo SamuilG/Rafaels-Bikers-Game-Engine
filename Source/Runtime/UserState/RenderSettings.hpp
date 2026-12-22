@@ -6,6 +6,7 @@
 #include "FramePerformance.hpp"
 #include "ModelResourceStatistics.hpp"
 #include "RayQuerySettings.hpp"
+#include "ReflectionSettings.hpp"
 #include "DdgiSettings.hpp"
 #include "SceneScannerSettings.hpp"
 #include "ShadowMapResolution.hpp"
@@ -217,7 +218,8 @@ struct RenderSettings {
     VolumetricLightingSettings volumetricLighting;
     bool bloomEnabled = true;
     BloomSettings bloom;
-    bool ssrEnabled = true;
+    bool ssrEnabled = true; // Master reflection switch, retained for existing scenes and key bindings.
+    ReflectionSettings reflections;
     bool ssaoEnabled = true;
     AmbientOcclusionMode ambientOcclusionMode = AmbientOcclusionMode::Ssao;
     bool ssaoHalfResolution = true;
@@ -269,6 +271,7 @@ inline RenderSettings SettingsForSave(RenderSettings settings, const SkyboxStatu
 struct RenderCapabilities {
     bool rayQueryEnabled = false;
     RayQueryStatistics rayQuery;
+    ReflectionStatus reflections;
     DdgiStatus ddgi;
     SkyboxStatus skybox;
     uint32_t msaaSampleCounts = 1; // Bit mask of supported sample counts (1, 2, 4, 8).

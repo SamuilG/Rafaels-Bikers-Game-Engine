@@ -1413,7 +1413,7 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
               << peak << '\n';
 
     // Camera looking along a wall from slightly above the floor, as in the
-    // Game viewport. Keep the SSR/AO base fixed and measure the actual delta.
+    // Game viewport. Seed a nonzero SSR image to catch feedback into the GI source.
     parameters.projection = glm::perspectiveRH_ZO(glm::radians(65.f), 1.f, .1f, 50.f);
     parameters.projection[1][1] *= -1;
     parameters.radius = 4.7f;
@@ -1466,7 +1466,7 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
     double near = 0, far = 0;
     size_t nearCount = 0, farCount = 0;
     for (size_t i = 0; i < active.size(); ++i) {
-        Require(baseline[i][0] == .8125f, "Zero SSGI strength changed the fixed SSR/SSAO base");
+        Require(baseline[i][0] == .75f, "The GI source must include SSAO but exclude the reflection it will seed");
         for (int c = 0; c < 3; ++c)
             Require(std::abs(active[i][c] - baseline[i][c] - bounce[i][c]) < .0015f,
                 "The SSGI-only view differs from the contribution added to HDR");

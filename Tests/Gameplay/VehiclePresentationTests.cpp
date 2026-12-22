@@ -163,10 +163,14 @@ void TestCheckpointWaveLoop() {
     const auto first = CheckpointWaveTiming(0, seed);
     Require(first.start == 0.0, "the first spiral starts when the replica appears");
     Require(!at(-0.1f).Active(), "an invalid checkpoint age has no displacement");
-    const auto duringFirst = [&](double progress) { return at(first.start + progress * first.duration); };
-    Require(strength(at(0.0)) == 0.0f && duringFirst(0.01).Active()
-        && strength(duringFirst(0.01)) < strength(duringFirst(0.5)) * 0.1f,
-        "only the first appearance eases in from zero displacement");
+    Require(at(0.0).Active() && strength(at(0.0)) == 0.0f && strength(at(0.82)) == 0.0f,
+        "the placement mask is active immediately without twisting the departing chips");
+    Require(strength(at(2.1)) == 0.0f && at(2.35).shape.z > 0.0f && at(2.35).shape.z < at(2.9).shape.z
+        && at(2.9).shape.z < 1.0f && at(3.2).shape.z == 1.0f,
+        "the twist fades in while the last chips rejoin the replica");
+    const auto assembling = SampleCheckpointDustMotion(radius, 2.1f, seed);
+    for (const auto& tap : assembling.history)
+        Require(tap.z == 0.0f, "the locator and initial dispersion do not leave spurious dust impulses");
     const auto other = CheckpointWaveTiming(0, seed + 1);
     Require(other.duration != first.duration || other.nextStart != first.nextStart,
         "different replicas have different sweep timings");
@@ -218,9 +222,9 @@ void TestCheckpointWaveLoop() {
             distance += advance(previous, current);
             if (step == steps / 4) partialDistance.x = distance;
             if (step == 3 * steps / 4) partialDistance.y = distance;
-            if (cycle > 0 || step >= steps / 2) {
-                Require(current.shape.z >= 0.99f && strength(current) > 0.20f && strength(current) < 0.28f,
-                    "the wave retains full displacement after its initial fade-in, even at cycle boundaries");
+            if (timing.start + timing.duration * step / steps >= kCheckpointPlacementSeconds) {
+                Require(current.shape.z >= 0.99f && strength(current) > 0.177f && strength(current) < 0.234f,
+                    "the softer displacement stays in range even at cycle boundaries after the initial fade-in");
             }
             previous = current;
         }
@@ -234,11 +238,15 @@ void TestCheckpointWaveLoop() {
         if (cycle == 0) firstTravel = travel;
         else variedSpeed |= glm::length(travel - firstTravel) > 0.001f;
     }
+    const double meanInterval = (expectedStart - first.start) / 16.0;
+    Require(meanInterval > 2.29 && meanInterval < 2.35,
+        "the continuous spiral averages about 2.32 seconds per sweep despite timing jitter");
     Require(variedInterval && variedSpeed && wrapped,
         "continuous spirals vary their intervals and speed profiles while the radius wraps");
 
     const float spacing = SampleCheckpointDustMotion(radius, 0.0f, seed).timing.z;
-    const double nextStart = first.nextStart;
+    // The first change of direction can happen while the placement is still assembling.
+    const double nextStart = CheckpointWaveTiming(2, seed).start;
     const double firstTapAfterStart = std::floor(nextStart / double(spacing)) + 1.0;
     const auto dust = [&](double offset) {
         return SampleCheckpointDustMotion(radius, static_cast<float>((firstTapAfterStart + offset) * spacing), seed);
@@ -260,7 +268,7 @@ void TestCheckpointWaveLoop() {
         Same(motion.history[i], laterMotion.history[i], "history tap values stay fixed within the time interval");
         if (i + 1 < motion.history.size())
             Same(nextMotion.history[i + 1], motion.history[i], "aging history retains the original dust impulses");
-        if (wave.Active()) {
+        if (strength(wave) > 0.0f) {
             hasPreviousImpulse |= sampleTime < nextStart;
             hasNewImpulse |= sampleTime > nextStart;
         }

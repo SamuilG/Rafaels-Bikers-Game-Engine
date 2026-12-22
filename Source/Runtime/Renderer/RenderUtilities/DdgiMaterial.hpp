@@ -13,7 +13,7 @@ struct RenderBatch;
 
 namespace engine {
 
-// Small, scene-linear copies of just the texture channels used for probe lighting.
+// Small, scene-linear copies of the texture channels used by probes and reflections.
 // Empty slots have no pixel allocation. Each index matches the global texture slot.
 using DdgiTexture = std::vector<std::uint32_t>;
 DdgiTexture DownsampleDdgiTexture(const EngineTexture& texture);
@@ -24,9 +24,10 @@ struct alignas(16) DdgiMaterial {
     glm::vec4 emission;
     VkDeviceAddress texcoords{};
     std::uint32_t firstTexel{};
-    std::uint32_t padding{};
+    float roughness{1.f};
 };
-static_assert(sizeof(DdgiMaterial) == 48 && offsetof(DdgiMaterial, texcoords) == 32);
+static_assert(sizeof(DdgiMaterial) == 48 && offsetof(DdgiMaterial, texcoords) == 32 &&
+    offsetof(DdgiMaterial, roughness) == 44);
 
 struct DdgiMaterialCache;
 

@@ -21,8 +21,12 @@ public:
         const ImageAndView& color, const ImageAndView& sceneMask) const;
     void SetPortalView(uint32_t view, const ImageAndView& color, const ImageAndView& sceneMask, VkDescriptorSet set);
     void Shutdown();
-    void ApplyHdrEffects(VkCommandBuffer, bool editorBackdrop, FrameGraph*, const ScreenSpaceGiFrame* gi = nullptr,
-        DdgiRenderer* ddgi = nullptr);
+    // Compose and Finish bracket the optional screen trace. Publish exposes the
+    // GI-lit scratch as an immutable source until AddReflections resumes writes.
+    void ComposeLighting(VkCommandBuffer, bool editorBackdrop, FrameGraph*, const ScreenSpaceGiFrame*, DdgiRenderer*);
+    void PublishLighting(VkCommandBuffer);
+    void AddReflections(VkCommandBuffer, bool editorBackdrop, FrameGraph*);
+    void FinishHdrEffects(VkCommandBuffer, FrameGraph*);
     void SeedReactive(VkCommandBuffer, uint32_t view, bool forceReactive, FrameGraph*, VkExtent2D viewport = {});
     void BeginTransparency(VkCommandBuffer, uint32_t view, const ImageAndView& depth, FrameGraphCapture&,
         VkExtent2D viewport, bool refractive, bool composed);
@@ -46,7 +50,7 @@ private:
     std::array<labut2::ImageWithView, 3> mReactive;
     labut2::DescriptorSetLayout mSetLayout, mBackgroundLayout;
     labut2::PipelineLayout mLayout, mTransparencyLayout;
-    labut2::Pipeline mHdrEffects, mSeed, mRigid, mSkinned;
+    labut2::Pipeline mHdrEffects, mReflectionAdd, mSeed, mRigid, mSkinned;
     labut2::DescriptorPool mPool;
     labut2::Sampler mSampler, mBackgroundSampler;
     VkDescriptorSet mFallbackSet{}, mFullSet{}, mHalfSet{};

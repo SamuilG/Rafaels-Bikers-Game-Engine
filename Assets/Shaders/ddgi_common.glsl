@@ -1,8 +1,12 @@
 #include "sky_clouds.glsl"
 
+#ifndef DDGI_PROBE_SET
+#define DDGI_PROBE_SET 0
+#endif
+
 // Shared std140 layout with DdgiRenderer.cpp. All positions and directions are world space.
 struct DdgiLight { vec4 position, color, direction, params; };
-layout(std140, set = 0, binding = 6) uniform DdgiFrame {
+layout(std140, set = DDGI_PROBE_SET, binding = 6) uniform DdgiFrame {
     vec4 origin;       // first probe, maximum trace distance
     vec4 spacing;      // world units, radiance clamp
     uvec4 counts;      // X/Y/Z, rays per probe
@@ -28,9 +32,9 @@ layout(std140, set = 0, binding = 6) uniform DdgiFrame {
 // An untouched entry is zero, including before the first full update sweep.
 struct ProbePlacement { vec3 offset; int generation; };
 #if defined(DDGI_PLACEMENT) || defined(DDGI_SKY_WRITE)
-layout(std430, set=0, binding=17) buffer PlacementData {
+layout(std430, set=DDGI_PROBE_SET, binding=17) buffer PlacementData {
 #else
-layout(std430, set=0, binding=17) readonly buffer PlacementData {
+layout(std430, set=DDGI_PROBE_SET, binding=17) readonly buffer PlacementData {
 #endif
     uvec4 stats;       // relocated, inactive, primary rays, placement rays
     // Each placement occupies two words. Optional sky history, filtered

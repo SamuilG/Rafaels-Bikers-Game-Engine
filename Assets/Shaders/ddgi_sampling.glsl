@@ -1,5 +1,5 @@
 // Both surface receivers and hit-point feedback use the same visibility test.
-layout(std430, set = 0, binding = 3) readonly buffer ProbeData { ProbeTexel probes[]; };
+layout(std430, set = DDGI_PROBE_SET, binding = 3) readonly buffer ProbeData { ProbeTexel probes[]; };
 
 // Mirror octahedral seams instead of sampling across unrelated atlas cells.
 uint address(uint id, ivec2 xy) {

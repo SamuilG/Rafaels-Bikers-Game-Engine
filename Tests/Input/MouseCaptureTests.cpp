@@ -10,6 +10,7 @@ int changes = 0;
 int left = GLFW_RELEASE;
 int right = GLFW_RELEASE;
 bool focused = true;
+GLFWscrollfun scroll = nullptr;
 std::unordered_map<int, int> keys;
 double cursor = 0;
 void Require(bool value, const char* message) {
@@ -25,7 +26,7 @@ int glfwGetWindowAttrib(GLFWwindow*, int) { return focused ? GLFW_TRUE : GLFW_FA
 int glfwJoystickPresent(int) { return GLFW_FALSE; }
 int glfwJoystickIsGamepad(int) { return GLFW_FALSE; }
 int glfwGetGamepadState(int, GLFWgamepadstate*) { return GLFW_FALSE; }
-GLFWscrollfun glfwSetScrollCallback(GLFWwindow*, GLFWscrollfun) { return nullptr; }
+GLFWscrollfun glfwSetScrollCallback(GLFWwindow*, GLFWscrollfun callback) { scroll = callback; return nullptr; }
 void glfwGetCursorPos(GLFWwindow*, double* x, double* y) { *x = cursor; *y = cursor; }
 int glfwGetMouseButton(GLFWwindow*, int button) {
     switch (button) {
@@ -138,6 +139,46 @@ int main() {
             "Escape releases the cursor without swallowing the game pause command");
         keys.clear(); input.Update(0.016f);
         std::cout << "PASS explicit release, viewport owner change, Pause/Stop and Escape\n";
+
+        // A captured game can opt in to middle-button actions. Input is
+        // sampled before the host evaluates this frame's gameplay gate.
+        input.MapMouseButtonAction("AimShot", GLFW_MOUSE_BUTTON_MIDDLE);
+        input.SetGameplayUsesMiddleMouse(true);
+        cursor = 150; middle = GLFW_PRESS; input.Update(0.016f);
+        input.SetGameplayInputEnabled(true);
+        Require(input.IsMouseCaptured() && !input.IsGameplayActionPressed("AimShot"),
+            "A middle press used to recapture cannot also fire a shot");
+        input.Update(0.016f);
+        Require(!input.IsGameplayActionPressed("AimShot"), "Holding after recapture cannot fire a delayed shot");
+        middle = GLFW_RELEASE; input.Update(0.016f);
+        scroll(nullptr, 0, 2.0);
+        scroll(nullptr, 0, -0.5);
+        middle = GLFW_PRESS; input.Update(0.016f);
+        Require(input.IsMouseCaptured() && input.IsGameplayActionPressed("AimShot") &&
+            input.GetScrollY() == 1.5f, "Captured game receives both middle press and accumulated wheel delta");
+        input.SetGameplayUsesMiddleMouse(false);
+        input.Update(0.016f);
+        Require(input.IsMouseCaptured() && !input.IsGameplayActionPressed("AimShot") && input.GetScrollY() == 0,
+            "A held shot does not release capture when aiming ends and the wheel delta lasts one frame");
+        middle = GLFW_RELEASE; input.Update(0.016f);
+        middle = GLFW_PRESS; input.Update(0.016f);
+        Require(!input.IsMouseCaptured(), "Ordinary gameplay recovers the middle-button release");
+        middle = GLFW_RELEASE; input.Update(0.016f);
+        input.SetGameplayUsesMiddleMouse(true);
+        input.ConfigureMouseCapture(true, game, Owner::SceneViewport);
+        cursor = 150; input.SetMouseCaptured(true);
+        middle = GLFW_PRESS; input.Update(0.016f);
+        Require(!input.IsMouseCaptured(), "An active gameplay binding cannot block Scene viewport release");
+        middle = GLFW_RELEASE; input.Update(0.016f);
+        input.ConfigureMouseCapture(true, game, Owner::GameViewport);
+        cursor = 150; input.SetMouseCaptured(true);
+        keys[GLFW_KEY_RIGHT_SHIFT] = keys[GLFW_KEY_F1] = GLFW_PRESS;
+        input.Update(0.016f);
+        Require(!input.IsMouseCaptured(), "Shift+F1 still releases while gameplay uses the middle button");
+        keys.clear(); input.Update(0.016f);
+        input.SetGameplayUsesMiddleMouse(false);
+        input.UnmapMouseButtonAction("AimShot", GLFW_MOUSE_BUTTON_MIDDLE);
+        std::cout << "PASS gameplay middle-button capture, recapture, release and frame wheel delta\n";
 
         cursor = 150; input.SetMouseCaptured(true);
         input.SetGameplayInputEnabled(true);

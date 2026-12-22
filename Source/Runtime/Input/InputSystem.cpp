@@ -217,7 +217,10 @@ namespace engine {
         if (releaseMouse && IsMouseCaptured()) {
             SetMouseCaptured(false);
         } else if (IsActionPressed("CaptureMouse")) {
-            SetMouseCaptured(!IsMouseCaptured());
+            const bool reserved = mGameplayUsesMiddleMouse && mGameplayInputEnabled &&
+                mMouseCaptureOwner != MouseCaptureOwner::SceneViewport;
+            if (!IsMouseCaptured()) SetMouseCaptured(true);
+            else if (!reserved) SetMouseCaptured(false);
         }
     }
 
@@ -236,6 +239,7 @@ namespace engine {
 
     void InputSystem::Shutdown() {
         SetMouseCaptured(false);
+        mGameplayUsesMiddleMouse = false;
         if (g_InputSystem == this) g_InputSystem = nullptr;
         mActionBindings.clear();
     }
@@ -389,6 +393,11 @@ namespace engine {
             auto& binding = pair.second;
             for (int btn : binding.mouseButtons) {
                 if (glfwGetMouseButton(mWindow, btn) == GLFW_PRESS) {
+                    // Recapturing the game viewport must not also fire a
+                    // gameplay press when input is enabled later this frame.
+                    if (btn == GLFW_MOUSE_BUTTON_MIDDLE && mGameplayUsesMiddleMouse &&
+                        pair.first != "CaptureMouse" && !IsMouseCaptured() && !binding.isHeld)
+                        binding.wasHeld = true;
                     binding.isHeld = true;
                     binding.value = 1.0f;
                     break;

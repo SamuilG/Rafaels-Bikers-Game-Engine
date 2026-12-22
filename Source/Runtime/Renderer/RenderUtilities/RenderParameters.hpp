@@ -65,7 +65,8 @@ struct CheckpointWaveParameters {
     glm::vec4 centerAndRadius{0.0f}; // Frozen origin, outward travel modulo two spiral pitches
     glm::vec4 shape{0.0f}; // Width, amplitude, initial fade, signed handedness blend
 
-    bool Active() const { return shape.y > 0.0f && shape.z > 0.0f; }
+    // Placement needs the mesh mask even before the first twist.
+    bool Active() const { return shape.y > 0.0f; }
 };
 
 inline constexpr std::size_t kCheckpointDustHistorySize = 32;
@@ -75,6 +76,8 @@ struct alignas(16) CheckpointDustMotion {
 };
 // Bone indices occupy the low bits of the existing 128-byte mesh push constants.
 inline constexpr std::uint32_t kCheckpointWaveDrawBit = 0x80000000u;
+inline constexpr std::uint32_t kCheckpointMarkerDrawBit = 0x40000000u;
+inline constexpr std::uint32_t kCheckpointParticleDrawBit = 0x20000000u;
 static_assert(sizeof(EnvironmentParameters) == 32);
 static_assert(sizeof(CompositeParameters) == 48);
 static_assert(offsetof(CameraPostParameters, highSpeedPortalGrade) == 20);
