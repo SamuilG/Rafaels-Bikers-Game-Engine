@@ -373,7 +373,7 @@ workspace (player and playerName or "EngineWorkspace")
         dependson { "Shaders" }
 
         filter "system:windows"
-            links { "opengl32", "comdlg32", "shell32" }
+            links { "opengl32", "comdlg32", "shell32", "ws2_32" }
             if dlssSdk then
                 postbuildcommands {
                     '{COPYFILE} "' .. dlssRuntime .. '" "%{cfg.targetdir}/nvngx_dlss.dll"'

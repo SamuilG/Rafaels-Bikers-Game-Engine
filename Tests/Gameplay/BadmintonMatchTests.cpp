@@ -1013,6 +1013,80 @@ static void testMovementContacts() {
     }
 }
 
+static void testOverheadSteps() {
+    using namespace footwork_detail;
+    assert(forehandOverhead(Motion::LowUpClear));
+    assert(!forehandOverhead(Motion::HighUpDrive));
+    for (const auto motion:{Motion::HighUpClear,Motion::HighUpSmash}) {
+        assert(forehandOverhead(motion));
+        Match m(manualFixture());
+        m.hud.stanceBlend=1;
+        m.contact.emplace();
+        m.contact->motion=motion;
+        Base base{{0,0,6},0};
+        auto pose=OverheadSteps::landingTarget(base,base.point({.016f,.986f,-.044f}));
+        OverheadSteps steps;
+        steps.receive(pose,m,base,1.8f,0);
+        const auto lead=[&]() { return pose.feet[0].ankle().z-pose.feet[1].ankle().z; };
+        float bottom=1;
+        int supports[2]{};
+        for (int i=1;i<=115;++i) {
+            const auto last=base.position;
+            if (i<=35) base.position.z-=3*tick;
+            const auto before=pose;
+            pose=steps.advance(base,last,m,tick);
+            bottom=std::min(bottom,pose.hip.y);
+            if (i==1) assert(pose.feet[0].anchor.y==0 && pose.feet[1].anchor.y>.02f);
+            if (i>=4 && i<=12) assert(lead()>.3f && pose.feet[1].anchor.y==0);
+            for (int j=0;j<2;++j) {
+                const auto a=before.feet[j].anchor;
+                const auto b=pose.feet[j].anchor;
+                if (a.y<.001f && b.y<.001f) {
+                    assert(glm::distance(flat(a),flat(b))<.002f);
+                    if (i<=35) ++supports[j];
+                }
+            }
+        }
+        assert(supports[0]>10 && supports[1]>10);
+        assert(std::abs(bottom-(motion==Motion::HighUpSmash?.735f:.766f))<.003f);
+        assert(steps.settled() && std::abs(lead()-.162f)<.001f);
+        // A repeated swing can keep the upper body busy while the
+        // logical player starts moving again. A planted sole must hold.
+        const auto last=base.position;
+        base.position.x+=.025f;
+        const auto moved=steps.advance(base,last,m,tick);
+        assert(!steps.settled());
+        assert(glm::distance(pose.feet[0].anchor,moved.feet[0].anchor)<.002f ||
+               glm::distance(pose.feet[1].anchor,moved.feet[1].anchor)<.002f);
+    }
+
+    // Keep the torso extended through a moving overhead miss. Losing
+    // the visual forecast must neither teleport the hip nor score a hit.
+    Match m(manualFixture());
+    Base base{{0,0,6},0};
+    auto& player=m.players[0];
+    player.motion=Motion::HighUpSmash;
+    player.elapsed=m.strokeMarker();
+    m.hud.stanceBlend=1;
+    m.hud.swinging=true;
+    m.hud.receiver=0;
+    m.hud.pathNext=1;
+    m.hud.trajectory={base.point({.33f,2.325f,-1.35f})};
+    Pose start;
+    start.hip=base.point({0,.87f,0});
+    start.feet[0]=planted(base.point({-.23f,0,-.20f}),0);
+    start.feet[1]=planted(base.point({.23f,0,.27f}),0);
+    OverheadSteps steps;
+    const auto reach=steps.drive(m,base,start,base.position,tick,false);
+    assert(steps.anticipated && base.local(reach.hip).z<-.30f);
+    m.hud.recoveryTotal=m.hud.recoveryLeft=.4f;
+    const auto miss=steps.drive(m,base,reach,base.position,tick,false);
+    assert(glm::distance(reach.hip,miss.hip)<.01f);
+    m.hud.recoveryLeft=.2f;
+    const auto end=steps.drive(m,base,miss,base.position,tick,false);
+    assert(glm::distance(end.hip,start.hip)<.001f && !m.contact && !steps.landed());
+}
+
 static void testStrokeFootwork() {
     using namespace footwork_detail;
     // Move swings the left shoe first. Stance transfer starts on the
@@ -2184,6 +2258,7 @@ int main() {
     testStrokeWrist();
     testStrokeDetail();
     testMovementContacts();
+    testOverheadSteps();
     testStrokeFootwork();
     testReachZones();
     testTimingSliders();

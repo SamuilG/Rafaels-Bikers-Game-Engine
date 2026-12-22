@@ -53,7 +53,8 @@ struct HudView {
     Phase phase = Phase::Serve;
     Verdict verdict = Verdict::None;
     Feedback feedback = Feedback::None;
-    int score[2]{}; // 0 = near, human (Ember), 1 = far, CPU (Cobalt)
+    int score[2]{}; // 0 = local (near), 1 = opponent (far)
+    bool online=false, host=false;
     int server = 0, receiver = 1, winner = 0, rally = 0, pointsToWin = 11;
     float stamina = 1, feedbackLife = 0; // 0..1
     float recoveryLeft = 0, recoveryTotal = 0, tiredLife = 0; // seconds

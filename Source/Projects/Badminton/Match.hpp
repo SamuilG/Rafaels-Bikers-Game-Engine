@@ -410,6 +410,23 @@ public:
 
     void stepFrame(Controls input) {
         if (hud.paused || hud.phase == Phase::Finished) return;
+        beginFrame(input);
+        if (hud.gm) {
+            practice(input);
+        } else if (hud.phase == Phase::Point) {
+            if (clock >= 1.55f) ready();
+        } else if (hud.phase == Phase::Serve) {
+            serve(input);
+        } else {
+            rally(input);
+        }
+        endFrame(input);
+    }
+
+private:
+    friend class Duel;
+
+    void beginFrame(Controls& input) {
         ++simulationStep;
         if (input.toggleStance) hud.highStance = !hud.highStance;
         updateFocus(input);
@@ -424,7 +441,8 @@ public:
             change(0,idle(0));
         hud.feedbackLife = std::max(0.f, hud.feedbackLife-tick*1.5f);
         hud.tiredLife=std::max(0.f,hud.tiredLife-tick);
-        for (int i=0; i<2; ++i) {
+        // In a duel the far athlete has their own input and animation clock.
+        for (int i=0; i<(hud.online ? 1 : 2); ++i) {
             auto& p = players[i];
             if (p.striking()) {
                 const auto& action=clip(i,p.motion);
@@ -436,15 +454,10 @@ public:
             }
         }
         if (!hud.gm && input.swing) startSwing(*input.swing);
-        if (hud.gm) {
-            practice(input);
-        } else if (hud.phase == Phase::Point) {
-            if (clock >= 1.55f) ready();
-        } else if (hud.phase == Phase::Serve) {
-            serve(input);
-        } else {
-            rally(input);
-        }
+    }
+
+    void endFrame(const Controls& input) {
+        auto& human = players[0];
         if (hud.windingUp()) {
             const auto& action=clip(0,human.motion);
             if (human.elapsed+.00001f>=action.hit+int(action.sweep.size()/2)*tick) {
@@ -476,7 +489,6 @@ public:
         }
     }
 
-private:
     Profiles rig;
     FocusReach focusReachState;
     FocusRate focusRate;
@@ -1459,10 +1471,8 @@ private:
         return true;
     }
 
-    void rally(const Controls& input) {
+    void recover(const Controls& input) {
         const int receiver = hud.receiver;
-        const auto previousBase=players[0].pos, previousBall=shuttle.pos;
-        const float previousTurn=players[0].turn;
         auto& other = players[1-receiver];
         // Auto-return uses court time, independent of the arm's slower
         // follow-through. Count any late contact time only once.
@@ -1480,6 +1490,13 @@ private:
             }
             other.turn *= .943f;
         }
+    }
+
+    void rally(const Controls& input) {
+        const int receiver = hud.receiver;
+        const auto previousBase=players[0].pos, previousBall=shuttle.pos;
+        const float previousTurn=players[0].turn;
+        if (!hud.online) recover(input);
         // In practice a return flies to its actual landing without a counter.
         if (!hud.gm || !receiver) planReturn(receiver,input);
         hud.flightScale=flightRate(focusRate,shuttle.pos,hud.zoneOffset());
@@ -1577,8 +1594,9 @@ private:
         serving = shot==Shot::ShortServe || shot==Shot::LongServe;
         players[i].velocity = {};
         clock = 0;
-        if (!hud.gm) reaction = .15f+random()*.17f;
-        predict();
+        if (!hud.gm && !hud.online) reaction = .15f+random()*.17f;
+        if (!hud.online || !hud.receiver) predict();
+        else clearPath(); // Duel copies the receiver's forecast, including Q slow motion.
     }
     void settle(int winner,Verdict why) {
         hud.verdict = why;

@@ -71,6 +71,17 @@ class GamePackaging(unittest.TestCase):
         self.assertNotEqual(result["output"], self.job.report.call_args.kwargs["output"])
         self.assertEqual(len(list(self.output.glob("*/*.zip"))), 1)
 
+    def test_badminton_includes_direct_play_instructions(self):
+        self.descriptor["runtimeModule"] = "badminton"
+        self.descriptor["scenes"][1]["id"] = self.args.scene = "main"
+        export.write_json(self.project, self.descriptor)
+        export.package(self.args, self.job)
+        folder = Path(self.job.report.call_args.kwargs["exe"]).parent
+        self.assertEqual(export.read_json(folder / "Game.json")["runtimeModule"], "badminton")
+        instructions = (folder / "README.txt").read_text(encoding="utf-8-sig")
+        for key in ("F10", "IPv4", "TCP 28770", "Enter"):
+            self.assertIn(key, instructions)
+
     def test_no_partial_packages_or_overwrites(self):
         self.job.run.side_effect = RuntimeError("player rejected scene")
         with self.assertRaisesRegex(RuntimeError, "rejected scene"):

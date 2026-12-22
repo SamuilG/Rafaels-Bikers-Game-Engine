@@ -245,6 +245,14 @@ def stage(selection, folder, name):
             info += ("找到弹簧后用空格跳跃，找到喇叭后按 F 鸣笛。\n"
                      "找到收音机并听完开场广播后，按 N 切歌，M 静音。\n"
                      "按 C 放置信标，高速时长按 R 打开传送门，按 Q 关闭。\n")
+    if selection.runtime_module == "badminton":
+        info += ("\n双人联机单打\n"
+                 "两位玩家请使用同一版本。按 F10 打开联机菜单，房主按 H 创建比赛。\n"
+                 "另一人在菜单输入房主显示的同一局域网 IPv4 地址，按 Enter 加入。\n"
+                 "使用 TCP 28770 直连，请在可信网络中游玩。跨网段需要房主端口可达。\n"
+                 "双方都控制近场橙色球员。房主先发球，J 发长球，K 发短球。\n"
+                 "WASD 跑位，J 高远、K 吊球、L 平抽、空格扣杀，H 切换跑位辅助。\n"
+                 "比赛结束按 Enter 再来一局，按 F10 离开联机。\n")
     (folder / "README.txt").write_text(info, encoding="utf-8-sig")
 
 

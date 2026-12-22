@@ -15,6 +15,10 @@ The engine currently powers a fast-paced bicycle action game requiring high-spee
 * **Audio**: Miniaudio
 * **UI/Tooling**: Dear ImGui
 
+## Peer multiplayer
+
+For a two-player example, open [Badminton](Projects/Badminton/README.md) and press **F10**. The host presses **H** and the second player enters the host's IPv4 address and presses **Enter**. See [direct multiplayer](Docs/PeerMultiplayer.md) for the engine API and network requirements.
+
 ## Building on Windows
 
 Install Visual Studio with the **Desktop development with C++** workload and a Windows SDK. Run the bundled Premake from the repository root in PowerShell:

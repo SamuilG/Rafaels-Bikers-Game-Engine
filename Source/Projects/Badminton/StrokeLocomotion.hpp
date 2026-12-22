@@ -99,7 +99,7 @@ class Locomotion {
     V centre{}, velocity{}, heading{};
     float sinceLift=0, interval=0, still=0, elapsed=0, braking=0;
     int next=0;
-    bool running=false;
+    bool running=false, returning=false;
     Pose pose{};
     static float ramp(float a,float b,float u) { return glm::smoothstep(a,b,u); }
 
@@ -257,11 +257,11 @@ class Locomotion {
                 auto error=[&](int i) {
                     const auto to=target(i,base,clip,dir,0,0);
                     return glm::distance(to.anchor,pose.feet[i].anchor)
-                          +.25f*glm::distance(to.ankle(),pose.feet[i].ankle());
+                          +(returning?1.45f:.25f)*glm::distance(to.ankle(),pose.feet[i].ankle());
                 };
                 const int i=error(0)>error(1)?0:1;
                 const float distance=error(i);
-                if (distance>.004f)
+                if (distance>(returning?.0015f:.004f))
                     lift(i,base,clip,dir,0,glm::mix(.091f,.149f,ramp(.08f,.83f,distance)));
                 else if (still>.21f) {
                     active=false;
@@ -321,6 +321,22 @@ class Locomotion {
 public:
     bool active=false;
     float pelvis=0, chest=0, bank=0, lean=0, blend=0;
+
+    // Start the return from the two real landing contacts. Keep a
+    // separate neutral pose so the end of a stroke cannot become a
+    // new idle clip. The first step carries the trailing leg through.
+    void resume(const Pose& contact,const Pose& ready,Base base,V speed,int first,float high) {
+        *this={};
+        const auto dir=glm::length(speed)>.1f?rotate(glm::normalize(speed),-base.turn):V(0,0,-1);
+        start(contact,base,dir,high);
+        velocity=speed;
+        returning=true;
+        next=first;
+        running=true;
+        elapsed=.15f;
+        for (int i=0;i<2;++i)
+            feet[i].rest={base.local(ready.feet[i].anchor),yaw(-base.turn)*ready.feet[i].rot};
+    }
 
     Pose walk(const Pose& raw,const Pose& last,Base base,V lastBase,float high,float dt) {
         const V motion=flat(base.position-lastBase);

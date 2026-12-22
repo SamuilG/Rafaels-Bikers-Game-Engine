@@ -1,5 +1,5 @@
 #pragma once
-#include "StrokeLocomotion.hpp"
+#include "StrokeRecovery.hpp"
 #include "Runtime/Animation/AnimationSystem.hpp"
 #include <glm/gtx/quaternion.hpp>
 
@@ -16,14 +16,6 @@ inline Support support(Motion motion,float phase) {
 inline float clearance(glm::vec3 pivot,glm::quat rotation) {
     return pivot.y+std::min(0.f,(rotation*glm::vec3(0,0,.262f)).y);
 }
-// Cubic height in metres with endpoint velocities in metres per second.
-// The same ballistic speed arrives at toe-off and returns at landing.
-inline float transfer(float from,float to,float startSpeed,float endSpeed,float t,float duration) {
-    const float u=std::clamp(t/duration,0.f,1.f);
-    return glm::mix(from,to,u*u*(3-2*u))+
-        duration*u*(1-u)*((1-u)*startSpeed-u*endSpeed);
-}
-
 } // namespace footwork_detail
 
 // The court transform belongs to Match. This layer moves Hips inside that
@@ -40,6 +32,7 @@ class StrokeFootwork {
     static Q yaw(float a) { return footwork_detail::yaw(a); }
     static Q pitch(float a) { return footwork_detail::pitch(a); }
     footwork_detail::Locomotion walk;
+    footwork_detail::OverheadSteps recovery;
     // Preserve the last displayed approach through the short crossfade
     // into an authored shot. Take-off and lunge already inherit their feet.
     struct Handoff {
@@ -64,7 +57,7 @@ class StrokeFootwork {
         bool recoverToDash=false;
         float time=0, leadTime=0, rise=0, landing=0, speed=0;
         Pose from{}, plant{};
-        V target{}, localHip{}, endBase{};
+        V target{}, localHip{}, endBase{}, takeoff{}, momentum{}, hitHip{};
     } step;
     static constexpr float secondTouch=.026f;
     // A stroke can end before the last return step. Keep the shoe contacts
@@ -76,6 +69,7 @@ class StrokeFootwork {
         float elapsed=0, lift=0, duration=0, speed=0, still=0, settle=0;
         V offset{}, base{}, velocity{};
         Shoe feet[2], goal{};
+        footwork_detail::Locomotion strides;
     } gait;
 
     void startReturn(const Pose& pose,Base base,int first,float downSpeed) {
@@ -126,6 +120,27 @@ class StrokeFootwork {
     Pose advanceReturn(const Pose& raw,Base base,const Match& match,V delta,float dt) {
         const auto& player=match.players[0];
         auto& g=gait;
+        // Preserve P1's first push out of a lunge. Once the other foot
+        // has arrived, steering needs the same overlap and release rules
+        // as an ordinary run, including a reversal during follow-through.
+        // P1's backward push already fits a straight retreat from the
+        // net. Lateral cuts and runs towards the net need a different
+        // supporting foot. Wait until the direction is established.
+        const bool cut=delta.z<-.1f*dt || std::abs(delta.x)>std::max(.1f*dt,std::abs(delta.z));
+        // The impact tick can still include the last few millimetres
+        // of approach. Do not interpret that as the start of a return.
+        if (dt>0 && cut && (g.elapsed>0 || glm::length(player.velocity)>.1f) &&
+            !g.landed && g.count && !g.moving && !g.strides.active) {
+            const Base last{base.position-delta,base.turn};
+            Pose load=previous;
+            for (int i=0;i<2;++i) load.feet[i]=g.feet[i];
+            g.strides.resume(load,raw,last,delta/dt,g.next,match.hud.stanceBlend);
+        }
+        if (g.strides.active) {
+            auto pose=g.strides.walk(raw,previous,base,base.position-delta,match.hud.stanceBlend,dt);
+            g.active=g.strides.active;
+            return pose;
+        }
         g.elapsed+=dt;
         const float t=g.elapsed;
         if (dt>0) {
@@ -254,6 +269,7 @@ class StrokeFootwork {
     // A dash can start on either half of Move or SwitchStance. Preserve
     // the actual shoe contacts, including a raised swing foot.
     Pose dashStart{};
+    bool returnDash=false;
     int dashFrame=-1;
     V dashVelocity{}, lastBase{};
     float dashTurn=0, dashRecovery=0, lean=0;
@@ -618,15 +634,21 @@ class StrokeFootwork {
             push.anchor.y*=1-ramp(0,.13f,t);
             push.roll(.65f*ramp(.07f,.28f,t));
             back.roll(.46f*strength);
-            out.feet[0]=travel(push,back,ramp(.27f,.72f,t),.075f);
+            // A return step may already have left the push foot well
+            // behind the hips. Let it peel off before the leg runs out.
+            out.feet[0]=travel(push,back,ramp(returnDash?.055f:.27f,.72f,t),.075f);
             // Rock the sole down around a fixed heel on arrival.
             constexpr V rear{0,0,.262f};
             const V heel=front.anchor+front.rot*rear;
             front.roll(-.22f*ramp(.31f,.60f,t)*(1-ramp(.68f,.75f,t)));
             front.anchor=heel-front.rot*rear;
             out.feet[1]=travel(start.feet[1],front,ramp(0,.68f,t),.134f);
-            out.feet[0]=travel(out.feet[0],raw.feet[0],ramp(.74f,.90f,t),.045f);
-            out.feet[1]=travel(out.feet[1],raw.feet[1],ramp(.90f,1,t),.015f);
+            // The overhead clip may still be blending into the low
+            // guard. Land on the final guard, never its moving crossfade.
+            const auto left=returnDash?foot(d.end,-.271f,.215f,.559f):raw.feet[0];
+            const auto right=returnDash?foot(d.end,.257f,-.268f,-.122f):raw.feet[1];
+            out.feet[0]=travel(out.feet[0],left,ramp(.74f,.90f,t),.045f);
+            out.feet[1]=travel(out.feet[1],right,ramp(.90f,1,t),.015f);
         } else {
             // Open with the outside foot on a diagonal retreat so the
             // chasse never crosses the supporting leg. Keep this choice
@@ -641,7 +663,10 @@ class StrokeFootwork {
             offset=glm::mix(offset,V(side*.028f,.803f,.045f),load)
                    +V(side*.025f,.088f,0)*spring;
             auto finish=raw;
-            for (auto& shoe:finish.feet) shoe.anchor+=d.end-base.position;
+            if (returnDash) {
+                finish.feet[0]=foot(d.end,-.236f,-.225f,-.105f);
+                finish.feet[1]=foot(d.end,.236f,.275f,-.96f);
+            } else for (auto& shoe:finish.feet) shoe.anchor+=d.end-base.position;
             out.feet[lead]=travel(start.feet[lead],open,ramp(0,.35f,t),.09f);
             out.feet[trail]=travel(start.feet[trail],close,ramp(.15f,.49f,t),.075f);
             out.feet[lead]=travel(out.feet[lead],finish.feet[lead],ramp(.51f,.86f,t),.10f);
@@ -657,7 +682,7 @@ class StrokeFootwork {
         // After a reversal a fully extended leg can regain its reach in
         // one sample. Let the hips come back up through the next stride.
         const bool stepping=gait.active && gait.elapsed>.20f && havePose;
-        if (stepping || walk.active) hip.y=std::min(hip.y,previous.hip.y+1.65f*dt);
+        if (stepping || walk.active || recovery.landed()) hip.y=std::min(hip.y,previous.hip.y+1.65f*dt);
         // Intersect the two reachable leg spheres before knee IK. When a
         // manual reversal takes a foot beyond reach, release that anchor.
         for(int i=0;i<2;++i) {
@@ -669,7 +694,7 @@ class StrokeFootwork {
             // On a reverse dash the trailing shoe can be travelling
             // away from a committed lunge. Shorten that step first.
             float rise=.39f;
-            if (gait.active || dashFrame>=0 || step.recoverToDash) {
+            if ((gait.active && !gait.strides.active) || (!recovery.active() && (dashFrame>=0 || step.recoverToDash))) {
                 // Keep the original contact even on an extreme reach.
                 // Blend the knee-height floor in as the rear foot unloads.
                 const float correction=gait.active ? ramp(0,.092f,gait.elapsed) : 1.f;
@@ -718,13 +743,17 @@ public:
         spine=a.FindNode("Spine");
     }
     void reset() {
-        step={}; gait={}; walk={}; handoff={}; approachPlant={}; havePose=false; load=0; supportFoot=-1; jumpFrame=FocusJump::duration;
-        dashFrame=-1; dashRecovery=lean=0;
+        step={}; gait={}; walk={}; handoff={}; recovery={}; approachPlant={}; havePose=false; load=0; supportFoot=-1; jumpFrame=FocusJump::duration;
+        dashFrame=-1; returnDash=false; dashRecovery=lean=0;
+    }
+    std::optional<V> previewCork() const {
+        return recovery.loading()?recovery.anticipated:std::nullopt;
     }
     void preview(Rig& rig) const {
         const bool manual=jumpFrame<FocusJump::duration;
-        if (!manual && step.action==Action::None) return;
-        rig.pose[pelvis].translation+=(manual?jumpPreview:step.localHip)-V(rig.globals[pelvis][3]);
+        if (!manual && step.action==Action::None && !recovery.loading()) return;
+        const V target=manual?jumpPreview:recovery.loading()?recovery.previewHip:step.localHip;
+        rig.pose[pelvis].translation+=target-V(rig.globals[pelvis][3]);
         Animation::RefreshGlobals(rig);
     }
     void modify(Rig& rig,const Match& m,bool impact) {
@@ -748,10 +777,25 @@ public:
         // Keep that plant until a new leg action actually takes ownership.
         if (gait.active && (jumpState.active() || dash.active() ||
             glm::distance(base.position,lastBase)>.55f)) gait={};
-        const bool returning=m.hud.phase==Phase::Rally && m.hud.receiver==1 && p.motion==Motion::Move;
-        const bool walking=havePose && !gait.active && !dash.active() && !jumpState.active() &&
-            !impact && !p.striking() && !m.hud.swinging && step.action==Action::None &&
-            dashFrame<0 && dashRecovery<=0 && !(returning && m.contact) &&
+        const bool overhead=m.contact ? footwork_detail::forehandOverhead(m.contact->motion) &&
+            (m.lastShot==Shot::Smash || m.lastShot==Shot::Clear) : footwork_detail::forehandOverhead(p.motion) && !m.hud.swingPrecision;
+        // A second input during the outgoing flight can start a whiff.
+        // It must not reset the contacts of the previous landing.
+        const bool incoming=m.hud.receiver==0 && m.hud.phase==Phase::Rally;
+        const bool startDash=dash.active() && (dashFrame<0 || dash.frame<dashFrame);
+        if (startDash) returnDash=recovery.active() || (m.contact && (overhead || dash.high));
+        const bool newAction=(recovery.swing!=m.swingId && incoming) || startDash ||
+            (jumpState.active() && jumpState.frame<FocusJump::landing) ||
+            (recovery.loading() && !p.striking());
+        if (recovery.active() && (newAction || (recovery.settled() && (m.hud.phase==Phase::Feeding ||
+            p.motion==Motion::Move || p.motion==Motion::SwitchStance)))) {
+            recovery={};
+        }
+        const bool outgoing=m.hud.phase==Phase::Rally && m.hud.receiver==1;
+        const bool returning=outgoing && p.motion==Motion::Move;
+        const bool walking=havePose && !recovery.active() && !gait.active && !dash.active() && !jumpState.active() &&
+            !impact && ((!p.striking() && !m.hud.swinging) || (outgoing && !m.contact)) && step.action==Action::None &&
+            dashFrame<0 && dashRecovery<=0 && !(returning && m.contact && !overhead) &&
             (p.motion==Motion::Move || walk.active || glm::length(flat(base.position-lastBase))>.0001f);
         if (!walking && walk.active) {
             handoff={previous,lastBase,.084f};
@@ -762,12 +806,16 @@ public:
         float carry=ramp(0,.084f,handoff.remaining);
         if (carry>0 && p.striking())
             carry*=ramp(0,.046f,(m.strokeMarker()-p.elapsed)/std::max(.001f,p.rate));
-        bool adjust=!walking && !gait.active && plant(rig,m,out);
+        bool adjust=!walking && !recovery.active() && !gait.active && plant(rig,m,out);
         if (jumpState.active() || (step.action!=Action::None && step.swing!=m.swingId)) step={};
         if (!jumpState.active()) jumpFrame=FocusJump::duration;
         if (step.action!=Action::None) {
             step.time+=dt;
-            if (impact) step.time=0;
+            if (impact) {
+                step.time=0;
+                step.takeoff=step.plant.hip;
+                step.hitHip=step.target;
+            }
             redirect(m,dt);
             if (step.time>=step.landing+release) step={};
         } else if (auto ball=m.strikeTarget(); !jumpState.active() && ball && !m.contact) {
@@ -776,6 +824,10 @@ public:
             if (action!=Action::None && until>.079f)
                 begin(m,action,*ball,havePose?previous:out,until);
         }
+        if (step.action!=Action::None && recovery.loading()) recovery={};
+        const bool driving=overhead && step.action==Action::None && !jumpState.active() &&
+            !dash.active() && dashRecovery<=0 && p.striking() && !gait.active &&
+            (impact || (incoming && !m.contact && (m.hud.windingUp() || recovery.loading())));
         const bool leavingDash=dashFrame>=0 && !dash.active();
         float tilt=0;
         if (jumpState.active()) {
@@ -784,9 +836,23 @@ public:
             load=0;
             supportFoot=-1;
             out=focusJump(m,base,out,jumpState,impact);
+            if (overhead && m.contact && !recovery.landed()) {
+                const float flight=FocusJump::landing-m.contact->jump.frame;
+                const float left=FocusJump::landing-jumpState.frame;
+                const float phase=1-ramp(0,std::max(1.f,flight),left);
+                const auto target=footwork_detail::OverheadSteps::landingTarget(base,base.point({.036f,.986f,-.046f}));
+                for (int i=0;i<2;++i) {
+                    auto& shoe=out.feet[i];
+                    const auto& to=target.feet[i];
+                    shoe.anchor+=flat(to.anchor-shoe.anchor)*phase;
+                    if (i) shoe.anchor.y+=upSpeed*secondTouch*(1-ramp(0,19,left));
+                    shoe.rot=glm::slerp(shoe.rot,to.rot,phase);
+                }
+                if (left<=0) recovery.receive(target,m,base,upSpeed,-left*tick-dt);
+            }
             adjust=true;
         } else if (dash.active()) {
-            if (dashFrame<0 || dash.frame<dashFrame) {
+            if (startDash) {
                 dashStart=havePose?previous:out;
                 dashTurn=base.turn;
             }
@@ -821,7 +887,12 @@ public:
                 out.hip+=dashVelocity*(.1f*u*(1-u)*(1-u));
                 adjust=true;
             }
-        } else if (!m.hud.swinging && step.action==Action::None && !gait.active) {
+        } else if (driving) {
+            load=0;
+            gait={};
+            out=recovery.drive(m,base,havePose?previous:out,lastBase,dt,impact);
+            adjust=true;
+        } else if (!recovery.active() && (!m.hud.swinging || walking) && step.action==Action::None && !gait.active) {
             if (walking) {
                 supportFoot=-1;
                 out=walk.walk(out,previous,base,lastBase,m.hud.stanceBlend,dt);
@@ -830,11 +901,32 @@ public:
             prepare(out,m,base,dt);
             adjust|=load>0;
         } else load=0;
+        if (returnDash && !dash.active()) {
+            if (dash.frame<0 || p.motion!=(dash.high?Motion::ReadyHigh:Motion::ReadyLow) || walking ||
+                jumpState.active() || glm::length(flat(base.position-lastBase))>.0001f) returnDash=false;
+            else {
+                for (int i=0;i<2;++i) out.feet[i]=previous.feet[i];
+                adjust=true;
+            }
+        }
         if (step.action!=Action::None) {
             // Keep the same recovery curve when Shift ends mid-stroke.
             // While still airborne the landing can follow the run back.
             step.recoverToDash|=dash.active();
-            if (step.action==Action::Jump && step.time>0 && step.time<=step.landing+dt) {
+            if (overhead && m.contact && step.action==Action::Jump) step.recoverToDash=false;
+            if (step.action==Action::Jump && step.time>0 && overhead && m.contact && !step.recoverToDash) {
+                const float u=ramp(.0f,.95f,step.time/step.landing);
+                // Project to touchdown, not the end of a display frame.
+                const V moving=dt>0 ? flat(base.position-lastBase)/dt : V{};
+                const float extra=std::max(0.f,step.time-step.landing);
+                const V aim=rotate({.016f,.986f,-.044f},base.turn);
+                step.momentum=glm::mix(step.momentum,moving,1-std::exp(-dt*33.f));
+                const V centre=base.position+aim+step.momentum*.045f-moving*extra;
+                const V advance=flat(base.position-m.contact->base);
+                const V shift=glm::mix(advance,flat(centre-step.takeoff),u);
+                step.target=step.hitHip+shift;
+                step.plant=footwork_detail::OverheadSteps::landingTarget(base,step.takeoff+shift);
+            } else if (step.action==Action::Jump && step.time>0 && step.time<=step.landing+dt) {
                 // A normal return can begin before touchdown. Keep the
                 // flight inertial unless a dash or manual run outruns it.
                 const float travel=glm::length(flat(base.position-step.endBase));
@@ -845,17 +937,26 @@ public:
                 for (auto& shoe:step.plant.feet) shoe.anchor+=displacement;
             }
             const bool airborne=step.action==Action::Jump;
-            if (!step.recoverToDash && step.time>=step.landing) {
+            if (!step.recoverToDash && step.time>=step.landing-(airborne && overhead?.001f:0.f)) {
                 const Pose contacts=airborne ? step.plant : lunge(out);
-                startReturn(contacts,base,airborne?step.lead:1-step.lead,airborne?step.speed:0);
-                gait.elapsed=step.time-step.landing-dt;
+                const float offset=step.time-step.landing-dt;
+                if (airborne && overhead && m.contact) {
+                    recovery.receive(contacts,m,base,step.speed,offset);
+                } else {
+                    startReturn(contacts,base,airborne?step.lead:1-step.lead,airborne?step.speed:0);
+                    gait.elapsed=offset;
+                }
                 step={};
             } else out=airborne?jump(out):lunge(out);
             adjust=true;
         }
+        if (recovery.active() && !driving && !recovery.loading()) {
+            out=recovery.advance(base,lastBase,m,dt);
+            adjust=true;
+        }
         // Short contacts and a dash that outlasts the swing can both
         // resume a run without a lunge. Keep the shoe already in flight.
-        if (!gait.active && step.action==Action::None && havePose && !impact && m.contact &&
+        if (!recovery.active() && !walking && !gait.active && step.action==Action::None && havePose && !impact && m.contact &&
             ((isDirect(p.motion) && p.striking()) || returning) && !dash.active() && !jumpState.active() &&
             dashRecovery<=0 && glm::length(base.position-lastBase)>.001f) {
             const auto travel=base.position-lastBase;
@@ -871,9 +972,9 @@ public:
             out=returnSteps(out,base,m,dt);
             adjust=true;
         }
-        adjust|=holdApproach(out,!walking && p.motion==Motion::Move && !gait.active && !dash.active() &&
+        adjust|=holdApproach(out,!walking && !recovery.active() && p.motion==Motion::Move && !gait.active && !dash.active() &&
             dashRecovery<=0 && !jumpState.active() && step.action==Action::None);
-        if (carry>0 && p.striking() && !gait.active && step.action==Action::None &&
+        if (carry>0 && p.striking() && !recovery.active() && !gait.active && step.action==Action::None &&
             !dash.active() && !jumpState.active() && !leavingDash && dashRecovery<=0) {
             const auto& from=handoff.from;
             out.hip=glm::mix(out.hip,from.hip+(base.position-handoff.base),carry);
@@ -897,7 +998,7 @@ public:
                 // During recovery the next skimming step can already be
                 // underway. Keep the transition within a swing-foot speed
                 // budget, skipping discontinuities such as a practice reset.
-                if (havePose && !walking && !gait.active && (!p.striking() || dashFrame>=0 || leavingDash || step.recoverToDash) && dt>0) {
+                if (havePose && !walking && !recovery.active() && !gait.active && (!p.striking() || dashFrame>=0 || leavingDash || step.recoverToDash) && dt>0) {
                     const auto delta=flat(shoe.anchor-previous.feet[i].anchor);
                     const float dist=glm::length(delta);
                     if (dist>9.f*dt) {
@@ -928,7 +1029,7 @@ public:
         }
         // Replace the looping Move pelvis yaw. Preserve the selected
         // global guard above the waist and layer the running lean onto it.
-        const float weight=walk.blend*(walk.active?1.f:carry);
+        const float weight=walk.blend*(walk.active?(p.striking()?0.f:1.f):carry);
         if (weight>0 && spine>=0) {
             auto& root=rig.pose[pelvis].rotation;
             auto& back=rig.pose[spine].rotation;
@@ -937,6 +1038,14 @@ public:
             const auto turn=bank*yaw(walk.chest)*pitch(walk.lean);
             root=glm::slerp(root,yaw(walk.pelvis),weight);
             back=glm::normalize(glm::inverse(root)*glm::slerp(Q(1,0,0,0),turn,weight)*guard);
+            Animation::RefreshGlobals(rig);
+        }
+        if (recovery.square>0 && spine>=0) {
+            auto& root=rig.pose[pelvis].rotation;
+            auto& back=rig.pose[spine].rotation;
+            const auto guard=root*back;
+            root=glm::slerp(root,yaw(.145f),recovery.square);
+            back=glm::normalize(glm::inverse(root)*guard);
             Animation::RefreshGlobals(rig);
         }
         if (adjust) solve(rig,base,out,dt);

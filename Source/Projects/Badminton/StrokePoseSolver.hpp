@@ -505,7 +505,9 @@ private:
             if (glm::dot(shift,shift)>1e-10f) extendGuard(rig,shift,reach);
         }
         balance(rig,impact?match.contact->jump:match.hud.jump,player);
-        const auto target=match.strikeTarget();
+        auto target=match.strikeTarget();
+        const auto preview=footwork.previewCork();
+        if (!target && !impact) target=preview;
         if (!target) {
             planned=false;
             // Without an intercept, brush relative to the authored swing.
@@ -531,8 +533,15 @@ private:
         const float phase=player.elapsed-marker;
         // Late hits have less clip left. Finish the correction before unlock.
         const float release=std::min(style.recovery,std::max(tick,match.hud.recoveryTotal*Match::swingTempo));
-        const float weight=match.contact ? 1.f-glm::smoothstep(0.f,release,phase)
-                                         : match.reachWeight(true);
+        float weight=match.contact ? 1.f-glm::smoothstep(0.f,release,phase)
+                                   : match.reachWeight(true);
+        // On a moving overhead, the legal sweep can meet the cork just
+        // two ticks before the marker. Plan the same wrist release from
+        // the approach preview, then pin to the measured crossing above.
+        if (preview && !match.contact) {
+            weight=std::max(weight,glm::smoothstep(-.155f,0.f,phase));
+            weight*=footwork_detail::OverheadSteps::withdrawal(match);
+        }
         if (weight<=0) return;
         if (!planned || (!match.contact && glm::distance(*target,guide.target)>.015f)) {
             sample->animator.Play(rig.asset->clips,rig.animator.animIndex);

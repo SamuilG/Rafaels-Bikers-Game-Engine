@@ -138,14 +138,16 @@ struct Canvas {
         const float right = pad+w;
         panel(pad, y, w, 2*row + header);
 #ifndef STEER_PLAYER_ONLY
-        const float foot=y+2*row+header+5;
-        panel(pad,foot,w,28);
-        key(pad+9,foot+14,"F9",26);
-        text(pad+42,foot+14,"GM 喂球",15,mint,0);
+        if (!h.online) {
+            const float foot=y+2*row+header+5;
+            panel(pad,foot,w,28);
+            key(pad+9,foot+14,"F9",26);
+            text(pad+42,foot+14,"GM 喂球",15,mint,0);
+        }
 #endif
         rect(pad+6,y,w-6,1,gold);
         char label[48];
-        std::snprintf(label,sizeof(label),"单打  %d分",h.pointsToWin);
+        std::snprintf(label,sizeof(label),"%s  %d分",h.online?"联机":"单打",h.pointsToWin);
         text(pad+10,y+header/2,label,14,muted,0);
         std::snprintf(label,sizeof(label),"%d 拍",h.rally);
         text(right-10,y+header/2,label,14,gold,1);
@@ -156,7 +158,7 @@ struct Canvas {
             const ImU32 team=i==0 ? ember : cobalt;
             rect(pad,cy-row/2+2,4,row-4,team);
             rect(right-38,cy-row/2+1,36,row-2,fade(team,.14f));
-            text(pad+14,cy,i==0 ? "我方" : "电脑",compact?16.f:19.f,ivory,0);
+            text(pad+14,cy,i==0 ? "我方" : h.online ? "对手" : "电脑",compact?16.f:19.f,ivory,0);
             std::snprintf(label,sizeof(label),"%d",h.score[i]);
             text(right-20,cy,label,compact?21.f:25.f,ivory);
             if (h.server==i && h.phase!=Phase::Finished) {
@@ -187,9 +189,13 @@ struct Canvas {
         text(x+w-9,pad+38,h.highStance?"前进减速":"后退减速",14,muted,1);
         key(x+9,pad+63,h.gamepad?"LB":"H",29);
         text(x+44,pad+63,h.assisted?"辅助开":"辅助关",14,h.assisted?mint:muted,0);
-        const float keyWidth=h.gamepad?40.f:31.f;
-        key(x+w-41-keyWidth,pad+63,h.gamepad?"START":"Esc",keyWidth);
-        text(x+w-9,pad+63,"暂停",14,ivory,1);
+        if (h.online) {
+            text(x+w-9,pad+63,h.host?"P2P 房主":"P2P 客方",14,mint,1);
+        } else {
+            const float keyWidth=h.gamepad?40.f:31.f;
+            key(x+w-41-keyWidth,pad+63,h.gamepad?"START":"Esc",keyWidth);
+            text(x+w-9,pad+63,"暂停",14,ivory,1);
+        }
         panel(x,pad+86,w,57);
         key(x+9,pad+101,"F8",26,h.showTrajectory?gold:0);
 #ifdef STEER_PLAYER_ONLY
@@ -201,8 +207,9 @@ struct Canvas {
         text(x+w-9,pad+101,h.showZones?"范围开":"范围关",14,h.showZones?ivory:muted,1);
 #endif
         key(x+9,pad+127,h.gamepad?"RS":"V",26);
-        text(x+40,pad+127,"切换视角",14,ivory,0);
-        text(x+w-9,pad+127,h.shoulderView?"越肩":"全场",14,mint,1);
+        text(x+40,pad+127,h.shoulderView?"越肩":"全场",14,ivory,0);
+        key(x+w-77,pad+127,"F10",34);
+        text(x+w-9,pad+127,h.online?"离开":"联机",14,h.online?ivory:mint,1);
     }
 
     // The result banner keeps the played shot. Return the controls to
@@ -399,13 +406,15 @@ struct Canvas {
             panel(cx-159,cy-61,318,122);
             const auto accent=h.paused ? gold : h.winner==0 ? ember : cobalt;
             rect(cx-153,cy-61,312,2,accent);
-            text(cx,cy-35,h.gm?"喂球暂停":h.paused?"比赛暂停":h.winner==0?"我方获胜":"电脑获胜",26,ivory);
+            text(cx,cy-35,h.gm?"喂球暂停":h.paused?"比赛暂停":h.winner==0?"我方获胜":
+                          h.online?"对手获胜":"电脑获胜",26,ivory);
             char score[36];
             std::snprintf(score,sizeof(score),"%d   -   %d",h.score[0],h.score[1]);
             if (h.gm) text(cx,cy+2,h.feed>=0?feeds[h.feed].label:"等待喂球",20,accent);
             else text(cx,cy+2,score,31,accent);
             const char* actions=h.gamepad ? (h.paused?"START  继续    A  重开":"A  再来一局")
                                           : (h.paused?"Esc  继续    Enter  重开":"Enter  再来一局");
+            if (h.online) actions=h.gamepad?"A  再来一局    F10  离开":"Enter  再来一局    F10  离开";
             text(cx,cy+38,actions,16,ivory);
             return;
         }
@@ -464,7 +473,7 @@ struct Canvas {
             title=feeds[h.feed].label;
             detail="引拍";
         } else if (h.phase==Phase::Point) {
-            title=h.winner==0?"我方得分":"电脑得分";
+            title=h.winner==0?"我方得分":h.online?"对手得分":"电脑得分";
             accent=h.winner==0 ? ember : cobalt;
             switch (h.verdict) {
                 case Verdict::In: detail="界内"; break;
@@ -867,16 +876,22 @@ struct Canvas {
         draw->AddCircleFilled(head,2.7f*scale,IM_COL32_WHITE);
     }
 };
-} // namespace hud_detail
-
-inline void drawHud(const HudView& h, ImVec2 origin, ImVec2 size) {
-    if (size.x<240 || size.y<140) return;
+inline Canvas canvas(ImVec2 origin, ImVec2 size) {
     auto* draw=engine::SceneViewport::GetDrawList();
     if (!draw) draw=ImGui::GetForegroundDrawList();
     const float factor=(std::min)(size.x/1280.f,size.y/720.f);
     const float s=(std::min)({std::clamp(factor,.82f,1.75f),size.x/648,size.y/336});
     const bool compact=size.x/s<920 || size.y/s<510;
-    const hud_detail::Canvas c{draw,origin,size,s,size.x/s,size.y/s,compact};
+    return {draw,origin,size,s,size.x/s,size.y/s,compact};
+}
+} // namespace hud_detail
+
+inline void drawHud(const HudView& h, ImVec2 origin, ImVec2 size) {
+    if (size.x<240 || size.y<140) return;
+    const auto c=hud_detail::canvas(origin,size);
+    auto* draw=c.draw;
+    const float s=c.scale;
+    const bool compact=c.compact;
     const float pad=compact?9.f:18.f;
     // Leave the editor's capture hint above the scoreboard and centre prompt.
     const bool embedded=(ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_NoMouse) &&

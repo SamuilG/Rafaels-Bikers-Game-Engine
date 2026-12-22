@@ -6,14 +6,15 @@ $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Componen
 if (-not $vs) { throw 'Install the Visual Studio C++ toolchain for x64.' }
 $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
-foreach ($test in 'BadmintonFlightTests', 'BadmintonMatchTests') {
+foreach ($test in 'BadmintonFlightTests', 'BadmintonMatchTests', 'BadmintonDuelTests', 'BadmintonOnlineTests') {
+    $network = if ($test -eq 'BadmintonOnlineTests') { '"Source\Runtime\Network\Peer.cpp" ws2_32.lib' } else { '' }
     $commands = @"
 @echo off
 setlocal
 call "$vcvars" > NUL
 if errorlevel 1 exit /b 1
 cd /d "$root"
-cl /nologo /std:c++20 /EHsc /O2 /utf-8 /W3 /DNOMINMAX /I"Source" /I"ThirdParty\glm\include" "Tests\Gameplay\$test.cpp" /Fo"$out\$test.obj" /Fe"$out\$test.exe"
+cl /nologo /std:c++20 /EHsc /O2 /utf-8 /W3 /DNOMINMAX /I"Source" /I"ThirdParty\glm\include" "Tests\Gameplay\$test.cpp" $network /Fo"$out\\" /Fe"$out\$test.exe"
 if errorlevel 1 exit /b 1
 "$out\$test.exe"
 exit /b %errorlevel%
