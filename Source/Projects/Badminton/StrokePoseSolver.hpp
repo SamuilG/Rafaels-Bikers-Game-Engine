@@ -1,7 +1,7 @@
 #pragma once
 #include "Match.hpp"
 #include "StrokeFootwork.hpp"
-#include "StrokeWrist.hpp"
+#include "StrokeDetail.hpp"
 #include "Runtime/Animation/AnimationSystem.hpp"
 #include <glm/gtx/quaternion.hpp>
 
@@ -34,6 +34,9 @@ class StrokePoseSolver {
     engine::TwoBoneIK counterArm{};
     std::unique_ptr<Rig> sample;
     StrokeFootwork footwork;
+    stroke::Rhythm rhythm;
+    int freeCollar=-1;
+    std::array<int,5> digits{};
     unsigned swing=0;
     Motion plannedMotion=Motion::Ready;
     Guard previousGuard=Guard::Neutral;
@@ -315,6 +318,90 @@ class StrokePoseSolver {
         setGrip(rig,palm,weight*glm::smoothstep(0.f,.045f,distance),share);
     }
 
+    // Add only to the displayed pose. The preview rig used to plan the
+    // intercept and the baked collision sweeps never see these rotations.
+    void applyDetail(Rig& rig,const Match& m,bool impact) {
+        rhythm.advance(m);
+        const auto& a=rig.animator;
+        const auto d=stroke::detail(m,rhythm,a.currentTime,rig.asset->clips[a.animIndex].duration,impact);
+        // All five pivots are children of the palm, siblings of the socket.
+        // Opening the outer fingers cannot move the handle or string bed.
+        constexpr std::array spread{-.95f,-.15f,.07f,.23f,0.f};
+        for (int i=0;i<5;++i) {
+            const int node=digits[i];
+            if (node<0) continue; // also accept an older, rigid glove
+            const float angle=glm::radians(d.open[i]);
+            auto open=glm::angleAxis(i==4?angle:-angle,glm::vec3(0,1,0))*
+                      glm::angleAxis(angle*spread[i],glm::vec3(0,0,1));
+            rig.pose[node].rotation=glm::normalize(rig.asset->rest[node].rotation*open);
+        }
+        if (impact) return;
+        Animation::RefreshGlobals(rig);
+        const auto add=[&](int node,glm::vec3 degrees) {
+            if (node<0) return;
+            const float angle=glm::length(degrees);
+            if (angle<1e-5f) return;
+            const auto parent=orientation(rig,rig.asset->nodes[node].parentIndex);
+            const auto axis=glm::inverse(parent)*(degrees/angle);
+            auto& local=rig.pose[node].rotation;
+            local=glm::normalize(glm::angleAxis(glm::radians(angle),axis)*local);
+        };
+        add(joints[Chest],d.chest);
+        add(joints[Clavicle],d.collar);
+        add(joints[Shoulder],d.upper);
+        add(joints[Elbow],d.lower);
+        add(joints[Hand],d.hand);
+        add(freeCollar,d.freeCollar);
+        add(counterArm.root,d.freeUpper);
+        add(counterArm.mid,d.freeLower);
+        add(counterArm.end,d.freeHand);
+    }
+
+    // A second button can turn a drive into a smash partway through
+    // the same wind-up. Blend from the last displayed upper body, since
+    // advancing the old clip at the incoming clip's catch-up speed skips
+    // ahead. The legs, the new IK plan and the actual hit stay live.
+    struct JoinPose {
+        unsigned swing=0;
+        float fraction=0;
+        bool saved=false;
+        std::array<glm::quat,Count+4+5> local{};
+    } join;
+    void blendJoin(Rig& rig,const Match& m,bool impact) {
+        const auto& h=m.hud;
+        if (impact || !h.windingUp() || h.swingPrecision || m.contact) {
+            join.saved=false;
+            return;
+        }
+        const float phase=rig.animator.currentTime/m.strokeMarker();
+        const auto pelvis=orientation(rig,rig.asset->nodes[joints[Spine]].parentIndex);
+        const std::array nodes{joints[Spine],joints[Chest],joints[Clavicle],joints[Shoulder],
+            joints[Elbow],joints[Hand],freeCollar,counterArm.root,counterArm.mid,counterArm.end,
+            digits[0],digits[1],digits[2],digits[3],digits[4]};
+        if (!h.swingAttack) {
+            join.saved=true;
+            join.swing=m.swingId;
+            join.fraction=phase;
+            for (size_t i=0;i<nodes.size();++i)
+                if (nodes[i]>=0) join.local[i]=rig.pose[nodes[i]].rotation;
+            // The hips are still blending the lunge/jump. Keep the
+            // cached spine in model space to avoid inheriting their snap.
+            join.local[0]=pelvis*join.local[0];
+            return;
+        }
+        if (!join.saved || join.swing!=m.swingId || join.fraction>=1.f) return;
+        const float end=std::min(1.f,join.fraction+.56f);
+        if (phase>=end) return;
+        const float weight=glm::smoothstep(.18f,.37f,join.fraction)*
+                           (1-glm::smoothstep(join.fraction,end,phase));
+        if (weight<=0) return;
+        for (size_t i=0;i<nodes.size();++i) if (nodes[i]>=0) {
+            auto& q=rig.pose[nodes[i]].rotation;
+            const auto source=i?join.local[i]:glm::inverse(pelvis)*join.local[i];
+            q=glm::normalize(glm::slerp(q,source,weight));
+        }
+    }
+
     int neck=-1, head=-1;
     glm::vec2 gaze{};
     unsigned gazeStep=0;
@@ -351,6 +438,9 @@ public:
         socket=asset.FindNode("RacketSocket");
         neck=asset.FindNode("Neck");
         head=asset.FindNode("Head");
+        freeCollar=asset.FindNode("LeftShoulder");
+        digits={asset.FindNode("RightIndex"),asset.FindNode("RightMiddle"),asset.FindNode("RightRing"),
+                asset.FindNode("RightLittle"),asset.FindNode("RightThumb")};
         counterArm={asset.FindNode("LeftUpperArm"),asset.FindNode("LeftLowerArm"),asset.FindNode("LeftHand")};
         joints={asset.FindNode("Spine"),asset.FindNode("Chest"),asset.FindNode("RightShoulder"),
                 asset.FindNode("RightUpperArm"),asset.FindNode("RightLowerArm"),asset.FindNode("RightHand")};
@@ -367,11 +457,15 @@ public:
         regain=1;
         gaze={};
         gazeStep=0;
+        rhythm={};
+        join={};
         footwork.reset();
     }
     void modify(Rig& rig,const Match& match,bool impact) {
         if (!sample) return;
         modifyStroke(rig,match,impact);
+        applyDetail(rig,match,impact);
+        blendJoin(rig,match,impact);
         lookAtShuttle(rig,match,impact);
     }
 private:

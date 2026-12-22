@@ -856,6 +856,163 @@ static void testStrokeWrist() {
     }
 }
 
+static void testStrokeDetail() {
+    const auto profiles=manualFixture();
+    Match m(profiles,true);
+    m.hud.guard=Guard::Right;
+    stroke::Rhythm rhythm;
+    runTicks(m,120);
+    rhythm.advance(m);
+    const auto ready=stroke::detail(m,rhythm,0,1.6f,false);
+    assert(glm::length(ready.chest)>0 && glm::length(ready.upper-ready.freeUpper)>1);
+    const auto phase=rhythm.phase;
+    rhythm.advance(m); // the same frame can be evaluated twice
+    assert(rhythm.phase==phase);
+    m.hud.guard=Guard::Left;
+    m.stepFrame({});
+    rhythm.advance(m);
+    assert(rhythm.phase>phase && rhythm.phase-phase<.03f && rhythm.side>0);
+    m.hud.focusOffset={focusReach,0,0};
+    assert(glm::length(stroke::detail(m,rhythm,0,1.6f,false).chest)<.1f*glm::length(ready.chest));
+
+    // Outer fingers start closing first. A backhand braces the thumb.
+    const auto loose=stroke::grip(-.2f,.36f,1,0,0);
+    const auto loading=stroke::grip(-.07f,.36f,1,0,0);
+    assert(loading[0]==loose[0] && loading[3]<loose[3]);
+    assert(stroke::grip(-.07f,.36f,1,0,1)[4]<loading[4]);
+    assert(stroke::grip(.36f,.36f,1,0,0)==loose);
+
+    // Same clip, different dial settings. Reopening Q or changing its
+    // displayed power must not retune a swing that has already started.
+    const auto precision=[&](float power) {
+        Match q(profiles,true);
+        q.hud.guard=Guard::Left;
+        Controls input;
+        input.toggleFocus=true;
+        input.aimDelta.y=-150;
+        input.powerSteps=(power-.35f)/.05f;
+        input.swing=Swing{Guard::Left,Swing::Button::Precision};
+        q.stepFrame(input);
+        assert(q.players[0].motion==Motion::LowLeftLift);
+        q.hud.focusAim.power=.1f;
+        assert(std::abs(q.precisionPower()-power)<1e-5f);
+        const float hit=q.strokeMarker()+3*tick;
+        const float end=profiles[0][int(q.players[0].motion)].duration;
+        const auto sample=[&](float time,bool impact=false){
+            return stroke::detail(q,rhythm,time,end,impact);
+        };
+        assert(sample(hit).upper==glm::vec3{}); // still inside the sweep
+        q.contact.emplace();
+        q.contact->swing=q.swingId;
+        q.contact->elapsed=hit;
+        q.hud.recoveryTotal=q.hud.recoveryLeft=(end-hit)/Match::swingTempo;
+        const auto pin=sample(hit,true);
+        assert(pin.chest==glm::vec3{} && pin.upper==glm::vec3{} && pin.hand==glm::vec3{});
+        assert(sample(hit+.018f).lower==glm::vec3{});
+        assert(sample(end).upper==glm::vec3{} && sample(end).hand==glm::vec3{});
+        const auto lift=sample(hit+.13f);
+        assert(lift.upper.x>0 && lift.upper.y<0);
+        return std::pair{pin.open,lift.upper.x};
+    };
+    const auto soft=precision(.25f), hard=precision(.85f);
+    assert(hard.first[3]<soft.first[3] && hard.second>soft.second*2);
+
+    // GM keyboard returns can select different shots for the same motion.
+    // Keep the selection through contact and release it with the clip.
+    const auto keyboard=[&](Shot shot) {
+        Match game(profiles,true);
+        stroke::Rhythm beat;
+        game.stepFrame({.stroke=shot,.feed=2});
+        beat.advance(game);
+        assert(beat.selection==shot);
+        for (int i=0;i<480 && game.lastHitter!=0;++i) {
+            game.stepFrame({});
+            beat.advance(game);
+        }
+        const Motion clip=game.players[0].motion;
+        assert(game.lastHitter==0 && !game.selectedReturn() && beat.selection==shot);
+        const auto& action=profiles[0][int(clip)];
+        const auto pose=stroke::detail(game,beat,action.hit+.12f,action.duration,false);
+        runTicks(game,180);
+        beat.advance(game);
+        assert(!beat.selection);
+        return std::pair{clip,glm::length(pose.upper)};
+    };
+    const auto drop=keyboard(Shot::Drop), smash=keyboard(Shot::Smash);
+    assert(drop.first==smash.first && drop.second<smash.second);
+
+    // The dedicated Q brush keeps its own tangent for the whole cut.
+    stroke::Detail brush;
+    stroke::follow(brush,{1,0,0,true,false,false,true},.11f,.25f,.1f);
+    assert(brush.upper==glm::vec3{} && brush.hand==glm::vec3{});
+    m.simulationStep=0;
+    rhythm.advance(m);
+    assert(rhythm.phase==0 && rhythm.weight==0 && !rhythm.selection);
+}
+
+static void testMovementContacts() {
+    using namespace footwork_detail;
+    const V right{1,0,0}, forward{0,0,-1};
+    struct Contact {
+        V start{};
+        int frames=0;
+        void check(V point) {
+            if (point.y>.001f) { frames=0; return; }
+            if (!frames++) start=point;
+            if (frames>=3) assert(glm::distance(flat(start),flat(point))<.01f);
+        }
+    };
+    for (float stance:{0.f,1.f}) {
+        assert(openingFoot(right,stance)==1 && openingFoot(-right,stance)==0);
+        assert(openingFoot(forward,stance)==(stance==0));
+        assert(openingFoot(-forward,stance)==(stance==1));
+        for (auto direction:{right,-right,forward,-forward}) {
+            const bool high=stance>0;
+            const float pace=5.15f*((high?direction.z<0:direction.z>0)?.70f:1.f);
+            const auto ready=[&](V base) {
+                Pose p;
+                p.hip=base+V(.03f,high?.912f:.752f,.037f);
+                p.feet[0]=planted(base+(high?V(-.236f,0,-.225f):V(-.271f,0,.215f)),high?-.105f:.559f);
+                p.feet[1]=planted(base+(high?V(.236f,0,.275f):V(.257f,0,-.268f)),high?-.96f:-.122f);
+                return p;
+            };
+            Locomotion track;
+            V root{};
+            auto pose=ready(root);
+            Contact toeHold[2],heelHold[2];
+            float height=0;
+            int contacts[2]{};
+            for (int i=0;i<190;++i) {
+                // Two runs separated by the same eight-tick stop as the GM recording.
+                const int t=i<64?i:i-64;
+                const float speed=t>=0 && t<56 ? std::min(pace,(t+1)*43*tick) : 0;
+                const auto last=root;
+                root+=direction*((i<64?1.f:-1.f)*tick*speed);
+                const auto guard=ready(root);
+                if (speed>0 || track.active) pose=track.walk(guard,pose,{root,0},last,stance,tick);
+                if (i==5) {
+                    const int first=openingFoot(direction,stance);
+                    assert(pose.feet[first].anchor.y>.01f && pose.feet[1-first].anchor.y<.001f);
+                }
+                if (i>=20 && i<56) height+=pose.hip.y/36.f;
+                for (int j=0;j<2;++j) {
+                    const auto& shoe=pose.feet[j];
+                    toeHold[j].check(shoe.anchor);
+                    heelHold[j].check(shoe.anchor+shoe.rot*V(0,0,.262f));
+                    if (speed>0 && toeHold[j].frames==3) ++contacts[j];
+                }
+                if (track.active) {
+                    const auto held=track.walk(guard,pose,{root,0},root,stance,0);
+                    assert(held.hip==pose.hip && held.feet[0].anchor==pose.feet[0].anchor &&
+                           held.feet[1].anchor==pose.feet[1].anchor);
+                }
+            }
+            assert(!track.active && contacts[0]>=2 && contacts[1]>=2);
+            assert(high ? height>.837f && height<.91f : height>.72f && height<.80f);
+        }
+    }
+}
+
 static void testStrokeFootwork() {
     using namespace footwork_detail;
     // Move swings the left shoe first. Stance transfer starts on the
@@ -2025,6 +2182,8 @@ int main() {
     testDuelMouseReturn();
     testStringBed();
     testStrokeWrist();
+    testStrokeDetail();
+    testMovementContacts();
     testStrokeFootwork();
     testReachZones();
     testTimingSliders();

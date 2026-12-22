@@ -314,6 +314,12 @@ public:
     // Incoming shuttles still use the original prediction and sweep clock.
     static constexpr float swingTempo=.85f;
     float strokeMarker() const { return clip(0,players[0].motion).hit; }
+    // Read-only animation inputs. Different keyboard shots can share a
+    // clip, and the Q dial can reopen while the previous shot recovers.
+    std::optional<Shot> selectedReturn() const { return hud.queued ? pending : std::nullopt; }
+    float precisionPower() const {
+        return std::clamp(glm::length(precisionLaunch)/glm::length(precisionVelocity({0,0,1})),0.f,1.f);
+    }
     float strokePoseTime(float held=0) const {
         const auto& p=players[0];
         const auto& action=clip(0,p.motion);

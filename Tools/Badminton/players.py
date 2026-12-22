@@ -852,6 +852,7 @@ class Body:
     def __init__(self, small):
         self.small = small
         self.bones, self.parents = rig(READY, small)
+        self.clip_parents = self.parents.copy()
         self.scale = .932 if small else 1
         # Part numbers and names are referenced by the saved scene. Keep their
         # order independent of the order in which the surfaces are generated.
@@ -1191,9 +1192,16 @@ class Body:
         self.oval(hand,'Joint',(0,0,-.005),(.027*w,.026*w,.031),12)
         if s > 0:
             self.oval(hand,'Shell',(.009,0,-.042),(.027,.043,.038),14)
-            for i in range(4):
-                self.oval(hand,'Joint',(.003,.030-.019*i,-.075),(.029-i*.001,.0105,.014),10)
-            self.oval(hand,'Shell',(-.020,.018,-.061),(.012,.031,.015),12,(44,0,-23))
+            # Runtime grip pressure rotates only these pads. Keep the socket
+            # and all existing joint indices, clip channels and markers intact.
+            def digit(name, pivot, mat, center, radii, segments, angles=(0,0,0)):
+                self.parents[name] = hand
+                self.bones[name] = self.bones[hand] @ M.Translation(V(pivot)*self.scale)
+                self.oval(name,mat,V(center)-V(pivot),radii,segments,angles)
+            for i, name in enumerate(('RightIndex','RightMiddle','RightRing','RightLittle')):
+                y = .030-.019*i
+                digit(name,(.025,y,-.068),'Joint',(.003,y,-.075),(.029-i*.001,.0105,.014),10)
+            digit('RightThumb',(-.014,.031,-.046),'Shell',(-.020,.018,-.061),(.012,.031,.015),12,(44,0,-23))
         else:
             self.oval(hand,'Shell',(0,0,-.049),(.020*w,.039*w,.054),14)
             for i,length in enumerate((.039,.043,.04,.033)):
@@ -1400,7 +1408,7 @@ def save(body, name):
     ibm = put([m.inverted().transposed() for m in bones.values()],'MAT4')
 
     bind = list(local_poses(bones,parents))
-    for clip,poses in animations_for_player(body.small,parents):
+    for clip,poses in animations_for_player(body.small,body.clip_parents):
         samples = []
         racket = []
         for pose in poses:
@@ -1425,7 +1433,7 @@ def save(body, name):
             print(name, clip, 'contact', racket[hit][0], 'centre / tip m/s', speed[hit])
         times = put(np.arange(len(samples))/FPS,'SCALAR',bounds=True)
         channels,samplers = [],[]
-        for j in range(len(names)):
+        for j in range(len(body.clip_parents)):
             for k,path in enumerate(('translation','rotation')):
                 values = np.array([pose[j][k] for pose in samples])
                 if k == 1:
