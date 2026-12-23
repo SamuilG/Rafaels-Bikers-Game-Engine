@@ -77,6 +77,7 @@ struct Controls {
     std::optional<Shot> stroke;
     bool dash = false; // Shift / RT press, consumed once
     std::optional<float> dashAxis; // vertical axis at the key edge, zero for RT
+    bool dashHeld = false; // keyboard Shift level, retained between simulation ticks
     bool toggleStance = false;
     int feed = -1;
     bool resetFeed = false, toggleRepeat = false;
@@ -94,6 +95,7 @@ struct Dash {
     int frame=-1;
     glm::vec3 start{}, end{};
     bool awaitingDirection=false;
+    bool chain=false; // a held retreat can take another step on the next plant
     int duration() const { return high ? 60 : 52; }
     bool active() const { return frame>=0 && frame<duration(); }
     float phase() const { return glm::clamp(float(frame)/duration(),0.f,1.f); }
@@ -430,7 +432,7 @@ private:
         ++simulationStep;
         if (input.toggleStance) hud.highStance = !hud.highStance;
         updateFocus(input);
-        if (input.dash) startDash(input);
+        updateDash(input);
         clock += tick;
         // Keep a single reversible clock even if a swing or footwork takes
         // animation priority. No second key press can restart the transfer.
@@ -481,6 +483,16 @@ private:
             if (guard!=Guard::Neutral && reachZone(guard,hud.zoneOffset()).contains(rotate(shuttle.pos-human.pos,-human.turn)))
                 hud.inRange=guard;
         }
+        // A pre-aim or wheel adjustment alone never opens the directional
+        // guide. Retain an aimed shot through its wind-up until contact.
+        const bool playable=hud.focused && hud.inRange==hud.focusGuard && hud.inRange!=Guard::Neutral;
+        if (!playable || hud.queued || hud.recoveryLeft>0 || hud.needsFocus)
+            hud.precisionAiming=false;
+        else if (human.striking())
+            hud.precisionAiming=hud.precisionAiming && hud.swingPrecision;
+        else
+            hud.precisionAiming=human.energy+.000001f>=precisionCost() &&
+                (hud.precisionAiming || input.aimDelta!=glm::vec2{});
         updateBeats(input);
         if (hud.phase == Phase::Rally && ++trailStep % 2 == 0) {
             hud.tailCount = std::min(int(hud.tail.size()), hud.tailCount+1);
@@ -541,6 +553,7 @@ private:
         if (hud.focusGuard!=Guard::Neutral) hud.guard=hud.focusGuard;
         hud.focusGuard=Guard::Neutral;
         hud.focused=false;
+        hud.precisionAiming=false;
         hud.flightScale=1;
         focusRate={};
     }
@@ -648,6 +661,7 @@ private:
     }
 
     static constexpr float lightCost=.04f, heavyCost=.12f, attackCost=.14f;
+    float precisionCost() const { return glm::mix(lightCost,heavyCost,hud.focusAim.power); }
 
     static float shotCost(Shot shot) {
         return shot==Shot::Smash ? attackCost : .035f;
@@ -749,7 +763,7 @@ private:
             return;
         }
         if (players[0].striking()) return;
-        const float cost=input.button==Swing::Button::Precision ? glm::mix(lightCost,heavyCost,hud.focusAim.power)
+        const float cost=input.button==Swing::Button::Precision ? precisionCost()
                          : input.button==Swing::Button::Light ? lightCost
                          : input.button==Swing::Button::Heavy ? heavyCost : attackCost;
         if (!spend(cost)) return;
@@ -1104,34 +1118,68 @@ private:
         }
         return best;
     }
-    void startDash(const Controls& input) {
-        auto& p=players[0];
-        if (hud.focused || hud.jump.locksMovement() ||
-            (hud.phase!=Phase::Rally && hud.phase!=Phase::Practice && hud.phase!=Phase::Feeding)) return;
-        const float axis=input.dashAxis.value_or(input.direction.y);
-        const bool directional=std::abs(axis)>.16f;
-        const bool high=directional ? axis<0 : hud.highStance;
-        // Shift can arrive just before W/S. Allow 50 ms at 120 Hz for
-        // the chord to complete, without charging for another step.
-        const bool redirect=p.dash.active();
-        if (redirect) {
-            if (!p.dash.awaitingDirection || !directional || p.dash.frame>6) return;
-            p.dash.awaitingDirection=false;
-            if (p.dash.high==high) return;
-        }
-        constexpr float retreat=1.55f;
-        auto end=p.pos+glm::vec3(0,0,high ? retreat : -1.65f);
-        if (high && hud.phase!=Phase::Practice && hud.receiver==0 && hud.showLanding &&
-            !hud.pathNet && hud.landing.z>p.pos.z) {
+    static constexpr float dashCost=.08f;
+
+    // Only use an incoming forecast in the requested half-plane. Freeze
+    // the destination for this step so the feet and contact sweep agree.
+    bool launchDash(Athlete& p,bool high,bool held,bool awaiting,bool redirect) const {
+        const float stride=high?1.55f:1.65f;
+        const float sign=high?1.f:-1.f;
+        auto end=p.pos+glm::vec3(0,0,sign*stride);
+        bool chain=high && held;
+        if (hud.phase!=Phase::Practice && hud.receiver==0 && hud.showLanding &&
+            !hud.pathNet && sign*(hud.landing.z-p.pos.z)>0) {
             const glm::vec3 delta{hud.landing.x-p.pos.x,0,hud.landing.z-p.pos.z};
-            end=p.pos+delta*(retreat/std::max(retreat,glm::length(delta)));
+            const float distance=glm::length(delta);
+            end=p.pos+delta*(stride/std::max(stride,distance));
+            // Never turn a shortened final step into a straight retreat
+            // just because the target is now level with our feet.
+            if (distance<=stride+.01f) chain=false;
         }
         end.x=std::clamp(end.x,-3.75f,3.75f);
         end.z=std::clamp(end.z,.40f,7.86f);
-        hud.highStance=high;
-        if (glm::distance(end,p.pos)<.01f) return;
-        p.dash={high,0,p.pos,end,!directional};
-        if (!redirect) p.energy=std::max(0.f,p.energy-.08f);
+        if (glm::distance(end,p.pos)<.01f) return false;
+        if (!redirect) p.energy=std::max(0.f,p.energy-dashCost);
+        p.dash={high,0,p.pos,end,awaiting,chain && end.z<7.86f && p.energy+.000001f>=dashCost};
+        return true;
+    }
+
+    // Also used by the timing cue and the late-contact probe. Release
+    // only cancels the next step, never the footfall already in flight.
+    bool continueRetreat(Athlete& p) const {
+        if (!p.dash.chain || p.dash.active()) return false;
+        p.dash.chain=false;
+        return p.energy+.000001f>=dashCost && launchDash(p,true,true,false,false);
+    }
+
+    void updateDash(const Controls& input) {
+        auto& p=players[0];
+        if (hud.focused || hud.jump.locksMovement() ||
+            (hud.phase!=Phase::Rally && hud.phase!=Phase::Practice && hud.phase!=Phase::Feeding)) return;
+        bool changed=false;
+        if (p.dash.chain && (!input.dashHeld || !hud.highStance || input.direction.y>.16f ||
+                             p.energy+.000001f<dashCost)) {
+            p.dash.chain=false;
+            changed=true;
+        }
+        if (input.dash) {
+            const float axis=input.dashAxis.value_or(input.direction.y);
+            const bool directional=std::abs(axis)>.16f;
+            const bool high=directional ? axis<0 : hud.highStance;
+            // Shift may arrive up to 50 ms before W/S. Changing the
+            // initial direction within that window costs only one step.
+            const bool redirect=p.dash.active();
+            if (!redirect || (p.dash.awaitingDirection && directional && p.dash.frame<=6)) {
+                p.dash.awaitingDirection=false;
+                hud.highStance=high;
+                if (!redirect || p.dash.high!=high)
+                    changed|=launchDash(p,high,input.dashHeld,!directional,redirect);
+            }
+        } else if (p.dash.chain && !p.dash.active()) {
+            continueRetreat(p);
+            changed=true;
+        }
+        if (!changed) return;
         // Invalidate the old run-up even if Shift and click share a tick.
         // Refit an accepted cue without restarting its swing.
         if (timedSwing && hud.windingUp() && nextStep<plannedSteps) {
@@ -1246,6 +1294,9 @@ private:
             const float now=clock+(n+1)*tick;
             const auto& w=readyTarget(now,guard);
             const int stance=std::clamp(stanceTick+(n+1)*(hud.highStance?1:-1),0,switchTicks);
+            // Live beginFrame pays for each new retreat. Only record the
+            // subsequent walking cost in the cached approach.
+            continueRetreat(player);
             const float energy=player.energy;
             followTarget(player,input,w,now,float(stance)/switchTicks,false);
             if (n<int(approach.size()))
@@ -1379,14 +1430,15 @@ private:
         reachStart=std::min(p.elapsed,action.hit-tick);
         const float remaining=std::max(0.f,action.hit-p.elapsed);
         Flight probe=shuttle;
-        auto dash=p.dash;
+        auto sample=p;
+        const bool dashing=p.dash.active() || p.dash.chain;
         auto reach=focusReachState;
         auto jump=hud.jump;
         auto rate=focusRate;
         float best=1e6f, delay=0;
         correction={};
         for (float t=0;t<=remaining+.00001f;t+=tick) {
-            const auto base=p.dash.active() ? dash.position() : p.pos+p.velocity*t;
+            const auto base=dashing ? sample.pos : p.pos+p.velocity*t;
             const auto local=rotate(probe.pos-base,-p.turn);
             if (!reachZone(hud.swingGuard,jump.offset(reach.offset)).contains(local)) break;
             const auto error=local-action.center;
@@ -1397,7 +1449,13 @@ private:
                 delay=t;
             }
             reach.advance(hud.focused,hud.swingGuard);
-            if (dash.active()) ++dash.frame;
+            if (dashing) {
+                continueRetreat(sample);
+                if (sample.dash.active()) {
+                    ++sample.dash.frame;
+                    sample.pos=sample.dash.position();
+                }
+            }
             jump.advance();
             if (step(probe,tick*flightRate(rate,probe.pos,jump.offset(reach.offset)))!=Impact::None) break;
         }

@@ -15,6 +15,8 @@ inline ApplicationOptions SceneProjectOptions(const ProjectDescriptor& project, 
     const auto& active = editor && !editingScene.empty() ? editingScene : project.startupScene;
     if (active == "main")
         options.createRuntimeScene = ::badminton::createMatchScene;
+    else if (active == "level2")
+        options.createRuntimeScene = ::badminton::createRacketScene;
     return options;
 }
 

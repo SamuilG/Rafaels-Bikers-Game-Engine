@@ -1525,6 +1525,7 @@ namespace engine {
                     mThumbnailAlphaPipe = create_alpha_pipeline_1_attachment(mWindow, mPipeLayout.handle, VK_FORMAT_R8G8B8A8_UNORM);
                     CreateDebugViewPipelines();
                     mSpeedPostPipe = create_speed_post_pipeline(mWindow, mSpeedPostPipeLayout.handle);
+                    mFocusVolumePipe = {};
                     mRestrictedPlayerViewPipe = {};
                     mBufferViewPipe = create_speed_post_pipeline(mWindow, mSpeedPostPipeLayout.handle, cfg::kDebugBufferFragShaderPath);
                     mPostProcPipe = create_post_proc_pipeline(mWindow, mPostPipeLayout.handle, mPostLayout.handle);
@@ -1748,6 +1749,8 @@ namespace engine {
                 (mState->frame.flowState == GameFlowState::Playing || mState->frame.flowState == GameFlowState::Paused);
             const bool restrictedPlayerView = mRestrictedPlayerViewEnabled && renderingGameCamera && defaultMode &&
                 gameSession && renderCamera.mode == CameraMode::Follow;
+            const bool volumeLens = renderingGameCamera && defaultMode && gameSession &&
+                !restrictedPlayerView && mFocusVolume.centerAndStrength.w > 0.0f;
             if (renderingGameCamera && renderCamera.mode == CameraMode::Follow) {
                 constexpr float kOcclusionOuterRadius = 8.0f;
                 sceneUniforms.occlusionTargetAndRadius = glm::vec4(
@@ -2711,6 +2714,10 @@ namespace engine {
                     }
                 }
                 sceneCamera.Add(mState->effects.speedFactor); sceneCamera.Add(mState->effects.deathFactor);
+                if (volumeLens) {
+                    sceneCamera.Add(mFocusVolume.centerAndStrength); sceneCamera.Add(mFocusVolume.radiiAndYaw);
+                    sceneCamera.Add(mFocusVolume.apexAndBlend); sceneCamera.Add(mFocusVolume.coneVectorAndSrgb);
+                }
                 for (const auto& matrix : temporalBones) sceneCamera.Add(matrix);
                 sceneCamera.Add(portalEnabledForFrame); sceneCamera.Add(portal2EnabledForFrame);
                 if (portalEnabledForFrame) sceneCamera.Add(mPortalSurfaceTransform);
@@ -2905,6 +2912,8 @@ namespace engine {
             }
             stream.Begin(mAllocator, budget, mMaxDrawIndirectCount);
             const RigidInstancing instancing{stream, mInstancedPipe.handle, mInstancedShadowPipe.handle, gpuStatic};
+            if (volumeLens && !mFocusVolumePipe.handle)
+                mFocusVolumePipe = create_speed_post_pipeline(mWindow, mSpeedPostPipeLayout.handle, cfg::kFocusVolumeFragShaderPath);
             const auto recordAndSubmit = [&](UiRecording* ui) {
                 record_commands(
                     mCmdBuffers[mFrameIndex],
@@ -2960,7 +2969,7 @@ namespace engine {
                         ActiveRenderMode() - view_mode::SSAO : 0][mFrameIndex],
 
                     // 【新增】：将极速管线和目标传给 rendering.cpp
-                    mSpeedPostPipe.handle,
+                    volumeLens ? mFocusVolumePipe.handle : mSpeedPostPipe.handle,
                     mSpeedPostPipeLayout.handle,
                     mSpeedPostDescriptors[mFrameIndex],
                     glsl::CameraPostParameters{
@@ -2970,6 +2979,7 @@ namespace engine {
                         .portalTime = portalEffects.filter.time,
                         .highSpeedPortalGrade = portalEffects.filter.highSpeedCrossing ? 1.0f : 0.0f,
                         .portalHistoryWeight = grade.historyWeight},
+                    volumeLens ? &mFocusVolume : nullptr,
                     portalWavePass,
                     finalSceneTarget,    // 极速特效输出到最终
 
@@ -3102,6 +3112,8 @@ namespace engine {
             mScreenSpaceGi = {};
             mSsrDepthHierarchy = {};
             mRestrictedPlayerViewPipe = {};
+            mFocusVolumePipe = {};
+            mFocusVolume = {};
             mRestrictedViewMaskPipeline = {};
             mRestrictedPlayerViewLayout = {};
             mRestrictedPlayerViewInputsLayout = {};
@@ -3237,6 +3249,7 @@ namespace engine {
 
         // Allow application to pass in the input system
         void SetInputSystem(engine::InputSystem* sys) { mInputSystem = sys; }
+        void SetFocusVolume(const glsl::FocusVolumeParameters& volume) { mFocusVolume = volume; }
         void SetGameContentUiEnabled(bool enabled) { mGameContentUiEnabled = enabled; }
         bool IsGameContentUiEnabled() const { return mGameContentUiEnabled; }
 
@@ -4692,6 +4705,8 @@ namespace engine {
         lut::Pipeline mPortalGroundPipe;
         lut::Pipeline mPortalWaveSurfacePipe;
         lut::Pipeline mSpeedPostPipe;
+        lut::Pipeline mFocusVolumePipe;
+        glsl::FocusVolumeParameters mFocusVolume;
         lut::Pipeline mRestrictedPlayerViewPipe;
         lut::PipelineLayout mRestrictedPlayerViewLayout;
         lut::DescriptorSetLayout mRestrictedPlayerViewInputsLayout;

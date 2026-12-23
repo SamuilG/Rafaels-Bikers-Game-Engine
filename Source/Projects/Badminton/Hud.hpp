@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Match.hpp"
+#include "InstrumentPanel.hpp"
 #include "Runtime/UI/SceneViewport.hpp"
 #include <imgui.h>
 #include <algorithm>
@@ -11,12 +12,13 @@ namespace badminton {
 namespace hud_detail {
 
 // Linear vertex colours for the engine's sRGB presentation surface.
-constexpr ImU32 ink = IM_COL32(1, 3, 8, 244);
-constexpr ImU32 slate = IM_COL32(5, 10, 19, 250);
-constexpr ImU32 ivory = IM_COL32(248, 242, 219, 255);
-constexpr ImU32 muted = IM_COL32(141, 166, 189, 255);
-constexpr ImU32 gold = IM_COL32(255, 170, 56, 255);
-constexpr ImU32 ember = IM_COL32(255, 54, 10, 255);
+constexpr ImU32 ink = IM_COL32(1, 2, 3, 229);
+constexpr ImU32 slate = IM_COL32(8, 11, 11, 250);
+constexpr ImU32 ivory = IM_COL32(255, 222, 168, 255);
+constexpr ImU32 muted = IM_COL32(165, 151, 124, 255);
+constexpr ImU32 gold = IM_COL32(252, 159, 53, 255);
+constexpr ImU32 oxide = IM_COL32(224, 23, 3, 255);
+constexpr ImU32 ember = IM_COL32(255, 48, 8, 255);
 constexpr ImU32 cobalt = IM_COL32(11, 111, 255, 255);
 constexpr ImU32 mint = IM_COL32(50, 249, 173, 255);
 constexpr ImU32 ice = IM_COL32(83, 199, 255, 255);
@@ -41,10 +43,9 @@ struct Canvas {
         draw->AddRectFilled(point(x,y), point(x+w,y+h), color, r*scale);
     }
     void panel(float x, float y, float w, float h, ImU32 color=ink) const {
-        // Chamfer opposite corners to echo the diagonal in the shuttle mark.
-        const ImVec2 v[] = {point(x+6,y), point(x+w,y), point(x+w,y+h-6),
-                            point(x+w-6,y+h), point(x,y+h), point(x,y+6)};
-        draw->AddConvexPolyFilled(v, 6, color);
+        rect(x,y+1.5f,w,h,shadow,5);
+        rect(x,y,w,h,color,5);
+        draw->AddRect(point(x,y),point(x+w,y+h),fade(ivory,.45f),5*scale,0,scale);
     }
     float textWidth(const char* s, float pixels) const {
         return ImGui::GetFont()->CalcTextSizeA(std::round(pixels*scale), 1.e5f, 0, s).x / scale;
@@ -56,8 +57,9 @@ struct Canvas {
         draw->AddText(ImGui::GetFont(), fs, {std::round(p.x),std::round(p.y-.5f*fs)}, color, s);
     }
     void key(float x, float y, const char* keyName, float w, ImU32 pressed=0) const {
-        rect(x, y-9, w, 18, pressed?pressed:IM_COL32(17, 27, 43, 255), 3);
-        text(x+.5f*w,y,keyName,14,pressed?ink:ivory);
+        rect(x,y-8,w,18,IM_COL32(51,38,21,255),4);
+        rect(x,y-9,w,17,pressed?pressed:InstrumentPanel::paper,4);
+        text(x+.5f*w,y-1,keyName,14,InstrumentPanel::pigment);
     }
 
     float scoreWidth(bool gm) const {
@@ -223,102 +225,163 @@ struct Canvas {
         return lightSwing(h) ? h.swingSpin : h.focused && !h.highStance;
     }
 
-    void focusShots(const HudView& h, float pad) const {
-        // Keep both panels against the lower corners, clear of the central
-        // beat indicator and the close-up of the racket and cork.
-        const float w=compact?196.f:220.f, row=compact?21.f:24.f;
-        const float top=height-pad-31-3*row;
-        panel(pad,top,w,31+3*row);
-        key(pad+9,top+14,"中键",36,h.windingUp() && h.swingPrecision?mint:0);
-        text(pad+52,top+14,"精确击球",15,mint,0);
-        line(pad+9,top+27,pad+w-9,top+27,fade(muted,.28f));
-        const auto& aim=h.focusAim;
-        char value[24];
-        std::snprintf(value,sizeof(value),"%.1f m/s",glm::length(precisionVelocity(aim)));
-        text(pad+w-9,top+14,value,14,gold,1);
-        const float track=pad+18+textWidth("鼠标左右",14);
-        const float len=pad+w-18-textWidth("上仰 65°",14)-track;
-        const auto gauge=[&](int index,const char* label,float fraction,float zero,const char* readout,ImU32 color) {
-            const float cy=top+27+(index+.5f)*row;
-            text(pad+9,cy,label,14,muted,0);
-            text(pad+w-9,cy,readout,14,ivory,1);
-            const float start=track+len*zero, end=track+len*fraction;
-            rect(track,cy-2,len,4,fade(muted,.25f));
-            if (end!=start) rect((std::min)(start,end),cy-2,std::abs(end-start),4,color);
-            if (zero>0) line(start,cy-5,start,cy+5,muted);
-            draw->AddCircleFilled(point(end,cy),3.5f*scale,color);
-        };
-        const int yaw=int(std::lround(aim.yaw)), pitch=int(std::lround(aim.pitch));
-        std::snprintf(value,sizeof(value),"%s %d°",yaw<0?"左":yaw>0?"右":"正前",std::abs(yaw));
-        gauge(0,"鼠标左右",.5f+.5f*aim.yaw/aim.maxYaw,.5f,value,mint);
-        const float span=aim.maxPitch-aim.minPitch;
-        std::snprintf(value,sizeof(value),"%s %d°",pitch<0?"下压":pitch>0?"上仰":"水平",std::abs(pitch));
-        gauge(1,"鼠标上下",(aim.pitch-aim.minPitch)/span,-aim.minPitch/span,value,mint);
-        std::snprintf(value,sizeof(value),"%.0f%%",aim.power*100);
-        gauge(2,"滚轮力度",aim.power,0,value,gold);
+    // Light lettering on the court uses a small dark keyline instead of
+    // opaque control panels. This keeps the net and racket visible.
+    void legend(float x,float y,const char* label,float font,float align=.5f,ImU32 tint=ivory) const {
+        const float fs=std::round(font*scale);
+        const auto p=point(x-textWidth(label,font)*align,y);
+        const float px=std::round(p.x), py=std::round(p.y-.5f*fs);
+        for (float i:{-1.f,1.f})
+            draw->AddText(ImGui::GetFont(),fs,{px+i,py+1},IM_COL32(0,0,0,146),label);
+        draw->AddText(ImGui::GetFont(),fs,{px,py},tint,label);
+    }
 
-        const float x=width-pad-106;
-        panel(x,top+27,106,4+3*row);
-        const auto shot=[&](int i,const char* button,const char* name,ImU32 tint,bool down) {
-            const float cy=top+27+(i+.5f)*row;
-            key(x+9,cy,button,48,down?tint:0);
-            text(x+97,cy,name,14,tint,1);
+    void lamp(float x,float y,float side) const {
+        rect(x,y-side*.5f+1,side,side,shadow);
+        rect(x,y-side*.5f,side,side,oxide);
+        line(x,y-side*.5f,x+side,y-side*.5f,IM_COL32(255,113,42,204));
+    }
+
+    float footerRow() const { return (std::min)(compact?22.f:28.f,.052f*height); }
+    float mouseY() const { return height-footerRow()*2.18f; }
+
+    void focusShots(const HudView& h,float top,const std::optional<ImVec2>& head) const {
+        const auto& aim=h.focusAim;
+        const float row=footerRow(), edge=compact?18.f:34.f;
+        const auto screen=[&](float x,float y){return glm::vec2(origin.x+x*scale,origin.y+y*scale);};
+        const InstrumentPanel instruments{draw};
+        const float radius=(std::min)(.091f*width,(std::max)(68.f,.139f*height));
+        const float cx=h.readyGuard()==Guard::Left ? (std::max)(width*.348f,width*.5f-height*.112f) : width*.296f;
+        const float cy=(std::max)(height*.29f,top+radius+40.f);
+        const float thick=(std::max)(21.f,(std::min)(width*.025f,height*.038f));
+        // Keep the overhead grip visible when the camera tilts up.
+        const bool up=h.readyGuard()==Guard::Up;
+        const float right=width*.949f, left=width*(up?.565f:.483f);
+        const float lower=(std::min)(height*.778f,height-3.74f*row-1.76f*thick);
+        const float upper=(std::max)(height*.26f,top+(compact?83.f:101.f)+.52f*thick);
+        // Let the hand come back into view as a missed shuttle drops below
+        // the reach volume. Keep both scales available on the way in.
+        float visibility=1.f;
+        if (head && h.receiver==0 && h.inRange==Guard::Neutral && h.tailCount>0 &&
+            h.tail[(std::min)(int(h.tail.size()),h.tailCount)-1].y>h.shuttle.y) {
+            const auto zone=reachZone(h.readyGuard(),h.zoneOffset());
+            const float bottom=h.player.y+zone.center.y-zone.radii.y;
+            visibility=glm::smoothstep(bottom-.04f,bottom+.14f,h.shuttle.y);
+        }
+        // Keep the scales still. Fade just the instrument the cork crosses,
+        // leaving more room for the racket once a swing has been committed.
+        const auto clearCork=[&](int begin,float distance) {
+            const float gap=h.windingUp()?2.75f:.65f;
+            const float alpha=visibility*glm::smoothstep(gap,gap+(h.windingUp()?2.5f:1.45f),distance/thick);
+            if (alpha>=1) return;
+            for (int i=begin;i<draw->VtxBuffer.Size;++i) {
+                auto& color=draw->VtxBuffer[i].col;
+                color=fade(color,alpha*alpha);
+            }
         };
-        const bool upper=h.readyGuard()==Guard::Up;
+        const glm::vec2 ball=head?glm::vec2(head->x-origin.x,head->y-origin.y)/scale:glm::vec2(0);
+        int first=draw->VtxBuffer.Size;
+        instruments.powerDial(screen(cx,cy),radius*scale,aim);
+        if (head) clearCork(first,glm::distance(ball,glm::vec2(cx,cy))-radius+.5f*thick);
+        first=draw->VtxBuffer.Size;
+        instruments.rulers(screen(left,lower),screen(right,lower),screen(right,upper),thick*scale,aim);
+        if (head) {
+            const glm::vec2 horizontal(std::clamp(ball.x,left,right),lower);
+            const glm::vec2 vertical(right,std::clamp(ball.y,upper,lower));
+            clearCork(first,(std::min)(glm::distance(ball,horizontal),glm::distance(ball,vertical)));
+        }
+
+        const float font=compact?16.f:20.f, y=height-row*3.f;
+        const float inset=edge+row*.86f;
+        lamp(edge,y,.46f*row);
+        legend(inset,y,"中键",font,0);
+        legend(inset+font*3.28f,y,"精确击球",font,0,h.windingUp() && h.swingPrecision?gold:ivory);
+        const float sub=compact?14.f:18.f;
+        const char* help=h.precisionAiming?"移动鼠标微调":"移动鼠标瞄准";
+        const float len=font*7.42f;
+        line(inset,y+.57f*row,inset+len,y+.57f*row,ivory);
+        legend(inset,y+1.2f*row,help,sub,0);
+        legend(inset,y+2.16f*row,"滚轮调整力度",sub,0);
+        const float x=width-edge-6.4f*font;
+        const auto shot=[&](int i,const char* button,const char* name,bool down) {
+            const float sy=y+i*row;
+            if (i==0 || down) lamp(x-row*.93f,sy,.46f*row);
+            if (i) line(x,sy-row*.51f,width-edge,sy-row*.51f,ivory);
+            legend(x,sy,button,font,0,down?gold:ivory);
+            legend(width-edge,sy,name,font,1,down?gold:ivory);
+        };
         const bool attack=h.windingUp() && h.swingAttack;
-        shot(0,"左键",spinLight(h)?"搓球":upper?"平抽":"放网",mint,lightSwing(h));
-        shot(1,"右键",upper?"高远":"挑球",gold,h.windingUp() && h.swingHeavy);
-        shot(2,"左+右",attack?h.swingLabel:h.highStance?"扣杀":"扑杀",ember,attack);
+        shot(0,"左键",spinLight(h)?"搓球":up?"平抽":"放网",lightSwing(h));
+        shot(1,"右键",up?"高远":"挑球",h.windingUp() && h.swingHeavy && !attack);
+        shot(2,"左+右",attack?h.swingLabel:h.highStance?"扣杀":"扑杀",attack);
+    }
+
+    void focusMouse(const HudView& h) const {
+        const float x=width*.5f,y=mouseY(), row=footerRow();
+        const float half=.55f*row, tall=.96f*row;
+        const float travel=(std::min)(.11f*width,5.f*row);
+        const auto& beat=h.beats[int(h.readyGuard())];
+        const bool moving=showBeats(h) && beat.active;
+        const auto tint=moving && beat.ready?mint:ivory;
+        for (float s:{-1.f,1.f}) {
+            const float stop=x+s*row*1.65f;
+            line(stop,y,x+s*travel,y,shadow,2.5f);
+            line(stop,y,x+s*travel,y,tint,1.1f);
+            if (moving) {
+                // Once Q locks the guard, both markers count down to the
+                // same stroke window on the lines flanking the mouse.
+                const float note=glm::mix(x+s*travel,stop,beat.progress);
+                const auto c=beat.ready?mint:oxide;
+                rect(note-4,y-5,8,10,ink);
+                rect(note-3,y-4,6,8,c);
+                line(stop,y-5,stop,y+5,tint,2);
+            }
+        }
+        for (const auto color:{shadow,tint}) {
+            const float stroke=(color==shadow?4.f:2.f)*scale;
+            draw->AddRect(point(x-half,y-tall),point(x+half,y+tall),color,half*scale,0,stroke);
+            draw->AddLine(point(x-half,y-.10f*row),point(x+half,y-.10f*row),color,stroke);
+            draw->AddLine(point(x,y-tall),point(x,y-.10f*row),color,stroke);
+        }
+        rect(x-.1f*row,y-.67f*row,.2f*row,.4f*row,h.windingUp() && h.swingPrecision?oxide:tint,3);
+    }
+
+    void focusLegend(const HudView& h,float pad,float y) const {
+        const float edge=width-(compact?17.f:30.f), row=compact?22.f:29.f;
+        const float font=compact?16.f:20.f, left=edge-font*7.4f;
+        const float first=y+row*.51f;
+        legend(left,first,"Q",font,0);
+        legend(edge,first,"退出聚焦",font,1);
+        line(left,first+row*.52f,edge,first+row*.52f,ivory);
+        legend(left,first+row,h.gamepad?"RB":"Tab",font,0);
+        legend(edge,first+row,h.highStance?"高重心":"低重心",font,1);
+        char rate[56];
+        std::snprintf(rate,sizeof(rate),h.gm?"球速 %.0f%%  目标 [%.0f%%]":"球速 %.0f%%  目标 %.0f%%",
+                      h.flightScale*100,h.focusSpeed*100);
+        legend(edge,first+row*1.98f,rate,compact?13.f:15.f,1);
+        if (h.gm && h.slowMode) {
+            panel(pad,y,170,28);
+            replayControls(h,pad,y+14,170);
+        }
     }
 
     void focusControls(const HudView& h, float pad, float y) const {
-        const float w=h.focused?(compact?184.f:198.f):(compact?170.f:184.f);
-        const float x=width-pad-w;
-        const float top=h.focused?y:pad+149;
-        const bool locked=h.focusGuard!=Guard::Neutral;
-        const auto direction=h.readyGuard();
-        const auto accent=h.focused?mint:muted;
-        panel(x,top,w,h.focused?78.f:28.f);
-        const char* action=!locked?"聚焦":direction==Guard::Left?"解锁左侧":direction==Guard::Right?"解锁右侧":"解锁上方";
-        const bool tight=compact && locked;
-        key(x+(tight?7.f:9.f),top+14,"Q",tight?19.f:26.f,locked?mint:0);
-        text(x+(tight?30.f:40.f),top+14,action,tight?13.f:14.f,locked?mint:ivory,0);
-        // The GM setting is the target, not the live flight rate.
-        const float speedY=top+(h.focused?63.f:14.f);
-        char speed[24];
         if (h.focused) {
-            rect(x+6,top,w-6,2,mint);
-            text(x+w-9,top+14,"移动锁定",14,muted,1);
-            key(x+9,top+38,h.gamepad?"RB":"Tab",29);
-            text(x+44,top+38,h.highStance?"高重心":"低重心",14,ivory,0);
-            if (h.jump.active()) {
-                char lift[32];
-                std::snprintf(lift,sizeof(lift),"范围 +%.0f cm",h.jump.height()*100);
-                const char* stage=h.jump.frame<=FocusJump::takeoff?"蹬地":h.jump.locksMovement()?lift:"落地缓冲";
-                text(x+w-9,top+38,stage,14,gold,1);
-            } else if (h.canFocusJump()) {
-                key(x+w-78,top+38,"空格",36);
-                text(x+w-9,top+38,"起跳",14,mint,1);
-            } else if (direction==Guard::Up && !h.highStance)
-                text(x+w-9,top+38,"高重心可跳",14,muted,1);
-            line(x+9,top+51,x+w-9,top+51,fade(muted,.28f));
-            const float font=compact?13.f:14.f;
-            std::snprintf(speed,sizeof(speed),"球速 %.0f%%",h.flightScale*100);
-            text(x+9,speedY,speed,font,h.flightScale<1.f?ice:ivory,0);
-            text(x+w-(h.gm?87.f:53.f),speedY,"目标",font,muted,1);
-            if (!h.gamepad && !h.paused) focusShots(h,pad);
+            focusLegend(h,pad,y);
+            return;
         }
+        const float w=compact?170.f:184.f, x=width-pad-w, top=pad+149;
+        panel(x,top,w,28);
+        key(x+9,top+14,"Q",26);
+        text(x+40,top+14,"聚焦",14,ivory,0);
         if (h.gm) {
-            key(x+w-82,speedY,"[",16);
-            key(x+w-25,speedY,"]",16);
-            if (h.focused && h.slowMode) {
-                panel(pad,y,w,28);
-                replayControls(h,pad,y+14,w);
-            }
+            key(x+w-82,top+14,"[",16);
+            key(x+w-25,top+14,"]",16);
         }
-        std::snprintf(speed,sizeof(speed),h.gm || h.focused?"%.0f%%":"降至 %.0f%%",h.focusSpeed*100);
-        if (h.gm) text(x+w-45.5f,speedY,speed,14,accent);
-        else text(x+w-9,speedY,locked && !h.focused?"常速":speed,14,accent,1);
+        char speed[24];
+        std::snprintf(speed,sizeof(speed),h.gm?"%.0f%%":"降至 %.0f%%",h.focusSpeed*100);
+        if (h.gm) text(x+w-45.5f,top+14,speed,14,ivory);
+        else text(x+w-9,top+14,speed,14,muted,1);
     }
 
     void controls(const HudView& h, float pad) const {
@@ -336,7 +399,7 @@ struct Canvas {
             hints[count++]={gamepad?"左杆":"WASD",h.queued||serve?"瞄准":"跑位",h.queued?gold:ivory};
             if (h.phase==Phase::Rally || h.phase==Phase::Practice || h.phase==Phase::Feeding) {
                 if (gamepad) hints[count++]={"RT",h.highStance?"并步后退":"箭步前冲"};
-                else hints[count++]={"W/S+Shift",compact?"前/后":"前冲/后撤"};
+                else hints[count++]={"W/S+Shift",compact?"冲/长按退":"前冲/长按后撤"};
             }
         }
         if (!gamepad) {
@@ -397,6 +460,44 @@ struct Canvas {
         return std::any_of(h.beats.begin(),h.beats.end(),[](const Beat& beat){return beat.active;});
     }
 
+    void focusStatus(const HudView& h,float y,const char* title,const char* detail,bool recovering) const {
+        const bool overhead=h.readyGuard()==Guard::Up;
+        const float cx=width*.5f, cy=y+(compact?14.f:19.f);
+        const float span=width-2*(compact?184.f:218.f);
+        float font=compact?17.f:23.f;
+        const auto advance=[&]{
+            return textWidth(title,font)+(detail?textWidth(detail,font)+font*2.35f:0.f)+font;
+        };
+        if (advance()>span) font*=.97f*span/advance();
+        const float w=advance(), start=cx-w/2, end=cx+w/2;
+        const float flank=(std::min)(.137f*width,(span-w)*.5f-.75f*font);
+        if (flank>5) for (float sign:{-1.f,1.f}) {
+            const float x=cx+sign*(w*.5f+.75f*font);
+            line(x,cy+1,x+sign*flank,cy+1,shadow,2);
+            line(x,cy,x+sign*flank,cy,ivory);
+        }
+        lamp(start,cy,font*.52f);
+        legend(start+font,cy,title,font,0);
+        if (detail) {
+            legend(start+font+textWidth(title,font)+font*1.18f,cy,"/",font);
+            legend(end,cy,detail,font,1);
+        }
+        const float sub=compact?13.f:16.f;
+        const float next=cy+font*1.28f;
+        if (recovering) {
+            const float amount=std::clamp(h.recoveryLeft/h.recoveryTotal,0.f,1.f);
+            legend(cx-56,next,"后摇",sub,1);
+            rect(cx-45,next-2,130,4,shadow);
+            rect(cx-45,next-2,130*amount,4,oxide);
+        } else if (h.jump.active()) {
+            char lift[32];
+            std::snprintf(lift,sizeof(lift),"击球区 +%.0f cm",h.jump.height()*100);
+            legend(cx,next,h.jump.frame<=FocusJump::takeoff?"蹬地":h.jump.locksMovement()?lift:"落地缓冲",sub);
+        } else if (h.canFocusJump() || (overhead && !h.highStance)) {
+            legend(cx,next,h.highStance?"空格   起跳":"高重心可起跳",sub);
+        }
+    }
+
     void status(const HudView& h, float pad) const {
         const bool finished=h.phase==Phase::Finished;
         const float cx=width/2;
@@ -439,7 +540,7 @@ struct Canvas {
             accent=beat.ready?mint:gold;
         } else if (h.phase==Phase::Rally && !recovering && !h.swinging && !h.queued && h.receiver==0 && h.inRange!=Guard::Neutral) {
             title=h.inRange==Guard::Left?"左侧可接":h.inRange==Guard::Right?"右侧可接":"上方可接";
-            detail=h.gamepad?"轻击 / 重击":h.focused?"中键精确击球":"轻击 / 重击 / 左+右";
+            detail=h.gamepad?"轻击 / 重击":h.focused?"精确击球":"轻击 / 重击 / 左+右";
             accent=mint;
         } else if (rhythm) {
             title="高点机会";
@@ -522,13 +623,17 @@ struct Canvas {
             std::snprintf(timing,sizeof(timing),"%.2f s",h.timeToHit);
             detail=timing;
         }
-        if (title) {
+        if (h.focused) {
+            if (!title) {
+                title=direction==Guard::Left?"左侧备拍":direction==Guard::Right?"右侧备拍":"上方备拍";
+                detail="移动锁定";
+            }
+            focusStatus(h,pad,title,detail,recovering);
+        } else if (title) {
             const float font=compact?17.f:20.f;
             const float mainWidth=textWidth(title,font);
             const float w=(std::max)(recovering?144.f:0.f,mainWidth+36+(detail?textWidth(detail,15)+21:0));
-            // Leave the overhead swing path clear. In GM slow motion
-            // the replay controls already occupy the upper left.
-            const float x=h.focused && direction==Guard::Up && !h.slowMode ? pad : cx-w/2;
+            const float x=cx-w/2;
             panel(x,pad,w,recovering?52.f:34.f);
             rect(x+6,pad,w-6,2,accent);
             text(x+(detail?18.f:.5f*w),pad+17,title,font,ivory,detail?0.f:.5f);
@@ -545,7 +650,7 @@ struct Canvas {
         }
     }
 
-    float guardUnit() const { return (std::max)(.50f,.70f*scale); }
+    float guardUnit() const { return (std::max)(.68f,scale); }
     float beatTravel() const { return compact?56.f:80.f; }
 
     // One curved sector, rotated around the mouse at 120 degree intervals.
@@ -839,21 +944,30 @@ struct Canvas {
             marker(h.intercept,h.interceptRadius,mint,4,showBeats(h)?nullptr:"站位");
         if (h.showAim) marker(h.aim,.29f,ivory,1,"瞄准");
         // Draw the guard and notes over court markers but under the shuttle.
-        ImVec2 waist, ball;
-        const auto anchor=h.player+glm::vec3(.035f,.93f+.09f*h.stanceBlend+h.jump.height(),.04f);
+        ImVec2 badge, ball;
         if (!h.paused && !h.needsFocus && h.phase!=Phase::Finished && h.phase!=Phase::Point &&
-            (h.focused || project(anchor,waist))) {
-            // Close-ups can crop out the waist. Keep the same three timing
-            // lanes at the bottom edge, away from the hand and string bed.
-            const float lanes=(34.f+.5f*beatTravel())*guardUnit();
-            if (h.focused) waist={origin.x+.5f*size.x,origin.y+size.y-lanes-12*scale};
-            else waist.y=(std::min)(waist.y,origin.y+size.y-lanes-(compact?43.f:52.f)*scale);
-            float opacity=1;
-            if (h.phase==Phase::Rally && project(h.shuttle,ball)) {
-                const float d=std::hypot(waist.x-ball.x,waist.y-ball.y)/scale;
-                opacity=std::clamp((d-22.f)/33.f,.25f,1.f);
+            (h.focused || project(h.guardAnchor,badge))) {
+            // Q locks one direction and has its own timing indicator.
+            const float unit=guardUnit();
+            if (h.focused) focusMouse(h);
+            else {
+                const bool rhythm=showBeats(h);
+                const auto gap=[&](Guard g) {
+                    const auto& beat=h.beats[int(g)];
+                    return rhythm && beat.active ? (1.f-beat.progress)*beatTravel() : 0.f;
+                };
+                const float left=gap(Guard::Left), right=gap(Guard::Right);
+                badge.x=std::clamp(badge.x,origin.x+(34.f+.87f*left)*unit,
+                                  origin.x+size.x-(34.f+.87f*right)*unit);
+                badge.y=std::clamp(badge.y,origin.y+(34.f+gap(Guard::Up))*unit,
+                    origin.y+size.y-(34.f+.5f*(std::max)(left,right))*unit-(compact?43.f:52.f)*scale);
+                float opacity=1;
+                if (h.phase==Phase::Rally && project(h.shuttle,ball)) {
+                    const float d=std::hypot(badge.x-ball.x,badge.y-ball.y)/unit;
+                    opacity=std::clamp((d-29.f)/35.f,.25f,1.f);
+                }
+                guard(h,badge,opacity);
             }
-            guard(h,waist,opacity);
         }
         ImVec2 head;
         if (h.phase!=Phase::Rally || !project(h.shuttle,head)) return std::nullopt;
@@ -901,15 +1015,18 @@ inline void drawHud(const HudView& h, ImVec2 origin, ImVec2 size) {
     const auto head=c.court(h);
     // In a small editor viewport the top prompt can cover a high clear.
     // Keep just the live cork above the prompt, leaving its trail behind.
-    const bool foreground=h.shoulderView && !h.paused && !h.needsFocus && !h.focused &&
-                          h.receiver==0 && h.showLanding && h.landing.z>4.8f;
+    const bool foreground=!h.paused && !h.needsFocus &&
+                          (h.focused || (h.shoulderView && h.receiver==0 && h.showLanding && h.landing.z>4.8f));
     if (head && !foreground) c.cork(*head);
     if (!h.focused) {
         c.scoreboard(h,pad,y);
         c.stamina(h,pad);
         if (!h.paused && h.phase!=Phase::Finished) c.controls(h,pad);
     }
-    if (h.phase!=Phase::Finished) c.focusControls(h,pad,y);
+    if (h.phase!=Phase::Finished) {
+        c.focusControls(h,pad,y);
+        if (h.focused && !h.gamepad && !h.paused) c.focusShots(h,y,head);
+    }
     c.status(h,embedded && size.x<1080 ? y : pad);
     if (head && foreground) c.cork(*head);
     draw->PopClipRect();

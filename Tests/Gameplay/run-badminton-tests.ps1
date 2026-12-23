@@ -6,8 +6,9 @@ $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Componen
 if (-not $vs) { throw 'Install the Visual Studio C++ toolchain for x64.' }
 $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
-foreach ($test in 'BadmintonFlightTests', 'BadmintonMatchTests', 'BadmintonDuelTests', 'BadmintonOnlineTests') {
-    $network = if ($test -eq 'BadmintonOnlineTests') { '"Source\Runtime\Network\Peer.cpp" ws2_32.lib' } else { '' }
+foreach ($test in 'BadmintonFlightTests', 'BadmintonMatchTests', 'BadmintonDuelTests', 'BadmintonOnlineTests',
+         'BadmintonRacketTests', 'BadmintonRacketOnlineTests') {
+    $network = if ($test -like '*OnlineTests') { '"Source\Runtime\Network\Peer.cpp" ws2_32.lib' } else { '' }
     $commands = @"
 @echo off
 setlocal

@@ -31,6 +31,14 @@ struct CameraPostParameters {
     glm::vec4 waveOriginRadius{0.0f};
     glm::vec4 waveShape{0.0f};
 };
+// The volume lens uses the camera post pass's existing color/depth inputs.
+struct FocusVolumeParameters {
+    glm::mat4 worldFromClip{1.0f};
+    glm::vec4 centerAndStrength{0.0f};
+    glm::vec4 radiiAndYaw{1.0f,1.0f,1.0f,0.0f};
+    glm::vec4 apexAndBlend{0.0f};
+    glm::vec4 coneVectorAndSrgb{0.0f}; // axis scaled by length in metres
+};
 struct RestrictedVisionParameters {
     glm::mat4 worldFromClip{1.0f};
     glm::vec4 playerPositionAndSrgbOutput{0.0f, 0.0f, 0.0f, 1.0f};
@@ -85,6 +93,7 @@ static_assert(offsetof(CameraPostParameters, portalSurfaceGrade) == 24);
 static_assert(offsetof(CameraPostParameters, portalHistoryWeight) == 28);
 static_assert(offsetof(CameraPostParameters, waveWorldFromClip) == 32);
 static_assert(sizeof(CameraPostParameters) == 128);
+static_assert(sizeof(FocusVolumeParameters) == sizeof(CameraPostParameters));
 static_assert(offsetof(RestrictedVisionParameters, playerPositionAndSrgbOutput) == 64 &&
     offsetof(RestrictedVisionParameters, headlight) == 80 && sizeof(RestrictedVisionParameters) == 128);
 static_assert(offsetof(RestrictedViewSnapshotParameters, depthMapping) == 64 &&

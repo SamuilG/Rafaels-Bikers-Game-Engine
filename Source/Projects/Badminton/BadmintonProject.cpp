@@ -11,6 +11,7 @@
 #include "Guard.hpp"
 #include "OnlineMatch.hpp"
 #include "OnlineMenu.hpp"
+#include "RacketLevel.hpp"
 #include "StrokePoseSolver.hpp"
 #include <glm/gtx/quaternion.hpp>
 #include <stdexcept>
@@ -55,7 +56,16 @@ constexpr Key bindings[] = {
     {"Court.Focus",GLFW_KEY_Q},
     {"Court.Clear",GLFW_KEY_J}, {"Court.Drop",GLFW_KEY_K}, {"Court.Drive",GLFW_KEY_L},
     {"Court.Smash",GLFW_KEY_SPACE}, {"Court.Assist",GLFW_KEY_H}, {"Court.Restart",GLFW_KEY_ENTER},
-    {"Court.Stance",GLFW_KEY_TAB}, {"Court.Trajectory",GLFW_KEY_F8}, {"Court.View",GLFW_KEY_V}
+    {"Court.Stance",GLFW_KEY_TAB}, {"Court.Trajectory",GLFW_KEY_F8}, {"Court.View",GLFW_KEY_V},
+    {"Court.Level",GLFW_KEY_F2}, {"Racket.Parry",GLFW_KEY_F}, {"Racket.Shove",GLFW_KEY_E},
+    {"Racket.Pause",GLFW_KEY_P}, {"Racket.Up",GLFW_KEY_UP}, {"Racket.Left",GLFW_KEY_LEFT},
+    {"Racket.Right",GLFW_KEY_RIGHT}
+};
+constexpr Key sharedKeys[] = {
+    {"MoveForward",GLFW_KEY_UP}, {"StrafeLeft",GLFW_KEY_LEFT}, {"StrafeRight",GLFW_KEY_RIGHT},
+#ifndef STEER_PLAYER_ONLY
+    {"PrintCameraPos",GLFW_KEY_P}, {"SSAOToggle",GLFW_KEY_P}
+#endif
 };
 #ifndef STEER_PLAYER_ONLY
 constexpr Key gmBindings[] = {
@@ -95,6 +105,14 @@ glm::vec3 featherAxis(const Match& m,glm::vec3 velocity,bool impact) {
 }
 
 class MatchScene final : public GameScene {
+public:
+    explicit MatchScene(bool second=false):startOnSecond(second) {}
+private:
+    const bool startOnSecond;
+    bool inClash=false;
+    racket::Level clash;
+    flecs::entity net;
+    glm::mat4 netTransform{1.f};
     SceneManager* scene = nullptr;
     InputSystem* input = nullptr;
     RenderSystem* renderer = nullptr;
@@ -134,6 +152,9 @@ class MatchScene final : public GameScene {
     float accumulator = 0;
     float fadeScale = 1;
     CourtCamera camera;
+    glsl::FocusVolumeParameters volume{};
+    float focusFade=0, aimFade=0;
+    int shoulderNode=-1, elbowNode=-1;
     int handNode=-1, socketNode=-1, headNode=-1, chestNode=-1;
     float cameraAdvance=0;
     float viewAspect = 16.f/9.f;
@@ -168,24 +189,110 @@ class MatchScene final : public GameScene {
         }
     }
 
+    void resetVolume() {
+        focusFade=aimFade=0;
+        volume={};
+        renderer->SetFocusVolume(volume);
+    }
+
+    void presentVolume(float advance) {
+        const auto& h=match->hud;
+        if (menu.visible() || h.needsFocus || (!h.focused && !camera.inCloseUp())) {
+            if (focusFade>0) resetVolume();
+            return;
+        }
+        // Freeze with the replay clock. Fade the last geometry on exit,
+        // without following an outgoing shuttle back across the net.
+        focusFade=std::clamp(focusFade+(h.focused?advance/.18f:-advance/.12f),0.f,1.f);
+        if (h.focused) {
+            const auto zone=reachZone(h.readyGuard(),h.zoneOffset());
+            const auto center=h.player+rotate(zone.center,h.playerTurn);
+            const auto launch=precisionVelocity(h.focusAim);
+            aimFade=std::clamp(aimFade+(h.precisionAiming?advance:-advance)/.06f,0.f,1.f);
+            volume.centerAndStrength=glm::vec4(center,0);
+            volume.radiiAndYaw=glm::vec4(zone.radii,h.playerTurn);
+            volume.apexAndBlend=glm::vec4(h.shuttle,glm::smoothstep(0.f,1.f,aimFade));
+            // Show the initial launch direction, not a gravity-corrected target.
+            volume.coneVectorAndSrgb=glm::vec4(glm::normalize(launch)*glm::mix(2.0f,10.f,h.focusAim.power),0);
+        } else aimFade=0;
+        volume.centerAndStrength.w=.80f*glm::smoothstep(0.f,1.f,focusFade);
+        renderer->SetFocusVolume(volume);
+    }
+
+    void presentClash(float advance) {
+        const auto& m=clash.match();
+        for (int i=0;i<2;++i) {
+            const auto& p=m.players[i];
+            scene->set_local_transform(roots[i],glm::rotate(glm::translate(glm::mat4(1),p.pos),p.yaw,{0,1,0}));
+            clash.poses[i].present(*actors[i],profiles[i],p,m.players[1-i],advance,advance==0);
+        }
+        game->camera.SetCinematicTransform(clash.camera(advance,viewAspect),CourtCamera::fov);
+    }
+
+    void presentCourtCamera(float advance,const FocusFrame* frame=nullptr) {
+        const auto pose=camera.update(*match,advance,viewAspect,frame);
+        game->camera.SetCinematicTransform(pose,camera.verticalFov());
+    }
+
+    void bindSingles() {
+        actors[0]->poseModifier=[this](SkeletonInstance& rig,const glm::mat4&) {
+            if (match) solver.modify(rig,*match,impact[0].visible);
+        };
+        actors[1]->poseModifier={};
+        syncActors();
+    }
+
+    void switchLevel() {
+        resetVolume();
+        inClash=!inClash;
+        refreshPad=true;
+        pending={};
+        accumulator=0;
+        for (auto key:sharedKeys) {
+            if (inClash) input->UnmapKeyboardAction(key.action,key.key);
+            else input->MapKeyboardAction(key.action,key.key);
+        }
+        const auto parked=glm::translate(glm::mat4(1),glm::vec3(0,-25,0));
+        if (net.is_valid()) scene->set_local_transform(net,inClash?parked:netTransform);
+        if (inClash) {
+            input->SetGameplayUsesMiddleMouse(false);
+            scene->set_local_transform(roots[2],parked);
+            clash.resume();
+            for (int i=0;i<2;++i) {
+                actors[i]->poseModifier=[this,i](SkeletonInstance& rig,const glm::mat4&) {
+                    const auto& m=clash.match();
+                    clash.poses[i].modify(rig,m.players[i],m.players[1-i]);
+                };
+            }
+            presentClash(0);
+        } else {
+            bindSingles();
+            present(0,true);
+        }
+    }
+
     void UpdatePresentation(float) override {
-        if (!match) return;
+        if (!match || inClash) return;
         const bool contactFrame=impact[0].visible;
         if (contactFrame && match->hud.gm)
             solver.measure(*actors[0],*match);
-        if (!match->hud.focused && !camera.inCloseUp()) return;
-        // The wrist and racket only reach their rendered positions after
-        // footwork, clip blending and IK. Frame that same sample of the cork.
+        // Read the displayed arm after footwork, clip blending and IK, even
+        // on frames that hold a sub-tick contact or a planted wrist.
         const auto& rig=*actors[0];
         const auto& root=roots[0].get<WorldTransform>().matrix;
+        const auto joint=[&](int node){return glm::vec3(root*rig.globals[node][3]);};
+        const auto hand=joint(handNode);
+        const auto forearm=glm::mix(joint(elbowNode),hand,.5f);
+        auto& hud=match->hud;
+        hud.guardAnchor=glm::mix(forearm,joint(shoulderNode),glm::smoothstep(0.f,1.f,hud.stanceBlend));
+        if (!hud.focused && !camera.inCloseUp()) return;
         const FocusFrame frame{
-            glm::vec3(root*rig.globals[handNode][3]),
+            hand,
             glm::vec3(root*rig.globals[socketNode]*glm::vec4(bedCenter,1)),
             contactFrame ? match->contact->cork : match->shuttle.pos, contactFrame,
-            glm::vec3(root*rig.globals[headNode][3]),
-            glm::vec3(root*rig.globals[chestNode][3])
+            joint(headNode),joint(chestNode)
         };
-        game->camera.SetCinematicTransform(camera.update(*match,cameraAdvance,viewAspect,&frame));
+        presentCourtCamera(cameraAdvance,&frame);
         PublishGameCameraPose(scene->get_world(),game->camera);
     }
 
@@ -203,6 +310,7 @@ class MatchScene final : public GameScene {
             if (id.value=="Player_A") roots[0]=e;
             if (id.value=="Player_B") roots[1]=e;
             if (id.value=="Shuttle") roots[2]=e;
+            if (id.value=="Net") net=e;
         });
         ecs.each([&](const ModelPartSource& source,const AnimatorComponent& animator) {
             if (source.instance=="Player_A") actors[0]=animator.instance;
@@ -212,16 +320,16 @@ class MatchScene final : public GameScene {
             if (!e.is_valid()) throw std::runtime_error("Badminton requires Player_A, Player_B and Shuttle in Main.");
         if (!actors[0] || !actors[1]) throw std::runtime_error("Badminton requires two animated players.");
         profiles={measure(*actors[0]),measure(*actors[1])};
+        shoulderNode=actors[0]->asset->FindNode("RightUpperArm");
+        elbowNode=actors[0]->asset->FindNode("RightLowerArm");
         handNode=actors[0]->asset->FindNode("RightHand");
         socketNode=actors[0]->asset->FindNode("RacketSocket");
         headNode=actors[0]->asset->FindNode("Head");
         chestNode=actors[0]->asset->FindNode("Chest");
-        if (handNode<0 || headNode<0 || chestNode<0)
-            throw std::runtime_error("Badminton: focus requires RightHand, Head and Chest.");
+        if (shoulderNode<0 || elbowNode<0 || handNode<0 || headNode<0 || chestNode<0)
+            throw std::runtime_error("Badminton: missing racket arm, head or chest joints.");
         solver.bind(*actors[0]);
-        actors[0]->poseModifier=[this](SkeletonInstance& rig,const glm::mat4&) {
-            if (match) solver.modify(rig,*match,impact[0].visible);
-        };
+        if (net.is_valid() && !startOnSecond) netTransform=net.get<LocalTransform>().matrix;
 #ifdef STEER_PLAYER_ONLY
         offline.emplace(profiles);
 #else
@@ -236,7 +344,7 @@ class MatchScene final : public GameScene {
 #endif
         match=&*offline;
         menu.bind(*input);
-        syncActors();
+        if (!startOnSecond) bindSingles();
         for (auto key:bindings) input->MapKeyboardAction(key.action,key.key);
         input->MapMouseButtonAction("Court.Light",GLFW_MOUSE_BUTTON_LEFT);
         input->MapMouseButtonAction("Court.Heavy",GLFW_MOUSE_BUTTON_RIGHT);
@@ -246,10 +354,11 @@ class MatchScene final : public GameScene {
         CameraSettings settings;
         settings.mode = CameraMode::Free;
         settings.automaticFov = settings.occlusionFadeEnabled = false;
-        settings.fov = CourtCamera::fov;
+        const auto initialPose=camera.update(*match,0,viewAspect);
+        settings.fov = camera.verticalFov();
         settings.nearPlane = .05f;
         settings.farPlane = 100.f;
-        game->camera.ApplySettings(settings,camera.update(*match,0,viewAspect),game->player.State());
+        game->camera.ApplySettings(settings,initialPose,game->player.State());
         game->camera.BeginCinematic();
         renderer->SetGameContentUiEnabled(true);
         renderer->SetGameHudCallbacks([this](const HudData&, const ImVec2& origin,const ImVec2& size) {
@@ -258,11 +367,17 @@ class MatchScene final : public GameScene {
             auto& hud = match->hud;
             viewAspect=size.x/size.y;
             if (menu.visible()) {
-                menu.draw(origin,size,hud.needsFocus);
+                menu.draw(origin,size,inClash?clash.needsFocus:hud.needsFocus,inClash);
                 return;
             }
-            hud.viewProjection = glm::perspectiveRH_ZO(glm::radians(lens.cameraFov),viewAspect,
+            const auto vp=glm::perspectiveRH_ZO(glm::radians(lens.cameraFov),viewAspect,
                 lens.nearPlane,lens.farPlane)*glm::inverse(lens.camera2world);
+            if (inClash) {
+                racket::drawHud(clash.match(),clash.side(),clash.online(),clash.isPaused(),
+                                clash.needsFocus,vp,origin,size);
+                return;
+            }
+            hud.viewProjection=vp;
             if (impact[0].visible && match->contact) {
                 // The renderer skipped the contact tick. Draw the same
                 // instant for both the shuttle mesh and its screen marker.
@@ -282,8 +397,10 @@ class MatchScene final : public GameScene {
                 sample.tailCount=0;
                 drawHud(sample,origin,size);
             } else drawHud(hud,origin,size);
+            if (!hud.online && !hud.paused && !hud.focused) racket::drawLevelHint(origin,size);
         },{});
-        present(0,false);
+        if (startOnSecond) switchLevel();
+        else present(0,false);
     }
 
     void poll(float dt) {
@@ -395,8 +512,10 @@ class MatchScene final : public GameScene {
             // Fast includes RT. Only a keyboard Shift chord selects a stance.
             // Latch the axis with the edge across sub-tick renders and GM steps.
             const bool shift=input->IsGameplayActionHeld("ReleaseMouseModifier");
+            const bool release=input->IsGameplayActionHeld("ReleaseMouse");
+            buffered.dashHeld=shift && !release;
             const bool chord=shift && (key("MoveForward") || key("MoveBackward"));
-            if ((key("Fast") || chord) && !input->IsGameplayActionHeld("ReleaseMouse")) {
+            if ((key("Fast") || chord) && !release) {
                 buffered.dash=true;
                 buffered.dashAxis=shift ? buffered.direction.y : 0.f;
                 h.gamepad=!shift;
@@ -484,6 +603,14 @@ class MatchScene final : public GameScene {
             firstUpdate=false;
             if (!renderer->GetEditorPlayController()) input->SetMouseCaptured(true);
         }
+        if (!online && !clash.online() && !menu.visible() && input->IsGameplayActionPressed("Court.Level")) {
+            switchLevel();
+            return;
+        }
+        if (inClash) {
+            presentClash(clash.update(*input,menu,audio,dt));
+            return;
+        }
         const bool inMenu=updateMenu();
         auto& m=*match;
         m.hud.needsFocus=!focused;
@@ -538,6 +665,7 @@ class MatchScene final : public GameScene {
         if (m.hud.online) impact[1].update(online->remote());
         match->hud.player=m.players[0].pos;
         match->hud.playerTurn=m.players[0].turn;
+        presentVolume(advance);
         for (int i=0;i<2;++i) {
             auto p=m.players[i];
             const auto& view=playerView(i);
@@ -607,10 +735,11 @@ class MatchScene final : public GameScene {
         scene->set_local_transform(roots[2],shuttle);
         cameraAdvance=advance;
         if (!m.hud.focused && !camera.inCloseUp())
-            game->camera.SetCinematicTransform(camera.update(m,advance,viewAspect));
+            presentCourtCamera(advance);
     }
 
     void Shutdown() override {
+        if (renderer) resetVolume();
         if (actors[0]) actors[0]->poseModifier={};
         if (actors[1]) actors[1]->poseModifier={};
         if (renderer) {
@@ -619,6 +748,7 @@ class MatchScene final : public GameScene {
         }
         if (input) for (auto key:bindings) input->UnmapKeyboardAction(key.action,key.key);
         if (input) {
+            if (inClash) for (auto key:sharedKeys) input->MapKeyboardAction(key.action,key.key);
             menu.unbind(*input);
             input->SetGameplayUsesMiddleMouse(false);
             input->UnmapMouseButtonAction("Court.Light",GLFW_MOUSE_BUTTON_LEFT);
@@ -638,6 +768,8 @@ class MatchScene final : public GameScene {
 #endif
         if (game) game->camera.EndCinematic();
         match=nullptr;
+        inClash=false;
+        clash=racket::Level{};
         online.reset();
         offline.reset();
     }
@@ -646,5 +778,6 @@ class MatchScene final : public GameScene {
 } // namespace
 
 std::unique_ptr<engine::GameScene> createMatchScene() { return std::make_unique<MatchScene>(); }
+std::unique_ptr<engine::GameScene> createRacketScene() { return std::make_unique<MatchScene>(true); }
 
 } // namespace badminton

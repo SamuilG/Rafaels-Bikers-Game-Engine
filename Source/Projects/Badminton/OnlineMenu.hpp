@@ -100,7 +100,7 @@ public:
         return Action::None;
     }
 
-    void draw(ImVec2 origin,ImVec2 size,bool needsFocus=false) const {
+    void draw(ImVec2 origin,ImVec2 size,bool needsFocus=false,bool racket=false) const {
         if (!visible() || size.x<240 || size.y<140) return;
         using namespace hud_detail;
         const auto c=canvas(origin,size);
@@ -115,7 +115,7 @@ public:
         c.panel(x,y,w,h);
         c.rect(x+6,y,w*.5f-8,3,ember);
         c.rect(cx+2,y,w*.5f-2,3,cobalt);
-        c.text(left,y+31,"联机单打",24,ivory,0);
+        c.text(left,y+31,racket?"拍锋联机":"联机单打",24,ivory,0);
         char protocol[32];
         std::snprintf(protocol,sizeof(protocol),"P2P   /   TCP %u",unsigned(port));
         c.text(left+115,y+32,protocol,15,muted,0);
@@ -160,8 +160,9 @@ public:
         }
 
         c.line(left,y+216,right,y+216,fade(muted,.32f));
-        const char* note=needsFocus?"点击画面开始操作":message.empty()?
-            "请在同一局域网内游玩，或确保双方可以直接连接":message.c_str();
+        const char* note=needsFocus?"点击画面开始操作":!message.empty()?message.c_str():
+            racket?"双方进入第二关后，在同一局域网内或通过可直连的地址游玩":
+                   "请在同一局域网内游玩，或确保双方可以直接连接";
         c.draw->PushClipRect(c.point(left,y+217),c.point(right,y+h),true);
         c.text(cx,y+239,note,fit(note,15),needsFocus || !message.empty()?gold:muted);
         c.draw->PopClipRect();

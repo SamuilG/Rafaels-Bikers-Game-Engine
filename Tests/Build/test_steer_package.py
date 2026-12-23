@@ -79,7 +79,7 @@ class GamePackaging(unittest.TestCase):
         folder = Path(self.job.report.call_args.kwargs["exe"]).parent
         self.assertEqual(export.read_json(folder / "Game.json")["runtimeModule"], "badminton")
         instructions = (folder / "README.txt").read_text(encoding="utf-8-sig")
-        for key in ("F10", "IPv4", "TCP 28770", "Enter"):
+        for key in ("F10", "IPv4", "TCP 28770", "Enter", "F2", "拍锋", "推拍"):
             self.assertIn(key, instructions)
 
     def test_no_partial_packages_or_overwrites(self):

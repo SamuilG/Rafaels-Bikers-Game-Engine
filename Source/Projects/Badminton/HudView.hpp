@@ -50,6 +50,7 @@ struct HudView {
     // Shared court-space footprints for the HUD and the shoulder camera.
     static constexpr float landingRadius=.24f, interceptRadius=.42f;
     glm::mat4 viewProjection{1}; // positive Y points up
+    glm::vec3 guardAnchor{}; // rendered racket arm in world space, after IK
     Phase phase = Phase::Serve;
     Verdict verdict = Verdict::None;
     Feedback feedback = Feedback::None;
@@ -61,6 +62,7 @@ struct HudView {
     bool highStance = false; // requested stance
     float stanceBlend = 0; // current transfer phase, low (0) to high (1)
     bool focused = false;
+    bool precisionAiming = false; // mouse movement during this playable interval
     FocusAim focusAim{};
     float focusSpeed = .5f, flightScale = 1; // GM target and applied shuttle rate
     glm::vec3 focusOffset{}; // current reach extension in player space

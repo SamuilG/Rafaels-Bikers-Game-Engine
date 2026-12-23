@@ -29,12 +29,19 @@ void wireFormat() {
     assert(c.swing->button==Swing::Button::Precision && c.aimDelta==input.controls.aimDelta);
     assert(c.powerSteps==-2 && c.dashAxis && std::abs(*c.dashAxis+.75f)<.0001f);
     assert(glm::distance(c.direction,input.controls.direction)<.0001f);
+    // A short tap, an initial press and subsequent held frames are distinct.
+    for (bool edge:{false,true}) for (bool held:{false,true}) {
+        CourtInput sample;
+        sample.controls.dash=edge;
+        sample.controls.dashHeld=held;
+        assert(CourtInput::decode(sample.encode(),decoded));
+        assert(c.dash==edge && c.dashHeld==held);
+    }
     const auto reject=[&](int index,std::uint8_t value) {
         auto invalid=wire;
         invalid[index]=value;
         assert(!CourtInput::decode(invalid,decoded));
     };
-    reject(0,128); // Reserved flags
     reject(1,4);   // Guard
     reject(2,5);   // Only four selectable keyboard shots
     reject(3,6);   // Swing button
@@ -58,6 +65,49 @@ void connectPair(OnlineMatch& host,OnlineMatch& guest) {
         assert(!host.error() && !guest.error());
         return host.ready() && guest.ready();
     });
+}
+
+void heldRetreat() {
+    OnlineMatch host(duelFixture(),true,"",0);
+    OnlineMatch guest(duelFixture(),false,"127.0.0.1",host.port());
+    connectPair(host,guest);
+    CourtInput a,b;
+    a.assisted=false;
+    // Batch each host render as four ticks. Drain both sides to the same
+    // simulation tick before comparing the actual retreat on the court.
+    const auto render=[&] {
+        const auto target=host.local().simulationStep+4;
+        host.update(4*tick,a);
+        for (int i=0;i<4;++i) guest.update(tick,b);
+        waitUntil([&] {
+            host.poll();
+            guest.poll();
+            host.update(0,a);
+            guest.update(0,b);
+            assert(host.ready() && guest.ready());
+            return host.local().simulationStep==target && guest.local().simulationStep==target;
+        });
+        const auto& local=host.local().players[0];
+        const auto& remote=guest.remote().players[0];
+        assert(local.pos==remote.pos && local.energy==remote.energy);
+        assert(local.dash.frame==remote.dash.frame && local.dash.chain==remote.dash.chain);
+    };
+    // The server has no incoming landing marker to shorten the retreat.
+    a.controls.stroke=Shot::Clear;
+    for (int i=0;i<12 && !host.local().contacts;++i) render();
+    assert(host.local().hud.phase==Phase::Rally);
+    const auto& player=host.local().players[0];
+    const auto start=player.pos.z;
+    a.controls.dash=true;
+    a.controls.dashAxis=-1.f;
+    a.controls.dashHeld=true;
+    render();
+    assert(!a.controls.dash && !a.controls.dashAxis && a.controls.dashHeld);
+    for (int i=1;i<20;++i) render();
+    assert(player.dash.active() && player.pos.z>start+1.55f);
+    a.controls.dashHeld=false;
+    for (int i=0;i<12;++i) render();
+    assert(!player.dash.active() && std::abs(player.pos.z-start-3.10f)<.001f);
 }
 
 void playOnline() {
@@ -184,6 +234,7 @@ void recoverAfterStall() {
 
 int main() {
     wireFormat();
+    heldRetreat();
     playOnline();
     rejectIncompatibleGame();
     detectDivergence();

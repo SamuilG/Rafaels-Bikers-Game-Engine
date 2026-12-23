@@ -331,18 +331,32 @@ namespace {
             camera.SetFov(51);
             Settle(camera, player);
             if (startFree) camera.RequestFree();
+            camera.SetFov(63); // Take over while the gameplay lens is still in transition.
             const auto before = camera.State();
-            Require(camera.BeginCinematic(), "cinematic starts");
             const glm::mat4 shot = glm::translate(glm::mat4(1), glm::vec3(20, 30, 40));
+            Require(!camera.SetCinematicTransform(shot, 38), "gameplay cameras reject cinematic samples");
+            SameMatrix(camera.State().camera2world, before.camera2world, "rejected takeover preserves the pose");
+            Near(camera.State().cameraFov, before.cameraFov, 0, "rejected takeover preserves the active lens");
+            Near(camera.State().targetFov, before.targetFov, 0, "rejected takeover preserves the target lens");
+            Require(camera.BeginCinematic(), "cinematic starts");
+            const auto opening = glm::translate(shot, glm::vec3(0, 0, 2));
+            Require(camera.SetCinematicTransform(opening, 38), "cinematic accepts a pose and lens together");
+            SameMatrix(camera.State().camera2world, opening, "the cinematic pose takes effect immediately");
+            Near(camera.State().cameraFov, 38, 0, "the cinematic lens takes effect immediately");
+            Near(camera.State().targetFov, 38, 0, "the lens target matches the active sample");
             Require(camera.SetCinematicTransform(shot), "cinematic director supplies the active pose");
             Require(!camera.RequestFollow() && !camera.RequestFree() && !camera.BeginPortal(PortalRequest()),
                 "cinematic rejects lower-priority mode and portal requests");
             CameraInput input; input.lookDelta = glm::vec2(1); input.localMove = glm::vec3(10); input.fovDelta = 20;
             camera.Update(kDt, input, player.State());
             SameMatrix(camera.State().camera2world, shot, "normal input cannot overwrite a cinematic shot");
+            Near(camera.State().cameraFov, 38, 0, "pose-only updates and normal input preserve the lens");
+            Near(camera.State().targetFov, 38, 0, "pose-only updates and normal input preserve the lens target");
             camera.EndCinematic();
             Require(camera.State().mode == before.mode && !camera.State().portalCameraActive,
                 "cinematic ends at the original basic mode");
+            SameMatrix(camera.State().camera2world, before.camera2world, "cinematic restores the gameplay pose");
+            Near(camera.State().cameraFov, before.cameraFov, 0, "cinematic restores the in-flight lens");
             Near(camera.State().targetYaw, before.targetYaw, 0.0001f, "cinematic restores orbit yaw target");
             Near(camera.State().targetPitch, before.targetPitch, 0.0001f, "cinematic restores orbit pitch target");
             Near(camera.State().targetDistance, before.targetDistance, 0.0001f, "cinematic restores distance target");
@@ -352,6 +366,30 @@ namespace {
             SameMatrix(camera.State().camera2world, restored, "ending an already-ended cinematic is harmless");
         }
         std::puts("PASS cinematic priority, input isolation and original Follow/Free target recovery");
+    }
+
+    void TestCinematicLensValidation() {
+        CameraController camera;
+        const auto before = camera.State();
+        Require(camera.BeginCinematic(), "cinematic starts for lens validation");
+        const auto shot = glm::translate(glm::mat4(1), glm::vec3(2, 3, 4));
+        for (float fov : {10.0f, 120.0f, 42.5f}) {
+            Require(camera.SetCinematicTransform(shot, fov), "cinematic accepts the full vertical FOV range");
+            Near(camera.State().cameraFov, fov, 0, "current FOV follows each lens sample");
+            Near(camera.State().targetFov, fov, 0, "target FOV follows each lens sample");
+        }
+        for (float fov : {9.99f, 120.01f, std::numeric_limits<float>::infinity(),
+                          -std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()})
+            Require(!camera.SetCinematicTransform(glm::mat4(1), fov), "cinematic rejects an invalid FOV");
+        auto invalid = shot;
+        invalid[3][1] = std::numeric_limits<float>::quiet_NaN();
+        Require(!camera.SetCinematicTransform(invalid, 55), "cinematic rejects a nonfinite pose");
+        SameMatrix(camera.State().camera2world, shot, "invalid samples preserve the last pose");
+        Near(camera.State().cameraFov, 42.5f, 0, "invalid samples preserve the last FOV");
+        Near(camera.State().targetFov, 42.5f, 0, "invalid samples preserve the last FOV target");
+        camera.EndCinematic();
+        Require(camera.State().automaticFov == before.automaticFov, "automatic lens policy survives takeover");
+        std::puts("PASS cinematic lens bounds and atomic rejection of invalid samples");
     }
 
     void TestPortalCancellationAndPreemption() {
@@ -736,6 +774,7 @@ int main() {
     TestFollowZoomFraming();
     TestFreeMovementAndInactiveTime();
     TestCinematicPriorityAndRecovery();
+    TestCinematicLensValidation();
     TestPortalCancellationAndPreemption();
     TestPortalHandoffAndImmediateTeleport();
     TestMovingPortalOrbit();

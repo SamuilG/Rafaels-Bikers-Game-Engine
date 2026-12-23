@@ -271,6 +271,7 @@ void record_commands(
 	VkPipelineLayout aSpeedLayout,
 	VkDescriptorSet aSpeedDesc,
 	const glsl::CameraPostParameters& aCameraEffects,
+	const glsl::FocusVolumeParameters* aFocusVolume,
 	const PortalWavePass& aPortalWave,
 	ImageAndView const& aFinalSceneColor, // 最终场景渲染缓冲区（输出到 ImGui）
 	// ==============================================================

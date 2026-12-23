@@ -503,7 +503,7 @@ workspace (player and playerName or "EngineWorkspace")
         filter "files:Assets/Shaders/ssr_deferred.frag"
             buildinputs { "Assets/Shaders/pbr_specular_ibl.glsl", "Assets/Shaders/pbr_scene.glsl", "Assets/Shaders/sky_clouds.glsl",
                 "Assets/Shaders/pbr_common.glsl", "Assets/Shaders/environment.glsl" }
-        filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/composite.frag or files:Assets/Shaders/speed_postprocess.frag or files:Assets/Shaders/portal_ground_wave.frag or files:Assets/Shaders/scan_overlay.frag or files:Assets/Shaders/restricted_player_view.frag or files:Assets/Shaders/scene_scan_capture.comp"
+        filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/composite.frag or files:Assets/Shaders/speed_postprocess.frag or files:Assets/Shaders/focus_volume.frag or files:Assets/Shaders/portal_ground_wave.frag or files:Assets/Shaders/scan_overlay.frag or files:Assets/Shaders/restricted_player_view.frag or files:Assets/Shaders/scene_scan_capture.comp"
             buildinputs { "Assets/Shaders/tonemap.glsl" }
         filter "files:Assets/Shaders/static_stream_cull.comp"
             buildinputs { "Assets/Shaders/occlusion_test.glsl" }

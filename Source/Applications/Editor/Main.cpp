@@ -53,7 +53,7 @@ std::string RunProject(const fs::path& executable, const engine::ProjectDescript
 #ifdef _WIN32
     // No shell is involved; project paths are passed directly to the executable.
     std::wstring command = L"\"" + executable.wstring() + L"\" --project \"" + project.filePath.wstring() + L"\"";
-    if (project.contentModule == "bikers" && !project.scenes.empty())
+    if (!project.scenes.empty() && (project.contentModule == "bikers" || project.runtimeModule == "badminton"))
         command += L" --scene " + fs::path(project.Scene(editingScene).id).wstring();
     if (resolution.IsValid() && !resolution.IsAutomatic())
         command += L" --resolution " + std::to_wstring(resolution.width) + L"x" + std::to_wstring(resolution.height);

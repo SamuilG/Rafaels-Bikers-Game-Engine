@@ -2,6 +2,7 @@
 #include "Match.hpp"
 #include "StrokeFootwork.hpp"
 #include "StrokeDetail.hpp"
+#include "StrokePreparation.hpp"
 #include "Runtime/Animation/AnimationSystem.hpp"
 #include <glm/gtx/quaternion.hpp>
 
@@ -112,7 +113,7 @@ class StrokePoseSolver {
         const auto pos=[&](Joint i){return glm::vec3(rig.globals[joints[i]][3]);};
         const auto shoulder=pos(Shoulder),elbow=pos(Elbow),wrist=pos(Hand);
         auto grip=orientation(rig,joints[Hand]);
-        const auto target=wrist+shift+.12f*reach;
+        const auto target=wrist+shift+.12f*reach+prep.focusFollow();
         // The wrist contributes a small rotation for the component
         // across the shaft, even when the elbow is already straight.
         const auto bed=glm::vec3(rig.globals[socket]*glm::vec4(bedCenter,1));
@@ -148,16 +149,21 @@ class StrokePoseSolver {
         brush={glm::vec3(rig.globals[joints[Hand]][3]),glm::vec3(rig.globals[joints[Elbow]][3]),
                orientation(rig,joints[Hand]),orientation(rig,socket)};
     }
+    static float brushPhase(float t) {
+        return 2*glm::smoothstep(-.056f,.056f,t)-1;
+    }
+    static glm::vec3 brushPath(float u,bool overhead) {
+        return overhead ? glm::vec3(-.028f*u,0,.018f*u*u) : glm::vec3(0,-.065f*u,.026f*u*u);
+    }
     void spinNet(Rig& rig,Guard guard,float elapsed) const {
         const float blend=1-glm::smoothstep(.014f,.118f,std::abs(elapsed));
         if (blend<=0) return;
         const bool overhead=guard==Guard::Up;
         const float side=guard==Guard::Left?-1.f:1.f;
-        const float u=2*glm::smoothstep(-.056f,.056f,elapsed)-1;
+        const float u=brushPhase(elapsed);
         // Draw the shaft back in on either side. At full overhead reach
         // the same cut runs across the strings instead, led by the wrist.
-        const auto path=overhead ? glm::vec3(-.028f*u,0,.018f*u*u)
-                             : glm::vec3(0,-.065f*u,.026f*u*u);
+        const auto path=brushPath(u,overhead);
         const float sweep=overhead ? .17f*u : side*(.062f*u+.050f*u*u);
         const auto turn=glm::angleAxis(sweep,brush.bed*glm::vec3(0,0,1))*
                         glm::angleAxis(side*.155f*u,brush.bed*glm::vec3(0,1,0));
@@ -222,13 +228,19 @@ class StrokePoseSolver {
         lean(rig,Spine,ball,effort,18);
         lean(rig,Chest,ball,effort,16);
         lean(rig,Clavicle,ball,effort,34);
+        float reserve=.050f;
         if (style.brush) {
             const float edge=glm::distance(pos(Shoulder),ball)-reach;
             lean(rig,Clavicle,ball,glm::smoothstep(.095f,.12f,edge),6);
+            // At full overhead reach, bring the chest under the shuttle
+            // and spend part of the elbow reserve before using the rim.
+            const float overhead=glm::smoothstep(2.30f,2.75f,ball.y)*glm::smoothstep(.012f,.06f,edge);
+            lean(rig,Spine,ball,overhead,13);
+            reserve-=.028f*overhead;
         }
 
         const auto shoulder=pos(Shoulder), ray=ball-shoulder;
-        const float extra=std::clamp(glm::length(ray)-reach+.050f,0.f,.095f);
+        const float extra=std::clamp(glm::length(ray)-reach+reserve,0.f,.095f);
         const auto onBed=bedCenter+glm::vec3(0,extra,-flight_detail::radius);
         const auto lever=glm::vec3(racket*glm::vec4(onBed,1))-wrist;
         const auto localLever=glm::inverse(grip)*lever;
@@ -327,10 +339,17 @@ class StrokePoseSolver {
         // All five pivots are children of the palm, siblings of the socket.
         // Opening the outer fingers cannot move the handle or string bed.
         constexpr std::array spread{-.95f,-.15f,.07f,.23f,0.f};
+        // Keep the last fingers soft before a short brush. The thumb
+        // supports the backhand. P2 owns the squeeze and all of recovery.
+        float ready=prep.weight;
+        if (m.hud.windingUp() && !impact && !m.contact && take.swing==m.swingId)
+            ready=take.weight*(1-glm::smoothstep(0.f,.45f,a.currentTime/std::max(tick,m.strokeMarker())));
+        const float soft=prep.guard==Guard::Up ? 0.f : ready*prep.focus*(1-prep.high);
+        const std::array brushOpen{.4f,1.f,1.8f,2.2f,prep.guard==Guard::Left?-1.6f:.6f};
         for (int i=0;i<5;++i) {
             const int node=digits[i];
             if (node<0) continue; // also accept an older, rigid glove
-            const float angle=glm::radians(d.open[i]);
+            const float angle=glm::radians(d.open[i]+soft*brushOpen[i]);
             auto open=glm::angleAxis(i==4?angle:-angle,glm::vec3(0,1,0))*
                       glm::angleAxis(angle*spread[i],glm::vec3(0,0,1));
             rig.pose[node].rotation=glm::normalize(rig.asset->rest[node].rotation*open);
@@ -355,6 +374,147 @@ class StrokePoseSolver {
         add(counterArm.root,d.freeUpper);
         add(counterArm.mid,d.freeLower);
         add(counterArm.end,d.freeHand);
+    }
+
+    // Save just the last displayed receive pose. A click can arrive
+    // halfway through the read, including a one-tick late interception.
+    stroke::Preparation prep;
+    struct ReceiveStart {
+        unsigned swing=0;
+        float weight=0;
+        bool ready=false;
+        unsigned step=0;
+        float lead=0;
+        glm::vec3 cue{};
+        glm::vec3 arm{},pole{};
+        glm::quat hand{1,0,0,0};
+        std::array<glm::quat,Count+4> local{};
+    } take;
+
+    // A running player can press one frame before the cue. Its forecast
+    // includes the player's velocity and turn, unlike the stationary Q
+    // volume. Keep it only for this same-side, short net approach.
+    std::optional<footwork_detail::StrokeApproach> receiveApproach(const Match& m) const {
+        if (auto locked=footwork.approach(m)) return locked;
+        const auto& h=m.hud;
+        const auto& p=m.players[0];
+        if (!h.windingUp() || h.focused || h.swingGuard==Guard::Up || h.swingGuard!=prep.guard ||
+            m.contact || h.receiver!=0 || h.phase!=Phase::Rally || !stroke::style(m).net ||
+            take.swing!=m.swingId || take.weight<=0 || take.ready || take.lead<=0 ||
+            p.dash.active() || h.jump.active()) return {};
+        const float entry=take.lead-(m.simulationStep-take.step)*tick;
+        const float marker=std::max(m.strokeMarker(),p.elapsed+entry);
+        if (marker>m.strokeMarker()+footwork_detail::StrokeApproach::sweepTail+.00001f) return {};
+        // The player can also click AFTER the cue. Carry the forecast
+        // from zone entry to the marker along the incoming flight.
+        const int first=h.pathNext-1+int(std::round(entry/tick));
+        const int last=h.pathNext-1+int(std::round((marker-p.elapsed)/tick));
+        auto point=take.cue;
+        if (first>=0 && last>first && last<int(h.trajectory.size()))
+            point+=rotate(h.trajectory[last]-h.trajectory[first],-p.turn);
+        return footwork_detail::StrokeApproach{point,marker};
+    }
+
+    void prepareReceive(Rig& rig,const Match& m,bool impact) {
+        const auto& player=m.players[0];
+        const auto& h=m.hud;
+        if (impact || (player.striking() && (m.contact || !h.windingUp()))) {
+            take={};
+            return;
+        }
+        const auto ids=std::array{joints[Spine],joints[Chest],joints[Clavicle],joints[Shoulder],
+            joints[Elbow],joints[Hand],freeCollar,counterArm.root,counterArm.mid,counterArm.end};
+        const int pelvis=rig.asset->nodes[joints[Spine]].parentIndex;
+        if (player.striking()) {
+            if (take.weight<=0 || take.swing!=m.swingId) return;
+            const auto approach=receiveApproach(m);
+            const float marker=approach ? approach->marker : m.strokeMarker();
+            const float phase=rig.animator.currentTime/std::max(tick,marker);
+            // A late retarget or a just-switched guard can still start
+            // here, but only a known interception can guide the full arc.
+            const bool net=(take.ready || approach) && h.swingGuard==prep.guard &&
+                (prep.guard!=Guard::Up || h.swingSpin) && stroke::style(m).net;
+            const float blend=net ? 1-glm::smoothstep(.045f,.85f,phase)
+                                  : 1-glm::smoothstep(0.f,.49f,phase);
+            const float strength=glm::smoothstep(0.f,.16f,take.weight);
+            const float keep=blend*strength;
+            // Keep sighting the shuttle while the racket elbow loads.
+            // The free arm gathers slightly later during a high return.
+            const float balance=stroke::style(m).overhead
+                ? glm::mix(keep,strength*(1-glm::smoothstep(.10f,.64f,phase)),prep.high) : keep;
+            const float steer=net && planned ? strength*(1-glm::smoothstep(.64f,.97f,phase)) : 0;
+            const float reach=net && planned && h.swingSpin ? strength : steer;
+            if (keep<=0 && reach<=0 && balance<=0) return;
+            Animation::RefreshGlobals(rig);
+            const auto hip=orientation(rig,pelvis);
+            const auto grip=orientation(rig,joints[Hand]);
+            for (size_t i=0;i<ids.size();++i) if (ids[i]>=0) {
+                auto& q=rig.pose[ids[i]].rotation;
+                q=glm::normalize(glm::slerp(q,i?take.local[i]:glm::inverse(hip)*take.local[i],i>=Count?balance:keep));
+            }
+            // Interpolate the palm in model space. Summing twists from
+            // the chest, arm and wrist would wind the head back up.
+            Animation::RefreshGlobals(rig);
+            auto palm=glm::slerp(grip,take.hand,keep);
+            if (reach>0) {
+                // A net shot is already presented. Move from that elbow
+                // plane directly to the planned grip without reloading
+                // the drive clip. Leave the cut and pin to spinNet.
+                const float u=glm::smoothstep(.02f,.9f,phase);
+                const auto root=glm::vec3(rig.globals[joints[Shoulder]][3]);
+                engine::TwoBoneIK arm{joints[Shoulder],joints[Elbow],joints[Hand]};
+                // Lead the slicing path by its tangent, preserving the
+                // loaded elbow even while the lunge is still arriving.
+                const float t=rig.animator.currentTime-marker;
+                const auto tangent=h.swingSpin ? brush.bed*brushPath(brushPhase(t),prep.guard==Guard::Up) : glm::vec3{};
+                arm.target=root+stroke::arc(take.arm,guide.wrist,tangent,u);
+                arm.pole=root+glm::mix(take.pole,guide.pole,u);
+                arm.weight=reach;
+                Animation::SolveChain(rig,arm,glm::mat4(1));
+                palm=glm::slerp(palm,glm::slerp(take.hand,guide.grip,u),steer);
+            }
+            orient(rig,joints[Hand],palm);
+            return;
+        }
+
+        const float w=prep.weight;
+        take.weight=w;
+        if (w<=0) return;
+        Animation::RefreshGlobals(rig);
+        const auto pos=[&](int node){return glm::vec3(rig.globals[node][3]);};
+        const auto grip=orientation(rig,joints[Hand]);
+        const auto pose=stroke::receivingPose(prep.guard,prep.ball,pos(joints[Shoulder]),prep.high,prep.focus);
+        const auto turn=glm::angleAxis(w*pose.turn,glm::vec3(0,1,0));
+        orient(rig,joints[Chest],turn*orientation(rig,joints[Chest]));
+        Animation::RefreshGlobals(rig);
+        lean(rig,Clavicle,prep.ball,w*pose.reach,22);
+        const auto shoulder=pos(joints[Shoulder]);
+        engine::TwoBoneIK arm{joints[Shoulder],joints[Elbow],joints[Hand]};
+        arm.weight=w*(1-prep.focus*(prep.guard==Guard::Up?1.f:prep.high));
+        arm.target=shoulder+pose.arm;
+        arm.pole=shoulder+pose.pole;
+        Animation::SolveChain(rig,arm,glm::mat4(1));
+        setGrip(rig,glm::slerp(grip,pose.grip(),arm.weight),.18f*arm.weight);
+        if (counterArm.root>=0 && counterArm.mid>=0 && counterArm.end>=0 && !h.jump.active()) {
+            const auto root=pos(counterArm.root);
+            counterArm.weight=w*.86f;
+            counterArm.target=root+pose.balance;
+            counterArm.pole=root+glm::vec3(-.65f,-.74f,.47f);
+            Animation::SolveChain(rig,counterArm,glm::mat4(1));
+        }
+        Animation::RefreshGlobals(rig);
+        take.swing=m.swingId+1;
+        const auto& beat=h.beats[int(prep.guard)];
+        take.ready=beat.ready;
+        take.step=m.simulationStep;
+        take.lead=beat.active ? std::ceil(beat.seconds/tick)*tick : prep.untilEntry;
+        take.cue=beat.active ? beat.local : prep.ball;
+        take.hand=orientation(rig,joints[Hand]);
+        take.arm=pos(joints[Hand])-shoulder;
+        take.pole=pos(joints[Elbow])-shoulder;
+        for (size_t i=0;i<ids.size();++i)
+            if (ids[i]>=0) take.local[i]=rig.pose[ids[i]].rotation;
+        take.local[0]=orientation(rig,joints[Spine]);
     }
 
     // A second button can turn a drive into a smash partway through
@@ -392,7 +552,8 @@ class StrokePoseSolver {
         if (!join.saved || join.swing!=m.swingId || join.fraction>=1.f) return;
         const float end=std::min(1.f,join.fraction+.56f);
         if (phase>=end) return;
-        const float weight=glm::smoothstep(.18f,.37f,join.fraction)*
+        const float ready=take.swing==m.swingId ? take.weight : 0;
+        const float weight=std::max(ready,glm::smoothstep(.18f,.37f,join.fraction))*
                            (1-glm::smoothstep(join.fraction,end,phase));
         if (weight<=0) return;
         for (size_t i=0;i<nodes.size();++i) if (nodes[i]>=0) {
@@ -458,6 +619,8 @@ public:
         gaze={};
         gazeStep=0;
         rhythm={};
+        prep={};
+        take={};
         join={};
         footwork.reset();
     }
@@ -465,6 +628,7 @@ public:
         if (!sample) return;
         modifyStroke(rig,match,impact);
         applyDetail(rig,match,impact);
+        prepareReceive(rig,match,impact);
         blendJoin(rig,match,impact);
         lookAtShuttle(rig,match,impact);
     }
@@ -485,6 +649,7 @@ private:
             (match.hud.focused || match.hud.focusOffset!=glm::vec3{}) && !player.striking() && !crossing)
             crossing=match.simulationStep;
         previousGuard=guard;
+        prep.advance(match,crossing.has_value());
         trackCork(rig,match);
         // Fade the guard extension through the first part of the wind-up.
         // Impact always starts from the original stroke and uses its own IK.
@@ -506,6 +671,8 @@ private:
         }
         balance(rig,impact?match.contact->jump:match.hud.jump,player);
         auto target=match.strikeTarget();
+        const auto approach=receiveApproach(match);
+        if (approach) target=target ? glm::mix(approach->cork,*target,match.reachWeight(true)) : approach->cork;
         const auto preview=footwork.previewCork();
         if (!target && !impact) target=preview;
         if (!target) {
@@ -529,12 +696,13 @@ private:
             planned=true;
             return;
         }
-        const float marker=match.contact?match.contact->elapsed:match.strokeMarker();
+        const float marker=match.contact?match.contact->elapsed:approach?approach->marker:match.strokeMarker();
         const float phase=player.elapsed-marker;
         // Late hits have less clip left. Finish the correction before unlock.
         const float release=std::min(style.recovery,std::max(tick,match.hud.recoveryTotal*Match::swingTempo));
         float weight=match.contact ? 1.f-glm::smoothstep(0.f,release,phase)
                                    : match.reachWeight(true);
+        if (approach) weight=glm::smoothstep(0.f,marker,player.elapsed);
         // On a moving overhead, the legal sweep can meet the cork just
         // two ticks before the marker. Plan the same wrist release from
         // the approach preview, then pin to the measured crossing above.

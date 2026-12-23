@@ -176,8 +176,21 @@ def scene():
     return dict(schemaVersion=1, entities=items, models=models, particles=[], renderSettings=settings)
 
 
+def racket_level(document):
+    """Reuse the same render settings, model paths, meshes, clips and racket sockets."""
+    from copy import deepcopy
+    level = deepcopy(document)
+    transforms = {"Net": pose(0, -25, 0), "Shuttle": pose(0, -25, 0),
+                  "Player_A": pose(0, 0, 1.32), "Player_B": pose(0, 0, -1.32, 180)}
+    for entry in level["entities"] + level["models"]:
+        if entry["id"] in transforms:
+            entry["transform"] = transforms[entry["id"]]
+    return level
+
+
 if __name__ == "__main__":
     path = PACKAGE / "Scenes/Main.scene.json"
+    clash = path.with_name("RacketClash.scene.json")
     if "--animations-only" in sys.argv:
         # Preserve camera, transforms and editor settings in a saved workspace.
         document = json.loads(path.read_text(encoding="utf-8"))
@@ -185,11 +198,23 @@ if __name__ == "__main__":
         for model in document["models"]:
             if model["id"] in graphs:
                 model.setdefault("animator", {}).update(graphs[model["id"]])
+    elif "--level2-only" in sys.argv:
+        document = json.loads(path.read_text(encoding="utf-8"))
     else:
         document = scene()
         copy_runtime_files()
         studio_environment()
         collect_assets(ROOT, PACKAGE / "Assets", "scene", "main", document)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(document, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
-    print(f"Wrote {path} with {len(document['entities'])} entities")
+    if "--animations-only" in sys.argv and clash.is_file():
+        second = json.loads(clash.read_text(encoding="utf-8"))
+        for model in second["models"]:
+            if model["id"] in graphs:
+                model.setdefault("animator", {}).update(graphs[model["id"]])
+    else:
+        second = racket_level(document)
+    for dest, data in ((path, document), (clash, second)):
+        if dest == path and "--level2-only" in sys.argv:
+            continue
+        dest.write_text(json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
+        print(f"Wrote {dest} with {len(data['entities'])} entities")

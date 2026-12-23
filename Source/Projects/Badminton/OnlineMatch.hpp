@@ -17,7 +17,7 @@ struct CourtInput {
         Wire out{};
         const auto& c=controls;
         out[0]=std::uint8_t(int(c.dash) | c.toggleStance<<1 | c.toggleFocus<<2 | c.space<<3 |
-                            assisted<<4 | rematch<<5 | c.dashAxis.has_value()<<6);
+                            assisted<<4 | rematch<<5 | c.dashAxis.has_value()<<6 | c.dashHeld<<7);
         out[1]=std::uint8_t(guard);
         if (c.stroke) out[2]=std::uint8_t(1+int(*c.stroke));
         if (c.swing) out[3]=std::uint8_t(1+int(c.swing->button)+8*int(c.swing->guard));
@@ -37,10 +37,11 @@ struct CourtInput {
     }
 
     static bool decode(const Wire& in,CourtInput& result) {
-        if ((in[0]&128) || in[1]>int(Guard::Right) || in[2]>1+int(Shot::Smash)) return false;
+        if (in[1]>int(Guard::Right) || in[2]>1+int(Shot::Smash)) return false;
         result={};
         auto& c=result.controls;
         c.dash=in[0]&1;
+        c.dashHeld=in[0]&128;
         c.toggleStance=in[0]&2;
         c.toggleFocus=in[0]&4;
         c.space=in[0]&8;
@@ -67,7 +68,7 @@ struct CourtInput {
 class OnlineMatch {
     using Session=engine::net::Lockstep<CourtInput::Wire{}.size()>;
     // Change when the input format or the simulation rules change.
-    static constexpr std::uint32_t version=0x42444d01; // BDM, version 1
+    static constexpr std::uint32_t version=0x42444d02; // BDM, version 2
     const Profiles profiles;
     const int localSide;
     Duel duel;
@@ -113,6 +114,7 @@ class OnlineMatch {
             hash.scalar(player.hud.stanceBlend);
             hash.vector(p.pos);
             hash.vector(p.velocity);
+            hash.add(p.dash.chain);
             hash.scalar(p.energy);
             hash.scalar(p.turn);
             hash.add(unsigned(p.motion));
@@ -186,6 +188,7 @@ public:
             CourtInput held=pending;
             held.controls={};
             held.controls.direction=pending.controls.direction;
+            held.controls.dashHeld=pending.controls.dashHeld;
             held.rematch=false;
             std::fill_n(batch.begin()+1,count-1,held.encode());
             if (!session.submit({batch.data(),count})) return 0;

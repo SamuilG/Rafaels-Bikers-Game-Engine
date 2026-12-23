@@ -158,6 +158,7 @@ namespace cfg
 
 
 	constexpr char const* kSpeedPostFragShaderPath = SHADERDIR_"speed_postprocess.frag.spv";
+	constexpr char const* kFocusVolumeFragShaderPath = SHADERDIR_"focus_volume.frag.spv";
 	constexpr char const* kPortalWaveMaskPath = "Textures/PortalWaveCells.png";
 	constexpr uint32_t kPortalWaveMaskSize = 128;
 	constexpr char const* kPortalGroundVertShaderPath = SHADERDIR_"portal_ground_wave.vert.spv";

@@ -160,6 +160,17 @@ public:
         mState.camera2world = transform;
         return true;
     }
+    bool SetCinematicTransform(const glm::mat4& transform, float fovDegrees) {
+        if (mState.mode != CameraMode::Cinematic || !std::isfinite(fovDegrees) ||
+            fovDegrees < 10.0f || fovDegrees > 120.0f) return false;
+        for (int column = 0; column < 4; ++column)
+            for (int row = 0; row < 4; ++row)
+                if (!std::isfinite(transform[column][row])) return false;
+        // The director samples the pose and vertical lens at the same instant.
+        mState.camera2world = transform;
+        mState.cameraFov = mState.targetFov = fovDegrees;
+        return true;
+    }
     void EndCinematic() {
         if (mState.mode != CameraMode::Cinematic) return;
         mState = mCinematicReturn;

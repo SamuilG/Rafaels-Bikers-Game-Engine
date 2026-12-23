@@ -44,7 +44,7 @@ int main(int argc, char** argv) try {
         }
         if (argument == "--scene") {
             if (!sceneId.empty() || ++index >= arguments.size() || arguments[index].empty())
-                throw std::runtime_error("Specify one Bikers level with --scene level1 or --scene level2.");
+                throw std::runtime_error("Specify one project scene ID with --scene.");
             sceneId = engine::ProjectPathText(arguments[index]);
             continue;
         }
@@ -63,10 +63,12 @@ int main(int argc, char** argv) try {
     engine::apps::UseRepositoryAssets(arguments.front());
     if (projectPath.empty())
         projectPath = fs::current_path() / "Projects/Bikers/Bikers.steerproj";
-    const auto project = sceneId.empty() ? engine::ProjectDescriptor::Load(projectPath)
+    auto project = sceneId.empty() ? engine::ProjectDescriptor::Load(projectPath)
                                         : engine::ProjectDescriptor::LoadMetadata(projectPath);
-    if (!sceneId.empty() && project.contentModule != "bikers")
-        throw std::runtime_error("--scene is only available for Bikers.");
+    if (!sceneId.empty() && project.contentModule=="scene") {
+        project.snapshotPath=project.Scene(sceneId).path;
+        project.startupScene=sceneId; // command-line override, never saved to the project
+    }
     auto options = project.contentModule == "scene"
         ? engine::apps::SceneProjectOptions(project, false)
         : engine::bikers::CreateOptions(project, false, sceneId);

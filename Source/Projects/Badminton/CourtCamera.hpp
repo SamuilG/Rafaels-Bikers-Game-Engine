@@ -32,7 +32,7 @@ class CourtCamera {
             return value;
         }
     };
-    Spring turn, tilt, arm, elevation, shoulder;
+    Spring turn, tilt, arm, elevation, shoulder, lens;
     float landingHold=0;
     float blend=0;
     bool initialized=false;
@@ -42,8 +42,9 @@ class CourtCamera {
     float focusBlend=0, focusSide=0, focusTilt=0, focusDistance=0;
     float crossHold=0, crossProgress=0;
     bool leftView=false, focusing=false, framingStroke=false;
-    struct Framing { glm::vec3 eye, aim; };
+    struct Framing { glm::vec3 eye, aim; float degrees; };
     Framing lastStroke{}, releaseFrom{};
+    float displayedFov=fov;
     float releaseTime=0, releaseDuration=0, headroom=0;
 
     static float ease(float t) { return t*t*t*(10.f+t*(6.f*t-15.f)); }
@@ -139,7 +140,8 @@ class CourtCamera {
         // Orbit the last composition. Interpolating look-at points of
         // different lengths would front-load the pan into the impact.
         const float u=ease(releaseTime/releaseDuration);
-        const auto& [strokeEye,strokeAim]=releaseFrom;
+        const auto& [strokeEye,strokeAim,strokeFov]=releaseFrom;
+        displayedFov=glm::mix(strokeFov,displayedFov,u);
         const auto endBack=glm::normalize(origin-look);
         const auto startBack=glm::normalize(strokeEye-strokeAim);
         const float endDistance=std::max(1.f,glm::dot(origin-strokeAim,endBack));
@@ -153,6 +155,7 @@ class CourtCamera {
 
 public:
     static constexpr float fov=48.5f;
+    float verticalFov() const { return displayedFov; }
     bool inCloseUp() const { return focusBlend>0 || releaseTime<releaseDuration; }
     bool focused() const { return focusing; }
 
@@ -179,6 +182,9 @@ public:
         follow(anchor,player,13.f);
         const auto base=glm::mix(anchor,player,.35f);
         const float net=1.f-glm::smoothstep(.8f,3.2f,base.z);
+        // Drive the dolly and lens from the same animated transfer. The low
+        // camera closes further than the wider lens alone would compensate.
+        const float stance=glm::smoothstep(0.f,1.f,h.stanceBlend);
         const auto ahead=[&](int ticks) {
             if (!rally || h.trajectory.empty()) return ball;
             return h.trajectory[std::clamp(h.pathNext-1+ticks,0,int(h.trajectory.size())-1)];
@@ -201,6 +207,16 @@ public:
         else if (rally || snap || h.verdict==Verdict::None) landingHold=0;
         else landingHold=std::max(0.f,landingHold-dt);
         const bool hold=!incoming && landingHold>0;
+        // A rear-court landing and a high cork share a tight vertical
+        // budget. Ease towards the tracking lens before the shuttle rises.
+        const auto profile=[&](float low,float high,float tracking) {
+            return glm::mix(glm::mix(low,high,stance),tracking,.90f*deep);
+        };
+        const float shoulderFov=lens.track(hold?lens.value:profile(55.f,44.f,fov),13.f,dt,snap);
+        const float slope=std::tan(glm::radians(.5f*shoulderFov))/std::tan(glm::radians(.5f*fov));
+        const float readyDistance=profile(1.48f,3.80f,2.40f);
+        const float readyHeight=profile(1.83f,2.18f,2.12f);
+        const float readySide=profile(.64f,.92f,.86f);
         const float centre=std::atan2(-.75f*base.x-.62f,base.z+4.7f);
         const float bearing=std::atan2(aim.x-base.x,std::max(3.5f,base.z-aim.z+2.5f));
         const float pan=rally?std::clamp((bearing-centre)*(.56f-.20f*shortBall),-.21f,.21f):0.f;
@@ -218,25 +234,26 @@ public:
         const float side=rally?std::clamp(glm::dot(aim-base,right),-1.6f,1.6f):0.f;
         const float left=deep*glm::smoothstep(.2f,1.9f,-toLanding.x);
         const float inset=glm::mix(-.40f,.23f,glm::smoothstep(1.3f,1.76f,aspect));
-        const float offset=shoulder.track(hold?shoulder.value:glm::mix(.86f+.21f*side,inset,left),13.f,dt,snap);
+        const float offset=shoulder.track(hold?shoulder.value:glm::mix(readySide+.21f*side,inset,left),13.f,dt,snap);
 
         // Frame the floor even with both overlays off. Only the receiving
         // view needs the predicted landing on this side of the net.
         const float loft=rally?glm::smoothstep(2.35f,5.f,std::max(aim.y,future.y)):0.f;
         const float narrow=std::clamp(1.6f/std::max(1.f,aspect),1.f,1.45f);
-        float boom=2.40f*narrow+.46f*net+1.05f*loft;
+        float boom=readyDistance*narrow+.46f*net+1.05f*loft;
         if (rally) for (auto sample:{ball,lead,future}) {
             const float forward=std::max(-3.6f,depth(sample));
             const float across=std::abs(glm::dot(sample-base,right)-offset);
-            boom=std::max(boom,across/(.36f*std::max(1.f,aspect))-forward);
+            boom=std::max(boom,across/(.36f*slope*std::max(1.f,aspect))-forward);
             if (!incoming) {
-                boom=std::max({boom,1.52f*(sample.y-.90f)-.50f*forward,1.38f*(2.4f-sample.y)-forward});
+                boom=std::max({boom,1.52f*(sample.y-.90f)/slope-.50f*forward,1.38f*(2.4f-sample.y)/slope-forward});
             }
         }
         const float restDistance=snap ? std::min(boom,7.2f) : arm.value;
-        float rise=2.12f+.42f*net+.20f*loft+.06f*(restDistance-2.4f);
+        float rise=readyHeight+.42f*net+.20f*loft+.06f*(restDistance-readyDistance);
         float floorDepth=0;
-        constexpr float sky=glm::radians(19.5f), ground=glm::radians(16.6f);
+        const auto margin=[&](float degrees){return std::atan(slope*std::tan(glm::radians(degrees)));};
+        const float sky=margin(19.5f), ground=margin(16.6f);
         // Pitch interval that fits the upper sample and the near edge of
         // the ground markers. The bottom strip belongs to the controls.
         const auto frame=[&](float d,float y,bool plan) {
@@ -248,15 +265,15 @@ public:
         };
         float response=boom>arm.value?12.f:7.5f;
         if (incoming) {
-            rise=2.59f+.22f*shortBall-.45f*loft;
+            rise=profile(1.96f,2.62f,2.59f)+.17f*shortBall-.45f*loft;
             floorDepth=depth(h.landing)-h.landingRadius;
             const auto sideFit=[&](glm::vec3 point,float radius) {
                 const float edge=std::abs(glm::dot(point-base,right)-offset)+radius;
-                return edge/(.35f*std::max(1.f,aspect))-depth(point)+radius;
+                return edge/(.35f*slope*std::max(1.f,aspect))-depth(point)+radius;
             };
             boom=std::max(boom,sideFit(h.landing,h.landingRadius));
             // Keep a strip of floor at the player's feet for judging depth.
-            floorDepth=glm::mix(floorDepth,std::min(floorDepth,.23f),shortBall);
+            floorDepth=glm::mix(floorDepth,std::min(floorDepth,glm::mix(.60f,.23f,stance)),shortBall);
             if (shortBall>0 && h.showIntercept) {
                 // Allow for the last step towards the net during camera lag.
                 const float step=std::clamp(glm::dot(m.players[0].velocity,front)*.10f,0.f,.38f);
@@ -268,8 +285,8 @@ public:
             // stationary receiver must not shrink the player indefinitely.
             const float behind=glm::smoothstep(.45f,2.4f,-floorDepth);
             const float passed=glm::smoothstep(-.6f,1.4f,-depth(lead));
-            float lo=std::max(boom,3.1f*narrow);
-            float hi=std::max(lo,6.32f+.45f*behind*passed);
+            float lo=std::max(boom,profile(2.06f,3.1f,3.1f)*narrow/slope);
+            float hi=std::max(lo,6.32f/slope+.45f*behind*passed);
             for (int i=0;i<9;++i) {
                 const float mid=.5f*(lo+hi);
                 const auto range=frame(mid,rise,true);
@@ -288,7 +305,7 @@ public:
             const float stretch=glm::smoothstep(1.7f,2.8f,behind);
             const float apex=preparing ? 0.f : glm::smoothstep(3.55f,5.1f,lead.y);
             rise=glm::mix(rise,glm::mix(1.35f,.64f-.26f*apex,lower),arc);
-            if (preparing) boom=glm::mix(boom,3.85f+.60f*left,arc);
+            if (preparing) boom=glm::mix(boom,(3.85f+.60f*left)/slope,arc);
             else {
                 boom+=arc*(-.44f+apex*(.30f*lower+.40f*stretch));
                 // Move in while there is spare room above and below the
@@ -298,18 +315,18 @@ public:
                 boom-=.42f*arc*spare*(1.f-stretch);
             }
         }
-        boom=std::min(boom,7.2f);
+        boom=std::min(boom,7.2f/slope);
         const float distance=arm.track(hold?arm.value:boom,response,dt,snap);
         const float height=elevation.track(hold?elevation.value:rise,12.f,dt,snap);
         const auto eye=base+right*offset-front*distance+glm::vec3(0,height,0);
 
         // A soft centre keeps low drives steady. The top and bottom margins
         // start a stronger tilt only when the shuttle approaches a frame edge.
-        const float rest=glm::radians(-11.5f-3.f*net);
+        const float rest=glm::radians(profile(-9.f,-13.5f,-11.5f)-3.f*net);
         float target=rest;
         if (rally) {
             const float angle=std::atan2(aim.y-eye.y,std::max(1.2f,depth(aim)+distance));
-            target=std::clamp(glm::mix(rest,angle,.24f),angle-glm::radians(17.8f),angle+glm::radians(15.f));
+            target=std::clamp(glm::mix(rest,angle,.24f),angle-margin(17.8f),angle+margin(15.f));
             if (incoming) {
                 const auto range=frame(std::max(distance,boom),rise,false);
                 target=std::max(range.x,std::min(range.y,target));
@@ -333,7 +350,7 @@ public:
             target=std::clamp(target,glm::radians(-23.f),glm::radians(12.f+6.f*arc));
         }
         if (preparing) target=glm::mix(rest,glm::radians(-3.f),arc);
-        const float pitchSpeed=incoming ? 19.f-6.f*shortBall : (rally ? 13.f : 8.f);
+        const float pitchSpeed=incoming ? 17.f+2.f*deep-4.f*shortBall : (rally ? 13.f : 8.f);
         const float pitch=tilt.track(hold?tilt.value:target,pitchSpeed,dt,snap);
         const auto shoulderAim=eye+4.f*(front+glm::vec3(0,std::tan(pitch),0));
 
@@ -341,6 +358,7 @@ public:
         initialized=true;
         blend=std::clamp(blend+(h.shoulderView?dt:-dt)/.55f,0.f,1.f);
         const float t=glm::smoothstep(0.f,1.f,blend);
+        displayedFov=glm::mix(fov,shoulderFov,t);
         auto origin=glm::mix(wideEye,eye,t);
         auto look=glm::mix(wideAim,shoulderAim,t);
         // The displayed impact still belongs to the close-up, even when
@@ -369,6 +387,7 @@ public:
         focusBlend=std::clamp(focusBlend+(focusing?dt/push:-dt/.30f),0.f,1.f);
         if (focusBlend>0) {
             const float weight=glm::smoothstep(0.f,1.f,focusBlend);
+            displayedFov=glm::mix(displayedFov,fov,weight);
             // Shorten the full-court sight line before blending. Otherwise
             // the wide view dominates the pan until the very end of the push.
             const float sight=4.5f/glm::mix(glm::clamp(aspect,.33f,1.f),1.f,t);
@@ -380,7 +399,7 @@ public:
         if (dt>0) {
             framingStroke=stroke;
             // Save the actual displayed pose, including a partial Q push.
-            if (stroke) lastStroke={origin,look};
+            if (stroke) lastStroke={origin,look,displayedFov};
         }
         return glm::inverse(glm::lookAt(origin,look,glm::vec3(0,1,0)));
     }

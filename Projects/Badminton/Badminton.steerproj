@@ -3,7 +3,10 @@
   "contentModule": "scene",
   "runtimeModule": "badminton",
   "name": "Badminton",
-  "sceneSnapshot": "Badminton.steer/Scenes/Main.scene.json",
-  "schemaVersion": 1,
+  "schemaVersion": 2,
+  "scenes": [
+    { "id": "main", "name": "01 - Singles", "path": "Badminton.steer/Scenes/Main.scene.json" },
+    { "id": "level2", "name": "02 - Racket Clash", "path": "Badminton.steer/Scenes/RacketClash.scene.json" }
+  ],
   "startupScene": "main"
 }

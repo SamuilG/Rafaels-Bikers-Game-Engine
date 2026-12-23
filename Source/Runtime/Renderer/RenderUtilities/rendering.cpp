@@ -212,6 +212,7 @@ void record_commands(
 	VkPipelineLayout aSpeedLayout,
 	VkDescriptorSet aSpeedDesc,
 	const glsl::CameraPostParameters& aCameraEffects,
+	const glsl::FocusVolumeParameters* aFocusVolume,
 	const PortalWavePass& aPortalWave,
 	ImageAndView const& aFinalSceneColor, // 鏈€缁堝満鏅覆鏌撶紦鍐插尯锛堣緭鍑哄埌 ImGui锛?
 	// ==============================================================
@@ -2804,7 +2805,7 @@ void record_commands(
 			VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, range);
 	}
 
-	graph.Pass(aRestrictedView ? "Restricted player view" : "Camera effects / viewport output", "Post process");
+	graph.Pass(aRestrictedView ? "Restricted player view" : aFocusVolume ? "Focus volume" : "Camera effects / viewport output", "Post process");
 	graph.Viewport(outputExtent);
 	graph.Use(aCompositeOutput.image, GraphAccess::Sample);
 	graph.Use(aFinalSceneColor.image, GraphAccess::Color);
@@ -2816,6 +2817,8 @@ void record_commands(
 		graph.Use(aoOutput.image, GraphAccess::Sample);
 		if (hasSnapshotMask) graph.Use(aRestrictedView->revealMask.image, GraphAccess::Sample);
 		if (headlightVolume) graph.Use(aVolumetric->renderer.Scattering().image, GraphAccess::Sample);
+	} else if (aFocusVolume) {
+		graph.Use(overlayDepth.image, GraphAccess::Sample);
 	} else {
 		if (cameraEffects.portalHistoryWeight > 0.0f) graph.Use(aPortalWave.handoffMask, GraphAccess::Sample);
 		if (cameraEffects.portalStrength > 0.0f && cameraEffects.highSpeedPortalGrade == 0.0f &&
@@ -2851,7 +2854,14 @@ void record_commands(
 	} else {
 		const VkDescriptorSet sets[]{aSpeedDesc, aPortalWave.cameraDescriptor};
 		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aSpeedLayout, 0, 2, sets, 0, nullptr);
-		vkCmdPushConstants(aCmdBuff, aSpeedLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(cameraEffects), &cameraEffects);
+		if (aFocusVolume) {
+			auto params = *aFocusVolume;
+			params.worldFromClip = glm::inverse(depthProjection);
+			params.coneVectorAndSrgb.w = compositeParams.srgbOutput;
+			vkCmdPushConstants(aCmdBuff, aSpeedLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(params), &params);
+		} else {
+			vkCmdPushConstants(aCmdBuff, aSpeedLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(cameraEffects), &cameraEffects);
+		}
 	}
 	vkCmdDraw(aCmdBuff, 3, 1, 0, 0);
 	vkCmdEndRendering(aCmdBuff);
