@@ -65,7 +65,7 @@ MaterialInstance SurfaceFactors(const RenderBatch& batch, const EngineMaterial& 
 
 bool SampleEmitter(const RenderBatch& batch, const EngineMaterial& source, glm::vec3 emission) {
     // Texture masks and animated props remain in the ordinary hit shader.
-    return batch.isStatic && source.emissiveTexture < 0 &&
+    return batch.isStatic && !batch.isSkinned && source.emissiveTexture < 0 &&
         glm::all(glm::greaterThanEqual(emission, glm::vec3(0.f))) &&
         glm::any(glm::greaterThan(emission, glm::vec3(0.f))) &&
         std::isfinite(emission.r + emission.g + emission.b);
@@ -234,7 +234,7 @@ DdgiTexture DownsampleDdgiTexture(const EngineTexture& texture) {
 
 DdgiMaterialData BuildDdgiMaterials(std::span<const RenderBatch* const> batches,
     std::span<const RayQueryGeometry> geometry, const EngineModel& model,
-    std::span<const DdgiTexture> textures, bool sampleEmitters, const DdgiMaterialCache* previous) {
+    std::span<const DdgiTexture> textures, bool sampleEmitters, const DdgiMaterialCache* previous, bool cutouts) {
     DdgiMaterialData out;
     out.materials.reserve(batches.size());
     out.texels = {0, 0}; // Reserved index header. Texture maps always start at a nonzero offset.
@@ -260,7 +260,10 @@ DdgiMaterialData BuildDdgiMaterials(std::span<const RenderBatch* const> batches,
         material.roughness = factors.roughnessFactor;
         material.emission = glm::vec4(factors.emissiveFactor * factors.properties.emissiveStrength, 0.f);
         if (batch->meshIndex >= geometry.size()) continue;
-        if (sampleEmitters && SampleEmitter(*batch, source, glm::vec3(material.emission)) &&
+        // A disk estimator would illuminate the holes in a cutout. Keep
+        // such sources in the ordinary alpha-tested ray-hit estimator.
+        if (sampleEmitters && !(cutouts && (source.alphaMaskTexture >= 0 || source.alphaMasked)) &&
+            SampleEmitter(*batch, source, glm::vec3(material.emission)) &&
             batch->meshIndex < model.meshes.size()) {
             const auto generation = geometry[batch->meshIndex].generation;
             if (!generation) reusable = false;

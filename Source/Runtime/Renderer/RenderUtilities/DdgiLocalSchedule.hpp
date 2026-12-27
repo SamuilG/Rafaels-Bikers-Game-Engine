@@ -22,10 +22,13 @@ struct LayerMapping {
 
 class LocalQueue {
     static constexpr std::uint8_t placement = 1, lighting = 2, selected = 4, recent = 8;
+    static constexpr std::uint8_t skin = 16, skinSurface = 32, rigid = 64;
     struct Pending { std::uint32_t id, age; };
     std::vector<std::uint8_t> flags;
     std::vector<Pending> pending;
     std::vector<std::uint32_t> lastUpdates;
+    bool cyclic{};
+    std::uint32_t tagged{};
 
 public:
     // Work list shared with ddgi_common.glsl. Bits 0..15 hold the physical
@@ -33,11 +36,16 @@ public:
     static constexpr std::uint32_t kCheck = 1u << 23;
     static constexpr std::uint32_t kLocal = 1u << 24;
     static constexpr std::uint32_t kPriority = 1u << 25;
+    static constexpr std::uint32_t kSkin = 1u << 26;
+    static constexpr std::uint32_t kSkinSurface = 1u << 27;
+    static constexpr std::uint32_t kRigid = 1u << 28;
 
-    void Reset(std::uint32_t count) {
+    void Reset(std::uint32_t count, bool tagsOnly = false) {
+        cyclic = tagsOnly;
+        tagged = 0;
         flags.assign(count, 0);
         pending.clear();
-        pending.reserve(count);
+        if (!cyclic) pending.reserve(count);
         lastUpdates.clear();
     }
 
@@ -45,11 +53,15 @@ public:
     // overlapping world cells even if they changed logical coordinates.
     void Scroll(std::span<const std::uint8_t> samples) {
         for (std::size_t i = 0; i < samples.size(); ++i)
-            if (!samples[i]) flags[i] = 0;
+            if (!samples[i]) {
+                if (cyclic && (flags[i] & lighting)) --tagged;
+                flags[i] = 0;
+            }
         std::erase_if(pending, [&](auto p) { return !samples[p.id]; });
     }
 
-    bool Mark(const LayerMapping& grid, const RenderBounds& box, float radius, std::uint32_t& remaining) {
+    bool Mark(const LayerMapping& grid, const RenderBounds& box, float radius, std::uint32_t& remaining,
+              bool animated = false, bool primary = false) {
         const auto c = box.center, e = box.halfExtent;
         const auto a = grid.axis, b = glm::abs(a);
         const glm::vec3 center(a.x*c.x + a.y*c.z, c.y, a.x*c.z - a.y*c.x);
@@ -82,7 +94,10 @@ public:
                     auto column = (start.x + grid.ring.x) % dims.x;
                     for (auto x = start.x; x < end.x; ++x) {
                         const auto id = base + column;
-                        if (bit == lighting && !(flags[id] & lighting)) pending.push_back({id, 0});
+                        if ((bit & lighting) && !(flags[id] & lighting)) {
+                            if (cyclic) ++tagged;
+                            else pending.push_back({id, 0});
+                        }
                         flags[id] |= bit;
                         if (++column == dims.x) column = 0;
                     }
@@ -90,7 +105,22 @@ public:
             }
             return true;
         };
-        return mark(reach + 0.45f, placement) && mark(glm::vec3(radius), lighting);
+        // A pose must never relocate or classify a probe. Preserve any
+        // independently queued rigid check when both affect the same cell.
+        if (animated) return mark(glm::vec3(radius), lighting | skin | (primary ? skinSurface : 0));
+        return mark(reach + 0.45f, placement) && mark(glm::vec3(radius), lighting | rigid);
+    }
+
+    // The ordinary cyclic scheduler consumes only per-cell response tags.
+    // This cannot change the order, sampling phase or budget of its walk.
+    bool HasTags() const { return tagged != 0; }
+    std::uint32_t ConsumeTag(std::uint32_t id, DdgiStatus& status) {
+        if (!(flags[id] & skin)) return 0;
+        const auto task = kSkin | ((flags[id] & skinSurface) ? kSkinSurface : 0u);
+        flags[id] = 0;
+        --tagged;
+        ++status.skinnedUpdated;
+        return task;
     }
 
     // A task stays at its original FIFO position while an object keeps
@@ -109,6 +139,9 @@ public:
             phase = (phase & 127u) + 1u;
             if (flags[id] & placement) { entry |= kCheck; ++status.placementChecks; }
             if (flags[id] & lighting) { entry |= kLocal; ++status.localUpdated; }
+            if (flags[id] & skin) { entry |= kSkin; ++status.skinnedUpdated; }
+            if (flags[id] & skinSurface) entry |= kSkinSurface;
+            if (flags[id] & rigid) entry |= kRigid;
             if (priority) { entry |= kPriority; ++status.prioritized; }
             flags[id] = priority ? selected : 0;
             write(written++, entry);

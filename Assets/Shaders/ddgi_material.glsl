@@ -1,4 +1,4 @@
-// Shared probe and reflection surface data for opaque, rigid mesh hits.
+// Shared probe and reflection surface data for rigid and skinned mesh hits.
 struct DdgiMaterial {
     vec4 baseMetallic;
     vec4 emission;

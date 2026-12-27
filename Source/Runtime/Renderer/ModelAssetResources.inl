@@ -23,6 +23,7 @@ private:
     ModelAssetSlots mTextureSlots, mMaterialSlots, mMeshSlots;
     std::vector<RayQueryGeometry> mRayQueryGeometry;
     std::vector<DdgiTexture> mDdgiTextures;
+    std::vector<RayAlphaSource> mRayAlphaMaps;
     uint64_t mRayQueryGeneration = 0;
     uint64_t mLastModelSubmission = 0;
     uint64_t mCompletedModelSubmission = 0;
@@ -115,7 +116,10 @@ private:
             retired.buffers.push_back(std::move(entry.materialUniforms));
         for (std::size_t i = 0; i < asset.model.textures.size(); ++i) {
             const auto slot = asset.firstTexture + i;
-            if (mWindow.rayQueryEnabled) mDdgiTextures[slot] = DdgiTexture{};
+            if (mWindow.rayQueryEnabled) {
+                mDdgiTextures[slot] = DdgiTexture{};
+                mRayAlphaMaps[slot].reset();
+            }
             retired.images.push_back(std::move(mModelTextures[slot]));
             retired.views.push_back(std::move(mModelTextureViews[slot]));
         }
@@ -280,7 +284,10 @@ private:
         asset->firstMaterial = mMaterialSlots.Allocate(materials, mModel.materials.size());
         asset->firstMesh = AllocateMeshSlots(meshes);
         mModelTextures.resize(std::max(mModelTextures.size(), asset->firstTexture + textures));
-        if (mWindow.rayQueryEnabled) mDdgiTextures.resize(mModelTextures.size());
+        if (mWindow.rayQueryEnabled) {
+            mDdgiTextures.resize(mModelTextures.size());
+            mRayAlphaMaps.resize(mModelTextures.size());
+        }
         mModelTextureViews.resize(mModelTextures.size());
         mModel.materials.resize(std::max(mModel.materials.size(), asset->firstMaterial + materials));
         mMaterialDescriptors.resize(mModel.materials.size(), VK_NULL_HANDLE);
@@ -294,9 +301,13 @@ private:
         auto [position, inserted] = mSharedModelAssets.emplace(key, std::move(entry));
         try {
             // Source pixels are discarded immediately after upload. Cache only the
-            // three maps sampled by probe rays, once per shared texture.
+            // probe maps and the alpha channel of declared cutouts, once per texture.
             if (mWindow.rayQueryEnabled) {
                 for (const auto& mat : asset->model.materials) {
+                    if (mat.alphaMaskTexture >= 0 && std::size_t(mat.alphaMaskTexture) < textures) {
+                        auto& alpha = mRayAlphaMaps[asset->firstTexture + mat.alphaMaskTexture];
+                        if (!alpha) alpha = CaptureRayAlpha(asset->model.textures[mat.alphaMaskTexture]);
+                    }
                     for (int index : {mat.baseColorTexture, mat.metalRoughTexture, mat.emissiveTexture}) {
                         if (index < 0 || static_cast<std::size_t>(index) >= textures) continue;
                         auto& reduced = mDdgiTextures[asset->firstTexture + index];

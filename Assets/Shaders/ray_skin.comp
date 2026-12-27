@@ -41,13 +41,15 @@ void main() {
     vec4 p = vec4(read3(pc.positions, 3u*i), 1.0);
     mat4 pose = skin(pc.palette, j, w);
     vec3 current = (pose * p).xyz;
+    // Never generate inactive (NaN) triangles during an in-place BLAS update.
+    if (any(isnan(current)) || any(isinf(current))) current = vec3(0);
+    write3(3u*i, current);
+    // DDGI, contacts and ray diagnostics use triangle positions only.
+    if (all(equal(pc.normals, uvec2(0)))) return;
     vec3 normal = mat3(pose) * read3(pc.normals, 3u*i);
     vec3 delta = vec3(0);
     if (any(notEqual(pc.previous, uvec2(0))))
         delta = current - (skin(pc.previous, j, w) * p).xyz;
-    // Never generate inactive (NaN) triangles during an in-place BLAS update.
-    if (any(isnan(current)) || any(isinf(current))) current = vec3(0);
-    write3(3u*i, current);
     write3(3u*(pc.count+i), normal * inversesqrt(max(1e-16, dot(normal,normal))));
     write3(3u*(2u*pc.count+i), delta);
 }

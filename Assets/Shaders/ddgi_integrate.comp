@@ -28,6 +28,7 @@ void main() {
     vec4 sum = vec4(0);
     vec4 skySum = vec4(0);
     vec3 recycled = vec3(0);
+    float animated = 0.0;
     vec3 moments = vec3(0);
     // Limit the reach of sky misses in the local distance variance.
     float maxDepth = length(probeSpacing(probe)) * 1.6;
@@ -36,8 +37,13 @@ void main() {
         vec4 sampleValue = samples[i].radianceDistance;
         sum += vec4(sampleValue.rgb, 1.0) * cosine;
         if (traceSky()) skySum += skySamples[i] * cosine;
+        float share = samples[i].direction.w;
+        if (share < 0.0) {
+            animated += cosine;
+            share = -share - 1.0;
+        }
         if (grid.shift.w > 0)
-            recycled += sampleValue.rgb * cosine * unpackUnorm4x8(uint(samples[i].direction.w)).rgb;
+            recycled += sampleValue.rgb * cosine * unpackUnorm4x8(uint(share)).rgb;
         float d = min(maxDepth, sampleValue.a);
         float w = cosine * cosine;
         w *= w;
@@ -47,6 +53,14 @@ void main() {
     }
     uint address = probe * 64u + lane;
     vec4 old = readIrradiance(probes[address].history);
+    // The sign of raw confidence retains one bit of animated coverage
+    // until this lobe is visited again, including after budget eviction.
+    // A single grazing ray cannot reliably distinguish a moving limb
+    // from a change of the Fibonacci rotation. Reserve fast rejection
+    // for a material fraction of the cosine-weighted hemisphere.
+    bool covered = animated > max(1.0, 0.125 * sum.a);
+    bool affected = covered || old.w < 0.0;
+    old.w = abs(old.w);
     vec2 oldDepth = probes[address].moments;
     vec3 incoming = sum.rgb / max(sum.a, 0.00001);
     vec2 distanceMoments = moments.xy / max(moments.z, 0.00001);
@@ -55,8 +69,23 @@ void main() {
     // A moving sun, cloud shadow or new procedural capture should track
     // faster without rejecting bounce history or destabilizing visibility.
     bool skyMotion = (grid.revision.y & 8u) != 0u;
-    bool localMotion = (grid.revision.y & 16u) != 0u && (updateTask(slot) & DDGI_LOCAL) != 0u;
+    uint localFlags = (grid.revision.y & 16u) != 0u ? updateTask(slot) : 0u;
+    bool pose = (localFlags & DDGI_SKIN) != 0u;
+    bool skin = pose && affected;
+    // A rigid light update can overlap a pose without requesting a
+    // placement survey. Its response must not depend on skin coverage.
+    bool rigid = (localFlags & DDGI_RIGID) != 0u;
+    bool skinSurface = (localFlags & DDGI_SKIN_SURFACE) != 0u;
+    bool localMotion = rigid || (skinSurface && affected);
     bool changedScene = localMotion || (grid.revision.y & 7u) != 0u;
+    // An unoccluded nearby lobe may get a priority visit on every
+    // frame. Preserve the approximate time constant of its ordinary
+    // sweep instead of amplifying direction changes at that rate.
+    if (pose && !affected && !changedScene && !skyMotion && old.w >= 4.0 &&
+        blend > 0.0 && (localFlags & DDGI_PRIORITY) != 0u) {
+        float rate = clamp(float(grid.revision.z) / float(gridSize()), 0.15, 1.0);
+        blend = min(0.99, 1.0 - (1.0 - blend) * rate);
+    }
     float depthBlend = blend;
     if (skyMotion) blend = min(blend, 0.70);
     if (traceSky()) {
@@ -87,16 +116,19 @@ void main() {
     // Irradiance integrates a broad hemisphere but each depth kernel is
     // narrow. Test for displacement anywhere on this probe. The task tag
     // and mode are uniform across the group, even during initial filling.
-    if (localMotion) {
+    if (rigid || skinSurface) {
         if (old.w > 0.0 && motion > 0.5) atomicOr(movedLobes, 1u);
         barrier();
     }
-    if ((changedScene || grid.shift.w > 0) && old.w > 0.0) {
+    if ((skin || changedScene || grid.shift.w > 0) && old.w > 0.0) {
         // Include hue changes at constant brightness. The floor limits noise
         // amplification in dark corners. Lighting edits leave visibility alone.
         float scale = largest(max(incoming, old.rgb)) + 0.005;
         float change = smoothstep(0.20, 0.65, largest(abs(incoming - old.rgb)) / scale);
         float response = (grid.revision.y & 1u) != 0u ? change : change * motion;
+        // A hand can cover a lamp without changing the probe's primary
+        // depth. Respond only to significant radiance changes on dirty cells.
+        if (skin) response = max(response, change * grid.skinResponse);
         float target = 0.035;
         // A surface can leave the local volume entirely. In that case
         // the distance kernel may still contain mixed-depth neighbors.
@@ -132,6 +164,6 @@ void main() {
             confidence = min(confidence, mix(12.0, 0.5, response));
     }
     if (refreshLocal()) { blend = 0.0; confidence = 1.0; }
-    probes[address].history = packIrradiance(mix(incoming, old.rgb, blend), confidence);
+    probes[address].history = packIrradiance(mix(incoming, old.rgb, blend), covered ? -confidence : confidence);
     probes[address].moments = mix(distanceMoments, oldDepth, depthBlend);
 }

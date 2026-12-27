@@ -7,6 +7,8 @@
 #include "Runtime/Renderer/RenderSystem.hpp"
 #include "Runtime/Renderer/RenderUtilities/DdgiMaterial.hpp"
 #include "Runtime/Renderer/RenderUtilities/DdgiLocalSchedule.hpp"
+#include "Runtime/Renderer/RenderUtilities/DdgiSkinning.hpp"
+#include "Runtime/Renderer/RenderUtilities/RayInstanceUpdates.hpp"
 #include "Runtime/Scene/RenderBatch.hpp"
 #include "Runtime/Scene/model_loader/stb_image_write.h"
 #include "Runtime/UserState/UserState.hpp"
@@ -81,7 +83,31 @@ struct RayQueryTestAccess {
     static RendererStateView& State(RenderSystem& renderer) { return *renderer.mState; }
     static SceneManager& Scene(RenderSystem& renderer) { return *renderer.mSceneManager; }
     static const EngineMesh& Mesh(RenderSystem& renderer, uint32_t index) { return renderer.mModel.meshes.at(index); }
+    static auto Surfaces(RenderSystem& renderer) { return renderer.mRayQueryScene.SurfaceInputs(); }
     static auto Rigid(RenderSystem& renderer) { return renderer.mRayQueryScene.LightingInputs(); }
+    static auto& MaskSource(RenderSystem& renderer, flecs::entity e) {
+        const auto& material = renderer.mModel.materials.at(e.get<MaterialComponent>().materialIndex);
+        return renderer.mRayAlphaMaps.at(material.alphaMaskTexture);
+    }
+    static void WriteHeaps(RenderSystem& renderer, std::ostream& stream, const char* lane, int round, int block) {
+        const auto allocator = renderer.mAllocator.allocator;
+        const VkPhysicalDeviceMemoryProperties* memory{};
+        vmaGetMemoryProperties(allocator,&memory);
+        VmaBudget heaps[VK_MAX_MEMORY_HEAPS]{};
+        vmaGetHeapBudgets(allocator,heaps);
+        for (std::uint32_t i=0;i<memory->memoryHeapCount;++i) {
+            const auto& heap = memory->memoryHeaps[i];
+            const auto& stats = heaps[i].statistics;
+            stream << lane << ',' << round << ',' << block << ',' << i << ','
+                << bool(heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) << ',' << heap.size << ','
+                << stats.blockBytes << ',' << stats.allocationBytes << '\n';
+        }
+    }
+    static int FlightCount(RenderSystem& renderer) { return int(renderer.mPassGraphs.size()); }
+    static const FrameGraph& SubmittedGraph(RenderSystem& renderer) {
+        return renderer.mPassGraphs.at(renderer.mFrameIndex).value();
+    }
+    static const auto& CompletedTiming(RenderSystem& renderer) { return renderer.mCompletedPasses.value(); }
     static auto UploadPanel(RenderSystem& renderer, const std::string& id, EngineModel model) {
         return renderer.UploadModelAsset("@runtime/gi-panel-"+id,std::move(model));
     }
@@ -739,6 +765,14 @@ int main(int argc, char** argv) try {
     if (args.at(2) == "ddgi-rigid-level1") return CheckBikersQuality(output, LiveMode::DdgiOne, true);
     if (args.at(2) == "ddgi-rigid-level2") return CheckBikersQuality(output, LiveMode::DdgiTwo, true);
     if (args.at(2) == "ddgi-fallback") return CheckBikersQuality(output, LiveMode::DdgiFallback);
+    const bool timings = args.size()<4 || args.at(3)!="quick";
+    const int fixedHeight = args.size()<4 ? 0 : args.at(3)=="720p" ? 720 : args.at(3)=="1080p" ? 1080 : 0;
+    const CharacterReplaySettings profile{fixedHeight, args.size()>4 && args.at(4)=="continuous"};
+    if (args.at(2) == "phase10-sponza") return CheckSponzaQuality(output,SponzaSuite::Characters,timings);
+    if (args.at(2) == "phase10-level1") return CheckBikersQuality(output,LiveMode::DdgiOne,false,true,timings,profile);
+    if (args.at(2) == "phase10-level2") return CheckBikersQuality(output,LiveMode::DdgiTwo,false,true,timings,profile);
+    if (args.at(2) == "phase10-fallback") return CheckBikersQuality(output,LiveMode::DdgiFallback,false,true,timings);
+    if (args.at(2) == "phase10-chart") return CheckSponzaQuality(output, SponzaSuite::CharacterChart);
     if (args.at(2) == "ddgi-chart") return CheckSponzaQuality(output, SponzaSuite::LocalChart);
     if (args.at(2) == "contact-chart") return CheckSponzaQuality(output, SponzaSuite::ContactChart);
     if (args.at(2) == "contact-sponza") return CheckSponzaQuality(output, SponzaSuite::Contacts);

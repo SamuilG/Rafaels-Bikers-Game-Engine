@@ -1,5 +1,6 @@
 #include "DdgiRenderer.hpp"
 #include "DdgiLocalSchedule.hpp"
+#include "DdgiSkinning.hpp"
 #include <chrono>
 #include "FullscreenEffectPipeline.hpp"
 #include "../FrameGraphCapture.hpp"
@@ -61,6 +62,9 @@ struct alignas(16) Parameters {
     glm::uvec4 workList[DdgiSettings::kMaxBudget / 4];
     glm::vec4 sky, eye;
     AtmosphereData atmosphere;
+    VkDeviceAddress cutouts;
+    std::uint32_t skinMask;
+    float skinResponse;
 };
 struct Composite {
     glm::mat4 inverseVP;
@@ -68,7 +72,7 @@ struct Composite {
 };
 static_assert(offsetof(Parameters, lights) == 224 && offsetof(Parameters, workList) == 1248 &&
     offsetof(Parameters, sky) == 5344 && offsetof(Parameters, atmosphere) == 5376 &&
-    sizeof(Parameters) == 5440 && sizeof(Composite) == 80);
+    offsetof(Parameters, cutouts) == 5440 && sizeof(Parameters) == 5456 && sizeof(Composite) == 80);
 static_assert(DdgiSettings::kMaxCount * DdgiSettings::kMaxCount * DdgiSettings::kMaxCount * 2 <= 65536);
 struct Counters {
     std::uint32_t relocated, inactive, rays, placementRays;
@@ -397,20 +401,25 @@ struct LocalSchedule {
         }
     }
 
-    bool Track(const RayQueryScene::Inputs& rays, const Grid& grid, const Parameters& params,
-               const DdgiStatus& status, float radius) {
-        if (rays.layoutChanged || rays.moved.empty() || previous.size() != rays.batches.size()) return false;
+    bool Mark(const RenderBounds& box, const Grid& grid, const Parameters& params, const DdgiStatus& status,
+              float radius, std::uint32_t& remaining, bool skin, bool primary = false) {
         const ddgi::LayerMapping base{grid.origin, grid.spacing, grid.counts, {}, grid.axis, grid.large};
         const ddgi::LayerMapping detail{glm::vec3(params.fine),
             {status.nearSpacing[0], status.nearSpacing[1], status.nearSpacing[2]},
             grid.counts, glm::uvec3(params.ring), grid.axis, grid.large};
+        return fixed.Mark(base, box, radius, remaining, skin, primary) &&
+            (!status.nearCount || nearLayer.Mark(detail, box, radius, remaining, skin, primary));
+    }
+
+    bool Track(const RayQueryScene::Inputs& rays, const Grid& grid, const Parameters& params,
+               const DdgiStatus& status, float radius) {
+        if (rays.layoutChanged || rays.moved.empty() || previous.size() != rays.batches.size()) return false;
         // Bound CPU work even if thousands of objects move at once. A global
         // revision still rechecks placement within the usual GPU budget.
         std::uint32_t remaining = 65536;
         if (rays.moved.size() > 2048) return false;
         auto mark = [&](const RenderBounds& b) {
-            return fixed.Mark(base, b, radius, remaining) &&
-                (!status.nearCount || nearLayer.Mark(detail, b, radius, remaining));
+            return Mark(b, grid, params, status, radius, remaining, false);
         };
         for (const auto* batch : rays.moved) {
             const auto pos = std::lower_bound(rays.batches.begin(), rays.batches.end(), batch);
@@ -562,6 +571,9 @@ struct Convergence {
         // Receiver-only controls do not change any cached lighting.
         next.showProbes = next.showInactive = next.showLocalUpdates = next.indirectOnly = false;
         if (next.schedule == DdgiSchedule::RoundRobin) next.localBudget = next.localRadius = 0.f;
+        if (!next.skinnedOcclusion) next.skinnedBounce = false;
+        if (!next.skinnedOcclusion)
+            next.skinnedRadius = next.skinnedResponse = 0.f;
         next.skyOnly = next.skyOcclusion = false;
         next.skyIntensity = 1.f; // Applied only at the receiver.
         next.intensity = 1.f;
@@ -587,14 +599,15 @@ struct Volume {
     std::uint32_t placementRevision{};
     std::uint64_t rigidRevision{};
     NearGrid detail;
-    std::unique_ptr<LocalSchedule> local;
+    std::unique_ptr<LocalSchedule> local, cyclicTags;
+    ddgi::SkinHistory skins;
     LightingState lighting;
     ResponseWindow lightResponse, geometryResponse, relight, skyMotion, skyRefresh;
     Convergence convergence;
     Counters lastStats{};
     VkImageView skybox{}, irradiance{};
     AtmosphereData skySnapshot{};
-    bool skyEnabled{};
+    bool skyEnabled{}, cutouts{};
     float skyDistance{}, skyContribution{}, skyClamp{};
 };
 
@@ -785,6 +798,11 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
     settings.localRadius = std::isfinite(settings.localRadius)
         ? std::clamp(settings.localRadius, DdgiSettings::kMinLocalRadius, DdgiSettings::kMaxLocalRadius)
         : DdgiSettings{}.localRadius;
+    settings.skinnedRadius = std::isfinite(settings.skinnedRadius)
+        ? std::clamp(settings.skinnedRadius, DdgiSettings::kMinSkinRadius, DdgiSettings::kMaxSkinRadius)
+        : DdgiSettings{}.skinnedRadius;
+    settings.skinnedResponse = std::isfinite(settings.skinnedResponse)
+        ? std::clamp(settings.skinnedResponse, 0.f, 1.f) : DdgiSettings{}.skinnedResponse;
     // RenderSystem has waited for this frame's fence. Older submissions retain
     // their own bindings, volume and material tables across edits and resizes.
     if (mImpl && mImpl->pipelines) {
@@ -812,7 +830,12 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         if (!state.pipelines) state.pipelines = std::make_unique<Pipelines>(window, allocator, frameCount);
         auto& pipelines = *state.pipelines;
         auto& frame = pipelines.frames.at(slot);
+        // Fit, placement revisions, scrolling and emitter positions only
+        // follow the rigid prefix. A shadow ray needs no surface data.
         const auto rays = rayScene->LightingInputs();
+        const auto poses = settings.skinnedOcclusion ? rayScene->SurfaceInputs() : rays;
+        const bool bounce = settings.skinnedOcclusion && settings.skinnedBounce;
+        const auto& hits = bounce ? poses : rays;
 
         // A moving prop at an extremity must not drag the entire cache with it.
         // Refit on scene activation, grid edits or an explicit history reset.
@@ -824,15 +847,15 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         status.largeScene = grid.large;
         // Dynamic props can move every frame. Only an edited static emitter
         // changes the world-space light index without changing a material.
-        const bool materialChange = !state.materials || rays.materialsChanged ||
+        const bool materialChange = !state.materials || rays.materialsChanged || rays.rigidCutoutsChanged ||
             state.materials->sampleEmitters != grid.large || (grid.large && MovedDdgiEmitter(rays.moved, model));
-        if (materialChange) {
-            auto data = BuildDdgiMaterials(rays.batches, geometry, model, textures, grid.large,
-                state.materials ? state.materials->cache.get() : nullptr);
+        if (materialChange || hits.materialsChanged || state.materials->entries.records.size() != hits.batches.size()) {
+            auto data = BuildDdgiMaterials(hits.batches, geometry, model, textures, grid.large,
+                state.materials ? state.materials->cache.get() : nullptr, rays.cutouts != 0);
             // Fall back to ordinary ray hits if the optional index alone
             // would push an otherwise supported material table over the limit.
             if (data.emitterCount && data.texels.size() > pipelines.maxStorage / sizeof(std::uint32_t))
-                data = BuildDdgiMaterials(rays.batches, geometry, model, textures);
+                data = BuildDdgiMaterials(hits.batches, geometry, model, textures);
             auto materials = std::make_shared<Materials>();
             materials->entries = std::move(state.spare);
             materials->entries.Update(allocator, std::move(data.materials), pipelines.maxStorage);
@@ -942,13 +965,14 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         state.composite.flags = {settings.DebugView(), 0, resolveEmitters ? step : 0u, width};
 
         Parameters params{};
+        params.cutouts = rays.cutouts;
         const auto traceSpan = grid.large ? grid.sceneMax - grid.sceneMin : grid.spacing * glm::vec3(grid.counts);
         params.origin = glm::vec4(grid.origin, std::max(1.f, glm::length(traceSpan)));
+        const auto c = grid.origin + 0.5f * grid.spacing * (glm::vec3(grid.counts) - 1.f);
+        const glm::vec3 center(grid.axis.x*c.x - grid.axis.y*c.z, c.y, grid.axis.y*c.x + grid.axis.x*c.z);
         if (skyEnabled && (state.clear || geometryChange)) {
             // A small manual volume may lie entirely under a much larger roof.
             // A miss is sky only after the ray has cleared all rigid bounds.
-            const auto c = grid.origin + 0.5f * grid.spacing * (glm::vec3(grid.counts) - 1.f);
-            const glm::vec3 center(grid.axis.x*c.x - grid.axis.y*c.z, c.y, grid.axis.y*c.x + grid.axis.x*c.z);
             // Grow the conservative range for moving props. Refit it from
             // scratch on a new grid or a change to the set of rigid meshes.
             const bool refitRange = state.clear || rays.layoutChanged;
@@ -982,7 +1006,7 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         state.scroll = status.scrolled != 0;
         const auto scheduleStart = std::chrono::steady_clock::now();
         const bool changedMode = bool(volume.local) != local;
-        bool globalGeometry = geometryChange;
+        bool globalGeometry = geometryChange || rays.rigidCutoutsChanged;
         if (local) {
             if (!volume.local) volume.local = std::make_unique<LocalSchedule>();
             auto& scheduler = *volume.local;
@@ -993,7 +1017,7 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
             // Any missed delta invalidates the endpoint cache. For a valid
             // delta, postpone the wider placement survey until the slot is
             // actually visited, independently of its lighting priority.
-            if (!start && geometryChange && volume.rigidRevision + 1 == rayStats.rigidRevision)
+            if (!start && !rays.rigidCutoutsChanged && geometryChange && volume.rigidRevision + 1 == rayStats.rigidRevision)
                 globalGeometry = !scheduler.Track(rays, grid, params, status, settings.localRadius);
             if (start || globalGeometry)
                 scheduler.Snapshot(rays, layerCount, settings.nearField);
@@ -1002,6 +1026,35 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
             volume.local.reset();
             globalGeometry = true;
         }
+        // Independent limit for pose endpoint visits. Large or malformed
+        // skins can defer to the regular walk without dirtying placement.
+        std::uint32_t poseVisits = 16384;
+        if (local || state.clear || !settings.fastResponse) volume.cyclicTags.reset();
+        else if (state.scroll && volume.cyclicTags)
+            volume.cyclicTags->nearLayer.Scroll(volume.detail.samples);
+        const bool opacityChanged = volume.cutouts != bool(rays.cutouts);
+        volume.cutouts = rays.cutouts != 0;
+        volume.skins.Track(poses, geometry, model, bounce, state.clear || changedMode, opacityChanged,
+            [&](const RenderBounds& box, bool surface) {
+                if (state.clear || status.skinnedFallback || (!local && !settings.fastResponse)) return;
+                if (!local && !volume.cyclicTags) {
+                    volume.cyclicTags = std::make_unique<LocalSchedule>();
+                    volume.cyclicTags->fixed.Reset(layerCount, true);
+                    volume.cyclicTags->nearLayer.Reset(settings.nearField ? layerCount : 0u, true);
+                }
+                auto& tags = local ? volume.local : volume.cyclicTags;
+                status.skinnedFallback = !tags->Mark(box, grid, params, status,
+                    settings.skinnedRadius, poseVisits, true, surface);
+            }, status);
+        if (status.skinnedDraws) {
+            // Custom indices form a 24-bit rigid prefix and animated suffix.
+            // An admitted pose guarantees room for the boundary in 24 bits.
+            params.skinMask = (static_cast<std::uint32_t>(rays.batches.size()) << 8) |
+                (rays.cutouts ? 0x28u : 0x08u) | (bounce ? 0x02u : 0u);
+            if (skyEnabled && bounce)
+                params.sky.w = std::max(params.sky.w, params.origin.w + volume.skins.Reach(center));
+        }
+        params.skinResponse = settings.skinnedResponse;
         status.fullPlacement = state.clear || globalGeometry || clearanceChange;
         if (status.fullPlacement) volume.placementRevision = 1u + volume.placementRevision % 0x7fffffffu;
         volume.rigidRevision = rayStats.rigidRevision;
@@ -1049,7 +1102,7 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         }
         auto& convergence = volume.convergence;
         convergence.CheckInputs(settings,
-            state.clear || lightChange || lighting.localMotion || geometryChange || state.scroll);
+            state.clear || lightChange || lighting.localMotion || geometryChange || status.skinnedChanged || state.scroll);
         // The frame fence has signaled. Changes invalidate stale measurements,
         // including ones queued by earlier submissions of this same volume.
         Readback result;
@@ -1102,6 +1155,20 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
                 status.responding |= status.localUpdated != 0;
             } else {
                 if (settings.nearField) volume.detail.Schedule(params, status);
+                if (volume.cyclicTags && (volume.cyclicTags->fixed.HasTags() || volume.cyclicTags->nearLayer.HasTags())) {
+                    auto& tags = *volume.cyclicTags;
+                    for (std::uint32_t i = 0; i < state.updateCount; ++i) {
+                        auto& task = params.workList[i/4][i%4];
+                        if (i < fixedUpdates)
+                            task |= tags.fixed.ConsumeTag(((volume.cursor + i) * volume.stride) % layerCount, status);
+                        else task |= tags.nearLayer.ConsumeTag((task & 0xffffu) - layerCount, status);
+                    }
+                    status.responding |= status.skinnedUpdated != 0;
+                    if (status.skinnedUpdated) params.revision.y |= 16u;
+                }
+                if (volume.cyclicTags && !settings.skinnedOcclusion &&
+                    !volume.cyclicTags->fixed.HasTags() && !volume.cyclicTags->nearLayer.HasTags())
+                    volume.cyclicTags.reset();
                 volume.valid = std::min(layerCount, volume.valid + fixedUpdates);
                 volume.cursor += fixedUpdates;
                 if (volume.cursor >= layerCount) {
@@ -1135,7 +1202,7 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
             "frame upload");
         frame.volume = state.volume;
         frame.materials = state.materials;
-        pipelines.Bind(window.device, frame, rays, inputs);
+        pipelines.Bind(window.device, frame, hits, inputs);
         status.active = true;
         status.probeCount = count;
         status.updated = state.updateCount;

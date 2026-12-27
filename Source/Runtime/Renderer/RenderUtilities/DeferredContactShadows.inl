@@ -18,6 +18,7 @@ struct DeferredRendering::ContactPass {
     std::shared_ptr<Mask> target;
     VkDescriptorSet set{};
     ContactShadowSettings settings;
+    VkDeviceAddress cutouts{};
 
     ContactPass(const lut::VulkanWindow& window, VkDescriptorSetLayout scene, VkDescriptorSetLayout gbuffer,
                 uint32_t frames) {
@@ -89,7 +90,9 @@ struct DeferredRendering::ContactPass {
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout.handle, 0, std::size(sets), sets, 0, nullptr);
         struct Parameters { glm::vec4 limits; glm::uvec4 trace; };
         const Parameters pc{{settings.rayLength, settings.maxDistance, settings.normalBias, settings.strength},
-            {settings.halfResolution ? 2u : 1u, settings.skinned ? 0x0cu : 0x04u, 0, 0}};
+            {settings.halfResolution ? 2u : 1u, (settings.skinned ? 0x0cu : 0x04u) |
+                (cutouts ? (settings.skinned ? 0x30u : 0x10u) : 0u),
+                std::uint32_t(cutouts), std::uint32_t(cutouts >> 32)}};
         static_assert(sizeof(pc) == 32);
         vkCmdPushConstants(cmd, layout.handle, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
         vkCmdDraw(cmd, 3, 1, 0, 0);
@@ -110,7 +113,7 @@ bool DeferredRendering::RequestContacts(bool enabled) {
 
 void DeferredRendering::PrepareContacts(const lut::VulkanWindow& window, const lut::Allocator& allocator,
     VkDescriptorSetLayout sceneLayout, std::size_t slot, std::size_t frameCount, VkAccelerationStructureKHR world,
-    bool giSource, const ContactShadowSettings& settings, ContactShadowStatus& status) {
+    VkDeviceAddress cutouts, bool giSource, const ContactShadowSettings& settings, ContactShadowStatus& status) {
     // This slot's submission has retired. Keep old sizes alive for all other
     // slots until their own fences signal, even when switching off or resizing.
     status = {};
@@ -155,6 +158,7 @@ void DeferredRendering::PrepareContacts(const lut::VulkanWindow& window, const l
         vkUpdateDescriptorSets(window.device, std::size(writes), writes, 0, nullptr);
         frame.retained = pass.target;
         pass.settings = settings;
+        pass.cutouts = cutouts;
         pass.set = frame.set;
         status.active = true;
         status.width = size.width;

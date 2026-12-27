@@ -1,6 +1,9 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+#include "ray_cutout.glsl"
 #define DDGI_PLACEMENT
 #include "ddgi_common.glsl"
 
@@ -27,8 +30,8 @@ float signedDistance(vec3 pos, vec3 dir, vec3 stepSize) {
     // make probes many floors above a road appear close to that road.
     vec3 rate = abs(gridVector(dir) / stepSize);
     float reach = largeScene() ? 1.5 / max(rate.x, max(rate.y, rate.z)) : 1.5 * length(stepSize);
-    rayQueryInitializeEXT(q, world, gl_RayFlagsOpaqueEXT, 0x01, pos, 0.0001, dir, reach);
-    while (rayQueryProceedEXT(q)) {}
+    rayQueryInitializeEXT(q, world, cutoutFlags(grid.cutouts), 0x01, pos, 0.0001, dir, reach);
+    traverseMasked(q, grid.cutouts);
     if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) return 0.0;
     float t = rayQueryGetIntersectionTEXT(q, true);
     return rayQueryGetIntersectionFrontFaceEXT(q, true) ? t : -t;

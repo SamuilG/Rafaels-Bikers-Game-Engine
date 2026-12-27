@@ -118,6 +118,7 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
     root.Number("shadowMapResolution", settings.shadowMapResolution);
     if (settings.shadowMapResolution != ValidatedShadowMapResolution(settings.shadowMapResolution))
         Reader::Invalid(root.Field("shadowMapResolution"), "expected 1024, 2048 or 4096 texels");
+    root.Boolean("rayAlphaTest", settings.rayAlphaTest);
     if (const auto block = root.Object("contactShadows")) {
         using C = ContactShadowSettings;
         auto& s = settings.contactShadows;
@@ -282,6 +283,10 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
         ddgi->Choice("schedule", probes.schedule, DdgiSchedule::LocalPriority);
         ddgi->Number("localBudget", probes.localBudget, D::kMinLocalBudget, D::kMaxLocalBudget);
         ddgi->Number("localRadius", probes.localRadius, D::kMinLocalRadius, D::kMaxLocalRadius);
+        ddgi->Boolean("skinnedOcclusion", probes.skinnedOcclusion);
+        ddgi->Boolean("skinnedBounce", probes.skinnedBounce);
+        ddgi->Number("skinnedRadius", probes.skinnedRadius, D::kMinSkinRadius, D::kMaxSkinRadius);
+        ddgi->Number("skinnedResponse", probes.skinnedResponse, 0.f, 1.f);
         ddgi->Number("hysteresis", probes.hysteresis, 0.0f, D::kMaxHysteresis);
         ddgi->Number("normalBias", probes.normalBias, 0.0f, D::kMaxNormalBias);
         ddgi->Number("viewBias", probes.viewBias, 0.0f, D::kMaxViewBias);
@@ -413,6 +418,7 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
             {"gaussianScanTemplate", static_cast<std::uint32_t>(scanner.gaussianScanTemplate)},
             {"gaussianCenterDensity", scanner.gaussianCenterDensity}}}
     };
+    if (settings.rayAlphaTest) value["rayAlphaTest"] = true;
     auto contacts = settings.contactShadows;
     contacts.showMask = false;
     if (contacts != ContactShadowSettings{}) {
@@ -447,6 +453,10 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
         if (reflections.skinnedBudget != defaults.skinnedBudget) json["skinnedBudget"] = reflections.skinnedBudget;
         if (reflections.refitTlas != defaults.refitTlas) json["refitTlas"] = reflections.refitTlas;
     }
+    if (ddgi.skinnedOcclusion) value["ddgi"]["skinnedOcclusion"] = true;
+    if (ddgi.skinnedBounce) value["ddgi"]["skinnedBounce"] = true;
+    if (ddgi.skinnedRadius != DdgiSettings{}.skinnedRadius) value["ddgi"]["skinnedRadius"] = ddgi.skinnedRadius;
+    if (ddgi.skinnedResponse != DdgiSettings{}.skinnedResponse) value["ddgi"]["skinnedResponse"] = ddgi.skinnedResponse;
     if (ddgi.viewBias != 0.0f) value["ddgi"]["viewBias"] = ddgi.viewBias;
     if (ddgi.schedule != DdgiSchedule::RoundRobin)
         value["ddgi"]["schedule"] = static_cast<std::uint32_t>(ddgi.schedule);

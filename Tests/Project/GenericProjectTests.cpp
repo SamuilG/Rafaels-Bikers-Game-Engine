@@ -175,6 +175,13 @@ static void ValidateDocuments() {
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["schedule"] = 2; }, "accepted unknown DDGI schedule");
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["localBudget"] = 0.01; }, "accepted empty local reserve");
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["localBudget"] = 1; }, "accepted a starved cyclic walk");
+    bad([](Json& j) { j[kSceneRenderSettings]["rayAlphaTest"] = 1; }, "accepted numeric ray opacity");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["skinnedOcclusion"] = "yes"; }, "accepted invalid skinned occlusion");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["skinnedBounce"] = 1; }, "accepted invalid skinned bounce");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["skinnedRadius"] = 0.49; }, "accepted low pose radius");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["skinnedRadius"] = 4.01; }, "accepted high pose radius");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["skinnedResponse"] = -0.1; }, "accepted low pose response");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["skinnedResponse"] = 1.01; }, "accepted high pose response");
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["localRadius"] = 0.5; }, "accepted incomplete interpolation support");
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["localRadius"] = 4.1; }, "accepted excessive local padding");
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["rapidRelight"] = "false"; }, "accepted string DDGI rapid relight");
@@ -323,6 +330,20 @@ static void ValidateDocuments() {
             local.ddgi.localBudget == (upper ? 0.75f : 0.05f) && local.ddgi.localRadius == (upper ? 4.f : 1.f) &&
             DeserializeRenderSettings(SerializeRenderSettings(local)).ddgi == local.ddgi,
             "DDGI local scheduling limits failed to round-trip");
+    }
+    Require(!partialDdgi.ddgi.skinnedOcclusion && !partialDdgi.ddgi.skinnedBounce && !partialDdgi.rayAlphaTest &&
+        !defaultGrid.contains("skinnedOcclusion") && !defaultGrid.contains("skinnedBounce") &&
+        !defaultGrid.contains("skinnedRadius") && !defaultGrid.contains("skinnedResponse") &&
+        !SerializeRenderSettings(partialDdgi).contains("rayAlphaTest"), "Legacy scene acquired dynamic DDGI or cutouts");
+    for (bool on : {false, true}) {
+        const auto opts = DeserializeRenderSettings({{"rayAlphaTest", true}, {"ddgi", {
+            {"skinnedOcclusion", on}, {"skinnedBounce", true}, {"skinnedRadius", on ? 4.0 : 0.5},
+            {"skinnedResponse", on ? 1.0 : 0.0}}}});
+        const auto copy = DeserializeRenderSettings(SerializeRenderSettings(opts));
+        Require(opts.ddgi.skinnedOcclusion == on && opts.ddgi.skinnedBounce &&
+            opts.ddgi.skinnedRadius == (on ? 4.f : .5f) && opts.ddgi.skinnedResponse == (on ? 1.f : 0.f) &&
+            copy.ddgi == opts.ddgi && copy.rayAlphaTest && !copy.reflections.alphaTest && !copy.reflections.skinned,
+            "Independent DDGI pose or opacity settings failed to round-trip");
     }
     for (double threshold : {0.001, 0.10}) {
         const auto boundary = DeserializeRenderSettings({{"ddgi", {{"convergenceThreshold", threshold}}}});

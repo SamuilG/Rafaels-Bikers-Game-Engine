@@ -1,3 +1,4 @@
+#define REFLECTION_TRACE
 #include "reflection_common.glsl"
 layout(set=1,binding=0) uniform accelerationStructureEXT world;
 #include "reflection_hit.glsl"
@@ -64,19 +65,23 @@ void main() {
     float bias = clamp(ulp * abs(pc.transform[2].w) * dot(-offset, r.normal), 0.004, 0.06);
     vec3 origin = point + r.normal * bias;
     rayQueryEXT ray;
-    uint flags = gl_RayFlagsOpaqueEXT;
+    uint flags = cutoutFlags(pc.cutouts);
 #ifdef REFLECTION_TEXTURES
     if ((pc.mode.z & 8u) != 0u) flags = gl_RayFlagsNoOpaqueEXT;
 #endif
     rayQueryInitializeEXT(ray, world, flags, reflectionMask(), origin, 0.002, dir, pc.trace.y);
-    while (rayQueryProceedEXT(ray)) {
 #ifdef REFLECTION_TEXTURES
-        if (rayQueryGetIntersectionTypeEXT(ray, false) == gl_RayQueryCandidateIntersectionTriangleEXT &&
-            acceptsCutout(rayQueryGetIntersectionInstanceCustomIndexEXT(ray, false),
-                rayQueryGetIntersectionPrimitiveIndexEXT(ray, false), rayQueryGetIntersectionBarycentricsEXT(ray, false)))
-            rayQueryConfirmIntersectionEXT(ray);
+    if ((pc.mode.z & 8u) != 0u) {
+        // Original reflection-only path, retaining its quality-dependent mip.
+        while (rayQueryProceedEXT(ray)) {
+            if (rayQueryGetIntersectionTypeEXT(ray, false) == gl_RayQueryCandidateIntersectionTriangleEXT &&
+                acceptsCutout(rayQueryGetIntersectionInstanceCustomIndexEXT(ray, false),
+                    rayQueryGetIntersectionPrimitiveIndexEXT(ray, false), rayQueryGetIntersectionBarycentricsEXT(ray, false)))
+                rayQueryConfirmIntersectionEXT(ray);
+        }
+    } else
 #endif
-    }
+        traverseMasked(ray, pc.cutouts);
 #ifndef REFLECTION_QUALITY
     hit = vec4(0,0,0,hitCode(chosen, 0.0));
 #endif

@@ -1958,7 +1958,12 @@ namespace engine {
             const bool requestContacts = mDeferred.RequestContacts(deferredRays &&
                 mState->editor.rayQueryView == RayQueryView::Off && contacts.mode == DirectionalShadowMode::Hybrid &&
                 shadowedSun && contacts.strength > 0.f);
+            const bool ddgiSelected = defaultMode && !restrictedPlayerView && UsesDdgi(mState->render);
+            const bool requestDdgi = ddgiSelected && mState->editor.rayQueryView == RayQueryView::Off;
+            // The diagnostic ray view pauses lighting but still needs the
+            // selected character geometry for inspection.
             const bool useRaySkins = (requestContacts && contacts.skinned) ||
+                (deferredRays && ddgiSelected && mState->render.ddgi.skinnedOcclusion) ||
                 (deferredRays && reflections.skinned && mState->render.ssrEnabled && reflections.mode != ReflectionMode::Ssr);
             std::vector<RenderBatch> skinnedBatches, raySkins;
             std::vector<glm::mat4> temporalBones;
@@ -2111,8 +2116,6 @@ namespace engine {
             const bool dlssActive = mState->capabilities.dlssActive;
             const auto rayView = defaultMode && !restrictedPlayerView
                 ? mState->editor.rayQueryView : RayQueryView::Off;
-            const bool requestDdgi = defaultMode && !restrictedPlayerView && rayView == RayQueryView::Off &&
-                UsesDdgi(mState->render);
             const bool requestReflections = defaultMode && !restrictedPlayerView && rayView == RayQueryView::Off &&
                 mState->render.path == RenderPath::Deferred && mState->render.ssrEnabled &&
                 reflections.mode != ReflectionMode::Ssr;
@@ -2124,7 +2127,7 @@ namespace engine {
             }
             const RayQueryScene::Skins skinInputs{raySkins, temporalBones, boneFrame.address, rayPlayer,
                 static_cast<std::uint32_t>(std::clamp(reflections.skinnedBudget, ReflectionSettings::kMinSkinTriangles,
-                    ReflectionSettings::kMaxSkinTriangles)), reflections.refitTlas};
+                    ReflectionSettings::kMaxSkinTriangles)), reflections.refitTlas, requestReflections && reflections.skinned};
             const auto& rigidChanges = mSceneManager ? mSceneManager->RigidChanges() : emptyChanges;
             bool rayQueryActive = false, ddgiActive = false, reflectionsActive = false;
             // Visibility and lighting read the same immutable candidates. The worker
@@ -2134,7 +2137,7 @@ namespace engine {
                     mCmdBuffers.size(), mRayQueryGeometry, rigidCandidates, mModel.materials,
                     dlssActive ? mDlss.OutputExtent() : mSceneExtent, rayView,
                     profileProjection * lightingUniforms.camera, camPosWorld, mState->capabilities.rayQuery, requestRayLighting,
-                    rigidChanges, mRayQueryGeneration, skinInputs);
+                    rigidChanges, mRayQueryGeneration, skinInputs, mState->render.rayAlphaTest, mRayAlphaMaps);
                 DdgiRenderer::Inputs ddgiInputs{};
                 if (requestDdgi && rayQueryActive) {
                     ddgiInputs = {{mDepthBuffer.image, mDepthBuffer.view}, {mNormalImage.image, mNormalImage.view},
@@ -2362,10 +2365,10 @@ namespace engine {
             const auto& screenGi = mState->render.ssgi;
             const bool giEnabled = UsesScreenSpaceGi(mState->render) && defaultMode && !ddgiActive;
             auto& contactStatus = mState->capabilities.contactShadows;
-            const auto contactWorld = requestContacts && rayQueryActive
-                ? mRayQueryScene.LightingInputs().world : VK_NULL_HANDLE;
+            const auto contactRays = requestContacts && rayQueryActive
+                ? mRayQueryScene.LightingInputs() : RayQueryScene::Inputs{};
             mDeferred.PrepareContacts(mWindow, mAllocator, mSceneLayout.handle, mFrameIndex, mCmdBuffers.size(),
-                contactWorld, giEnabled, contacts, contactStatus);
+                contactRays.world, contactRays.cutouts, giEnabled, contacts, contactStatus);
             if (requestContacts && !rayQueryActive)
                 contactStatus.message = mState->capabilities.rayQuery.message;
             const auto contactState = contactStatus.active ? contacts : ContactShadowSettings{};
@@ -2410,11 +2413,15 @@ namespace engine {
             // SSGI history alpha changes encoding when sky visibility is enabled.
             const bool skyTakeover = probeSky || screenSky;
             const auto reflectionState = reflectionsActive ? reflections : kNoRayReflections;
-            if (contactState != mLastContactShadows || reflectionState != mLastReflections || ddgiActive != mDdgiWasActive ||
+            const unsigned rayVisibility = (mState->render.rayAlphaTest ? 1u : 0u) |
+                (ddgiActive && probes.skinnedOcclusion ? (probes.skinnedBounce ? 4u : 2u) : 0u);
+            if (rayVisibility != mLastRayVisibility ||
+                contactState != mLastContactShadows || reflectionState != mLastReflections || ddgiActive != mDdgiWasActive ||
                 probeMarkers != mDdgiMarkerMode || nearGrid != mDdgiHadNearGrid ||
                 probeView != mDdgiView || skyTakeover != mHadDeferredSky) {
                 mTemporalAa.ResetHistory();
                 mRayReflections.ResetHistory();
+                mLastRayVisibility = rayVisibility;
                 mLastContactShadows = contactState;
                 mLastReflections = reflectionState;
                 mDdgiWasActive = ddgiActive;
@@ -2630,8 +2637,10 @@ namespace engine {
                 configuration.Add(reflectionState.historyFrames); configuration.Add(reflectionState.hybridSteps);
                 configuration.Add(reflectionState.mirrorRoughness); configuration.Add(reflectionState.spatialStrength);
                 configuration.Add(reflectionState.skinned);
-                if (reflectionState.skinned) {
-                    configuration.Add(reflectionState.skinnedBudget); configuration.Add(reflectionState.refitTlas);
+                configuration.Add(settings.rayAlphaTest);
+                if (reflectionState.skinned || (contactStatus.active && contacts.skinned) ||
+                    (ddgiActive && settings.ddgi.skinnedOcclusion)) {
+                    configuration.Add(reflections.skinnedBudget); configuration.Add(reflections.refitTlas);
                 }
                 configuration.Add(aoMode);
                 configuration.Add(aoParameters);
@@ -2652,6 +2661,12 @@ namespace engine {
                     configuration.Add(settings.ddgi.multiBounce); configuration.Add(settings.ddgi.feedback);
                     configuration.Add(settings.ddgi.clearance);
                     configuration.Add(probeMarkers); configuration.Add(mState->capabilities.ddgi.largeScene);
+                    configuration.Add(settings.ddgi.skinnedOcclusion);
+                    if (settings.ddgi.skinnedOcclusion) {
+                        configuration.Add(settings.ddgi.skinnedBounce);
+                        configuration.Add(settings.ddgi.skinnedRadius);
+                        configuration.Add(settings.ddgi.skinnedResponse);
+                    }
                     configuration.Add(settings.ddgi.schedule);
                     if (settings.ddgi.schedule == DdgiSchedule::LocalPriority) {
                         configuration.Add(settings.ddgi.localBudget);
@@ -4493,6 +4508,7 @@ namespace engine {
         // Inactive RT must differ from the default Hybrid settings, so that
         // toggling the master switch or falling back to SSR resets history.
         static constexpr ReflectionSettings kNoRayReflections{.mode = ReflectionMode::Ssr};
+        unsigned mLastRayVisibility{};
         ReflectionSettings mLastReflections = kNoRayReflections;
         ContactShadowSettings mLastContactShadows;
         DdgiRenderer mDdgi;

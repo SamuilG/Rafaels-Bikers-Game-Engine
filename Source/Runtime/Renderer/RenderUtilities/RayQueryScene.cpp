@@ -1,4 +1,5 @@
 #include "RayQueryScene.hpp"
+#include "RayInstanceUpdates.hpp"
 #include "FullscreenEffectPipeline.hpp"
 #include "../FrameGraphCapture.hpp"
 #include "../../Rhi/allocator.hpp"
@@ -23,6 +24,7 @@ constexpr auto kCompute = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
 constexpr auto kFragment = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
 constexpr auto kRead = VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR;
 constexpr auto kWrite = VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+constexpr std::size_t kLargeSceneInstances = 16384;
 constexpr VkShaderStageFlags kStages = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
 void Check(VkResult result, const char* name) {
@@ -54,6 +56,7 @@ struct Parameters {
     glm::mat4 inverseViewProjection;
     glm::vec4 eye;
     glm::uvec4 info;
+    VkDeviceAddress cutouts;
 };
 struct MeshData {
     VkDeviceAddress positions, indices;
@@ -66,7 +69,7 @@ struct SkinDispatch {
     std::uint32_t count, boneCount;
 };
 static_assert(sizeof(SkinDispatch) == 64);
-static_assert(sizeof(Parameters) == 96 && sizeof(MeshData) == 32);
+static_assert(offsetof(Parameters, cutouts) == 96 && sizeof(MeshData) == 32);
 
 bool ValidTransform(const glm::mat4& m) {
     for (int col = 0; col < 4; ++col)
@@ -85,16 +88,30 @@ VkTransformMatrixKHR InstanceTransform(const glm::mat4& transform) {
     return result;
 }
 
-// Bits 0/1 identify the rigid and animated ranges for DDGI and reflections.
-// Bits 2/3 additionally require a solid caster. Masked foliage keeps its
-// alpha-tested CSM instead of contributing an opaque rectangular silhouette.
-uint32_t InstanceMask(const RenderBatch& batch, std::span<const EngineMaterial> materials) {
+bool Masked(const EngineMaterial& m) {
+    return !m.alphaBlend && (m.alphaMasked || m.alphaMaskTexture >= 0) && m.alphaCutoff > 0.f;
+}
+
+// Bits 0/1 identify rigid and animated surfaces. Bits 2/3 select solid
+// casters, 4/5 masked casters. Per-instance opacity allows one opaque BLAS
+// to be shared by draws with different material overrides. Legacy queries
+// force opaque traversal and leave foliage to the alpha-tested CSM.
+bool UpdateMask(VkAccelerationStructureInstanceKHR& instance, const RenderBatch& batch,
+                std::span<const EngineMaterial> materials) {
     const uint32_t base = batch.isSkinned ? 0x02u : 0x01u;
-    if (!batch.castShadow || batch.mainViewOnly || batch.materialIndex >= materials.size()) return base;
-    const auto& m = materials[batch.materialIndex];
-    const bool glass = batch.materialInstance && batch.materialInstance->Valid()
-        ? batch.materialInstance->properties.transmissionFactor > 0.f : m.refractive;
-    return glass || m.alphaBlend || m.alphaMaskTexture >= 0 ? base : base | (base << 2);
+    uint32_t mask = base, flags = 0;
+    if (batch.materialIndex < materials.size()) {
+        const auto& m = materials[batch.materialIndex];
+        if (Masked(m)) flags = VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR;
+        const bool glass = batch.materialInstance && batch.materialInstance->Valid()
+            ? batch.materialInstance->properties.transmissionFactor > 0.f : m.refractive;
+        if (batch.castShadow && !batch.mainViewOnly && !glass && !m.alphaBlend)
+            mask |= base << (m.alphaMaskTexture >= 0 ? 4 : 2);
+    }
+    if (instance.mask == mask && instance.flags == flags) return false;
+    instance.mask = mask;
+    instance.flags = flags;
+    return true;
 }
 
 struct Acceleration {
@@ -116,14 +133,16 @@ struct SkinMesh {
     Acceleration bottom;
     VkDeviceAddress positions{};
     std::vector<glm::mat4> palette;
-    bool moving{};
+    bool moving{}, attributesValid{};
 };
 
 // Dynamic worlds never cross frame slots. Only their immutable rigid prefix
 // is shared. Each mesh owns its pose, even when two actors reuse the same GLB.
 struct Animated {
     std::vector<SkinMesh> parts;
-    std::vector<VkAccelerationStructureInstanceKHR> instances;
+    // The rigid prefix is already in the per-slot upload after the first build.
+    std::uint64_t uploadedSequence{};
+    std::vector<VkAccelerationStructureInstanceKHR> skinInstances;
     lut::Buffer meshes, previous;
     VkDeviceAddress previousAddress{};
     std::uint64_t layout{}, bytes{};
@@ -147,6 +166,7 @@ struct BuildJob {
         info.flags = dynamic ? VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR :
             VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
         if (allowUpdate) info.flags |= VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
+        if (lowMemory) info.flags |= VK_BUILD_ACCELERATION_STRUCTURE_LOW_MEMORY_BIT_KHR;
         info.mode = update ? VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR : VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
         if (update) info.srcAccelerationStructure = destination;
         info.geometryCount = 1;
@@ -156,7 +176,7 @@ struct BuildJob {
     }
     VkAccelerationStructureKHR destination{};
     VkDeviceSize scratchOffset{};
-    bool dynamic{}, allowUpdate{}, update{};
+    bool dynamic{}, allowUpdate{}, update{}, lowMemory{};
 };
 
 BuildJob TriangleJob(const RayQueryGeometry& input, VkDeviceAddress positions) {
@@ -181,16 +201,17 @@ struct Build {
     static constexpr VkDeviceSize kScratchBudget = 16 * 1024 * 1024;
     lut::Buffer instances, scratch;
     VkDeviceSize alignment{}, usedScratch{}, maxScratch{};
-    VkDeviceSize instanceBytes{}, scratchBytes{};
+    VkDeviceSize instanceBytes{}, scratchBytes{}, uploaded{};
     VkDeviceAddress scratchAddress{};
     std::vector<BuildJob> jobs;
     std::vector<SkinDispatch> skins;
 
-    void Top(VkDevice, const lut::Allocator&, World&, std::span<const VkAccelerationStructureInstanceKHR>);
+    void Top(VkDevice, const lut::Allocator&, World&, std::span<const VkAccelerationStructureInstanceKHR>,
+             const RayInstanceUpdates::Ranges* changed = nullptr);
 
     void Begin(VkDeviceSize align) {
         alignment = align;
-        usedScratch = maxScratch = 0;
+        usedScratch = maxScratch = uploaded = 0;
         jobs.clear();
         skins.clear();
     }
@@ -204,8 +225,13 @@ struct Build {
             result.buildScratch = sizes.buildScratchSize;
             result.updateScratch = sizes.updateScratchSize;
             result.bytes = sizes.accelerationStructureSize;
+            // Large in-place refits touch the same per-slot TLAS on every
+            // turn. Keep its allocation separate from cold scene resources.
+            const bool largeTop = job.dynamic && info.type == VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR &&
+                job.range.primitiveCount >= kLargeSceneInstances;
             result.storage = lut::create_buffer(allocator, result.bytes, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
-                VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, 0, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
+                VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, largeTop ? VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT : 0,
+                VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
             VkAccelerationStructureCreateInfoKHR create{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR};
             create.type = info.type;
             create.size = result.bytes;
@@ -266,14 +292,18 @@ struct Build {
     }
 };
 
+struct Masks;
 struct Frame {
     std::shared_ptr<World> world;
+    std::shared_ptr<const Masks> masks;
     std::unique_ptr<Build> build;
     lut::Buffer pixels;
     VkExtent2D extent{};
     VkDescriptorSet set{};
 };
 } // namespace
+
+#include "RayQueryCutouts.inl"
 
 struct RayQueryScene::Impl {
     VkPhysicalDeviceAccelerationStructurePropertiesKHR limits{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
@@ -287,9 +317,13 @@ struct RayQueryScene::Impl {
     lut::DescriptorPool pool;
     std::vector<Frame> frames;
     std::shared_ptr<World> current;
+    std::shared_ptr<const Masks> masks;
+    std::string maskFailure;
+    bool rigidCutoutsChanged{};
     // CPU template only. Each submitted TLAS gets its own instance upload.
     std::vector<VkAccelerationStructureInstanceKHR> instances;
     std::vector<std::uint32_t> instanceIndices;
+    RayInstanceUpdates instanceUpdates;
     const RenderBatch* source{};
     std::uint64_t sequence{}, geometryRevision{};
     std::span<const EngineMaterial> materials;
@@ -299,7 +333,7 @@ struct RayQueryScene::Impl {
     std::vector<RenderBatch> selected;
     std::vector<glm::mat4> lastBones;
     std::vector<const RenderBatch*> reflected;
-    std::uint64_t skinLayoutId{};
+    std::uint64_t skinLayoutId{}, changedPoses{}, skinCasters{}, maskedSkinCasters{};
     bool skinChanged{}, skinMaterialsChanged{};
     std::string skinFailure;
     Parameters params{};
@@ -380,7 +414,7 @@ void RayQueryScene::Impl::Initialize(const lut::VulkanWindow& window, std::size_
 
 void RayQueryScene::Impl::UpdateInstances(std::span<const RayQueryGeometry> geometry,
     std::span<const RenderBatch> candidates, const RigidBatchChanges& changes, std::uint64_t revision) {
-    layoutChanged = !current || changes.layoutChanged || sequence + 1 != changes.sequence ||
+    layoutChanged = !current || changes.layoutChanged || !changes.sequence || sequence + 1 != changes.sequence ||
         revision != geometryRevision || source != candidates.data() || candidates.size() != instanceIndices.size();
     source = candidates.data();
     sequence = changes.sequence;
@@ -396,7 +430,11 @@ void RayQueryScene::Impl::UpdateInstances(std::span<const RayQueryGeometry> geom
                 layoutChanged = true;
                 break;
             }
-            instances[index].transform = InstanceTransform(batch.transform);
+            const auto transform = InstanceTransform(batch.transform);
+            if (std::memcmp(&instances[index].transform, &transform, sizeof(transform))) {
+                instances[index].transform = transform;
+                instanceUpdates.Mark(index, sequence);
+            }
             moved.push_back(&batch);
         }
     }
@@ -405,10 +443,10 @@ void RayQueryScene::Impl::UpdateInstances(std::span<const RayQueryGeometry> geom
     if (!layoutChanged) {
         // A material override can change opacity without moving a single vertex.
         if (materialsChanged) for (size_t i = 0; i < batches.size(); ++i) {
-            const auto mask = InstanceMask(*batches[i], materials);
-            if (instances[i].mask == mask) continue;
-            instances[i].mask = mask;
-            maskChanged = true;
+            if (UpdateMask(instances[i], *batches[i], materials)) {
+                maskChanged = true;
+                instanceUpdates.Mark(static_cast<std::uint32_t>(i), sequence);
+            }
         }
         return;
     }
@@ -444,6 +482,7 @@ std::shared_ptr<MeshTable> RayQueryScene::Impl::CreateMeshTable(VkDevice device,
     }
     std::vector<MeshData> meshes;
     instances.clear();
+    instanceUpdates.Reset(static_cast<std::uint32_t>(batches.size()));
     instances.reserve(batches.size());
     meshes.reserve(batches.size());
     for (const auto* batch : batches) {
@@ -451,6 +490,10 @@ std::shared_ptr<MeshTable> RayQueryScene::Impl::CreateMeshTable(VkDevice device,
         auto& bottom = table->bottom[input.generation];
         if (!bottom) {
             auto job = TriangleJob(input, input.positions);
+            // Keep room for the in-flight TLAS and the raster targets. A
+            // large city can otherwise exhaust the local heap at 1080p.
+            // Use the same flags for the size query and the actual build.
+            job.lowMemory = batches.size() >= kLargeSceneInstances;
             if (job.range.primitiveCount > limits.maxPrimitiveCount)
                 throw lut::Error("Ray Query primitive limit exceeded");
             bottom = std::make_shared<Acceleration>();
@@ -459,7 +502,7 @@ std::shared_ptr<MeshTable> RayQueryScene::Impl::CreateMeshTable(VkDevice device,
         VkAccelerationStructureInstanceKHR instance{};
         instance.transform = InstanceTransform(batch->transform);
         instance.instanceCustomIndex = static_cast<std::uint32_t>(meshes.size());
-        instance.mask = InstanceMask(*batch, materials);
+        UpdateMask(instance, *batch, materials);
         instance.accelerationStructureReference = bottom->address;
         instances.push_back(instance);
         meshes.push_back({input.positions, input.indices, batch->entityId, batch->materialIndex, 0});
@@ -477,24 +520,40 @@ std::shared_ptr<MeshTable> RayQueryScene::Impl::CreateMeshTable(VkDevice device,
 }
 
 void Build::Top(VkDevice device, const lut::Allocator& allocator, World& world,
-    std::span<const VkAccelerationStructureInstanceKHR> dataIn) {
+    std::span<const VkAccelerationStructureInstanceKHR> rigid, const RayInstanceUpdates::Ranges* changed) {
+    using Instances = std::span<const VkAccelerationStructureInstanceKHR>;
+    const auto actors = world.animated ? Instances(world.animated->skinInstances) : Instances{};
+    const auto required = rigid.size_bytes() + actors.size_bytes() + 15;
     constexpr auto hostWrite = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
     // Inline VkAccelerationStructureInstanceKHR arrays need a 16-byte device address.
-    if (instanceBytes < dataIn.size_bytes() + 15) {
-        instanceBytes = dataIn.size_bytes() + 15;
+    if (instanceBytes < required) {
+        instanceBytes = required;
         instances = lut::create_buffer(allocator, instanceBytes, VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
             VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, hostWrite);
+        changed = nullptr;
     }
     const auto base = Address(device, instances);
     const auto offset = (16 - base % 16) % 16;
-    Check(vmaCopyMemoryToAllocation(allocator.allocator, dataIn.data(), instances.allocation,
-        offset, dataIn.size_bytes()), "instance upload");
+    const auto upload = [&](std::size_t start, Instances data) {
+        if (data.empty()) return;
+        Check(vmaCopyMemoryToAllocation(allocator.allocator, data.data(), instances.allocation,
+            offset + start * sizeof(VkAccelerationStructureInstanceKHR), data.size_bytes()), "instance upload");
+        uploaded += data.size_bytes();
+    };
+    if (!changed) upload(0, rigid);
+    else for (std::uint32_t i = 0; i < changed->size; ++i) {
+        const auto [first, count] = changed->writes[i];
+        upload(first, rigid.subspan(first, count));
+    }
+    // At most 64 draws. Always refresh this small suffix when rebuilding or
+    // refitting the dynamic TLAS, including the deformation-only case.
+    upload(rigid.size(), actors);
     BuildJob top;
     top.geometry.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
     auto& data = top.geometry.geometry.instances;
     data = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR};
     data.data.deviceAddress = base + offset;
-    top.range.primitiveCount = static_cast<std::uint32_t>(dataIn.size());
+    top.range.primitiveCount = static_cast<std::uint32_t>(rigid.size() + actors.size());
     top.dynamic = world.animated != nullptr;
     top.allowUpdate = top.dynamic && world.animated->refit;
     Add(device, allocator, world.top, top);
@@ -538,6 +597,8 @@ void RayQueryScene::Shutdown() { mImpl.reset(); }
 void RayQueryScene::Invalidate() {
     if (mImpl) {
         mImpl->current.reset();
+        mImpl->masks.reset();
+        mImpl->maskFailure.clear();
         mImpl->failure.clear();
         mImpl->skinFailure.clear();
         mImpl->selected.clear();
@@ -549,20 +610,25 @@ bool RayQueryScene::Prepare(const lut::VulkanWindow& window, const lut::Allocato
     std::size_t slot, std::size_t frameCount, std::span<const RayQueryGeometry> geometry,
     std::span<const RenderBatch> candidates, std::span<const EngineMaterial> materials, VkExtent2D extent, RayQueryView mode,
     const glm::mat4& viewProjection, glm::vec3 eye, RayQueryStatistics& stats, bool forLighting,
-    const RigidBatchChanges& changes, std::uint64_t geometryRevision, const Skins& skins) {
+    const RigidBatchChanges& changes, std::uint64_t geometryRevision, const Skins& skins,
+    bool alphaTest, std::span<const RayAlphaSource> alphaMaps) {
     const auto releaseSlot = [&] {
         if (!mImpl || slot >= mImpl->frames.size()) return;
         auto& frame = mImpl->frames[slot];
         frame.world.reset();
+        frame.masks.reset();
         frame.build.reset();
         frame.pixels = {};
         frame.extent = {};
     };
     stats.active = false;
     stats.blasCount = stats.instanceCount = stats.skippedCount = 0;
-    stats.triangleCount = stats.bytes = 0;
+    stats.triangleCount = stats.bytes = stats.tlasUploadBytes = 0;
     stats.skinnedInstances = stats.skinnedTriangles = stats.skippedSkins = 0;
     stats.skinnedBytes = 0;
+    stats.cutoutInstances = stats.cutoutMaps = 0;
+    stats.cutoutBytes = 0;
+    stats.cutoutMessage.clear();
     stats.skinMessage.clear();
     stats.message.clear();
     if (!window.rayQueryEnabled || (mode == RayQueryView::Off && !forLighting) || !extent.width || !extent.height) {
@@ -595,6 +661,7 @@ bool RayQueryScene::Prepare(const lut::VulkanWindow& window, const lut::Allocato
         if (skins.draws.empty()) impl.skinFailure.clear();
         const bool trySkin = !skins.draws.empty() && impl.skinFailure.empty();
         if (!trySkin || !frame.world || !frame.world->animated) frame.build.reset();
+        impl.changedPoses = impl.skinCasters = impl.maskedSkinCasters = 0;
         impl.skinChanged = false;
         impl.skinMaterialsChanged = false;
         if (rigidDirty || impl.maskChanged || hadSkins || trySkin) {
@@ -637,6 +704,36 @@ bool RayQueryScene::Prepare(const lut::VulkanWindow& window, const lut::Allocato
             return false;
         }
         if (rigidDirty) ++stats.rigidRevision;
+
+        // Alpha records contain no transforms or deformed vertex addresses.
+        // A pose-only BLAS refit can reuse them across every flight slot.
+        auto previous = impl.masks;
+        if (!alphaTest) {
+            impl.masks.reset();
+            impl.maskFailure.clear();
+        } else if ((!previous && impl.maskFailure.empty()) || impl.materialsChanged ||
+                   impl.skinChanged || impl.skinMaterialsChanged) {
+            try {
+                auto next = std::make_shared<Masks>();
+                next->Build(window.device, allocator, previous.get(),
+                    stats.skinnedInstances ? impl.reflected : impl.batches, materials, geometry, alphaMaps);
+                impl.masks = std::move(next);
+                impl.maskFailure.clear();
+            } catch (const std::exception& error) {
+                impl.masks.reset();
+                impl.maskFailure = std::string("Using legacy ray opacity. ") + error.what();
+            }
+        }
+        impl.rigidCutoutsChanged = previous != impl.masks && (previous && impl.masks
+            ? previous->rigid != impl.masks->rigid
+            : !(previous ? previous : impl.masks)->rigid.empty());
+        frame.masks = impl.masks;
+        stats.cutoutMessage = impl.maskFailure;
+        if (impl.masks) {
+            stats.cutoutInstances = impl.masks->count;
+            stats.cutoutMaps = static_cast<std::uint32_t>(impl.masks->images.size());
+            stats.cutoutBytes = impl.masks->bytes;
+        }
         if (mode != RayQueryView::Off) {
             impl.Bind(window.device, allocator, frame, extent);
         } else {
@@ -645,7 +742,8 @@ bool RayQueryScene::Prepare(const lut::VulkanWindow& window, const lut::Allocato
             frame.extent = {};
         }
         impl.params = {glm::inverse(viewProjection), glm::vec4(eye, 1.0f),
-            {extent.width, extent.height, static_cast<std::uint32_t>(mode), 0}};
+            {extent.width, extent.height, static_cast<std::uint32_t>(mode), 0},
+            impl.masks ? impl.masks->address : 0};
         stats.active = true;
         const auto& table = *impl.current->table;
         stats.blasCount = static_cast<std::uint32_t>(table.bottom.size()) + stats.skinnedInstances;
@@ -659,6 +757,7 @@ bool RayQueryScene::Prepare(const lut::VulkanWindow& window, const lut::Allocato
                 stats.skinnedBytes += f.world->animated->bytes + f.world->top.bytes +
                     f.build->instanceBytes + f.build->scratchBytes;
         }
+        if (frame.build) stats.tlasUploadBytes = frame.build->uploaded;
         if (frame.build) for (const auto& job : frame.build->jobs) {
             const bool top = job.geometry.geometryType == VK_GEOMETRY_TYPE_INSTANCES_KHR;
             if (top) ++(job.update ? stats.tlasUpdates : stats.tlasBuilds);
@@ -675,19 +774,25 @@ bool RayQueryScene::Prepare(const lut::VulkanWindow& window, const lut::Allocato
 }
 
 RayQueryScene::Inputs RayQueryScene::LightingInputs() const {
-    return {mImpl->current->top.object.handle, mImpl->current->table->meshes.buffer, mImpl->batches,
+    Inputs inputs{mImpl->current->top.object.handle, mImpl->current->table->meshes.buffer, mImpl->batches,
         mImpl->moved, mImpl->layoutChanged, mImpl->materialsChanged};
+    inputs.cutouts = mImpl->params.cutouts;
+    inputs.rigidCutoutsChanged = mImpl->rigidCutoutsChanged;
+    return inputs;
 }
 
-RayQueryScene::Inputs RayQueryScene::ReflectionInputs() const {
+RayQueryScene::Inputs RayQueryScene::SurfaceInputs() const {
     auto inputs = LightingInputs();
     if (mImpl->current->animated) {
         inputs.meshes = mImpl->current->MeshBuffer();
         inputs.batches = mImpl->reflected;
         inputs.skinnedCount = static_cast<std::uint32_t>(mImpl->selected.size());
+        inputs.changedPoses = mImpl->changedPoses;
+        inputs.skinCasters = mImpl->skinCasters | (inputs.cutouts ? mImpl->maskedSkinCasters : 0);
+        inputs.bones = mImpl->lastBones;
     }
     inputs.layoutChanged |= mImpl->skinChanged;
-    inputs.materialsChanged |= mImpl->skinMaterialsChanged;
+    inputs.materialsChanged |= mImpl->skinChanged || mImpl->skinMaterialsChanged;
     return inputs;
 }
 

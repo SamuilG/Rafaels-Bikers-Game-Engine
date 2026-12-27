@@ -2027,6 +2027,8 @@ namespace engine {
         ImGui::PopID();
     }
 
+    static void DrawAnimatedRayBudget(ReflectionSettings&, const RenderCapabilities&, bool active);
+
     static void DrawDdgiSettings(RenderSettings& render, const RenderOverrides& overrides, EditorState& editor,
         const RenderCapabilities& capabilities) {
         using D = DdgiSettings;
@@ -2101,7 +2103,7 @@ namespace engine {
         }
         if (ddgi.schedule == DdgiSchedule::LocalPriority) {
             numeric_edit::SliderFloat(_SL("Local budget share"), &ddgi.localBudget, D::kMinLocalBudget, D::kMaxLocalBudget, "%.2f", clamp);
-            ImGui::SetItemTooltip("%s", _SL("Fraction of each grid's budget for moving rigid objects. Unused updates return to the normal sweep."));
+            ImGui::SetItemTooltip("%s", _SL("Fraction of each grid's budget for moving rigid objects and characters. Unused updates return to the normal sweep."));
             numeric_edit::SliderFloat(_SL("Local radius"), &ddgi.localRadius, D::kMinLocalRadius, D::kMaxLocalRadius, "%.2f", clamp);
             ImGui::SetItemTooltip("%s", _SL("Expand the previous and current bounds by this many probe cells. Placement checks keep their own safe range."));
             if (ImGui::Checkbox(_SL("Show local updates"), &ddgi.showLocalUpdates) && ddgi.showLocalUpdates)
@@ -2112,6 +2114,39 @@ namespace engine {
                 ddgi.localBudget = D{}.localBudget;
                 ddgi.localRadius = D{}.localRadius;
                 ddgi.showLocalUpdates = false;
+            }
+        }
+        ImGui::Checkbox(_SL("Skinned indirect occlusion"), &ddgi.skinnedOcclusion);
+        ImGui::SetItemTooltip("%s", _SL("Animated meshes can block light reaching a probe hit. Probe placement stays rigid."));
+        if (ddgi.skinnedOcclusion) {
+            ImGui::Checkbox(_SL("Character bounce and sky"), &ddgi.skinnedBounce);
+            ImGui::SetItemTooltip("%s", _SL("Probe rays also hit character materials and block sky rays. Legacy IBL keeps its sky."));
+            const bool priority = ddgi.schedule == DdgiSchedule::LocalPriority;
+            if (priority || ddgi.fastResponse) {
+                numeric_edit::SliderFloat(_SL("Pose radius"), &ddgi.skinnedRadius,
+                    D::kMinSkinRadius, D::kMaxSkinRadius, "%.2f", clamp);
+                ImGui::SetItemTooltip("%s", _SL("Extra cells around the old and new pose. Shares the local update budget."));
+                ImGui::BeginDisabled(!ddgi.fastResponse);
+                numeric_edit::SliderFloat(_SL("Pose response"), &ddgi.skinnedResponse, 0.f, 1.f, "%.2f", clamp);
+                ImGui::EndDisabled();
+                if (!ddgi.fastResponse) ImGui::TextDisabled("%s", _SL("Enable fast response to adjust pose response."));
+                else ImGui::SetItemTooltip("%s", _SL("Reject old lighting faster when a moving character changes visibility."));
+                if (ImGui::Button(_SL("Reset pose tuning"))) {
+                    ddgi.skinnedRadius = D{}.skinnedRadius;
+                    ddgi.skinnedResponse = D{}.skinnedResponse;
+                }
+            }
+            if (!priority) ImGui::TextWrapped("%s", _SL("Select Local priority to update probes near a moving pose first."));
+            if (status.active) {
+                ImGui::TextWrapped(_SL("DDGI skinned draws %u"), status.skinnedDraws);
+                ImGui::TextWrapped(_SL("Pose updates %u"), status.skinnedUpdated);
+                if (status.skinnedFallback)
+                    ImGui::TextWrapped("%s", _SL("Remaining pose updates will use the regular sweep."));
+            }
+            if (ImGui::TreeNode(_SL("Shared RT geometry budget"))) {
+                ImGui::TextWrapped("%s", _SL("DDGI, reflections and contact shadows share one triangle budget and TLAS."));
+                DrawAnimatedRayBudget(render.reflections, capabilities, status.active);
+                ImGui::TreePop();
             }
         }
         numeric_edit::SliderFloat(_SL("History Weight"), &ddgi.hysteresis, 0.0f, D::kMaxHysteresis, "%.2f", clamp);
@@ -2251,7 +2286,10 @@ namespace engine {
             "Panorama shows normals from the camera position along fixed world directions."};
         static_assert(IM_ARRAYSIZE(hints) == IM_ARRAYSIZE(views));
         ImGui::TextWrapped("%s", _SL(hints[view]));
-        ImGui::TextWrapped("%s", _SL("MASK surfaces are opaque. Skinned meshes follow the reflection settings and budget."));
+        ImGui::TextWrapped("%s", _SL("This view uses shared RT alpha testing and the character geometry requested by DDGI or reflections."));
+        if (stats.active)
+            ImGui::TextWrapped(_SL("Skinned draws %u, triangles %u, skipped %u"),
+                stats.skinnedInstances, stats.skinnedTriangles, stats.skippedSkins);
         if (!stats.message.empty())
             ImGui::TextWrapped("%s", _SL(stats.message.c_str()));
         else
@@ -2280,6 +2318,8 @@ namespace engine {
             ImGui::TextWrapped(_SL("Dynamic RT %.2f MiB, BLAS/TLAS updates %llu/%llu"),
                 double(rays.skinnedBytes) / 1048576., static_cast<unsigned long long>(rays.blasUpdates),
                 static_cast<unsigned long long>(rays.tlasUpdates));
+            ImGui::TextWrapped(_SL("TLAS upload %.2f KiB of %.2f KiB"),
+                double(rays.tlasUploadBytes) / 1024., double(rays.instanceCount) * sizeof(VkAccelerationStructureInstanceKHR) / 1024.);
         }
         if (!rays.skinMessage.empty()) ImGui::TextWrapped("%s", rays.skinMessage.c_str());
     }
@@ -2322,7 +2362,7 @@ namespace engine {
             ImGui::Checkbox(_SL("Half-resolution contacts"), &s.halfResolution);
             ImGui::Checkbox(_SL("Skinned contact casters"), &s.skinned);
             if (s.skinned && ImGui::TreeNode(_SL("Shared RT geometry budget"))) {
-                ImGui::TextWrapped("%s", _SL("The same triangle budget and TLAS updates apply to reflections and shadows."));
+                ImGui::TextWrapped("%s", _SL("DDGI, reflections and contact shadows share one triangle budget and TLAS."));
                 DrawAnimatedRayBudget(render.reflections, capabilities, status.active);
                 ImGui::TreePop();
             }
@@ -2397,8 +2437,11 @@ namespace engine {
                 settings.material = static_cast<ReflectionMaterial>(material);
             if (settings.material != ReflectionMaterial::Proxy) {
                 ImGui::Checkbox(_SL("Hit normal maps"), &settings.normalMaps);
+                ImGui::BeginDisabled(render.rayAlphaTest);
                 ImGui::Checkbox(_SL("RT alpha test"), &settings.alphaTest);
-                ImGui::SetItemTooltip("%s", _SL("Test masked cutouts on reflected rays. Can increase traversal time."));
+                ImGui::EndDisabled();
+                if (render.rayAlphaTest) ImGui::TextWrapped("%s", _SL("Shared RT alpha test takes priority."));
+                else ImGui::SetItemTooltip("%s", _SL("Test masked cutouts on reflected rays. Can increase traversal time."));
             }
             if (settings.mode == ReflectionMode::Hybrid)
                 numeric_edit::SliderInt(_SL("Hybrid SSR steps"), &settings.hybridSteps, R::kMinSteps, R::kMaxSteps, "%d", clamp);
@@ -2706,6 +2749,14 @@ namespace engine {
             if (render.path == RenderPath::Deferred)
                 ImGui::TextWrapped("Deferred uses 1x sampling. Enable TAA to smooth the main view and visible portal views.");
             DrawShadowMapResolution(render.shadowMapResolution);
+            ImGui::Checkbox(_SL("Shared RT alpha test"), &render.rayAlphaTest);
+            ImGui::SetItemTooltip("%s", _SL("Use one mask for DDGI, RT reflections, contact shadows and ray diagnostics."));
+            if (render.rayAlphaTest) {
+                const auto& rays = capabilities.rayQuery;
+                if (rays.active) ImGui::TextWrapped(_SL("Masked draws %u, maps %u, %.2f MiB"),
+                    rays.cutoutInstances, rays.cutoutMaps, double(rays.cutoutBytes) / 1048576.);
+                if (!rays.cutoutMessage.empty()) ImGui::TextWrapped("%s", rays.cutoutMessage.c_str());
+            }
             DrawContactShadowSettings(render, editor, capabilities);
             DrawRayQuerySettings(editor, capabilities);
             ImGui::SeparatorText("Presentation");
