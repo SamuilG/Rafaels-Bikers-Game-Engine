@@ -1,18 +1,17 @@
 #pragma once
 
 #include "RayQueryGeometry.hpp"
+#include "../../Scene/RenderBatch.hpp"
 #include "../../UserState/RayQuerySettings.hpp"
 #include <glm/glm.hpp>
 #include <memory>
 #include <span>
 
 namespace labut2 { class VulkanWindow; class Allocator; }
-struct RenderBatch;
 struct EngineMaterial;
 
 namespace engine {
 class FrameGraph;
-struct RigidBatchChanges;
 
 class RayQueryScene {
 public:
