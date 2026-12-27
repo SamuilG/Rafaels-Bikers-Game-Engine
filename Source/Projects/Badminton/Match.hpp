@@ -1422,6 +1422,11 @@ private:
         if (r || !hud.focused) p.turn += std::clamp(yaw-p.turn,-tick*6.f,tick*6.f);
     }
 
+    static float nearestOnSweep(glm::vec3 a,glm::vec3 b,glm::vec3 center,float enter,float leave) {
+        const auto delta=b-a;
+        return std::clamp(glm::dot(center-a,delta)/std::max(1e-10f,glm::dot(delta,delta)),enter,leave);
+    }
+
     // Once the cork enters the selected zone, look ahead only through the
     // remaining wind-up. Shorten it for late input without holding the ball.
     void alignSwing(const Clip& action) {
@@ -1437,6 +1442,7 @@ private:
         auto rate=focusRate;
         float best=1e6f, delay=0;
         correction={};
+        glm::vec3 previous{};
         for (float t=0;t<=remaining+.00001f;t+=tick) {
             const auto base=dashing ? sample.pos : p.pos+p.velocity*t;
             const auto local=rotate(probe.pos-base,-p.turn);
@@ -1445,9 +1451,14 @@ private:
             const float score=glm::dot(error,error)+12.f*(remaining-t)*(remaining-t);
             if (score<best) {
                 best=score;
-                correction=error;
+                // The real crossing may be at the beginning of the last
+                // interval. Aim the arm there too, without changing the
+                // time selected above or advancing the live shuttle.
+                correction=t==0 ? error :
+                    glm::mix(previous,local,nearestOnSweep(previous,local,action.center,0,1))-action.center;
                 delay=t;
             }
+            previous=local;
             reach.advance(hud.focused,hud.swingGuard);
             if (dashing) {
                 continueRetreat(sample);
@@ -1489,9 +1500,7 @@ private:
             if (!reaching) alignSwing(action);
             // Never lose a valid contact to a slow authored wind-up.
             if (p.elapsed+.00001f<action.hit && leave>=1.f) return false;
-            const auto delta=b-a;
-            u=std::clamp(glm::dot(action.center-a,delta)/
-                         std::max(1e-10f,glm::dot(delta,delta)),enter,leave);
+            u=nearestOnSweep(a,b,action.center,enter,leave);
         }
         const auto cork=glm::mix(previousBall,shuttle.pos,u);
         p.elapsed=std::max(p.elapsed,action.hit);

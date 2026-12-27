@@ -457,7 +457,7 @@ workspace (player and playerName or "EngineWorkspace")
                 "glslc --target-env=vulkan1.3 \"%{file.abspath}\" -o \"%{wks.location}/Assets/Shaders/spirv/%{file.name}.spv\""
             }
         filter "files:Assets/Shaders/reflection_ddgi.frag or files:Assets/Shaders/reflection_trace.frag or files:Assets/Shaders/reflection_resolve.frag"
-            buildinputs { "Assets/Shaders/reflection_common.glsl", "Assets/Shaders/pbr_scene.glsl", "Assets/Shaders/sky_clouds.glsl", "Assets/Shaders/pbr_common.glsl", "Assets/Shaders/pbr_specular_ibl.glsl", "Assets/Shaders/environment.glsl" }
+            buildinputs { "Assets/Shaders/reflection_common.glsl", "Assets/Shaders/reflection_view.glsl", "Assets/Shaders/pbr_scene.glsl", "Assets/Shaders/sky_clouds.glsl", "Assets/Shaders/pbr_common.glsl", "Assets/Shaders/pbr_specular_ibl.glsl", "Assets/Shaders/environment.glsl" }
         filter "files:Assets/Shaders/reflection_ddgi.frag or files:Assets/Shaders/reflection_trace.frag"
             buildinputs { "Assets/Shaders/reflection_trace.glsl", "Assets/Shaders/reflection_hit.glsl", "Assets/Shaders/ddgi_material.glsl" }
         filter "files:Assets/Shaders/reflection_ddgi.frag"
@@ -499,7 +499,7 @@ workspace (player and playerName or "EngineWorkspace")
         filter "files:Assets/Shaders/volumetric_integrate.frag or files:Assets/Shaders/volumetric_composite.frag or files:Assets/Shaders/volumetric_portal_composite.frag"
             buildinputs { "Assets/Shaders/volumetric_common.glsl", "Assets/Shaders/pbr_scene.glsl", "Assets/Shaders/sky_clouds.glsl" }
         filter "files:Assets/Shaders/ssr.frag or files:Assets/Shaders/ssr_deferred.frag"
-            buildinputs { "Assets/Shaders/ssr_trace.glsl" }
+            buildinputs { "Assets/Shaders/ssr_trace.glsl", "Assets/Shaders/reflection_view.glsl" }
         filter "files:Assets/Shaders/ssr_deferred.frag"
             buildinputs { "Assets/Shaders/pbr_specular_ibl.glsl", "Assets/Shaders/pbr_scene.glsl", "Assets/Shaders/sky_clouds.glsl",
                 "Assets/Shaders/pbr_common.glsl", "Assets/Shaders/environment.glsl" }

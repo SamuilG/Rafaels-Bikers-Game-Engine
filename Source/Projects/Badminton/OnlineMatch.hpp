@@ -10,7 +10,7 @@ namespace badminton {
 struct CourtInput {
     Controls controls{};
     Guard guard=Guard::Neutral;
-    bool assisted=true,rematch=false;
+    bool assisted=false,rematch=false;
 
     using Wire=std::array<std::uint8_t,16>;
     Wire encode() const {

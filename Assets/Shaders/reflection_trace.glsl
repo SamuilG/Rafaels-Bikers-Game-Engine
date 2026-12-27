@@ -32,15 +32,15 @@ void main() {
         }
     }
     if (chosen < 0) return;
-    vec3 point = receiverPoint(pixel, r.depth);
-    vec3 toEye = uScene.cameraPos.xyz - point;
-    vec3 dir = reflect(-normalize(toEye), r.normal);
+    vec3 offset = receiverOffset(pixel, r.depth);
+    vec3 dir = reflect(normalize(offset), r.normal);
     if (dot(dir, r.normal) <= 0.0) return;
     // Scale the offset with the reconstruction error at grazing angles and
     // large world coordinates. Keep thin geometry visible at short range.
+    vec3 point = uScene.cameraPos.xyz + offset;
     vec3 magnitude = abs(point);
     float ulp = max(magnitude.x, max(magnitude.y, magnitude.z)) * 1.1920929e-7;
-    float bias = clamp(ulp * abs(pc.inverseVP[2].w) * dot(toEye, r.normal), 0.004, 0.06);
+    float bias = clamp(ulp * abs(pc.inverseVP[2].w) * dot(-offset, r.normal), 0.004, 0.06);
     vec3 origin = point + r.normal * bias;
     rayQueryEXT ray;
     rayQueryInitializeEXT(ray, world, gl_RayFlagsOpaqueEXT, 0xff, origin, 0.002, dir, pc.trace.y);

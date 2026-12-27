@@ -2240,6 +2240,57 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
     Require(std::any_of(previous.begin(), previous.end(), [](const auto& pixel) { return pixel[3] > .25f; }),
         "SSR partial groups did not exercise a visible hit");
     std::cout << "PASS Deferred SSR min/max hierarchy matches all fine hits on even and odd jittered extents\n";
+
+    // Hybrid SSR must leave a gap in depth for the world-space trace. A ray
+    // from pixel (53,31) on the right wall (view X=2) passes behind a red
+    // strip and stops before the back wall (view depth 7). The strip and
+    // back wall have the same normal, so only depth reveals the gap.
+    if (depthSamplerInfo.minFilter == VK_FILTER_LINEAR) {
+        traceParameters = {.05f, 30.f, .3f, -100.f};
+        const glm::mat3 toWorld = glm::transpose(glm::mat3(view));
+        const auto sideNormal = toWorld * glm::vec3(-1,0,0);
+        const auto frontNormal = toWorld * glm::vec3(0,0,1);
+        const auto traceStrip = [&](float jitterPixels, float stripDepth, bool backFacing = false) {
+            parameters.projection = glm::perspectiveRH_ZO(glm::radians(60.f), 1.f, .1f, 1000.f);
+            parameters.projection[1][1] *= -1.f;
+            parameters.projection[2][0] = -2.f * jitterPixels / oddSize;
+            const float focal = .5f * oddSize * parameters.projection[0][0];
+            for (uint32_t x = 0; x < oddSize; ++x) {
+                const float slope = (x + .5f - .5f * oddSize - jitterPixels) / focal;
+                const bool strip = x >= 43 && x <= 45;
+                const bool side = slope * 7.f > 2.f;
+                const float z = strip ? stripDepth : side ? 2.f / slope : 7.f;
+                const auto clip = parameters.projection * glm::vec4(0,0,-z,1);
+                const auto n = side ? sideNormal : (strip && backFacing ? -frontNormal : frontNormal);
+                for (uint32_t y = 0; y < oddSize; ++y) {
+                    const auto i = y * oddSize + x;
+                    oddDepths[i] = clip.z / clip.w;
+                    oddNormals[i] = {n.x,n.y,n.z,.1f};
+                    oddColor[i] = strip ? Pixel{1,0,0,1} : Pixel{0,0,1,1};
+                }
+            }
+            gpu.Upload(oddDepth.image, oddSize, 1, oddDepths.data(), oddDepths.size() * sizeof(float));
+            gpu.Upload(oddNormal.image, oddSize, 1, oddNormals.data(), oddNormals.size() * sizeof(Pixel));
+            gpu.Upload(oddSource.image, oddSize, 1, oddColor.data(), oddColor.size() * sizeof(Pixel));
+            return renderReflectionsAt(false, oddDepth, oddSize, oddOutput)[31 * oddSize + 53];
+        };
+        int falseHits = 0;
+        for (float phase : {-.125f, 0.f, .1875f, .25f}) {
+            // At depth 6.15 the ray really crosses the strip's interior.
+            const auto hit = traceStrip(phase, 6.15f);
+            Require(hit[3] > .9f && hit[0] > .9f && hit[2] < .1f, "Hybrid SSR lost a real strip reflection");
+            Require(traceStrip(phase, 6.15f, true)[3] == 0.f, "Hybrid SSR accepted a back-facing hit");
+            // At 4 the nearest texel at a false hit is on the back wall.
+            // At 5.35 it is on the strip. Neither is at the ray's depth.
+            for (float z : {4.f, 5.35f})
+                if (traceStrip(phase, z)[3] != 0.f) ++falseHits;
+        }
+        std::cout << "Hybrid SSR reported " << falseHits << "/8 false hits across jittered depth discontinuities\n";
+        Require(falseHits == 0, "Hybrid SSR accepted interpolated depth between the strip and back wall");
+        std::cout << "PASS Hybrid SSR preserves real strip reflections and rejects depth gaps\n";
+    } else {
+        std::cout << "SKIP Hybrid SSR depth gap test, R32_SFLOAT linear filtering unavailable\n";
+    }
 }
 int main(int argc,char** argv)try{
     Require(argc==3,"Usage: DeferredGpuTests shaders project-skybox");

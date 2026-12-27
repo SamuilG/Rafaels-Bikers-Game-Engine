@@ -37,18 +37,7 @@ layout(push_constant) uniform PushConstants {
     float maxDistance;
 } pc;
 
-vec3 GetViewPos(vec2 uv, float depth) {
-    vec4 ndc = vec4(uv * 2.0 - 1.0, depth, 1.0);
-    vec4 viewPos = inverse(uScene.projection) * ndc;
-    return viewPos.xyz / viewPos.w;
-}
-
-float GetViewZ(float depth) {
-    // Projection jitter only shifts clip X/Y. Solve clipZ / clipW = depth for view Z.
-    vec2 z = uScene.projection[2].zw;
-    vec2 w = uScene.projection[3].zw;
-    return (w.x - depth * w.y) / (depth * z.y - z.x);
-}
+#include "reflection_view.glsl"
 
 bool InsideViewport(vec2 uv) {
     return all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0)));
@@ -126,7 +115,7 @@ vec2 TraceRay(vec3 rayStart, vec3 rayStep, int maxSteps) {
             float viewZ = rayStart.z + rayStep.z * k;
             vec2 uv = clip.w > 0.0 ? (clip.xy / clip.w) * 0.5 + 0.5 : vec2(-1.0);
             float depth = textureLod(uDepthMap, uv, 0.0).r;
-            float delta = viewZ - GetViewZ(depth);
+            float delta = viewZ - reflectionViewZ(depth);
             hits |= uint(depth < 1.0 && delta < 0.0 && delta > -pc.thickness) << j;
             exits |= uint(viewZ > 0.0 || !InsideViewport(uv)) << j;
         }
@@ -142,17 +131,28 @@ vec2 TraceRay(vec3 rayStart, vec3 rayStep, int maxSteps) {
     // Refine once after the march so neighboring rays can search together.
     vec3 p1 = rayStart + rayStep * float(hitStep - 1);
     vec3 p2 = rayStart + rayStep * float(hitStep);
-    vec2 hitUV;
     for (int j = 0; j < 5; ++j) {
         vec3 midPoint = mix(p1, p2, 0.5);
         vec4 midClip = uScene.projection * vec4(midPoint, 1.0);
-        hitUV = (midClip.xy / midClip.w) * 0.5 + 0.5;
-        float midDepth = textureLod(uDepthMap, hitUV, 0.0).r;
-        if (midPoint.z < GetViewZ(midDepth))
+        vec2 midUV = (midClip.xy / midClip.w) * 0.5 + 0.5;
+        float midDepth = textureLod(uDepthMap, midUV, 0.0).r;
+        if (midPoint.z < reflectionViewZ(midDepth))
             p2 = midPoint;
         else
             p1 = midPoint;
     }
+    // A linear depth sample across a silhouette can invent a surface
+    // between a foreground strip and a distant wall. Validate the refined
+    // hit against the nearest texel's tangent plane. Comparing Z alone
+    // would reject continuous slopes seen at a grazing angle.
+    vec4 hitClip = uScene.projection * vec4(p2, 1.0);
+    vec2 hitUV = (hitClip.xy / hitClip.w) * 0.5 + 0.5;
+    ivec2 pixel = clamp(ivec2(hitUV * vec2(depthSize)), ivec2(0), depthSize - 1);
+    float hitDepth = texelFetch(uDepthMap, pixel, 0).r;
+    vec3 hitNormal = mat3(SSR_VIEW) * texelFetch(uNormalMap, pixel, 0).xyz;
+    if (hitDepth >= 1.0 || dot(hitNormal, rayStep) >= 0.0) return vec2(-1.0);
+    vec3 surface = reflectionViewPosition((vec2(pixel) + 0.5) / vec2(depthSize), hitDepth);
+    if (abs(dot(hitNormal, p2 - surface)) > pc.thickness) return vec2(-1.0);
     return hitUV;
 }
 
@@ -177,7 +177,7 @@ void main() {
     // 粗糙度拦截
     if (roughness > 0.45 || length(normalWorld) < 0.1) { oSsrColor = vec4(0.0); return; }
 
-    vec3 viewPos = GetViewPos(uv, depth);
+    vec3 viewPos = reflectionViewPosition(uv, depth);
 
     // =========================================================
     // 【保留优化】：硬性距离剔除，挽救你的 FPS！

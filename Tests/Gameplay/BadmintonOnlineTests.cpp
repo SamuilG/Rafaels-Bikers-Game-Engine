@@ -115,6 +115,8 @@ void playOnline() {
     auto guest=std::make_unique<OnlineMatch>(duelFixture(),false,"127.0.0.1",host.port());
     connectPair(host,*guest);
     CourtInput a,b;
+    assert(!a.assisted && !b.assisted);
+    b.assisted=true; // The guest returns the opening serve without movement input.
     a.controls.toggleStance=true;
     a.controls.direction={1,0};
     a.guard=Guard::Left;
@@ -135,6 +137,7 @@ void playOnline() {
     // Four ticks in one batch must not apply the stance toggle four times.
     assert(host.local().hud.highStance && guest->remote().hud.highStance);
     assert(!guest->remote().hud.assisted && guest->remote().hud.guard==Guard::Left);
+    assert(host.remote().hud.assisted && guest->local().hud.assisted);
 
     // The host renders at 30 Hz and the guest at 120 Hz. Let the real
     // sockets deliver at their own pace, including across digest boundaries.

@@ -709,6 +709,7 @@ private:
                 // A focused snapshot already contains the post-animation extension.
                 if (wasSwitch && !variant && view.hud.focusOffset==glm::vec3{})
                     a.fade.snapshot=actors[i]->pose;
+                if (i==0 && isDirect(current[i])) solver.startFade(a);
                 a.looping=!p.striking() && p.motion!=Motion::SwitchStance;
                 current[i]=p.motion;
             }

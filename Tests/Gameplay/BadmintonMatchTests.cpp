@@ -4,6 +4,7 @@
 #include "Projects/Badminton/CourtCamera.hpp"
 #include "Projects/Badminton/Guard.hpp"
 #include "Projects/Badminton/StrokePoseSolver.hpp"
+#include "Projects/Badminton/TrajectoryReach.hpp"
 #include <cassert>
 #include <iostream>
 
@@ -235,6 +236,27 @@ static void feedBall(Match& m, int key) {
     assert(m.hud.phase==Phase::Rally && m.shuttle.pos.z<0);
 }
 
+static void testAssistAndTrajectoryDefaults() {
+    for (bool gm:{false,true}) {
+        Match game(manualFixture(),gm);
+        assert(!game.hud.assisted && game.hud.showTrajectory);
+        if (gm) {
+            const auto start=game.players[0].pos;
+            feedBall(game,8);
+            runTicks(game,90);
+            assert(game.players[0].pos==start && !game.hud.trajectory.empty());
+        }
+        game.hud.assisted=true;
+        game.hud.showTrajectory=false;
+        if (gm) {
+            game.resetPractice();
+            assert(game.hud.assisted && !game.hud.showTrajectory);
+        }
+        game.restart();
+        assert(game.hud.gm==gm && game.hud.assisted && !game.hud.showTrajectory);
+    }
+}
+
 static void testDash() {
     for (bool high:{false,true}) {
         Match m(manualFixture(),true);
@@ -271,6 +293,7 @@ static void testDash() {
         const bool high=digit==2 || digit==7 || digit==8;
         const auto g=high?Guard::Up:digit==9?Guard::Left:Guard::Right;
         Match m(manualFixture(),true);
+        m.hud.assisted=true;
         m.hud.guard=g;
         m.stepFrame({.toggleStance=high});
         runTicks(m,60);
@@ -573,6 +596,7 @@ static void testRecoveryAndEnergy() {
     assert(!game.swingId && game.hud.recoveryLeft>0);
 
     Match m(profiles,true);
+    m.hud.assisted=true;
     feedBall(m,2);
     m.players[0].energy=0;
     m.stepFrame({.stroke=Shot::Smash});
@@ -699,6 +723,7 @@ static void testMouseAttacks() {
         for (const auto& a:attackCases) {
             const auto guard=a.guard;
             Match ready(profiles,true);
+            ready.hud.assisted=true;
             ready.hud.guard=guard;
             if (high) ready.stepFrame({.toggleStance=true});
             runTicks(ready,50);
@@ -837,6 +862,7 @@ static void testDirectReturns() {
 
         // Use the actual feed trajectory and assistance, with no overrides.
         Match guided(profiles,true);
+        guided.hud.assisted=true;
         guided.hud.guard=c.guard;
         if (high) {
             guided.stepFrame({.toggleStance=true});
@@ -886,6 +912,7 @@ static void testLateReturns() {
 static void testDuelMouseReturn() {
     // In a match the CPU must be able to read and intercept the new flight.
     Match m(manualFixture());
+    m.hud.assisted=true;
     m.hud.guard=Guard::Up;
     m.stepFrame({.stroke=Shot::Clear});
     for (int i=0;i<900 && !m.hud.beats[int(Guard::Up)].ready;++i) m.stepFrame({});
@@ -916,6 +943,43 @@ static void testStringBed() {
     assert(!at({0,0,+.013f}).touching);
     assert(!at({0,0,0}).touching);
     assert(!at({0,0,-.020f}).touching);
+}
+
+static void testStrokeFlow() {
+    // A constant-speed arc should keep both its phase and its direction
+    // across a quaternion sign change in an exported clip.
+    const glm::vec3 axis=glm::normalize(glm::vec3(-2,1,-.3f));
+    const auto grip=glm::angleAxis(1.6f,glm::vec3(1,0,0));
+    const auto turn=glm::angleAxis(.2f,axis)*grip;
+    const glm::vec3 velocity(-4,2,-3),wrist(.12f,.5f,-.13f);
+    auto release=stroke::tangent(wrist,wrist+velocity*.01f,grip,-turn,.01f);
+    assert(glm::length(release.velocity-velocity)<.0001f);
+    assert(glm::length(release.spin-20.f*axis)<.0001f);
+    assert(glm::length(stroke::tangent(wrist,wrist,grip,-grip,.01f).spin)<.0001f);
+    assert(std::abs(glm::dot(stroke::release(grip,turn,release.spin,-tick,0),grip))>.99999f);
+
+    std::vector<stroke::UpperPose> keys(9);
+    for (int i=0;i<9;++i) {
+        const auto q=glm::angleAxis(.12f*(i-4),axis)*grip;
+        keys[i].fill(i%2 ? -q : q);
+    }
+    assert(std::abs(glm::dot(stroke::soften(keys,4)[0],grip))>.99999f);
+    keys[4][0]=glm::angleAxis(.9f,axis)*grip;
+    const auto smooth=stroke::soften(keys,4);
+    assert(glm::angle(smooth[0]*glm::inverse(grip))<.3f);
+    assert(std::abs(glm::dot(smooth[1],grip))>.99999f);
+
+    Match game(manualFixture(),true);
+    game.hud.swingGuard=Guard::Up;
+    game.players[0].motion=Motion::HighUpClear;
+    const auto clear=stroke::style(game);
+    game.players[0].motion=Motion::HighUpSmash;
+    const auto smash=stroke::style(game);
+    assert(clear.clear && !smash.clear && clear.overhead && smash.overhead);
+    stroke::Detail a,b;
+    stroke::follow(a,clear,.15f,.4f,1);
+    stroke::follow(b,smash,.15f,.4f,1);
+    assert(a.upper.x<0 && b.upper.x<2*a.upper.x);
 }
 
 static void testStrokeWrist() {
@@ -1022,6 +1086,7 @@ static void testStrokeDetail() {
     // Keep the selection through contact and release it with the clip.
     const auto keyboard=[&](Shot shot) {
         Match game(profiles,true);
+        game.hud.assisted=true;
         stroke::Rhythm beat;
         game.stepFrame({.stroke=shot,.feed=2});
         beat.advance(game);
@@ -1139,6 +1204,7 @@ static void testReceiveTracking() {
     for (const auto& c : {Case{3,Guard::Left,false},Case{4,Guard::Right,false},
                           Case{7,Guard::Up,true},Case{9,Guard::Left,false}}) {
         Match m(manualFixture(),true);
+        m.hud.assisted=true;
         m.hud.guard=c.guard;
         if (c.high) m.stepFrame({.toggleStance=true});
         runTicks(m,50);
@@ -1422,6 +1488,85 @@ static void testOverheadSteps() {
     assert(glm::distance(end.hip,start.hip)<.001f && !m.contact && !steps.landed());
 }
 
+static void testTravelFacing() {
+    using namespace footwork_detail;
+    for (int hz : {30,60,120}) for (float high : {0.f,1.f})
+    for (auto guard : {Guard::Neutral,Guard::Up,Guard::Left,Guard::Right}) {
+        stroke::RunningGuard run;
+        const auto& facing=run.facing;
+        const float dt=1.f/hz;
+        const Base base{{0,0,3},.6f};
+        const auto move=[&](V dir,int steps,bool tracking=false) {
+            const auto delta=rotate(dir*(5*dt),base.turn);
+            for (int i=0;i<steps;++i) run.advance({},base,delta,high,guard,dt,true,tracking);
+        };
+        // Turn in court space even when no mouse direction has been chosen.
+        move({1,0,0},hz/10);
+        assert(facing.eyes.angle<facing.chest.angle && facing.chest.angle<facing.hips.angle);
+        assert(facing.hips.angle<0);
+        if (guard==Guard::Neutral) assert(run.weight==0);
+        move({1,0,0},hz/2);
+        // A pose already facing the opposite sideline must still turn.
+        assert(.52f+facing.chest.offset(.52f)<-.4f && facing.eyes.angle<-.65f);
+        const float right=facing.eyes.angle;
+        run.advance({},base,{},high,guard,0,false);
+        assert(facing.eyes.angle==right);
+        move({-1,0,0},1);
+        assert(facing.eyes.angle>right && facing.eyes.angle<0);
+        move({-1,0,0},hz/2);
+        assert(-.77f+facing.chest.offset(-.77f)>.4f && facing.eyes.angle>.65f);
+        const float left=facing.chest.angle;
+        move({-1,0,0},hz/2,true);
+        assert(facing.eyes.angle<.2f && std::abs(facing.chest.angle-left)<.002f);
+        move({0,0,1},hz/2);
+        const float rear=guard==Guard::Left ? facing.chest.angle : -facing.chest.angle;
+        assert(rear>.5f && rear<1.2f);
+        move({},hz);
+        assert(facing.eyes.weight==0 && facing.chest.weight==0 && facing.hips.weight==0);
+    }
+}
+
+static void testRunningGuard() {
+    using namespace footwork_detail;
+    // Same step in either half of the court. Reversing the feet must
+    // reverse the shoulder lead even with an unchanged clip clock.
+    for (float high : {0.f,1.f}) for (auto guard : {Guard::Up,Guard::Left,Guard::Right}) {
+        for (float turn : {0.f,.68f}) {
+            Base base{{.25f,0,3},turn};
+            const V forward{0,0,-1};
+            const auto feet=[&](V dir,float lead,float open) {
+                const auto step=pattern(dir,high);
+                const V offset{step.width+open,0,step.stagger+lead};
+                return Pose{base.position,{planted(base.point(-offset),turn),planted(base.point(offset),turn)}};
+            };
+            const auto march=[&](stroke::RunningGuard& run,V dir,float lead,float open,int count) {
+                const auto stance=feet(dir,lead,open);
+                for (int i=0;i<count;++i)
+                    run.advance(stance,base,rotate(dir*(4*tick),turn),high,guard,tick,true);
+                return run.pose(high,1.f);
+            };
+            stroke::RunningGuard run;
+            const auto left=march(run,forward,.30f,0,32);
+            assert(run.weight>.98f && left.chest.y>3 && left.spine.y>0 && left.neck.y<0);
+            const auto hold=run.pose(high,1.f);
+            run.advance({},base,{},high,Guard::Neutral,0,false);
+            assert(run.pose(high,1.f).upper==hold.upper);
+            march(run,forward,-.30f,0,1);
+            assert(run.arm>run.drive); // Forearm trails the change of support.
+            const auto right=march(run,forward,-.30f,0,31);
+            assert(right.chest.y< -3 && right.upper.x<left.upper.x && right.freeUpper.x>left.freeUpper.x);
+            assert(run.pose(high,0).upper==V{} && run.pose(high,0).chest==V{});
+            // A side shuffle has no front/back separation beyond the
+            // stance stagger. Its open and closed steps still drive the arms.
+            const auto wide=march(run,{1,0,0},0,.22f,32);
+            const auto close=march(run,{1,0,0},0,-.20f,32);
+            assert(wide.chest.y<0 && close.chest.y>0 && wide.freeUpper.z<close.freeUpper.z);
+            for (int i=0;i<60;++i) run.advance({},base,{},high,guard,tick,true);
+            assert(run.weight==0 && run.pose(high,1).hand==V{});
+        }
+    }
+}
+
 static void testStrokeFootwork() {
     using namespace footwork_detail;
     // Move swings the left shoe first. Stance transfer starts on the
@@ -1465,6 +1610,7 @@ static void testStrokeFootwork() {
     // The pose must plan from the same approach the game will execute.
     for (int feed:{2,7,8,9,0}) {
         Match m(manualFixture(),true);
+        m.hud.assisted=true;
         const auto guard=feed==9?Guard::Left:feed==0?Guard::Right:Guard::Up;
         m.hud.guard=guard;
         feedBall(m,feed);
@@ -1609,6 +1755,7 @@ static void testTimingSliders() {
     };
     for (const auto& c:directCases) {
         Match m(profiles,true);
+        m.hud.assisted=true;
         m.hud.guard=c.guard;
         m.hud.showTrajectory=false;
         feedBall(m,c.guard==Guard::Left?3:c.guard==Guard::Right?4:c.heavy?8:7);
@@ -1716,6 +1863,77 @@ static void testTimingSliders() {
     runTicks(idle,120);
     assert(overlap && idle.contacts==1 && !idle.hud.peakHit);
     noNotes(idle.hud);
+}
+
+static void testTrajectoryReach() {
+    HudView h;
+    h.phase=Phase::Rally;
+    h.receiver=0;
+    h.player={-.81f,0,3.2f};
+    h.playerTurn=.57f;
+    h.guard=Guard::Left;
+    const auto world=[&](glm::vec3 p){return h.player+rotate(p,h.playerTurn);};
+    // Neither endpoint is inside. One long segment must still change
+    // colour twice, including in reverse traversal and with F6 hidden.
+    const auto check=[&](glm::vec3 a,glm::vec3 b,glm::vec3 enter,glm::vec3 exit,int crossings=2) {
+        const glm::vec3 ends[]={world(enter),world(exit),world(b)};
+        int n=0,hits=0;
+        hud_detail::TrajectoryReach(h).split(world(a),world(b),[&](glm::vec3 point,bool inside){
+            assert(n<3 && inside==(n==1) && glm::distance(point,ends[n])<.0001f);
+            ++n;
+        },[&](const ReachZone& zone,glm::vec3 hit) {
+            assert(std::abs(glm::length((hit-zone.center)/zone.radii)-1)<.0001f);
+            assert(glm::length(glm::cross(hit-a,b-a))<.0001f);
+            ++hits;
+        });
+        assert(n==3 && hits==crossings);
+    };
+    // Overlapping zones have four surface crossings but one blue span.
+    check({-2,1,-.72f},{2,1,-.72f},{-1.44f,1,-.72f},{1.44f,1,-.72f},4);
+    check({.1f,2,1},{.1f,2,-2},{.1f,2,.30f},{.1f,2,-1.50f});
+    h.showZones=true;
+    check({.1f,2,1},{.1f,2,-2},{.1f,2,.30f},{.1f,2,-1.50f});
+    h.focused=true;
+    h.focusGuard=Guard::Up;
+    h.focusOffset={0,focusReach,0};
+    h.jump.frame=(FocusJump::takeoff+FocusJump::landing)*.5f;
+    const auto zone=reachZone(Guard::Up,h.zoneOffset());
+    const glm::vec3 shift{0,0,zone.radii.z};
+    check(zone.center-2.f*shift,zone.center+2.f*shift,zone.center-shift,zone.center+shift);
+    // The outer slow-motion shell and the other two guards are inactive.
+    const auto left=world(reachZone(Guard::Left).center);
+    assert(focusSlowZone(Guard::Up,h.zoneOffset()).contains(reachZone(Guard::Left).center));
+    int pieces=0;
+    hud_detail::TrajectoryReach(h).split(left,left,[&](glm::vec3,bool inside){
+        assert(!inside);
+        ++pieces;
+    },[](const ReachZone&,glm::vec3){assert(false);});
+    assert(pieces==1);
+    // No surface patch at consecutive interior samples or a stopped shuttle.
+    const auto centre=world(zone.center);
+    const auto inside=[](glm::vec3,bool blue){assert(blue);};
+    const auto noPatch=[](const ReachZone&,glm::vec3){assert(false);};
+    hud_detail::TrajectoryReach(h).split(centre,centre,inside,noPatch);
+    hud_detail::TrajectoryReach(h).split(centre,world(zone.center+.5f*shift),inside,noPatch);
+
+    // The return leaves the very same volume. Show one unmodified line
+    // without a patch, including the solid history and the first dash.
+    h.receiver=1;
+    for (bool zones:{false,true}) {
+        h.showZones=zones;
+        const auto outside=world(zone.center+2.f*shift);
+        int plain=0;
+        for (auto start:{centre,outside}) {
+            const auto end=start==centre?outside:centre;
+            hud_detail::TrajectoryReach(h).split(start,end,[&](glm::vec3 p,bool blue){
+                assert(!blue && p==end);
+                ++plain;
+            },noPatch);
+        }
+        assert(plain==2);
+    }
+    h.receiver=0;
+    check(zone.center-2.f*shift,zone.center+2.f*shift,zone.center-shift,zone.center+shift);
 }
 
 static void testTrajectoryPreview() {
@@ -1896,6 +2114,7 @@ static void testFocus() {
     }
     for (int feed:{2,3,4,9,0}) {
         Match rally(profiles,true);
+        rally.hud.assisted=true;
         const auto guard=feed==2?Guard::Up:feed==3 || feed==9?Guard::Left:Guard::Right;
         rally.hud.guard=guard;
         feedBall(rally,feed);
@@ -1935,6 +2154,7 @@ static void testFocus() {
     // during the same wind-up, including a shared input frame.
     for (int feed:{9,0}) for (int delay:{0,3}) {
         Match fast(profiles,true);
+        fast.hud.assisted=true;
         const auto guard=feed==9?Guard::Left:Guard::Right;
         fast.hud.guard=guard;
         feedBall(fast,feed);
@@ -1965,6 +2185,7 @@ static void testFocus() {
 static void testFocusSlowZone() {
     for (int feed:{2,7,8,9,0}) for (int tune:{0,-2,3}) {
         Match m(manualFixture(),true);
+        m.hud.assisted=true;
         const auto guard=feed==9?Guard::Left:feed==0?Guard::Right:Guard::Up;
         m.hud.guard=guard;
         m.stepFrame({.toggleStance=true});
@@ -2004,6 +2225,7 @@ static void testFocusSlowZone() {
     }
     // Locking after the ball has entered still starts at normal speed.
     Match near(manualFixture(),true);
+    near.hud.assisted=true;
     near.hud.guard=Guard::Right;
     feedBall(near,4);
     runTicks(near,75);
@@ -2060,6 +2282,7 @@ static void testFocusJump() {
 
     for (int feed:{2,7,8}) {
         Match m(manualFixture(),true);
+        m.hud.assisted=true;
         m.hud.guard=Guard::Up;
         m.stepFrame({.toggleStance=true});
         runTicks(m,50);
@@ -2099,6 +2322,7 @@ static void testFocusButtons() {
     const auto profiles=manualFixture();
     for (auto g:{Guard::Left,Guard::Right,Guard::Up}) for (bool high:{false,true}) {
         Match ready(profiles,true);
+        ready.hud.assisted=true;
         ready.hud.guard=g;
         ready.stepFrame({.toggleStance=high});
         runTicks(ready,55);
@@ -2140,6 +2364,7 @@ static void testFocusButtons() {
 static void testFocusVolume() {
     for (int feed:{3,4,2}) {
         Match m(manualFixture(),true);
+        m.hud.assisted=true;
         const auto guard=feed==2?Guard::Up:feed==3?Guard::Left:Guard::Right;
         m.hud.guard=guard;
         feedBall(m,feed);
@@ -2218,6 +2443,7 @@ static void testPrecisionShot() {
     // where switching focus cannot rely on a shuttle speed change.
     for (int feed:{3,4,2}) for (float speed:{.5f,1.f}) {
         Match ready(profiles,true);
+        ready.hud.assisted=true;
         const auto g=feed==2?Guard::Up:feed==3?Guard::Left:Guard::Right;
         ready.hud.guard=g;
         feedBall(ready,feed);
@@ -2573,6 +2799,7 @@ static void testReceivingCamera() {
 
 static void testFeedPresets() {
     Match m(fixture(),true);
+    m.hud.assisted=true;
     assert(m.hud.gm && !m.hud.repeat && m.hud.phase==Phase::Practice);
     const Shot expected[] = {Shot::Smash, Shot::ShortServe, Shot::LongServe, Shot::Drop, Shot::Drop,
                              Shot::Drive, Shot::Drive, Shot::Clear, Shot::Clear, Shot::Smash};
@@ -2607,6 +2834,7 @@ static void testFeedPresets() {
 
 static void testFeedControls() {
     Match m(fixture(),true);
+    m.hud.assisted=true;
     const auto center=m.players[0].pos;
     m.stepFrame({.feed=7});
     feedBall(m,2); // change the requested shot during wind-up
@@ -2669,6 +2897,7 @@ int main() {
     testGuardClips();
     testStanceSwitch();
     testStanceMovement();
+    testAssistAndTrajectoryDefaults();
     testDash();
     testDirectionalDash();
     testGuidedDashAndHeldRetreat();
@@ -2681,6 +2910,7 @@ int main() {
     testLateReturns();
     testDuelMouseReturn();
     testStringBed();
+    testStrokeFlow();
     testStrokeWrist();
     testStrokeDetail();
     testReceivePreparation();
@@ -2688,9 +2918,12 @@ int main() {
     testReceiveApproach();
     testMovementContacts();
     testOverheadSteps();
+    testTravelFacing();
+    testRunningGuard();
     testStrokeFootwork();
     testReachZones();
     testTimingSliders();
+    testTrajectoryReach();
     testTrajectoryPreview();
     testFocus();
     testFocusSlowZone();
@@ -2732,6 +2965,7 @@ int main() {
 
 static void testFullGame(Strategy strategy) {
     Match m(fixture());
+    m.hud.assisted=true;
     int longest=0, shots[int(Shot::Precision)+1]{};
     // Allow for long rallies and deuce, but still bound a stalled simulation.
     for(int t=0;t<120*900 && m.hud.phase!=Phase::Finished;++t) {

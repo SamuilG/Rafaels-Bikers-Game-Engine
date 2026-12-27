@@ -70,6 +70,8 @@ void manualServeAndMovement() {
 
 void guestMouseReturn() {
     Duel duel(duelFixture());
+    // Both receivers rely on automatic positioning while waiting for the cue.
+    duel.view(0).hud.assisted=duel.view(1).hud.assisted=true;
     auto& guest=duel.view(1);
     guest.hud.guard=Guard::Up;
     advance(duel,{.stroke=Shot::Clear});
@@ -96,6 +98,7 @@ void guestMouseReturn() {
 
 void rallyAndFinish() {
     Duel duel(duelFixture());
+    duel.view(0).hud.assisted=duel.view(1).hud.assisted=true;
     const auto& host=duel.view(0);
     const auto& guest=duel.view(1);
     advance(duel,{.stroke=Shot::Clear});
