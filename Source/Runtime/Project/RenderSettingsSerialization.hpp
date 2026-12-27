@@ -130,6 +130,16 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
         reflections->Number("maxRoughness", r.maxRoughness, R::kMinRoughness, R::kMaxRoughness);
         reflections->Number("maxDistance", r.maxDistance, R::kMinDistance, R::kMaxDistance);
         reflections->Number("strength", r.strength, 0.f, R::kMaxStrength);
+        reflections->Choice("technique", r.technique, ReflectionTechnique::Ggx);
+        reflections->Choice("material", r.material, ReflectionMaterial::Native);
+        reflections->Boolean("normalMaps", r.normalMaps);
+        reflections->Boolean("alphaTest", r.alphaTest);
+        reflections->Boolean("temporal", r.temporal);
+        reflections->Boolean("spatial", r.spatial);
+        reflections->Number("historyFrames", r.historyFrames, R::kMinHistory, R::kMaxHistory);
+        reflections->Number("hybridSteps", r.hybridSteps, R::kMinSteps, R::kMaxSteps);
+        reflections->Number("mirrorRoughness", r.mirrorRoughness, 0.f, R::kMaxMirror);
+        reflections->Number("spatialStrength", r.spatialStrength, 0.f, 1.f);
     }
     root.Boolean("ssaoEnabled", settings.ssaoEnabled);
     root.Choice("ambientOcclusionMode", settings.ambientOcclusionMode, AmbientOcclusionMode::Gtao);
@@ -394,6 +404,19 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
             {"maxRoughness", reflections.maxRoughness}, {"maxDistance", reflections.maxDistance},
             {"strength", reflections.strength}
         };
+        const ReflectionSettings defaults{};
+        auto& json = value["reflections"];
+        // Avoid rewriting legacy snapshots with a block of unused defaults.
+        if (reflections.technique != defaults.technique) json["technique"] = static_cast<std::uint32_t>(reflections.technique);
+        if (reflections.material != defaults.material) json["material"] = static_cast<std::uint32_t>(reflections.material);
+        if (reflections.normalMaps != defaults.normalMaps) json["normalMaps"] = reflections.normalMaps;
+        if (reflections.alphaTest != defaults.alphaTest) json["alphaTest"] = reflections.alphaTest;
+        if (reflections.temporal != defaults.temporal) json["temporal"] = reflections.temporal;
+        if (reflections.spatial != defaults.spatial) json["spatial"] = reflections.spatial;
+        if (reflections.historyFrames != defaults.historyFrames) json["historyFrames"] = reflections.historyFrames;
+        if (reflections.hybridSteps != defaults.hybridSteps) json["hybridSteps"] = reflections.hybridSteps;
+        if (reflections.mirrorRoughness != defaults.mirrorRoughness) json["mirrorRoughness"] = reflections.mirrorRoughness;
+        if (reflections.spatialStrength != defaults.spatialStrength) json["spatialStrength"] = reflections.spatialStrength;
     }
     if (ddgi.viewBias != 0.0f) value["ddgi"]["viewBias"] = ddgi.viewBias;
     // Leave the original document shape unchanged for legacy environments.

@@ -144,6 +144,8 @@ private:
         const auto indices = address(mMeshIndices[slots.front()].buffer);
         const auto uvBuffer = mMeshTexCoords[slots.front()].buffer;
         const auto uv = uvBuffer ? address(uvBuffer) : 0;
+        const auto normalBuffer = mMeshNormals[slots.front()].buffer;
+        const auto normals = normalBuffer ? address(normalBuffer) : 0;
         if (!positions || !indices) return;
         for (const auto slot : slots) {
             const auto& mesh = mModel.meshes[slot];
@@ -155,7 +157,8 @@ private:
             mRayQueryGeometry[slot] = {++mRayQueryGeneration,
                 positions + mMeshPositions[slot].offset, indices + mMeshIndices[slot].offset,
                 static_cast<uint32_t>(vertices), static_cast<uint32_t>(mesh.indices.size()),
-                uv && mesh.texcoords.size() >= vertices ? uv + mMeshTexCoords[slot].offset : 0};
+                uv && mesh.texcoords.size() >= vertices ? uv + mMeshTexCoords[slot].offset : 0,
+                normals && mesh.normals.size() >= vertices ? normals + mMeshNormals[slot].offset : 0};
         }
     }
 
@@ -180,7 +183,7 @@ private:
         };
         upload(&EngineMesh::positions, mMeshPositions, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rayUsage);
         upload(&EngineMesh::texcoords, mMeshTexCoords, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rayUsage);
-        upload(&EngineMesh::normals, mMeshNormals, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+        upload(&EngineMesh::normals, mMeshNormals, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rayUsage);
         upload(&EngineMesh::indices, mMeshIndices, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | rayUsage);
         if (rayUsage) RegisterRayQueryGeometry(slots);
     }

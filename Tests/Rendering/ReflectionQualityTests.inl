@@ -1,0 +1,518 @@
+// Extra release-GPU suite selected by run-ray-reflection-integration-tests.ps1 -Quality.
+// Both hosts use the same viewport, readback, camera path and GPU timestamp collection.
+#include "Runtime/Physics/PhysicsSystem.hpp"
+#include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/RayCast.h>
+namespace {
+void ConfigureComparison(RenderSystem& renderer) {
+    auto& state = RayQueryTestAccess::State(renderer);
+    auto& render = state.render;
+    render.path = RenderPath::Deferred;
+    render.vsyncEnabled = render.taaEnabled = false;
+    render.superResolution = SuperResolution::Off;
+    render.ssrEnabled = true;
+    render.environment.atmosphere.animateTime = false;
+    state.editor.editorViewportGrid = state.editor.editorViewportBackdrop = false;
+    state.editor.editorViewportSkybox = true;
+    renderer.SetFrameGraphProfiling(true);
+    auto* window = renderer.GetGLFWWindow();
+    glfwSetWindowAttrib(window, GLFW_DECORATED, GLFW_FALSE);
+    glfwSetWindowSize(window, 1280, 720);
+}
+
+void CompareReflections(RenderSystem& renderer, const fs::path& output, const std::string& id, glm::mat4 camera) {
+    auto& state = RayQueryTestAccess::State(renderer);
+    auto& scene = RayQueryTestAccess::Scene(renderer);
+    auto& render = state.render;
+    auto& rt = render.reflections;
+    auto& status = state.capabilities.reflections;
+    const auto& graph = renderer.GetFrameGraph();
+    const glm::mat4 home = camera;
+    auto tick = [&] {
+        glfwPollEvents();
+        renderer.BeginGameFrame();
+        // The live wheel animation advances per update, even at dt=0.
+        // Freeze the exact gameplay transforms for the A/B and pan runs.
+        if (id != "bikers") scene.Update(0.f);
+        state.camera.RequestFree();
+        Require(state.camera.SetFreeTransform(camera), "Quality camera rejected");
+        renderer.Update(0.f);
+    };
+    auto warm = [&](int count) { for (int i = 0; i < count; ++i) tick(); };
+    auto image = [&](const std::string& name) {
+        return RayQueryTestAccess::Read(renderer, output / (id + "-" + name + ".png"));
+    };
+    auto check = [&] {
+        const bool ray = rt.mode != ReflectionMode::Ssr;
+        const bool filter = ray && rt.technique != ReflectionTechnique::Legacy;
+        if (status.active != ray) std::cerr << status.message << std::endl;
+        Require(status.active == ray && HasPass(graph, "RT reflections trace") == ray &&
+            HasPass(graph, "RT reflections filter") == filter &&
+            HasPass(graph, "SSR") == (rt.mode != ReflectionMode::RayTraced), "Quality pass graph mismatch");
+        Require((status.filterBytes > 0) == filter, "Unexpected history allocation");
+        for (const auto& warning : graph.warnings) std::cerr << warning << std::endl;
+        Require(graph.warnings.empty(), "Quality frame graph warnings");
+    };
+    rt.halfResolution = true;
+    rt.debug = ReflectionDebug::Off;
+    warm(16);
+    RayQueryTestAccess::EnableCapture(renderer);
+    std::cout << graph.profileContext.device << " " << id << " entities=" << scene.get_entity_count()
+        << " maxDistance=" << rt.maxDistance << " strength=" << rt.strength << " maxRoughness=" << rt.maxRoughness
+        << " DDGI=" << state.capabilities.ddgi.active << std::endl;
+    if (id == "color-room") {
+        image("authored");
+        render.environment.atmosphere.timeHours = 12.f;
+        // Let the sky, its filtered mips and the probe atlas settle before measuring.
+        warm(72);
+        image("daylight");
+        // All the shipped room surfaces exceed the reflection cutoff.
+        // Only change this test instance after preserving the authored views.
+        auto floor = scene.find_entity("Color Room::Floor");
+        Require(IsEntityAlive(floor) && floor.has<MaterialComponent>(), "Missing Color Room floor");
+        auto& surface = floor.get_mut<MaterialComponent>().instance.emplace();
+        surface.baseColorFactor = {.72f, .72f, .72f, 1.f};
+        surface.metallicFactor = 1.f;
+        surface.roughnessFactor = .24f;
+        floor.modified<MaterialComponent>();
+        render.bloomExposure = .8f;
+        warm(48);
+    }
+    struct Case { const char* name; ReflectionMode mode; ReflectionTechnique technique; int steps = 64; };
+    using M = ReflectionMode;
+    using T = ReflectionTechnique;
+    constexpr Case cases[]{
+        {"ssr", M::Ssr, T::Legacy}, {"legacy-hybrid", M::Hybrid, T::Legacy}, {"legacy-rt", M::RayTraced, T::Legacy},
+        {"stable-hybrid", M::Hybrid, T::Stable}, {"stable-rt", M::RayTraced, T::Stable},
+        {"ggx-hybrid", M::Hybrid, T::Ggx}, {"ggx-fast", M::Hybrid, T::Ggx, 32},
+        {"ggx-rt", M::RayTraced, T::Ggx}};
+    for (const auto& test : cases) {
+        rt.mode = test.mode;
+        rt.technique = test.technique;
+        rt.hybridSteps = test.steps;
+        warm(24);
+        check();
+        Measure(graph, output, id + "-" + test.name, tick, 96);
+        image(test.name);
+        if (test.technique == T::Ggx && test.mode == M::Hybrid && test.steps == 64) {
+            rt.debug = ReflectionDebug::Source;
+            warm(15);
+            image("source");
+            rt.debug = ReflectionDebug::Off;
+        }
+    }
+    std::cout << id << " indexed=" << status.textured << " textures=" << status.textureCount
+        << " filter_bytes=" << status.filterBytes << " instances=" << state.capabilities.rayQuery.instanceCount << std::endl;
+    rt.material = ReflectionMaterial::High;
+    rt.alphaTest = true;
+    warm(20);
+    check();
+    image("high-alpha");
+    Measure(graph, output, id + "-high-alpha", tick, 96);
+    rt.material = ReflectionMaterial::Balanced;
+    rt.alphaTest = false;
+    for (auto [view, name] : {std::pair{ReflectionDebug::Raw, "raw"}, {ReflectionDebug::Filtered, "filtered"},
+            {ReflectionDebug::History, "history"}, {ReflectionDebug::Rejection, "rejection"}}) {
+        rt.debug = view;
+        warm(20);
+        image(name);
+    }
+    rt.debug = ReflectionDebug::Off;
+    // Identical, frame-indexed camera moves. Keep time at zero to isolate
+    // movement of the receiver from gameplay, animated skies and exposure.
+    for (auto [technique, name] : {std::pair{T::Legacy, "legacy"}, {T::Stable, "stable"}, {T::Ggx, "ggx"}}) {
+        rt.technique = technique;
+        camera = home;
+        warm(16);
+        for (int i = 1; i <= 24; ++i) {
+            float x = float(i) / 24.f;
+            camera = glm::rotate(glm::translate(home, glm::vec3(.32f * x,0,0)), .14f * x, glm::vec3(0,1,0));
+            tick();
+            if (i == 12 || i == 24) image(std::string(name) + "-pan-" + std::to_string(i));
+        }
+        check();
+    }
+    camera = home;
+    rt.debug = ReflectionDebug::Rejection;
+    warm(16);
+    camera = glm::rotate(home, 1.3f, glm::vec3(0,1,0));
+    tick();
+    const auto cut = image("cut");
+    size_t reused = 0;
+    for (size_t i = 0; i < cut.rgb.size(); i += 3) reused += cut.rgb[i+1] > cut.rgb[i]+40;
+    Require(reused == 0, "Camera cut reused old reflections");
+    rt.debug = ReflectionDebug::Off;
+    camera = home;
+    render.taaEnabled = true;
+    warm(20);
+    check();
+    auto checkMotion = [&] {
+        const auto count = std::count_if(graph.passes.begin(), graph.passes.end(),
+            [](const auto& pass) { return pass.name == "TAA motion vectors"; });
+        Require(count == 1, "The RT filter duplicated or lost the motion pass");
+    };
+    checkMotion();
+    image("taa");
+    render.taaEnabled = false;
+    for (const auto mode : {SuperResolution::Dlaa, SuperResolution::DlssQuality}) {
+        render.superResolution = mode;
+        warm(10);
+        if (!state.capabilities.dlssActive) {
+            std::cout << id << " NGX unavailable " << state.capabilities.dlssStatus << std::endl;
+            continue;
+        }
+        RayQueryTestAccess::EnableCapture(renderer);
+        warm(16);
+        check();
+        checkMotion();
+        image(mode == SuperResolution::Dlaa ? "dlaa" : "dlss");
+        std::cout << "PASS " << id << " " << state.capabilities.dlssStatus << " with GGX" << std::endl;
+    }
+    render.superResolution = SuperResolution::Off;
+    warm(10);
+    RayQueryTestAccess::EnableCapture(renderer);
+    warm(5);
+    if (id == "main") {
+        // Only a small fraction of the shipped fabric and stone passes
+        // the gloss cutoff. Add a witness panel *after* the native run.
+        auto [panel, card] = RayQueryTestAccess::AddTargets(renderer, scene, home, "atrium");
+        card.destruct();
+        auto& m = panel.get_mut<MaterialComponent>().instance.emplace();
+        m.metallicFactor = 1.f;
+        m.roughnessFactor = .035f;
+        panel.modified<MaterialComponent>();
+        rt.mode = M::RayTraced;
+        for (auto [technique, name] : {std::pair{T::Legacy, "legacy"}, {T::Stable, "stable"}, {T::Ggx, "ggx"}}) {
+            rt.technique = technique;
+            warm(20);
+            const auto smooth = image(std::string(name) + "-mirror");
+            if (technique == T::Stable && status.textured) {
+                rt.normalMaps = false;
+                warm(16);
+                const auto flat = image("stable-no-normal");
+                const auto difference = MeanDelta(smooth, flat);
+                std::cout << "Main reflected normal map effect RGB8=" << difference << std::endl;
+                Require(difference > .005, "Removing hit normals had no effect on the mirror");
+                rt.normalMaps = true;
+            }
+            panel.get_mut<MaterialComponent>().instance->roughnessFactor = .26f;
+            panel.modified<MaterialComponent>();
+            warm(24);
+            image(std::string(name) + "-brushed");
+            panel.get_mut<MaterialComponent>().instance->roughnessFactor = .035f;
+            panel.modified<MaterialComponent>();
+        }
+    }
+    std::cout << "PASS " << id << " quality modes, diagnostics, pan, cut and TAA" << std::endl;
+}
+
+// Compare identical sequences using a fully offscreen emissive checkerboard.
+// Quantify temporal variation inside the mirror independently of the UI,
+// camera animation, DDGI, bloom and the rest of the scene.
+void CheckGlossyChart(RenderSystem& renderer, SceneManager& scene, const fs::path& output) {
+    auto& state = RayQueryTestAccess::State(renderer);
+    auto& render = state.render;
+    render = {};
+    ConfigureComparison(renderer);
+    render.environment.ignoreSceneOverride = true;
+    render.volumetricLighting.enabled = render.ssaoEnabled = render.ssgi.enabled = render.ddgi.enabled = false;
+    render.eyeAdaptation.enabled = render.bloomEnabled = false;
+    render.bloomExposure = 1.f;
+    render.environment.specularIntensity = .12f;
+    auto& rt = render.reflections;
+    rt.mode = ReflectionMode::RayTraced;
+    rt.technique = ReflectionTechnique::Stable;
+    auto camera = glm::mat4(1.f);
+    auto tick = [&] {
+        glfwPollEvents();
+        renderer.BeginGameFrame();
+        scene.Update(0.f);
+        state.camera.RequestFree();
+        Require(state.camera.SetFreeTransform(camera), "Chart camera rejected");
+        renderer.Update(0.f);
+    };
+    for (int i=0;i<5;++i) tick();
+    auto [mirror, card] = RayQueryTestAccess::AddTargets(renderer, scene, camera, "chart", true);
+    auto rough = [&](float r) {
+        auto& m = mirror.get_mut<MaterialComponent>().instance.emplace();
+        m.metallicFactor = 1.f;
+        m.roughnessFactor = r;
+        mirror.modified<MaterialComponent>();
+    };
+    auto read = [&](const std::string& name, int count = 1) {
+        for (int i=0; i<count; ++i) tick();
+        Require(state.capabilities.reflections.active, "Chart did not use RT");
+        return RayQueryTestAccess::Read(renderer, name.empty() ? fs::path{} : output / ("chart-" + name + ".png"));
+    };
+    rough(.025f);
+    for (int i=0;i<8;++i) tick();
+    RayQueryTestAccess::EnableCapture(renderer);
+    const bool indexed = state.capabilities.reflections.textured;
+    const auto crisp = read("stable", 16);
+    rt.technique = ReflectionTechnique::Ggx;
+    const auto ggx = read("mirror", 16);
+    Require(MeanDelta(crisp, ggx) < .5, "Smooth mirror was blurred by GGX");
+    auto patch = [](const Capture& a, const Capture& b) {
+        double delta = 0;
+        for (int y=324; y<396; ++y) for (int x=556; x<724; ++x) {
+            size_t i = 3 * (1280*y+x);
+            for (int c=0; c<3; ++c) delta += std::abs(int(a.rgb[i+c])-int(b.rgb[i+c]));
+        }
+        return delta/(72*168*3);
+    };
+    rt.material = ReflectionMaterial::Proxy;
+    const auto proxy = read("proxy", 12);
+    const auto detail = patch(proxy, crisp);
+    if (indexed) Require(detail > 12, "Texture precision did not restore chart detail");
+    rt.material = ReflectionMaterial::Native;
+    rt.debug = ReflectionDebug::Source;
+    const auto opaque = read("opaque", 8);
+    rt.alphaTest = true;
+    const auto cutout = read("cutout", 8);
+    if (indexed) Require(opaque.center.r > opaque.center.b + 60 && cutout.center.b > cutout.center.r + 60,
+        "Masked card was not cut out in RT");
+    rt.alphaTest = false;
+    rt.material = ReflectionMaterial::Balanced;
+    rt.debug = ReflectionDebug::Off;
+    rough(.26f);
+    auto variation = [&](const std::string& name, bool spatial, bool temporal) {
+        rt.spatial = spatial;
+        rt.temporal = temporal;
+        auto prev = read(name, 24);
+        double delta = 0.0;
+        for (int i=0; i<16; ++i) {
+            auto next = read("");
+            delta += patch(prev, next);
+            prev = std::move(next);
+        }
+        return delta / 16.0;
+    };
+    const auto raw = variation("unfiltered", false, false);
+    const auto spatial = variation("spatial", true, false);
+    const auto filtered = variation("ggx", true, true);
+    std::cout << "Chart detail RGB8=" << detail << " variation raw=" << raw << " spatial=" << spatial
+        << " denoised=" << filtered << std::endl;
+    if (indexed) Require(raw > 3 && spatial < raw && filtered < .45*raw,
+        "Glossy denoising did not reduce temporal variation");
+    rt.technique = ReflectionTechnique::Stable;
+    const auto stable = read("brushed-control", 16);
+    Require(!indexed || patch(stable, read("")) < .1, "Stable mirror flickers when static");
+    rt.technique = ReflectionTechnique::Ggx;
+    read("before-move", 24);
+    const auto initial = card.get<WorldTransform>().matrix;
+    auto moved = initial;
+    moved[3].x += 4.f;
+    card.set<LocalTransform>({moved}).set<WorldTransform>({moved});
+    const auto after = read("after-move");
+    const auto settled = read("settled", 20);
+    const double ghost = patch(after, settled);
+    std::cout << "Chart first disoccluded frame MAE=" << ghost << std::endl;
+    Require(ghost < 5, "The disappearing card left a trail");
+    rt.debug = ReflectionDebug::Rejection;
+    read("", 12);
+    card.set<LocalTransform>({initial}).set<WorldTransform>({initial});
+    rough(.025f);
+    const auto reset = read("reset");
+    const auto reused = read("reused", 8);
+    Require(reset.center.r > 100 && reused.center.g > 100, "History reset/reuse was not observable");
+    // Translate laterally by a sub-texel amount for the virtual image.
+    // An incorrect receiver-only reprojection lags the checker by several
+    // texels. Compare with a fresh ray at the same final camera pose.
+    rt.debug = ReflectionDebug::Off;
+    read("", 16);
+    for (int i=1; i<=15; ++i) {
+        camera[3].x = .008f * i;
+        tick();
+    }
+    camera[3].x = .008f * 16;
+    const auto pan = read("pan");
+    rt.temporal = false;
+    const auto reference = read("pan-reference", 2);
+    const auto panError = patch(pan, reference);
+    std::cout << "Smooth moving mirror MAE=" << panError << std::endl;
+    Require(panError < 8, "Reprojection smeared the moving mirror");
+    rt.temporal = true;
+
+    // A real swapchain recreation exercises both odd border cells and
+    // history invalidation. The center should still accumulate normally.
+    rt.debug = ReflectionDebug::Rejection;
+    auto resize = [&](VkExtent2D extent, const char* name) {
+        glfwSetWindowSize(renderer.GetGLFWWindow(), int(extent.width), int(extent.height));
+        for (int i=0; i<16; ++i) tick();
+        RayQueryTestAccess::EnableCapture(renderer);
+        tick();
+        auto frame = RayQueryTestAccess::Read(renderer, output / name, extent);
+        Require(state.capabilities.reflections.filterBytes ==
+                ((extent.width+1)/2)*((extent.height+1)/2)*40u &&
+            frame.center.g > 100 && renderer.GetFrameGraph().warnings.empty(),
+            "Invalid history or guide allocation after resizing");
+    };
+    resize({923,517}, "chart-odd.png");
+    resize({1280,720}, "chart-restored.png");
+    std::ofstream results(output / "chart.csv");
+    results << "detail,raw,spatial,denoised,disocclusion,pan\n" << detail << ',' << raw << ',' << spatial << ','
+        << filtered << ',' << ghost << ',' << panError << '\n';
+    std::cout << "PASS controlled material, mask, GGX noise and disocclusion checks" << std::endl;
+}
+
+int CheckSponzaQuality(const fs::path& output, bool chartOnly = false) {
+    const auto project = ProjectDescriptor::Load("Projects/Sponza/Sponza.steerproj");
+    fs::current_path(project.assetRoot.parent_path());
+    UserState state;
+    auto rendererState = state.Renderer();
+    auto sceneState = state.Scene();
+    SceneManager scene;
+    scene.SetState(&sceneState);
+    scene.Init();
+    bool running = true;
+    RenderSystem renderer(running, &scene);
+    renderer.SetState(&rendererState);
+    renderer.ConfigureHost(false, false, false);
+    renderer.SetSkyboxPath(SceneSkyboxPath(project.assetRoot, project.Scene("main").path));
+    renderer.Init();
+    ImGui::GetIO().IniFilename = nullptr;
+    for (const std::string id : {"main", "pbr-studio", "color-room"}) {
+        if (chartOnly) break;
+        if (id != "main") {
+            renderer.ClearSceneTransientResources();
+            scene.Shutdown();
+            scene.Init();
+            renderer.SetActiveScene(&scene, nullptr);
+        }
+        const auto document = project.ReadScene(id);
+        InstantiateSceneDocument(document, scene, renderer);
+        glm::mat4 camera(1.f);
+        bool found = false;
+        for (const auto& entity : document.at("entities")) {
+            if (!entity.contains("camera")) continue;
+            const auto& transform = entity.at("camera").at("freeTransform");
+            for (int i = 0; i < 16; ++i) camera[i/4][i%4] = transform.at(i).get<float>();
+            found = true;
+            break;
+        }
+        Require(found, "Missing project camera");
+        ConfigureComparison(renderer);
+        CompareReflections(renderer, output, id, camera);
+        Require(running, "Sponza renderer stopped early");
+    }
+    renderer.ClearSceneTransientResources();
+    scene.Shutdown();
+    scene.Init();
+    renderer.SetActiveScene(&scene, nullptr);
+    CheckGlossyChart(renderer, scene, output);
+    renderer.Shutdown();
+    scene.Shutdown();
+    return 0;
+}
+
+enum class LiveMode { GgxHybrid, GgxFast, GgxRt, LegacyHybrid };
+
+int CheckBikersQuality(const fs::path& output, LiveMode mode) {
+    const auto project = ProjectDescriptor::Load("Projects/Bikers/Bikers.steerproj");
+    auto options = bikers::CreateOptions(project, false, "level1");
+    options.imguiIniPath = (output / "game-layout.ini").string();
+    options.startPlaying = true;
+    RenderSystem* renderer{};
+    auto configure = options.configureRenderer;
+    options.configureRenderer = [&](RenderSystem& r) { configure(r); renderer = &r; };
+    auto audio = options.initializeAudio;
+    options.initializeAudio = [audio](AudioSystem& system) {
+        system.SetMasterVolume(0.f);
+        audio(system);
+        system.SetMasterVolume(0.f);
+    };
+    int played = 0, frames = 0, liveSamples = 0;
+    bool complete = false;
+    float peakSpeed = 0.f;
+    std::ofstream live(output / "bikers-live-timings.csv");
+    live << "frame,bike_speed,as_ms,ssr_ms,trace_ms,filter_ms,resolve_ms,gi_correction_ms,total_ms,frame_ms,game_frame\n";
+    const auto update = options.updateAudio;
+    options.updateAudio = [&](AudioSystem& system, const PlayerState& player, const FrameExecution& frame) {
+        update(system, player, frame);
+        Require(++frames < 300, "Bikers did not enter gameplay");
+        if (!frame.runGameplay || !renderer->HasPresentedFrame() || complete) return;
+        ++played;
+        auto& state = RayQueryTestAccess::State(*renderer);
+        if (played == 2) {
+            // Native snapshots may restore a free editor camera.
+            state.camera.ResetFollow();
+            state.camera.SetOrbit(player.bikeYaw + .16f, .085f, 4.2f, true);
+            Require(state.camera.RefreshFollowPreview(player), "Missing gameplay follow camera");
+        }
+        if (played == 12) {
+            RayQueryTestAccess::EnableCapture(*renderer);
+            // Start rolling the real compound body. The game's own controller,
+            // animation and Jolt simulation drive the following frames.
+            auto& scene = RayQueryTestAccess::Scene(*renderer);
+            auto bike = scene.find_entity("Bike_0");
+            Require(IsEntityAlive(bike) && bike.has<CompoundParent>(), "Missing live bike");
+            auto& bodies = scene.get_physics_system()->GetJoltSystem()->GetBodyInterface();
+            const JPH::BodyID chassis(bike.get<CompoundParent>().bodyID);
+            Require(bodies.IsAdded(chassis), "Bike body is inactive");
+            bodies.SetLinearVelocity(chassis, bodies.GetRotation(chassis).RotateAxisZ() * 6.f);
+        }
+        const auto& graph = renderer->GetFrameGraph();
+        peakSpeed = std::max(peakSpeed, player.bikeSpeed);
+        if (((played >= 48 && played <= 104) || played >= 128) &&
+            graph.timingState == FrameGraph::TimingState::Ready) {
+            const ReflectionTimings t(graph);
+            Require(t.trace > 0 && t.resolve > 0 && (t.ssr > 0) == (mode != LiveMode::GgxRt) &&
+                (t.filter > 0) == (mode != LiveMode::LegacyHybrid) && graph.warnings.empty(),
+                "Unexpected reflection passes or frame graph warning during gameplay");
+            ++liveSamples;
+            live << graph.frame << ',' << player.bikeSpeed << ',' << t.builds << ',';
+            t.Write(live);
+            live << ',' << graph.gpu.milliseconds.value_or(0) << ',' << played << '\n';
+        }
+        if (played == 24 || played == 60 || played == 104 || played == 140 || played == 188) {
+            Require(state.capabilities.reflections.active && RayQueryTestAccess::Scene(*renderer).get_entity_count() > 100,
+                "Native Bikers did not render its gameplay world");
+            RayQueryTestAccess::Read(*renderer, output / ("bikers-live-" + std::to_string(played) + ".png"));
+            std::cout << "Bikers live game frame=" << played << " bikeSpeed=" << player.bikeSpeed
+                << " TLAS builds=" << state.capabilities.rayQuery.tlasBuilds << std::endl;
+        }
+        if (played == 24 || played == 104) {
+            // Cover two distinct areas outside the starting room. Use the
+            // actual colliders at the tower and the lower arena.
+            auto& scene = RayQueryTestAccess::Scene(*renderer);
+            auto& world = *scene.get_physics_system()->GetJoltSystem();
+            auto& bodies = world.GetBodyInterface();
+            const JPH::BodyID chassis(scene.find_entity("Bike_0").get<CompoundParent>().bodyID);
+            const auto origin = played == 24 ? JPH::RVec3(218.83f, 91.f, -197.74f)
+                                             : JPH::RVec3(-63.f, 6.f, -4.f);
+            JPH::RRayCast down{origin, JPH::Vec3(0,-12,0)};
+            JPH::RayCastResult hit;
+            Require(world.GetNarrowPhaseQuery().CastRay(down, hit), "Missing outdoor course");
+            const auto p = down.GetPointOnRay(hit.mFraction);
+            bodies.SetPositionAndRotation(chassis, p + JPH::Vec3(0,.3f,0),
+                bodies.GetRotation(chassis), JPH::EActivation::Activate);
+            bodies.SetLinearVelocity(chassis, bodies.GetRotation(chassis).RotateAxisZ() * 6.f);
+            std::cout << "Outdoor course ground Y=" << p.GetY() << std::endl;
+        }
+        if (played == 26 || played == 106) {
+            state.camera.SetOrbit(player.bikeYaw + (played == 26 ? .29f : .56f), .065f, 3.8f, true);
+            state.camera.RefreshFollowPreview(player);
+        }
+        if (played == 188) {
+            Require(peakSpeed > 1.f && player.isAlive, "No moving bike in native gameplay");
+            std::cout << "Bikers live GPU timestamp samples=" << liveSamples << std::endl;
+            // Pause scene evolution at one real gameplay frame while varying only
+            // reflection settings. No model substitutes, scene saves or UI input.
+            if (mode == LiveMode::GgxHybrid)
+                CompareReflections(*renderer, output, "bikers", renderer->GetGameCameraState().camera2world);
+            complete = true;
+            glfwSetWindowShouldClose(renderer->GetGLFWWindow(), GLFW_TRUE);
+        }
+    };
+    Application game(std::move(options));
+    Require(renderer != nullptr, "Bikers renderer was not configured");
+    ConfigureComparison(*renderer);
+    auto& rt = RayQueryTestAccess::State(*renderer).render.reflections;
+    rt.mode = mode == LiveMode::GgxRt ? ReflectionMode::RayTraced : ReflectionMode::Hybrid;
+    rt.technique = mode == LiveMode::LegacyHybrid ? ReflectionTechnique::Legacy : ReflectionTechnique::Ggx;
+    rt.hybridSteps = mode == LiveMode::GgxFast ? 32 : 64;
+    game.Run();
+    Require(complete, "Bikers gameplay capture was interrupted");
+    return 0;
+}
+} // namespace

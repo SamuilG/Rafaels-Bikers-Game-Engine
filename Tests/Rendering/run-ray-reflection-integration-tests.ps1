@@ -1,6 +1,11 @@
+param(
+    [switch] $Quality,
+    [ValidateSet('all', 'sponza', 'bikers', 'chart')][string] $Scene = 'all'
+)
 $ErrorActionPreference = 'Stop'
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/ray-reflection-integration'
+if ($Quality) { $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/reflection-quality' }
 $projectFile = Join-Path $repoRoot 'Intermediate/Projects/Editor.vcxproj'
 if (-not (Test-Path -LiteralPath $projectFile)) { throw 'Generate the Visual Studio projects first.' }
 New-Item -ItemType Directory -Force -Path $outputDirectory | Out-Null
@@ -62,7 +67,14 @@ if ($LASTEXITCODE -ne 0) {
 # separate instances and keep the caller's environment unchanged.
 $previousDisable = $env:STEER_DISABLE_RAY_QUERY
 try {
-    foreach ($mode in @('hardware', 'fallback')) {
+    $modes = @('hardware', 'fallback')
+    if ($Quality) {
+        $modes = @()
+        if ($Scene -in 'all', 'sponza') { $modes += 'sponza' }
+        if ($Scene -in 'all', 'bikers') { $modes += @('bikers', 'bikers-fast', 'bikers-rt', 'bikers-legacy') }
+        if ($Scene -eq 'chart') { $modes += 'chart' }
+    }
+    foreach ($mode in $modes) {
         $env:STEER_DISABLE_RAY_QUERY = if ($mode -eq 'fallback') { '1' } else { $null }
         $output = Join-Path $outputDirectory $mode
         New-Item -ItemType Directory -Force -Path $output | Out-Null
@@ -71,7 +83,7 @@ try {
         $process = Start-Process -FilePath $executable -ArgumentList ('"' + $output + '" ' + $mode) `
             -WorkingDirectory $repoRoot -WindowStyle Hidden -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
         $null = $process.Handle
-        if (-not $process.WaitForExit(240000)) {
+        if (-not $process.WaitForExit(600000)) {
             Stop-Process -InputObject $process -ErrorAction SilentlyContinue
             throw "Timed out running $mode tests. See $output"
         }

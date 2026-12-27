@@ -2266,6 +2266,16 @@ namespace engine {
             ImGui::TextDisabled("%s", _SL("Ray-traced reflections active"));
 
         ImGui::PushID("ReflectionSettings");
+        const char* techniques[] = {_SL("Legacy (7.1)"), _SL("Stable (7.2)"), _SL("GGX glossy (7.3)")};
+        static_assert(IM_ARRAYSIZE(techniques) == static_cast<int>(ReflectionTechnique::Ggx) + 1);
+        int technique = static_cast<int>(settings.technique);
+        ImGui::TextUnformatted(_SL("RT technique"));
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::Combo("##Technique", &technique, techniques, IM_ARRAYSIZE(techniques))) {
+            settings.technique = static_cast<ReflectionTechnique>(technique);
+            settings.debug = ReflectionDebug::Off;
+        }
+        ImGui::SetItemTooltip("%s", _SL("Stable filters mirror rays over time. GGX also scatters rays on rough surfaces."));
         ImGui::Checkbox(_SL("Half-resolution RT"), &settings.halfResolution);
         ImGui::SetItemTooltip("%s", _SL("Trace at half width and height. SSR keeps its original resolution."));
         ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.47f);
@@ -2275,11 +2285,42 @@ namespace engine {
         numeric_edit::SliderFloat(_SL("Ray distance"), &settings.maxDistance, R::kMinDistance, R::kMaxDistance, "%.1f", clamp);
         ImGui::SetItemTooltip("%s", _SL("Maximum reflection ray length in scene units."));
         numeric_edit::SliderFloat(_SL("Reflection strength"), &settings.strength, 0.f, R::kMaxStrength, "%.2f", clamp);
-        const char* views[] = {_SL("Off"), _SL("Reflection source"), _SL("RT hit distance")};
-        static_assert(IM_ARRAYSIZE(views) == static_cast<int>(ReflectionDebug::HitDistance) + 1);
+        const bool advanced = settings.technique != ReflectionTechnique::Legacy;
+        if (advanced) {
+            const char* quality[] = {_SL("Proxy (16)"), _SL("Balanced (128)"), _SL("High (512)"), _SL("Native mips")};
+            static_assert(IM_ARRAYSIZE(quality) == static_cast<int>(ReflectionMaterial::Native) + 1);
+            int material = static_cast<int>(settings.material);
+            if (ImGui::Combo(_SL("Hit material"), &material, quality, IM_ARRAYSIZE(quality)))
+                settings.material = static_cast<ReflectionMaterial>(material);
+            if (settings.material != ReflectionMaterial::Proxy) {
+                ImGui::Checkbox(_SL("Hit normal maps"), &settings.normalMaps);
+                ImGui::Checkbox(_SL("RT alpha test"), &settings.alphaTest);
+                ImGui::SetItemTooltip("%s", _SL("Test masked cutouts on reflected rays. Can increase traversal time."));
+            }
+            if (settings.mode == ReflectionMode::Hybrid)
+                numeric_edit::SliderInt(_SL("Hybrid SSR steps"), &settings.hybridSteps, R::kMinSteps, R::kMaxSteps, "%d", clamp);
+            if (settings.technique == ReflectionTechnique::Ggx) {
+                numeric_edit::SliderFloat(_SL("Mirror roughness"), &settings.mirrorRoughness, 0.f, R::kMaxMirror, "%.2f", clamp);
+                ImGui::SetItemTooltip("%s", _SL("Below this roughness the ray follows the exact mirror direction."));
+            }
+            ImGui::Checkbox(_SL("RT spatial filter"), &settings.spatial);
+            if (settings.spatial)
+                numeric_edit::SliderFloat(_SL("RT filter strength"), &settings.spatialStrength, 0.f, 1.f, "%.2f", clamp);
+            ImGui::Checkbox(_SL("RT temporal filter"), &settings.temporal);
+            if (settings.temporal)
+                numeric_edit::SliderInt(_SL("RT history frames"), &settings.historyFrames, R::kMinHistory, R::kMaxHistory, "%d", clamp);
+            if (status.active && status.filterBytes) {
+                ImGui::TextDisabled(_SL("RT filter %.1f MiB, %u textures"), double(status.filterBytes) / 1048576., status.textureCount);
+                if (!status.textured && settings.material != ReflectionMaterial::Proxy)
+                    ImGui::TextWrapped("%s", _SL("Texture indexing unavailable or over budget. Using proxy maps."));
+            }
+        }
+        const char* views[] = {_SL("Off"), _SL("Reflection source"), _SL("RT hit distance"),
+            _SL("Raw RT"), _SL("Filtered RT"), _SL("RT history length"), _SL("RT history rejection")};
+        static_assert(IM_ARRAYSIZE(views) == static_cast<int>(ReflectionDebug::Rejection) + 1);
         int view = static_cast<int>(settings.debug);
         ImGui::BeginDisabled(!status.active);
-        if (ImGui::Combo(_SL("Reflection debug"), &view, views, IM_ARRAYSIZE(views)))
+        if (ImGui::Combo(_SL("Reflection debug"), &view, views, advanced ? IM_ARRAYSIZE(views) : 3))
             settings.debug = static_cast<ReflectionDebug>(view);
         ImGui::EndDisabled();
         ImGui::PopItemWidth();
@@ -2287,6 +2328,10 @@ namespace engine {
             ImGui::TextWrapped("%s", _SL("Cyan shows SSR, orange shows RT, blue shows IBL and black marks excluded pixels."));
         if (status.active && settings.debug == ReflectionDebug::HitDistance)
             ImGui::TextWrapped("%s", _SL("Yellow is near, blue is far. Only ray-traced hits are shown."));
+        if (status.active && settings.debug == ReflectionDebug::Rejection)
+            ImGui::TextWrapped("%s", _SL("Red starts a new history. Green reuses a previous ray. Black skips RT."));
+        if (status.active && settings.debug == ReflectionDebug::History)
+            ImGui::TextWrapped("%s", _SL("Brighter pixels have accumulated more frames."));
         ImGui::PopID();
     }
 

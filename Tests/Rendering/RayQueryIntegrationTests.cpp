@@ -91,16 +91,20 @@ struct RayQueryTestAccess {
         const auto positions = renderer.mMeshPositions.at(first).buffer;
         const auto indices = renderer.mMeshIndices.at(first).buffer;
         const auto texcoords = renderer.mMeshTexCoords.at(first).buffer;
+        const auto normals = renderer.mMeshNormals.at(first).buffer;
         for (size_t slot = first + 2 * meshes.size(); slot < first + 3 * meshes.size(); ++slot) {
             const auto& p = renderer.mMeshPositions.at(slot);
             const auto& i = renderer.mMeshIndices.at(slot);
             const auto& uv = renderer.mMeshTexCoords.at(slot);
+            const auto& n = renderer.mMeshNormals.at(slot);
             const auto& geometry = renderer.mRayQueryGeometry.at(slot);
             Require(p.buffer == positions && i.buffer == indices && p.offset && i.offset &&
                 geometry.positions == address(positions) + p.offset && geometry.indices == address(indices) + i.offset,
                 "Expected nonzero offsets into shared vertex and index buffers");
             Require(uv.buffer == texcoords && uv.offset && geometry.texcoords == address(texcoords) + uv.offset,
                 "DDGI UV lookup ignored a shared-page offset");
+            Require(n.buffer == normals && n.offset && geometry.normals == address(normals) + n.offset,
+                "Reflection normal lookup ignored a shared-page offset");
         }
         return page;
     }
@@ -360,7 +364,8 @@ DdgiViews CheckBounceModes(UserState& state, auto& capture) {
     return {std::move(lit), std::move(bounce), std::move(late)};
 }
 
-void CheckNearField(UserState& state, glm::mat4& camera, const DdgiViews& single, const FrameGraph& graph,
+void CheckNearField(UserState& state, glm::mat4& camera, const std::string& id,
+    const DdgiViews& single, const FrameGraph& graph,
     const fs::path& timings, auto& tick, auto& capture) {
     auto& gi = state.render.ddgi;
     const auto original = gi;
@@ -403,9 +408,21 @@ void CheckNearField(UserState& state, glm::mat4& camera, const DdgiViews& single
         Difference(markers, nearLit) > 0.0001, "Missing near-field lighting or markers");
     // Compare two fine spacings at the exact same per-grid sample count. A
     // slower coarse-grid sweep alone must not satisfy the lighting test.
+    // In Color Room the original eye is >5 m above the floor. With the
+    // current scene bounds nearly all receivers lie outside both grids at
+    // that height. Inspect the same floor patch from inside the fine volume.
+    Image floor{};
+    if (id == "color-room") {
+        const glm::vec3 eye(originalCamera[3].x, 1.65f, originalCamera[3].z);
+        camera = glm::inverse(glm::lookAt(eye, eye + glm::vec3(.6053f,-.35f,-.794f), glm::vec3(0,1,0)));
+        floor = matched("near-floor", true);
+    }
     gi.nearScale = 0.25f;
     const auto tight = matched("near-tight", true);
-    Require(MeanDelta(tight, nearIndirect) > 0.05, "Changing fine probe spacing had no effect");
+    const auto spacingDelta = MeanDelta(tight, id == "color-room" ? floor : nearIndirect);
+    std::cout << "DDGI fine spacing RGB8 delta=" << spacingDelta << std::endl;
+    Require(spacingDelta > 0.05, "Changing fine probe spacing had no effect");
+    camera = originalCamera;
     gi.nearScale = original.nearScale;
 
     // Manual bounds put the camera in the middle of an axis-aligned grid with
@@ -1375,7 +1392,7 @@ void CheckDdgi(RenderSystem& renderer, SceneManager& scene, UserState& state, gl
         Require(surveyed, "Clearance edits did not refresh cached probe placements");
         settings = defaults;
         const auto singleGrid = CheckBounceModes(state, capture);
-        CheckNearField(state, camera, singleGrid, graph, output / (id + "-ddgi-near-timings.csv"), tick, capture);
+        CheckNearField(state, camera, id, singleGrid, graph, output / (id + "-ddgi-near-timings.csv"), tick, capture);
         CheckAdaptiveUpdates(renderer, scene, state, camera, id, output, singleGrid.late, tick);
         CheckSkyLighting(renderer, scene, state, id, output, tick, capture);
         if (id == "main") CheckLargeScene(renderer, scene, state, camera, tick, capture);
@@ -1570,6 +1587,9 @@ int main(int argc, char** argv) try {
         const auto authoredGi = state.render.ddgi;
         const auto authoredEnvironment = state.render.environment;
         const auto authoredFog = state.render.volumetricLighting;
+        const auto authoredExposure = state.render.bloomExposure;
+        auto roomSun = flecs::entity::null();
+        LightComponent authoredSun{};
         // Keep the original benchmark lighting stable across editor saves.
         // The live scene's lighting gets its own comparison below.
         if (id == "main") {
@@ -1577,9 +1597,21 @@ int main(int argc, char** argv) try {
             state.render.volumetricLighting.density = 0.007f;
             state.render.volumetricLighting.scatteringStrength = 0.42f;
         } else {
-            // Keep Color Room below saturation for the two spacing captures.
+            // Use a lit control for the spacing/sky checks. A zero-dt run
+            // otherwise freezes the newly authored atmosphere at midnight.
+            // The authored comparison below restores the original environment.
+            state.render.environment.atmosphere.enabled = false;
+            state.render.bloomExposure = 4.5f;
             state.render.environment.intensity = 0.57f;
             state.render.environment.diffuseIntensity = 0.18f;
+            // Match the oblique illumination used by the original spacing
+            // fixture. Vertical sun leaves both fine grids almost unlit.
+            roomSun = scene.find_entity("MainSun");
+            Require(IsEntityAlive(roomSun) && roomSun.has<LightComponent>(), "Missing Color Room sun");
+            authoredSun = roomSun.get<LightComponent>();
+            auto reference = authoredSun;
+            reference.direction = {-0.489768f, -0.502694f, -0.712338f};
+            roomSun.set<LightComponent>(reference);
         }
         // The authored scene can opt into DDGI. Capture a known SSGI baseline first.
         state.render.ddgi = DdgiSettings{};
@@ -1732,10 +1764,16 @@ int main(int argc, char** argv) try {
                 const auto count = static_cast<uint32_t>(source->model.meshes.size());
                 const auto slices = page->firstMesh + 2 * count;
                 auto remap = [&](uint32_t from, uint32_t to) {
-                    scene.get_world().each([&](MeshComponent& mesh) {
+                    // Beacon.glb is a separate model in this scene. Only the
+                    // fourteen meshes from ColorRoom.glb belong to this page.
+                    uint32_t remapped = 0;
+                    scene.get_world().each([&](MeshComponent& mesh, const ModelAssetReference& model) {
+                        if (model.asset != source) return;
                         Require(mesh.meshIndex - from < count, "Unexpected Color Room mesh slot");
                         mesh.meshIndex = to + (mesh.meshIndex - from);
+                        ++remapped;
                     });
+                    Require(remapped == count, "Not all Color Room meshes were remapped");
                 };
                 remap(source->firstMesh, slices);
                 const auto paged = capture(RayQueryView::Panorama, "page-panorama");
@@ -1761,6 +1799,8 @@ int main(int argc, char** argv) try {
             const auto previous = state.render;
             state.render.environment = authoredEnvironment;
             state.render.volumetricLighting = authoredFog;
+            state.render.bloomExposure = authoredExposure;
+            if (IsEntityAlive(roomSun)) roomSun.set<LightComponent>(authoredSun);
             auto& authored = state.render.ddgi;
             authored = authoredGi;
             authored.showProbes = authored.indirectOnly = false;

@@ -35,6 +35,10 @@ layout(push_constant) uniform PushConstants {
     float maxSteps;
     float thickness;
     float maxDistance;
+#ifdef DEFERRED_SSR
+    float maxRoughness;
+    float mirrorRoughness;
+#endif
 } pc;
 
 #include "reflection_view.glsl"
@@ -175,7 +179,16 @@ void main() {
 #endif
 
     // 粗糙度拦截
+#ifdef DEFERRED_SSR
+    // A planar SSR hit cannot represent a broad GGX lobe. Hand it off
+    // gradually, then skip the screen traversal completely.
+    float screenShare = 1.0 - smoothstep(pc.mirrorRoughness, pc.mirrorRoughness + 0.08, roughness);
+    if (roughness > pc.maxRoughness || screenShare <= 0.0 || length(normalWorld) < 0.1) {
+        oSsrColor = vec4(0.0); return;
+    }
+#else
     if (roughness > 0.45 || length(normalWorld) < 0.1) { oSsrColor = vec4(0.0); return; }
+#endif
 
     vec3 viewPos = reflectionViewPosition(uv, depth);
 
@@ -230,7 +243,7 @@ void main() {
         // The hybrid variant defers the GGX and roughness weights. An
         // intentionally weak glossy response is not a screen-space miss.
         if (pc.maxDistance < 0.0) {
-            oSsrColor = vec4(refColor, edgeFactor * distFade);
+            oSsrColor = vec4(refColor, edgeFactor * distFade * screenShare);
             return;
         }
         ivec2 pixel = ivec2(gl_FragCoord.xy);

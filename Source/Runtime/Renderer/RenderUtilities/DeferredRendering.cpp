@@ -80,7 +80,7 @@ void DeferredRendering::Configure(const lut::VulkanWindow& window, const lut::Al
         mSkinned = create_gbuffer_skinned_pipeline(window, skinnedLayout);
         mCheckpoint = create_gbuffer_checkpoint_pipeline(window, skinnedLayout);
         mLighting = LightingPipeline(window, layout);
-        const VkPushConstantRange reflectionPush{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4 * sizeof(float)};
+        const VkPushConstantRange reflectionPush{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 6 * sizeof(float)};
         layoutInfo.setLayoutCount = 3;
         layoutInfo.pPushConstantRanges = &reflectionPush;
         VkPipelineLayout reflectionLayout{};

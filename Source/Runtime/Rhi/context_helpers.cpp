@@ -88,6 +88,12 @@ namespace labut2::detail
 		if (rayQueries) {
 			vk12.pNext = &as;
 			vk12.bufferDeviceAddress = VK_TRUE;
+			// Optional reflected-hit sampling reuses the raster material images.
+			// Ray queries and the 16x16 fallback work without descriptor indexing.
+			if (supported12.shaderSampledImageArrayNonUniformIndexing && supported12.runtimeDescriptorArray) {
+				vk12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+				vk12.runtimeDescriptorArray = VK_TRUE;
+			}
 			vk13.maintenance4 = VK_TRUE; // LocalSizeId in SPIR-V 1.6 compute shaders.
 			info.enabledExtensionCount = std::uint32_t(extensions.size());
 			const auto result = vkCreateDevice(physical, &info, nullptr, &device);
@@ -98,6 +104,8 @@ namespace labut2::detail
 			std::print(stderr, "[Vulkan] Ray query device failed ({}). Retrying without ray queries.\n", to_string(result));
 			rayQueries = false;
 			vk12.pNext = nullptr;
+			vk12.shaderSampledImageArrayNonUniformIndexing = VK_FALSE;
+			vk12.runtimeDescriptorArray = VK_FALSE;
 			vk12.bufferDeviceAddress = dlssBufferDeviceAddress;
 			vk13.maintenance4 = VK_FALSE;
 		}

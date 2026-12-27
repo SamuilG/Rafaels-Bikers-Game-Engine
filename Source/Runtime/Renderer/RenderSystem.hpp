@@ -351,6 +351,7 @@ namespace engine {
         }
         void ResetTemporalHistory() {
             mTemporalAa.ResetHistory();
+            mRayReflections.ResetHistory();
             for (auto& temporal : mPortalTemporal) temporal.ResetHistory();
             mBloom.ResetHistory();
         }
@@ -2118,7 +2119,8 @@ namespace engine {
                 RayReflections::Inputs targets{};
                 if (requestReflections && rayQueryActive) {
                     targets = {{mDepthBuffer.image, mDepthBuffer.view}, {mNormalImage.image, mNormalImage.view},
-                        mDeferred.Albedo(), mDeferred.EmissiveMetallic(), mDeferred.Material(), ddgiActive ? &mDdgi : nullptr};
+                        mDeferred.Albedo(), mDeferred.EmissiveMetallic(), mDeferred.Material(), ddgiActive ? &mDdgi : nullptr,
+                        mModelTextureViews, mDefaultSampler.handle, mDefaultGrayView.handle};
                 }
                 reflectionsActive = mRayReflections.Prepare(mWindow, mAllocator, mFrameIndex, mCmdBuffers.size(),
                     requestReflections && rayQueryActive ? &mRayQueryScene : nullptr, reflections, mSceneLayout.handle,
@@ -2372,6 +2374,7 @@ namespace engine {
                 probeMarkers != mDdgiMarkerMode || nearGrid != mDdgiHadNearGrid ||
                 probeView != mDdgiView || skyTakeover != mHadDeferredSky) {
                 mTemporalAa.ResetHistory();
+                mRayReflections.ResetHistory();
                 mLastReflections = reflectionState;
                 mDdgiWasActive = ddgiActive;
                 mDdgiView = probeView;
@@ -2580,6 +2583,11 @@ namespace engine {
                 configuration.Add(reflectionState.mode); configuration.Add(reflectionState.halfResolution);
                 configuration.Add(reflectionState.maxRoughness); configuration.Add(reflectionState.maxDistance);
                 configuration.Add(reflectionState.strength); configuration.Add(reflectionState.debug);
+                configuration.Add(reflectionState.technique); configuration.Add(reflectionState.material);
+                configuration.Add(reflectionState.normalMaps); configuration.Add(reflectionState.alphaTest);
+                configuration.Add(reflectionState.temporal); configuration.Add(reflectionState.spatial);
+                configuration.Add(reflectionState.historyFrames); configuration.Add(reflectionState.hybridSteps);
+                configuration.Add(reflectionState.mirrorRoughness); configuration.Add(reflectionState.spatialStrength);
                 configuration.Add(aoMode);
                 configuration.Add(aoParameters);
                 configuration.Add(restrictedPlayerView);
@@ -3084,6 +3092,7 @@ namespace engine {
 
             mModelFrameSubmissions[mFrameIndex] = ++mLastModelSubmission;
             if (motionEnabled) mTemporalAa.Submitted();
+            if (reflectionsActive) mRayReflections.Submitted();
             for (size_t i = 0; i < mPortalTemporal.size(); ++i) if (portalTemporalEnabled[i]) mPortalTemporal[i].Submitted();
             mGpuTimer.Submitted(static_cast<uint32_t>(mFrameIndex));
             if (frameGraph) mPassTimer.Submitted(static_cast<uint32_t>(mFrameIndex));
@@ -4338,7 +4347,7 @@ namespace engine {
             mMeshTexCoords[meshIdx] = batch.UploadBuffer(mesh.texcoords.data(),
                 mesh.texcoords.size() * sizeof(glm::vec2), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rayUsage);
             mMeshNormals[meshIdx] = batch.UploadBuffer(mesh.normals.data(),
-                mesh.normals.size() * sizeof(glm::vec3), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+                mesh.normals.size() * sizeof(glm::vec3), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rayUsage);
             mMeshIndices[meshIdx] = batch.UploadBuffer(mesh.indices.data(),
                 mesh.indices.size() * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT | rayUsage);
             if (rayUsage) RegisterRayQueryGeometry({&meshIdx, 1});

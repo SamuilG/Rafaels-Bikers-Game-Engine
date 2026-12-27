@@ -23,6 +23,7 @@ public:
         switch (format) {
         case VK_FORMAT_R16_SFLOAT: text = "R16F"; bytes = 2; break;
         case VK_FORMAT_R16G16B16A16_SFLOAT: text = "RGBA16F"; bytes = 8; break;
+        case VK_FORMAT_R32G32_UINT: text = "RG32UI"; bytes = 8; break;
         case VK_FORMAT_R16G16_SFLOAT: text = "RG16F"; bytes = 4; break;
         case VK_FORMAT_R32G32_SFLOAT: text = "RG32F"; bytes = 8; break;
         case VK_FORMAT_D32_SFLOAT: text = "D32F"; bytes = 4; break;

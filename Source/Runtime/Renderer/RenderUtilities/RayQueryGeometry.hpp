@@ -14,6 +14,7 @@ struct RayQueryGeometry {
     std::uint32_t vertexCount = 0;
     std::uint32_t indexCount = 0;
     VkDeviceAddress texcoords = 0; // Zero if the UV stream is incomplete.
+    VkDeviceAddress normals = 0;   // Packed float3s, optional for reflection hits.
 };
 
 } // namespace engine

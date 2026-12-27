@@ -105,6 +105,13 @@ static void ValidateDocuments() {
     bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["maxDistance"] = 501; }, "accepted high reflection distance");
     bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["strength"] = -0.01; }, "accepted negative reflection strength");
     bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["strength"] = 2.01; }, "accepted excessive reflection strength");
+    bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["technique"] = 3; }, "accepted unknown RT technique");
+    bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["material"] = -1; }, "accepted unknown RT texture quality");
+    bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["temporal"] = 1; }, "accepted numeric RT temporal flag");
+    bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["historyFrames"] = 33; }, "accepted excessive RT history");
+    bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["hybridSteps"] = 15; }, "accepted invalid hybrid steps");
+    bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["mirrorRoughness"] = 0.26; }, "accepted invalid mirror cutoff");
+    bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["spatialStrength"] = -0.1; }, "accepted negative RT filter");
     bad([](Json& j) { j[kSceneRenderSettings]["ambientOcclusionMode"] = 2; }, "accepted an unknown AO mode");
     bad([](Json& j) { j[kSceneRenderSettings]["ssaoRadius"] = 0; }, "accepted an out-of-range SSAO radius");
     bad([](Json& j) { j[kSceneRenderSettings]["ssaoPower"] = 0.5; }, "accepted an out-of-range SSAO power");
@@ -216,6 +223,18 @@ static void ValidateDocuments() {
     Require(legacySettings->reflections == ReflectionSettings{} && legacySettings->reflections.mode == ReflectionMode::Ssr &&
         !SerializeRenderSettings(*legacySettings).contains("reflections"), "legacy scene lost default SSR");
     const auto hybrid = DeserializeRenderSettings({{"ssrEnabled", false}, {"reflections", {{"mode", 1}, {"debug", 2}}}});
+    Require(hybrid.reflections.technique == ReflectionTechnique::Legacy &&
+        !SerializeRenderSettings(hybrid).at("reflections").contains("technique"), "legacy hybrid settings were migrated silently");
+    for (int technique : {1, 2}) {
+        const auto quality = DeserializeRenderSettings({{"reflections", {{"mode", 1}, {"technique", technique},
+            {"material", 3}, {"normalMaps", false}, {"alphaTest", true}, {"temporal", false}, {"spatial", false},
+            {"historyFrames", 32}, {"hybridSteps", 16}, {"mirrorRoughness", .25f}, {"spatialStrength", .2f}}}});
+        auto debug = quality;
+        debug.reflections.debug = ReflectionDebug::Rejection;
+        Require(quality.reflections.material == ReflectionMaterial::Native && quality.reflections.alphaTest &&
+            !quality.reflections.normalMaps && quality.reflections.historyFrames == 32 &&
+            DeserializeRenderSettings(SerializeRenderSettings(debug)) == quality, "RT quality roundtrip or diagnostic leak");
+    }
     Require(!hybrid.ssrEnabled && hybrid.reflections == ReflectionSettings{.mode = ReflectionMode::Hybrid} &&
         DeserializeRenderSettings(SerializeRenderSettings(hybrid)) == hybrid,
         "partial reflection settings lost the master switch or restored a transient view");

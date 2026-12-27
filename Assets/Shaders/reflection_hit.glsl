@@ -32,7 +32,15 @@ bool reflectionOccluded(vec3 point, vec3 n, vec3 dir, float distanceToLight) {
     return rayQueryGetIntersectionTypeEXT(shadow, true) != gl_RayQueryCommittedIntersectionNoneEXT;
 }
 
-vec3 reflectionHit(uint id, uint prim, vec2 bary, mat4x3 transform, vec3 point, vec3 viewDir) {
+#ifdef REFLECTION_QUALITY
+#include "reflection_surface.glsl"
+#endif
+
+vec3 reflectionHit(uint id, uint prim, vec2 bary, mat4x3 transform, vec3 point, vec3 viewDir
+#ifdef REFLECTION_QUALITY
+                   , mat3 normalMatrix, float footprint
+#endif
+                   ) {
     ReflectionMesh mesh = reflectionMeshes[id];
     ReflectionIndices indices = ReflectionIndices(mesh.indices);
     ReflectionPositions positions = ReflectionPositions(mesh.positions);
@@ -47,10 +55,19 @@ vec3 reflectionHit(uint id, uint prim, vec2 bary, mat4x3 transform, vec3 point, 
     if (dot(n, viewDir) < 0.0) n = -n;
 
     vec4 base, glow;
+#ifdef REFLECTION_QUALITY
+    vec3 geometricNormal = n;
+    readReflectionSurface(id, tri, vec3(1.0 - bary.x - bary.y, bary), normalMatrix, ab, ac, footprint, n, base, glow);
+    if (dot(n, viewDir) <= 0.0) n = geometricNormal;
+    vec4 dielectric = ddgiMaterials[id].dielectric;
+#else
     readRayMaterial(id, tri, vec3(1.0 - bary.x - bary.y, bary), base, glow);
+    vec3 geometricNormal = n;
+    vec4 dielectric = vec4(vec3(PBR_DEFAULT_F0), 1.0);
+#endif
     float roughness = clamp(glow.a, 0.02, 1.0);
     float metal = base.a;
-    vec4 f = pbrFresnelTerms(base.rgb, metal, vec4(vec3(PBR_DEFAULT_F0), 1.0));
+    vec4 f = pbrFresnelTerms(base.rgb, metal, dielectric);
     float nv = clamp(dot(n, viewDir), 0.0001, 1.0);
     vec2 dfg = textureLod(uBrdfLut, vec2(nv, roughness), 0.0).rg;
     vec3 compensation = pbrEnergyCompensation(f.rgb, dfg);
@@ -94,7 +111,7 @@ vec3 reflectionHit(uint id, uint prim, vec2 bary, mat4x3 transform, vec3 point, 
         }
         if (gain <= 0.0) continue;
         if (i == 0u) {
-            if (reflectionOccluded(point, n, l, directional ? 5000.0 : d)) continue;
+            if (reflectionOccluded(point, geometricNormal, l, directional ? 5000.0 : d)) continue;
             if (directional && uScene.atmosphere.sun.w > 0.0)
                 gain *= cloudSunVisibility(uScene.atmosphere, point);
         }

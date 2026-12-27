@@ -5,6 +5,12 @@ struct DdgiMaterial {
     uvec2 texcoords;
     uint firstTexel;
     float roughness;
+#ifdef REFLECTION_QUALITY
+    uvec2 normals;
+    float normalScale, alphaCutoff;
+    uvec4 maps;
+    vec4 dielectric;
+#endif
 };
 
 #ifndef DDGI_MATERIAL_SET

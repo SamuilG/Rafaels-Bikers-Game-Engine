@@ -2253,6 +2253,17 @@ void record_commands(
 	const bool lightingSource = deferred && aComposition && (aGi || aDdgi) && !reflectionDebug &&
 		!(aGi && aGi->settings.DebugOnly()) && !(aDdgi && aDdgi->IndirectOnly());
 	const bool afterGi = lightingSource && graphSsrDraw;
+	// Reuse an existing TAA, DLSS or screen-GI velocity pass. Reflections
+	// alone never schedule another geometry draw just to produce velocity.
+	const bool reflectionMotion = aReflections && aReflections->UsesMotion() &&
+		deferred && aComposition && motion && aAntiAliasing && aAntiAliasing->geometry;
+	const bool earlyMotion = reflectionMotion && !afterGi;
+	if (earlyMotion) {
+		depthRead(aDepthAttach, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+		motion->RecordMotion(aCmdBuff, aAntiAliasing->slot, *aAntiAliasing->geometry,
+			aDepthAttach.image, aFrameGraph, "", &motionRecording);
+		depthRead(aDepthAttach, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+	}
 	const auto recordReflections = [&](VkImage source) {
 		if (runScreenPass) {
 			const auto screen = hybrid ? aReflections->ScreenTarget(graph) : aSsrOutput;
@@ -2289,8 +2300,10 @@ void record_commands(
 				}
 				// Hybrid stores raw screen radiance and geometric confidence. Its
 				// resolve applies the material response once after selecting the source.
-				const float ssrParams[4] = {0.05f, 128.0f, 0.3f, hybrid ? -100.0f : 100.0f};
-				vkCmdPushConstants(aCmdBuff, reflectionLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float) * 4, ssrParams);
+				const auto ssrParams = hybrid ? aReflections->ScreenParameters()
+					: std::array<float, 6>{0.05f, 128.f, 0.3f, 100.f, 0.45f, 1.f};
+				vkCmdPushConstants(aCmdBuff, reflectionLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+					deferred ? sizeof(ssrParams) : 4 * sizeof(float), ssrParams.data());
 				vkCmdSetViewport(aCmdBuff, 0, 1, &vp);
 				vkCmdSetScissor(aCmdBuff, 0, 1, &scissor);
 				vkCmdDraw(aCmdBuff, 3, 1, 0, 0);
@@ -2300,8 +2313,12 @@ void record_commands(
 				VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
 				VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, range);
 		}
-		if (aReflections)
-			aReflections->Record(aCmdBuff, aSceneDescriptors, aSceneUniform.projCam, aSsrOutput, graph);
+		if (aReflections) {
+			const ImageAndView velocity = reflectionMotion
+				? ImageAndView{motion->Motion().image, motion->Motion().view} : ImageAndView{};
+			aReflections->Record(aCmdBuff, aSceneDescriptors, aSceneUniform.projCam,
+				glm::vec3(aSceneUniform.cameraPos), velocity, aSsrOutput, graph);
+		}
 	};
 	if (!afterGi) recordReflections(aOffscreenColor.image);
     if (reflectionDebug || aSceneUniform.renderMode == engine::view_mode::SSR) {
@@ -2468,13 +2485,13 @@ void record_commands(
     const bool temporalActive = aAntiAliasing && aAntiAliasing->temporal && aAntiAliasing->geometry;
     if (deferred && aComposition) {
         VkImageLayout depthLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        if (aGi || aDlssTemporal) {
+        if ((aGi || aDlssTemporal || reflectionMotion) && !earlyMotion) {
             depthRead(aDepthAttach, depthLayout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
             depthLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
             motion->RecordMotion(aCmdBuff, aAntiAliasing->slot, *aAntiAliasing->geometry,
                 aDepthAttach.image, aFrameGraph, "", &motionRecording);
         }
-        if (aDdgi && depthLayout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) {
+        if ((aDdgi || aGi || aDlssTemporal) && depthLayout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) {
             depthRead(aDepthAttach, depthLayout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
             depthLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
         }
@@ -2496,7 +2513,7 @@ void record_commands(
         if (temporalActive)
             aAntiAliasing->temporal->Resolve(aCmdBuff, aAntiAliasing->slot, aOffscreenColor.image,
                 *aAntiAliasing->geometry, aDepthAttach.image, aFrameGraph, aComposition->Reactive(0).image, true, "",
-                aGi != nullptr, &motionRecording);
+                aGi != nullptr || reflectionMotion, &motionRecording);
         lut::image_barrier(aCmdBuff, aOffscreenColor.image, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
             VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, range);

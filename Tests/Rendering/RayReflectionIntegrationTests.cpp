@@ -1,4 +1,7 @@
 #include "Applications/ApplicationPaths.hpp"
+#include "Projects/Bikers/BikersProject.hpp"
+#include "Runtime/Core/Application.hpp"
+#include "Runtime/AudioSystem/AudioSystem.hpp"
 #include "Runtime/Project/ProjectDescriptor.hpp"
 #include "Runtime/Project/SceneDocument.hpp"
 #include "Runtime/Renderer/RenderSystem.hpp"
@@ -74,6 +77,8 @@ static double MeanDelta(const Capture& a, const Capture& b) {
 
 namespace engine {
 struct RayQueryTestAccess {
+    static RendererStateView& State(RenderSystem& renderer) { return *renderer.mState; }
+    static SceneManager& Scene(RenderSystem& renderer) { return *renderer.mSceneManager; }
     // Buffer diagnostics bypass the HDR composite. Read the final viewport
     // in every mode and opt only this test's image into transfer source use.
     static void EnableCapture(RenderSystem& renderer) {
@@ -87,12 +92,12 @@ struct RayQueryTestAccess {
         vkUpdateDescriptorSets(renderer.mWindow.device, 1, &write, 0, nullptr);
     }
 
-    static Capture Read(RenderSystem& renderer, const fs::path& path) {
+    static Capture Read(RenderSystem& renderer, const fs::path& path, VkExtent2D expected = {1280,720}) {
         const auto& window = renderer.mWindow;
         const auto& allocator = renderer.mAllocator;
         const auto size = renderer.mSceneOutputExtent;
         const auto image = renderer.mFinalScene.image;
-        Require(size.width == 1280 && size.height == 720, "Unexpected reflection benchmark extent");
+        Require(size.width == expected.width && size.height == expected.height, "Unexpected reflection benchmark extent");
         std::vector<uint8_t> pixels(size_t(size.width) * size.height * 4);
         const size_t bytes = pixels.size();
         auto dst = lut::create_buffer(allocator, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
@@ -139,6 +144,7 @@ struct RayQueryTestAccess {
             const size_t i = 3 * ((size.height/2 + y) * size.width + size.width/2 + x);
             frame.center += glm::dvec3(frame.rgb[i], frame.rgb[i+1], frame.rgb[i+2]) / 1024.0;
         }
+        if (path.empty()) return frame;
         std::ofstream file(path, std::ios::binary);
         const auto write = [](void* user, void* data, int length) {
             static_cast<std::ofstream*>(user)->write(static_cast<const char*>(data), length);
@@ -154,7 +160,7 @@ struct RayQueryTestAccess {
     struct Targets { flecs::entity mirror, card; };
 
     static Targets AddTargets(RenderSystem& renderer, SceneManager& scene, const glm::mat4& camera,
-                              const std::string& name) {
+                              const std::string& name, bool chart = false) {
         EngineModel model;
         model.materials.resize(3);
         model.meshes.resize(3);
@@ -179,6 +185,23 @@ struct RayQueryTestAccess {
         };
         quad(0, 1);
         quad(2, -1);
+        if (chart) {
+            // One texel block per square is just below the Nyquist limit of
+            // the old 16x16 proxy. The center also contains an alpha cutout.
+            EngineTexture tex;
+            tex.width = tex.height = 256;
+            tex.space = ETextureSpace::srgb;
+            for (int y = 0; y < 256; ++y) for (int x = 0; x < 256; ++x) {
+                const bool bright = ((x / 8) ^ (y / 16)) & 1;
+                const bool hole = std::abs(x-128) < 24 && std::abs(y-128) < 52;
+                tex.pixels.insert(tex.pixels.end(), {uint8_t(bright ? 245 : 52), uint8_t(bright ? 150 : 65),
+                    uint8_t(bright ? 38 : 236), uint8_t(hole ? 0 : 255)});
+            }
+            model.textures.push_back(std::move(tex));
+            auto& m = model.materials[2];
+            m.emissiveTexture = m.baseColorTexture = m.alphaMaskTexture = 0;
+            m.emissiveFactor = glm::vec4(1);
+        }
         auto& sphere = model.meshes[1];
         constexpr uint32_t rows = 24, cols = 48;
         for (uint32_t y = 0; y <= rows; ++y) for (uint32_t x = 0; x <= cols; ++x) {
@@ -221,27 +244,41 @@ static bool HasPass(const FrameGraph& graph, const char* name) {
     return std::any_of(graph.passes.begin(), graph.passes.end(), [&](const auto& p) { return p.name == name; });
 }
 
-static void Measure(const FrameGraph& graph, const fs::path& output, const std::string& label, auto& tick) {
-    std::ofstream csv(output/(label+"-timings.csv"));
-    csv << "frame,ssr_ms,trace_ms,resolve_ms,gi_correction_ms,total_ms\n";
-    auto previous = graph.frame;
-    std::vector<double> times;
-    for (int i = 0; i < 72 && times.size() < 32; ++i) {
-        tick();
-        if (graph.frame == previous || graph.timingState != FrameGraph::TimingState::Ready) continue;
-        previous = graph.frame;
-        double ssr = 0, trace = 0, resolve = 0, correction = 0;
+struct ReflectionTimings {
+    double ssr{}, trace{}, filter{}, resolve{}, correction{}, builds{};
+    explicit ReflectionTimings(const FrameGraph& graph) {
         for (const auto& pass : graph.passes) {
             const auto t = pass.gpu.milliseconds.value_or(0);
             if (pass.name == "SSR" || pass.name.starts_with("SSR depth hierarchy")) ssr += t;
             if (pass.name == "RT reflections trace") trace += t;
+            if (pass.name == "RT reflections filter" || pass.name == "RT reflections spatial") filter += t;
             if (pass.name == "RT reflections resolve") resolve += t;
             if (pass.name == "GI reflection correction") correction += t;
+            if (pass.name.starts_with("Ray Query build")) builds += t;
         }
-        const double total = ssr + trace + resolve + correction;
-        if (total <= 0) continue;
-        times.push_back(total);
-        csv << previous << ',' << ssr << ',' << trace << ',' << resolve << ',' << correction << ',' << total << '\n';
+    }
+    double Total() const { return ssr + trace + filter + resolve + correction; }
+    void Write(std::ostream& out) const {
+        out << ssr << ',' << trace << ',' << filter << ',' << resolve << ',' << correction << ',' << Total();
+    }
+};
+
+static void Measure(const FrameGraph& graph, const fs::path& output, const std::string& label, auto& tick,
+                    unsigned samples = 32) {
+    std::ofstream csv(output/(label+"-timings.csv"));
+    csv << "frame,ssr_ms,trace_ms,filter_ms,resolve_ms,gi_correction_ms,total_ms,as_ms,frame_ms\n";
+    auto previous = graph.frame;
+    std::vector<double> times;
+    for (unsigned i = 0; i < samples * 2 + 8 && times.size() < samples; ++i) {
+        tick();
+        if (graph.frame == previous || graph.timingState != FrameGraph::TimingState::Ready) continue;
+        previous = graph.frame;
+        const ReflectionTimings t(graph);
+        if (t.Total() <= 0) continue;
+        times.push_back(t.Total());
+        csv << previous << ',';
+        t.Write(csv);
+        csv << ',' << t.builds << ',' << graph.gpu.milliseconds.value_or(0) << '\n';
     }
     if (times.empty()) {
         std::cout << "GPU timestamps unavailable" << std::endl;
@@ -328,6 +365,13 @@ static void CheckIndirectMetal(SceneManager& scene, UserState& state, const glm:
     Require(glm::length(capture("metal-offscreen-ssr").center) < 5, "Offscreen card leaks into SSR");
     check("metal-offscreen-hybrid", ReflectionMode::Hybrid, false);
     check("metal-offscreen-rt", ReflectionMode::RayTraced, false);
+    for (auto [technique, name] : {std::pair{ReflectionTechnique::Stable, "stable"},
+            {ReflectionTechnique::Ggx, "ggx"}}) {
+        rt.technique = technique;
+        check(std::string(name)+"-metal-offscreen-hybrid", ReflectionMode::Hybrid, false);
+        check(std::string(name)+"-metal-offscreen-rt", ReflectionMode::RayTraced, false);
+    }
+    rt.technique = ReflectionTechnique::Legacy;
 
     // A real dark hit must still occlude the sky. With a nonzero environment
     // the same mirror should revert to IBL only when the ray actually misses.
@@ -336,13 +380,18 @@ static void CheckIndirectMetal(SceneManager& scene, UserState& state, const glm:
     for (auto mode : {ReflectionMode::Hybrid, ReflectionMode::RayTraced}) {
         rt.mode = mode;
         const std::string label = mode == ReflectionMode::Hybrid ? "black-hybrid" : "black-rt";
-        const auto black = capture(label);
-        rt.maxDistance = 1.f;
-        const auto miss = capture(label+"-miss");
-        rt.maxDistance = 40.f;
-        Require(glm::length(black.center) < 5 && glm::length(miss.center) > 25,
-            "A dark ray hit was treated as a miss or the miss lost specular IBL");
+        for (auto [technique, suffix] : {std::pair{ReflectionTechnique::Legacy, ""},
+                {ReflectionTechnique::Stable, "-stable"}, {ReflectionTechnique::Ggx, "-ggx"}}) {
+            rt.technique = technique;
+            const auto black = capture(label+suffix);
+            rt.maxDistance = 1.f;
+            const auto miss = capture(label+suffix+"-miss");
+            rt.maxDistance = 40.f;
+            Require(glm::length(black.center) < 5 && glm::length(miss.center) > 25,
+                "A dark ray hit was treated as a miss or the miss lost specular IBL");
+        }
     }
+    rt.technique = ReflectionTechnique::Legacy;
     render.environment.specularIntensity = 0.f;
     setSurface(card, {.85f,.45f,.12f}, 0.f);
 
@@ -371,6 +420,11 @@ static void CheckIndirectMetal(SceneManager& scene, UserState& state, const glm:
     };
     for (int i=0; i<40; ++i) tick();
     bounce("bounce-offscreen-rt", ReflectionMode::RayTraced);
+    rt.technique = ReflectionTechnique::Stable;
+    bounce("stable-bounce-offscreen-rt", ReflectionMode::RayTraced);
+    rt.technique = ReflectionTechnique::Ggx;
+    bounce("ggx-bounce-offscreen-rt", ReflectionMode::RayTraced);
+    rt.technique = ReflectionTechnique::Legacy;
     pose(mirror, {0,0,-1.6f}, 60, {.95f,.85f,1});
     pose(card, {0,-1.1f,-2.235f}, 90, {.9f,.72f,1});
     for (int i=0; i<40; ++i) tick();
@@ -391,6 +445,9 @@ static void CheckScene(RenderSystem& renderer, SceneManager& scene, UserState& s
     render.volumetricLighting.enabled = render.eyeAdaptation.enabled = render.bloomEnabled = false;
     render.bloomExposure = 1.f;
     render.environment.ignoreSceneOverride = render.iblEnabled = true;
+    // These fixtures require a lit control and advance zero simulation time.
+    // Color Room's animated sky can otherwise stay at midnight indefinitely.
+    render.environment.atmosphere.enabled = false;
     render.environment.specularIntensity = .12f;
     render.ssaoEnabled = render.ssgi.enabled = render.ddgi.enabled = false;
     render.ssrEnabled = true;
@@ -419,6 +476,8 @@ static void CheckScene(RenderSystem& renderer, SceneManager& scene, UserState& s
         if (active != stats.active) std::cerr << name << " " << stats.message << std::endl;
         Require(stats.active == active && HasPass(graph, "RT reflections trace") == active &&
             HasPass(graph, "RT reflections resolve") == active, "Unexpected RT reflection pass selection");
+        Require(HasPass(graph, "RT reflections filter") == (active && rt.technique != ReflectionTechnique::Legacy),
+            "Unexpected reflection history pass");
         Require(HasPass(graph, "SSR") == (render.ssrEnabled && (!active || rt.mode == ReflectionMode::Hybrid)),
             "Independent RT must skip SSR while hybrid and fallback modes keep it");
         Require(state.capabilities.rayQuery.active == (active || state.capabilities.ddgi.active) &&
@@ -483,6 +542,10 @@ static void CheckScene(RenderSystem& renderer, SceneManager& scene, UserState& s
     if (!hardware) {
         rt.debug = ReflectionDebug::Source;
         Require(MeanDelta(ssr, capture("no-device-debug")) < .5, "Inactive diagnostic replaced SSR fallback");
+        rt.technique = ReflectionTechnique::Ggx;
+        rt.debug = ReflectionDebug::Rejection;
+        Require(MeanDelta(ssr, capture("no-device-ggx")) < .5 && !stats.filterBytes,
+            "GGX fallback allocated history or replaced SSR");
         Require(MeanDelta(ssr, hybrid) < .5 && MeanDelta(ssr, half) < .5, "Fallback changed the mirror");
         std::cout << "PASS " << id << " SSR fallback" << std::endl;
         return;
@@ -501,6 +564,35 @@ static void CheckScene(RenderSystem& renderer, SceneManager& scene, UserState& s
         "Stale reflected emission after the blue edit");
     Require(glm::length(half.center - full.center) < 12, "Half resolution changed mirror radiance");
 
+    for (auto technique : {ReflectionTechnique::Stable, ReflectionTechnique::Ggx}) {
+        const std::string name = technique == ReflectionTechnique::Stable ? "stable" : "ggx";
+        rt.technique = technique;
+        rt.halfResolution = true;
+        rt.mode = ReflectionMode::RayTraced;
+        const auto glossy = capture(name + "-blue", true);
+        Require(glossy.center.b > glossy.center.r + 40, "Filtered mirror lost an offscreen source");
+        std::cout << name << " textures=" << stats.textureCount << " indexed=" << stats.textured
+            << " filter_bytes=" << stats.filterBytes << std::endl;
+        rt.debug = ReflectionDebug::Rejection;
+        const auto history = capture(name + "-reuse");
+        Require(history.center.g > history.center.r + 40, "Static mirror did not accumulate reflection history");
+        rt.temporal = false;
+        Require(capture(name + "-no-history").center.r > 100, "Disabled temporal filter reused history");
+        Require(stats.filterBytes == 640 * 360 * 24, "Disabled temporal filter kept the extra history pair");
+        rt.temporal = true;
+        rt.debug = ReflectionDebug::Off;
+        rt.mode = ReflectionMode::Hybrid;
+        rt.halfResolution = false;
+        rt.material = ReflectionMaterial::Proxy;
+        Require(capture(name + "-full-proxy").center.b > 50 && !stats.textured, "Proxy path lost a reflected hit");
+        Require(stats.filterBytes == 1280 * 720 * 40, "Unexpected full-resolution filter allocation");
+        rt.material = ReflectionMaterial::Balanced;
+        render.ddgi.enabled = true;
+        Require(capture(name + "-ddgi").center.b > 50 && state.capabilities.ddgi.active, "Filtered DDGI reflection missing");
+        render.ddgi.enabled = false;
+    }
+    rt = {};
+    rt.halfResolution = false;
     rt.mode = ReflectionMode::Hybrid;
     rt.debug = ReflectionDebug::Source;
     auto source = capture("source");
@@ -600,12 +692,20 @@ static void CheckScene(RenderSystem& renderer, SceneManager& scene, UserState& s
     std::cout << "PASS " << id << " SSR, hybrid, ray reflections, GI and controls" << std::endl;
 }
 
+#include "ReflectionQualityTests.inl"
+
 int main(int argc, char** argv) try {
     const auto args = apps::CommandLinePaths(argc, argv);
     const auto output = fs::absolute(args.at(1));
     const bool hardware = args.at(2) == "hardware";
     CheckHitMaterials();
     apps::UseRepositoryAssets(args.front());
+    if (args.at(2) == "bikers") return CheckBikersQuality(output, LiveMode::GgxHybrid);
+    if (args.at(2) == "bikers-fast") return CheckBikersQuality(output, LiveMode::GgxFast);
+    if (args.at(2) == "bikers-rt") return CheckBikersQuality(output, LiveMode::GgxRt);
+    if (args.at(2) == "bikers-legacy") return CheckBikersQuality(output, LiveMode::LegacyHybrid);
+    if (args.at(2) == "sponza") return CheckSponzaQuality(output);
+    if (args.at(2) == "chart") return CheckSponzaQuality(output, true);
     const auto project = ProjectDescriptor::Load("Projects/Sponza/Sponza.steerproj");
     Require(project.scenes.at(0).id == "main" && project.scenes.at(2).id == "color-room",
         "Expected Sponza levels 1 and 3");

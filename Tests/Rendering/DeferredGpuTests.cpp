@@ -2063,7 +2063,7 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
     auto materialLayout = TestSetLayout(device, {0, 2, 3});
     auto traceLayout = TestSetLayout(device, {0, 1, 2, 4});
     const VkDescriptorSetLayout traceLayouts[]{sceneLayout.handle, materialLayout.handle, traceLayout.handle};
-    const VkPushConstantRange reflectionPush{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4 * sizeof(float)};
+    const VkPushConstantRange reflectionPush{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 6 * sizeof(float)};
     VkPipelineLayoutCreateInfo reflectionLayoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     reflectionLayoutInfo.setLayoutCount = 3;
     reflectionLayoutInfo.pSetLayouts = traceLayouts;
@@ -2097,7 +2097,7 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
     bindImage(reflectionSets[2], 2, normal);
     auto reflections = gpu.Pipeline(reflectionLayout, false, false, false, false, false, false, false,
         "ssr_deferred.frag.spv");
-    std::array<float, 4> traceParameters{.05f, 128.f, .3f, 100.f};
+    std::array<float, 6> traceParameters{.05f, 128.f, .3f, 100.f, .45f, 1.f};
     const auto renderReflectionsAt = [&](bool useIbl, const Image& hierarchy, uint32_t extent, const Image& output) {
         bindImage(reflectionSets[2], 4, hierarchy);
         Scene uniform;
@@ -2246,7 +2246,7 @@ void TestSsgi(Gpu& gpu, const Pixel& skyLitWall) {
     // strip and stops before the back wall (view depth 7). The strip and
     // back wall have the same normal, so only depth reveals the gap.
     if (depthSamplerInfo.minFilter == VK_FILTER_LINEAR) {
-        traceParameters = {.05f, 30.f, .3f, -100.f};
+        traceParameters = {.05f, 30.f, .3f, -100.f, .45f, 1.f};
         const glm::mat3 toWorld = glm::transpose(glm::mat3(view));
         const auto sideNormal = toWorld * glm::vec3(-1,0,0);
         const auto frontNormal = toWorld * glm::vec3(0,0,1);
