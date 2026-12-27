@@ -26,6 +26,9 @@ layout(std140, set = DDGI_PROBE_SET, binding = 6) uniform DdgiFrame {
     vec4 sky;          // takeover fraction, intensity, source clamp, scene trace distance
     vec4 eye;          // camera position, receiver view bias in probe cells
     AtmosphereData atmosphere;
+    uvec2 cutouts;
+    uint skinMask;     // Bits 1/3/5 for animated primary/solid/masked, 8..31 first skinned instance.
+    float skinResponse;
 } grid;
 
 // The sign of the checked placement revision identifies dormant probes.
@@ -73,6 +76,9 @@ vec3 probeSpacing(uint id) { return levelSpacing(fineProbe(id)); }
 const uint DDGI_CHECK = 1u << 23u;
 const uint DDGI_LOCAL = 1u << 24u;
 const uint DDGI_PRIORITY = 1u << 25u;
+const uint DDGI_SKIN = 1u << 26u;
+const uint DDGI_SKIN_SURFACE = 1u << 27u;
+const uint DDGI_RIGID = 1u << 28u;
 bool localSchedule() { return grid.work.y == 0u; }
 uint updateTask(uint slot) {
     return grid.workList[slot >> 2u][slot & 3u];

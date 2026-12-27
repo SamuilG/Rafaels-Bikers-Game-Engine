@@ -131,7 +131,11 @@ Changing the environment rotation, radiance clamp or geometry wakes the grid.
 | Probes (XYZ) | 16 × 8 × 12 | Dimensions per grid. Each probe stores 64 directional texels, 1.5 KiB total. |
 | Rays per probe | 64 | Uniform sphere samples per update. Secondary shadow rays depend on visible lights. |
 | Update Budget | 256 | Upper bound on scheduled probes across both layers, shared by local work and the ordinary sweep. |
-| Probe scheduling | Round robin | Local priority refreshes cells near changed rigid geometry earlier. Both paths keep the current lighting when switching. |
+| Probe scheduling | Round robin | Local priority refreshes cells near changed rigid geometry and participating characters earlier. Both paths keep the current lighting when switching. |
+| Skinned indirect occlusion | Off | Include eligible animated casters when testing light visibility at a probe hit and sampling compact emitters. |
+| Character bounce and sky | Off | Also intersect animated surfaces with primary lighting rays. Character sky occlusion needs DDGI sky mode. |
+| Pose radius | 1.25 | Expand the previous and current pose bounds by 0.5–4 cells. Local priority shares its existing budget with rigid objects. |
+| Pose response | 0.65 | Additional radiance history rejection from 0 to 1 for a changed pose. Requires Fast response. |
 | Local budget share | 0.25 | Fraction of each layer's budget reserved for local work, from 0.05 to 0.75. Unused slots return to the ordinary sweep. |
 | Local radius | 1.50 | Extra lighting coverage around each old and new bound, from 1 to 4 probe spacings on each axis. |
 | Show local updates | Off | Magenta marks priority visits and green marks affected probes reached by the ordinary sweep. A white rim identifies the near layer. |
@@ -228,7 +232,47 @@ current CPU queue lengths, oldest wait, placement requests, cursors and CPU
 scheduling time. GPU placement rays and active rays arrive after the frame
 fence. Inactive cells can consume a slot without firing a lighting ray.
 Camera movement or rider pose alone does not enqueue rigid lighting work.
-The rider can still be visible in reflections and contact shadows.
+
+## Character lighting
+
+**Skinned indirect occlusion** requests the animated geometry directly.
+It works even with SSR only, contact shadows off and a character outside the
+camera frustum. It tests the path from a surface to a light. With this option
+alone the original primary intersection, depth moments and sky remain rigid.
+The direct sun contact mask never multiplies the diffuse probe output.
+
+Add **Character bounce and sky** to use animated hit positions, normals
+derived from the deformed triangle, original indices, UVs and per-instance
+materials. The mesh and material tables follow the same rigid prefix and
+animated suffix as the TLAS. Character emission can contribute through
+primary hits. The compact static light index excludes animated emitters.
+The legacy IBL sky remains independent. **Shared RT alpha test** applies
+the same [cutout rule](RayQuery.md#shared-rt-alpha-test) to light visibility,
+primary hits and rigid probe placement.
+
+The three animated consumers share the [ray scene](RayQuery.md), triangle
+budget and TLAS update policy. With the default 64,000 triangles the two
+sections of the Bikers rider fit together. Budget eviction removes both.
+The DDGI panel reports participating draws and the number of scheduled
+pose updates. A stationary character can have zero updates and still be
+part of the lighting solution.
+
+[Pose bounds](../Source/Runtime/Renderer/RenderUtilities/DdgiSkinning.hpp)
+cache a box for each influencing joint. Current joint transforms and the
+root yield a conservative world box without a GPU readback. Changes mark
+the old and new boxes independently, including when the caster disappears
+or the option is switched off. Endpoint processing is capped at 16,384
+cell visits per frame. The regular sweep covers any remaining cells.
+Moving bones wake the volume without moving the grid or invalidating rigid
+placement. Round robin consumes response tags in its original order.
+
+With fast response enabled, primary and secondary intersections mark
+affected rays. Each directional texel remembers whether animated hits
+covered more than 12.5% of its cosine-weighted hemisphere and exceeded one
+full-weight ray on the previous visit. This uses the sign of the raw history confidence. The filtered
+confidence remains positive. An isolated grazing sample still contributes
+light at the ordinary rate. Unaffected directions keep a longer history
+during repeated priority updates to limit visible flicker.
 
 ## Scrolling and convergence
 
@@ -314,8 +358,8 @@ trail and can temporarily reduce indirect light after large changes.
    UVs, 16 × 16 linear material samples and per-entity overrides. Direct lighting
    uses directional, point and spot lights with visibility rays. In legacy
    mode hits can also reflect diffuse IBL or emit light and misses return zero.
-   Sky mode extends the ray range to include rigid geometry outside a manual
-   grid. Misses sample the original linear sky cube before cosine convolution.
+   Sky mode extends the ray range to include rigid geometry and participating
+   animated surfaces outside a manual grid. Misses sample the original linear sky cube before cosine convolution.
    A hit receives only the remaining legacy fraction, plus any bounced sky
    from the preceding filtered probes when multi-bounce is enabled.
    Multi-bounce shading gathers irradiance divided by π from the previous
@@ -333,8 +377,8 @@ trail and can temporarily reduce indirect light after large changes.
    spatial weights. Alpha stores direct sky visibility without bounced light.
 4. **DDGI emitters** reuses the ray scratch after integration and readback.
    When the index is populated, the pass evaluates nearby emitters using
-   the current G-buffer and the full rigid ray scene, including offscreen
-   blockers. The buffer is sized for a base step of 2–6 pixels depending
+   the current G-buffer and the ray scene, including offscreen rigid blockers
+   and optionally skinned casters. The buffer uses a base step of 2–6 pixels depending
    on viewport height. Near the horizon, distant stretches of road can
    project to a single row. The pass samples every row in a narrow band,
    doubling the horizontal step there and spacing outer rows farther apart
@@ -357,14 +401,33 @@ trail and can temporarily reduce indirect light after large changes.
    near cell uses the fixed grid while its history fills in.
 
 This implementation uses up to two grids for the main Deferred viewport. Forward
-portal views, specular transport, skinned emitters and alpha cutouts are
-outside this phase. Lighting rays treat rigid surfaces as solid and two-sided.
+portal views and specular transport are outside this phase. Lighting rays
+use two-sided geometry with optional alpha testing.
 Placement assumes consistent face winding. Thin or open geometry can confuse
 the inside test. Sparse probes and small emitters can still cause light leaks
 and low-frequency variation. Rapid changes in occlusion can leave residual
 light while distance moments and multi-bounce history converge.
 
 ## Verification
+
+Run `Tests/Rendering/run-ray-reflection-integration-tests.ps1 -Phase10`
+after building Editor in Release x64. Add `-FunctionalOnly` for the shorter
+image and invariant checks. This also verifies that a stationary rider
+can sleep with the threshold saved by each level. The full suite uses
+the same 10% idle tolerance as the Phase 9 stress test and disables sleep
+for all continuously timed comparisons. Select `-Scene chart` for the offscreen blocker,
+colored bounce, sky recovery and perforated surfaces. The full suite exercises
+the same five levels as the local scheduler, including the actual Bikers rider.
+It writes image pairs, response curves and timing CSV files to
+`Intermediate/Diagnostics/ddgi-characters/`. The summary separates DDGI as
+the first animation consumer from reuse of existing animated ray geometry.
+In an animated scene the renderer persists a rigid TLAS input prefix per
+flight slot. [Instance pages](../Source/Runtime/Renderer/RenderUtilities/RayInstanceUpdates.hpp)
+track transform and mask changes across submissions. The test logs bytes
+written to the instance buffer separately from total live allocations.
+Use `-Phase10 -Scene level2 -FixedResolution 720p` or `1080p` for a separate
+Bikers replay without changing viewport size. This also works for `level1`.
+These timing-only outputs live in `fixed-720p` and `fixed-1080p` respectively.
 
 Run `Tests/Rendering/run-ray-reflection-integration-tests.ps1 -LocalDdgi`
 after a Release x64 build. Use `-Scene chart`, `-Scene sponza`, `-Scene bikers`,

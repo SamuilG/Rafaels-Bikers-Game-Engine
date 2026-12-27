@@ -104,9 +104,9 @@ void RayQueryScene::Impl::PrepareSkins(VkDevice device, const lut::Allocator& al
         data.layout = skinLayoutId;
         data.refit = input.refitTlas;
         data.parts.resize(next.size());
-        data.instances.resize(instances.size() + next.size());
+        data.skinInstances.resize(next.size());
         std::vector<MeshData> meshes;
-        meshes.reserve(data.instances.size());
+        meshes.reserve(instances.size() + next.size());
         for (const auto* batch : batches) {
             const auto& mesh = geometry[batch->meshIndex];
             meshes.push_back({mesh.positions, mesh.indices, batch->entityId, batch->materialIndex, 0});
@@ -136,12 +136,8 @@ void RayQueryScene::Impl::PrepareSkins(VkDevice device, const lut::Allocator& al
     }
 
     auto& data = *world->animated;
-    bool dirty = fresh;
-    if (!instances.empty() && (fresh || std::memcmp(data.instances.data(), instances.data(),
-            instances.size() * sizeof(instances[0])) != 0)) {
-        std::copy(instances.begin(), instances.end(), data.instances.begin());
-        dirty = true;
-    }
+    const auto changes = instanceUpdates.Since(data.uploadedSequence);
+    bool dirty = fresh || changes.size != 0;
     std::vector<glm::mat4> previous;
     for (size_t i = 0; i < next.size(); ++i) {
         const auto& draw = next[i];
@@ -149,7 +145,7 @@ void RayQueryScene::Impl::PrepareSkins(VkDevice device, const lut::Allocator& al
         auto& part = data.parts[i];
         const auto bones = input.bones.subspan(draw.boneBaseIndex, draw.boneCount);
         const auto index = static_cast<uint32_t>(instances.size() + i);
-        auto& instance = data.instances[index];
+        auto& instance = data.skinInstances[i];
         const auto transform = InstanceTransform(draw.transform);
         if (fresh || std::memcmp(&instance.transform, &transform, sizeof(transform))) {
             instance.transform = transform;
@@ -159,10 +155,12 @@ void RayQueryScene::Impl::PrepareSkins(VkDevice device, const lut::Allocator& al
         // The previous rendered pose is independent of the slot we just
         // retired. Bake the root delta into its palette once per draw.
         VkDeviceAddress oldAddress = 0;
+        bool poseChanged = skinChanged;
         if (!skinChanged) {
             const auto& last = selected[i];
             const auto old = std::span<const glm::mat4>(lastBones).subspan(last.boneBaseIndex, last.boneCount);
-            if (last.transform != draw.transform || !SamePose(bones, old)) {
+            poseChanged = last.transform != draw.transform || !SamePose(bones, old);
+            if (poseChanged && input.reflectionAttributes) {
                 oldAddress = data.previousAddress + previous.size() * sizeof(glm::mat4);
                 if (last.transform == draw.transform) {
                     previous.insert(previous.end(), old.begin(), old.end());
@@ -173,11 +171,15 @@ void RayQueryScene::Impl::PrepareSkins(VkDevice device, const lut::Allocator& al
             }
         }
         const bool deform = !SamePose(bones, part.palette);
-        if (deform || oldAddress || part.moving) {
-            build.skins.push_back({mesh.positions, mesh.normals, mesh.joints, mesh.weights,
+        // Visibility needs positions only. Retain buffer capacity so a
+        // reflection toggle cannot reallocate or invalidate the BLAS.
+        // Populate the missing streams on demand, even on a still pose.
+        if (deform || (input.reflectionAttributes && (oldAddress || part.moving || !part.attributesValid))) {
+            build.skins.push_back({mesh.positions, input.reflectionAttributes ? mesh.normals : 0, mesh.joints, mesh.weights,
                 input.palette + draw.boneBaseIndex * sizeof(glm::mat4), oldAddress, part.positions,
                 mesh.vertexCount, draw.boneCount});
             part.moving = oldAddress != 0;
+            part.attributesValid = input.reflectionAttributes;
         }
         if (deform) {
             auto job = TriangleJob(mesh, part.positions);
@@ -188,15 +190,22 @@ void RayQueryScene::Impl::PrepareSkins(VkDevice device, const lut::Allocator& al
             dirty = true;
         }
         instance.instanceCustomIndex = index;
-        const auto mask = InstanceMask(draw, materials);
-        dirty |= instance.mask != mask;
-        instance.mask = mask;
+        dirty |= UpdateMask(instance, draw, materials);
+        const auto bit = std::uint64_t{1} << i;
+        if (instance.mask & 0x08u) skinCasters |= bit;
+        if (instance.mask & 0x20u) maskedSkinCasters |= bit;
+        // Compare consecutive submissions, not the contents of the retired
+        // flight slot. A still hand can have a different pose in that slot.
+        if (poseChanged || draw.materialIndex != selected[i].materialIndex ||
+            draw.materialInstance != selected[i].materialInstance || draw.castShadow != selected[i].castShadow)
+            changedPoses |= bit;
         instance.accelerationStructureReference = part.bottom.address;
     }
     if (!previous.empty())
         Check(vmaCopyMemoryToAllocation(allocator.allocator, previous.data(), data.previous.allocation,
             0, previous.size() * sizeof(glm::mat4)), "previous pose upload");
-    if (dirty) build.Top(device, allocator, *world, data.instances);
+    if (dirty) build.Top(device, allocator, *world, instances, fresh ? nullptr : &changes);
+    data.uploadedSequence = sequence;
     current = std::move(world);
     selected = std::move(next);
     lastBones.assign(input.bones.begin(), input.bones.end());

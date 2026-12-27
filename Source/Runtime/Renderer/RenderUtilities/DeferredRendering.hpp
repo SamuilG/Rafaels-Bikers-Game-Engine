@@ -23,7 +23,7 @@ public:
     void EnableGi(const labut2::VulkanWindow&);
     bool RequestContacts(bool enabled);
     void PrepareContacts(const labut2::VulkanWindow&, const labut2::Allocator&, VkDescriptorSetLayout sceneLayout,
-        std::size_t slot, std::size_t frameCount, VkAccelerationStructureKHR world, bool giSource,
+        std::size_t slot, std::size_t frameCount, VkAccelerationStructureKHR world, VkDeviceAddress cutouts, bool giSource,
         const ContactShadowSettings&, ContactShadowStatus&);
     void DisplayContacts(VkCommandBuffer, const ImageAndView& output, VkExtent2D, FrameGraph*) const;
     void Light(VkCommandBuffer, const glsl::SceneUniform&, VkDescriptorSet scene, const ImageAndView& color,

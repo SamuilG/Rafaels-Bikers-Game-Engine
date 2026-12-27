@@ -1,14 +1,29 @@
 // Compact emissive meshes are explicitly sampled on large grids. Both the
 // visible receiver and a probe ray's secondary hit use the same estimator.
+#include "ray_cutout.glsl"
 layout(set = 0, binding = 0) uniform accelerationStructureEXT ddgiWorld;
 layout(std430, set = 0, binding = 5) readonly buffer DdgiTexels { uvec2 ddgiTexels[]; };
 
+// Keep the legacy rigid range even when a reflection or contact pass
+// requests skins. Only eligible casters shadow the light at a probe hit.
+uint ddgiCasterMask() { return 1u | (grid.skinMask & 0x28u); }
+
+// Private to the current ray. The screen-space emitter pass never reads
+// this signal. The compiler can drop the custom-index query there.
+bool animatedHit = false;
+void noteCaster(rayQueryEXT shadow) {
+    if (grid.skinMask != 0u && rayQueryGetIntersectionInstanceCustomIndexEXT(shadow, true) >= (grid.skinMask >> 8u))
+        animatedHit = true;
+}
+
 bool ddgiOccluded(vec3 point, vec3 toLight, float distance) {
     rayQueryEXT shadow;
-    rayQueryInitializeEXT(shadow, ddgiWorld, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT,
-        0x01, point, 0.001, toLight, distance);
-    while (rayQueryProceedEXT(shadow)) {}
-    return rayQueryGetIntersectionTypeEXT(shadow, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+    rayQueryInitializeEXT(shadow, ddgiWorld, cutoutFlags(grid.cutouts) | gl_RayFlagsTerminateOnFirstHitEXT,
+        ddgiCasterMask(), point, 0.001, toLight, distance);
+    traverseMasked(shadow, grid.cutouts);
+    if (rayQueryGetIntersectionTypeEXT(shadow, true) == gl_RayQueryCommittedIntersectionNoneEXT) return false;
+    noteCaster(shadow);
+    return true;
 }
 
 float emitterVisibility(vec3 origin, vec3 dir, float distance, float radius) {
@@ -17,10 +32,11 @@ float emitterVisibility(vec3 origin, vec3 dir, float distance, float radius) {
     // A housing crossing the extent of the source only obscures part of
     // the light. Use the closest blocker so a nearby wall still wins.
     rayQueryEXT shadow;
-    rayQueryInitializeEXT(shadow, ddgiWorld, gl_RayFlagsOpaqueEXT,
-        0x01, origin, 0.001, dir, distance - inner);
-    while (rayQueryProceedEXT(shadow)) {}
+    rayQueryInitializeEXT(shadow, ddgiWorld, cutoutFlags(grid.cutouts),
+        ddgiCasterMask(), origin, 0.001, dir, distance - inner);
+    traverseMasked(shadow, grid.cutouts);
     if (rayQueryGetIntersectionTypeEXT(shadow, true) == gl_RayQueryCommittedIntersectionNoneEXT) return 1.0;
+    noteCaster(shadow);
     float remaining = distance - rayQueryGetIntersectionTEXT(shadow, true);
     return 1.0 - smoothstep(inner, min(0.48, 3.5 * inner), remaining);
 }

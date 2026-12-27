@@ -3,14 +3,23 @@ param(
     [switch] $Skinned,
     [switch] $Contacts,
     [switch] $LocalDdgi,
+    [switch] $Phase10,
+    [switch] $FunctionalOnly,
+    [switch] $Continuous,
+    [ValidateSet('720p','1080p')][string] $FixedResolution,
     [switch] $RigidOnly,
     [ValidateSet('all', 'sponza', 'bikers', 'chart', 'level1', 'level2')][string] $Scene = 'all'
 )
 $ErrorActionPreference = 'Stop'
+if ($FunctionalOnly -and -not $Phase10) { throw 'Use -FunctionalOnly with -Phase10.' }
+if ($Continuous -and -not $FixedResolution) { throw 'Use -Continuous with -FixedResolution.' }
+if ($FixedResolution -and (-not $Phase10 -or $FunctionalOnly -or $Scene -notin 'level1','level2')) {
+    throw 'Use -FixedResolution with -Phase10 -Scene level1 or level2 for a separate timing run.'
+}
 if ($RigidOnly -and (-not $LocalDdgi -or $Scene -notin 'level1','level2')) {
     throw 'Use -RigidOnly with -LocalDdgi -Scene level1 or level2.'
 }
-if (-not $LocalDdgi -and $Scene -in 'level1','level2') { throw 'Single Bikers levels require -LocalDdgi.' }
+if (-not $Phase10 -and -not $LocalDdgi -and $Scene -in 'level1','level2') { throw 'Single Bikers levels require -LocalDdgi or -Phase10.' }
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/ray-reflection-integration'
 if ($Quality) { $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/reflection-quality' }
@@ -26,6 +35,13 @@ if ($LocalDdgi) {
     if ($Skinned -or $Quality -or $Contacts) { throw 'Use -LocalDdgi independently.' }
     $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/ddgi-scheduling'
     if ($RigidOnly) { $outputDirectory = Join-Path $outputDirectory 'fixed-720p' }
+}
+if ($Phase10) {
+    if ($Skinned -or $Quality -or $Contacts -or $LocalDdgi) { throw 'Use -Phase10 independently.' }
+    $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/ddgi-characters'
+    if ($FunctionalOnly) { $outputDirectory = Join-Path $outputDirectory 'checks' }
+    if ($Continuous) { $outputDirectory = Join-Path $outputDirectory "continuous-$FixedResolution" }
+    elseif ($FixedResolution) { $outputDirectory = Join-Path $outputDirectory "fixed-$FixedResolution" }
 }
 $projectFile = Join-Path $repoRoot 'Intermediate/Projects/Editor.vcxproj'
 if (-not (Test-Path -LiteralPath $projectFile)) { throw 'Generate the Visual Studio projects first.' }
@@ -114,16 +130,30 @@ try {
         if ($RigidOnly) { $modes += "ddgi-rigid-$Scene" }
         elseif ($Scene -in 'level1', 'level2') { $modes += "ddgi-$Scene" }
     }
+    if ($Phase10) {
+        $modes = @()
+        if ($Scene -in 'all', 'chart') { $modes += 'phase10-chart' }
+        if ($Scene -in 'all', 'sponza') { $modes += 'phase10-sponza' }
+        if ($Scene -in 'all', 'bikers') { $modes += @('phase10-level1', 'phase10-level2', 'phase10-fallback') }
+        if ($Scene -in 'level1', 'level2') { $modes += "phase10-$Scene" }
+    }
     foreach ($mode in $modes) {
         $env:STEER_DISABLE_RAY_QUERY = if ($mode.EndsWith('fallback')) { '1' } else { $null }
         $output = Join-Path $outputDirectory $mode
         New-Item -ItemType Directory -Force -Path $output | Out-Null
         $stdout = Join-Path $output 'results.txt'
         $stderr = Join-Path $output 'errors.txt'
-        $process = Start-Process -FilePath $executable -ArgumentList ('"' + $output + '" ' + $mode) `
+        $testArguments = '"' + $output + '" ' + $mode
+        if ($FunctionalOnly) { $testArguments += ' quick' }
+        if ($FixedResolution) { $testArguments += " $FixedResolution" }
+        if ($Continuous) { $testArguments += ' continuous' }
+        $process = Start-Process -FilePath $executable -ArgumentList $testArguments `
             -WorkingDirectory $repoRoot -WindowStyle Hidden -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
         $null = $process.Handle
-        if (-not $process.WaitForExit(600000)) {
+        # The seven-lane city replay warms each 30-frame block and can
+        # take much longer than a single chart on memory-limited devices.
+        $timeoutMs = if ($Phase10 -and -not $FunctionalOnly) { 3600000 } else { 600000 }
+        if (-not $process.WaitForExit($timeoutMs)) {
             Stop-Process -InputObject $process -ErrorAction SilentlyContinue
             throw "Timed out running $mode tests. See $output"
         }
@@ -206,29 +236,41 @@ if ($Contacts -and $Scene -ne 'chart') {
     }
 }
 
-if ($LocalDdgi -and $Scene -ne 'chart') {
+if (($LocalDdgi -or $Phase10) -and -not $FunctionalOnly -and $Scene -ne 'chart') {
     # Compare like-for-like motion, resolution and shared geometry settings.
+    $prefix = if ($Phase10) { 'phase10' } else { 'ddgi' }
+    $lanes = @('cyclic','local')
+    $sizes = @('720p','1080p')
+    if ($FixedResolution) { $sizes = @($FixedResolution) }
+    $metrics = @('frame_ms','ddgi_ms','placement_ms','trace_ms','integrate_ms','emitters_ms',
+        'composite_ms','as_ms','skin_ms','schedule_us','updated','primary','placement','priority','local','pending','wait')
+    if ($Phase10) {
+        $lanes = @('rigid','shadow','surface','resident','reuse-shadow','reuse-surface','alpha')
+        if ($Continuous) { $lanes += @('build-shadow','build-surface') }
+        $metrics += @('blas_ms','tlas_ms','contact_ms','reflections_ms','rt_trace_ms','pose','checks','instance_upload_bytes','instances')
+    }
     $pairs = @()
     if ($Scene -in 'all','sponza') {
         foreach ($id in 'main','pbr-studio','color-room') {
-            foreach ($size in '720p','1080p') { $pairs += "ddgi-sponza/$id-$size" }
+            foreach ($size in $sizes) { $pairs += "$prefix-sponza/$id-$size" }
         }
     }
+    if ($LocalDdgi) { $sizes += 'rigid' }
     foreach ($id in 'level1','level2') {
         if ($Scene -in 'all','bikers',$id) {
-            foreach ($size in '720p','1080p','rigid') { $pairs += "ddgi-$id/$id-$size" }
+            foreach ($size in $sizes) { $pairs += "$prefix-$id/$id-$size" }
         }
     }
     if ($RigidOnly) { $pairs = @("ddgi-rigid-$Scene/$Scene-rigid") }
     $summary = foreach ($pair in $pairs) {
         $rows = Import-Csv -LiteralPath (Join-Path $outputDirectory "$pair.csv")
         $expected = if ($RigidOnly) { 960 } elseif ($pair.EndsWith('-720p')) { 480 } else { 240 }
-        foreach ($mode in 'cyclic','local') {
+        if ($Continuous) { $expected *= 2 }
+        foreach ($mode in $lanes) {
             $samples = @($rows | Where-Object { $_.mode -eq $mode })
             if ($samples.Count -ne $expected) { throw "Incomplete DDGI results in $pair, $mode" }
             $stats = [ordered]@{ scene = $pair.Split('/')[1]; mode = $mode; frames = $samples.Count }
-            foreach ($key in 'frame_ms','ddgi_ms','placement_ms','trace_ms','integrate_ms','emitters_ms',
-                'composite_ms','as_ms','skin_ms','schedule_us','updated','primary','placement','priority','local','pending','wait') {
+            foreach ($key in $metrics) {
                 [double[]] $values = $samples.$key
                 [array]::Sort($values)
                 $mid = $values.Length / 2
@@ -237,6 +279,14 @@ if ($LocalDdgi -and $Scene -ne 'chart') {
                 if ($key -in 'primary','wait','priority') { $stats["max_$key"] = $values[-1] }
             }
             $stats['full_frames'] = ($samples | Measure-Object -Property full -Sum).Sum
+            if ($Phase10) {
+                $stats['alpha_bytes'] = ($samples | Measure-Object -Property alpha_bytes -Maximum).Maximum
+                $stats['triangles'] = ($samples | Measure-Object -Property triangles -Maximum).Maximum
+                $stats['masked'] = ($samples | Measure-Object -Property masked -Maximum).Maximum
+                if ($stats.max_primary -gt 16384 -or $stats.max_priority -gt 64 -or $stats.triangles -gt 64000) {
+                    throw "Exceeded ray, scheduling or geometry budget in $pair, $mode"
+                }
+            }
             $stats['gpu_bytes'] = ($samples | Measure-Object -Property bytes -Maximum).Maximum
             $stats['dynamic_bytes'] = ($samples | Measure-Object -Property dynamic_bytes -Maximum).Maximum
             [pscustomobject] $stats
@@ -244,6 +294,27 @@ if ($LocalDdgi -and $Scene -ne 'chart') {
     }
     $summary | Export-Csv -LiteralPath (Join-Path $outputDirectory "summary-$Scene.csv") -NoTypeInformation -Encoding utf8
     $summary | Format-Table scene,mode,frames,frame_ms,p95_frame_ms,ddgi_ms,schedule_us,placement,priority,max_wait
+    if ($Phase10) {
+        # DDGI as the first geometry user, as an additional user, and
+        # the incremental price of alpha traversal are separate comparisons.
+        $against = @{ shadow='rigid'; surface='rigid'; 'reuse-shadow'='resident';
+            'reuse-surface'='resident'; alpha='reuse-surface'; 'build-shadow'='rigid'; 'build-surface'='rigid' }
+        $comparison = foreach ($s in $summary) {
+            if (-not $against.ContainsKey($s.mode)) { continue }
+            $baseline = $against[$s.mode]
+            $base = $summary | Where-Object { $_.scene -eq $s.scene -and $_.mode -eq $baseline }
+            $median = $s.frame_ms - $base.frame_ms
+            $tail = $s.p95_frame_ms - $base.p95_frame_ms
+            if ($s.scene.EndsWith('-720p') -and ($median -gt 0.30 -or $tail -gt 0.50)) {
+                Write-Warning "$($s.scene) $($s.mode) vs $baseline exceeded the +0.30 ms median or +0.50 ms P95 target."
+            }
+            [pscustomobject]@{ scene = $s.scene; mode = $s.mode; baseline = $baseline; frame_ms = $median
+                p95_frame_ms = $tail; ddgi_ms = $s.ddgi_ms - $base.ddgi_ms; as_ms = $s.as_ms - $base.as_ms
+                schedule_us = $s.schedule_us - $base.schedule_us; max_wait = $s.max_wait }
+        }
+        $comparison | Export-Csv -LiteralPath (Join-Path $outputDirectory "delta-$Scene.csv") -NoTypeInformation -Encoding utf8
+        $comparison | Format-Table -AutoSize
+    }
     foreach ($sample in $summary | Where-Object { $_.mode -eq 'local' }) {
         $base = $summary | Where-Object { $_.scene -eq $sample.scene -and $_.mode -eq 'cyclic' }
         if ($sample.max_primary -gt 16384 -or $sample.max_priority -gt 64 -or $sample.gpu_bytes -ne $base.gpu_bytes) {

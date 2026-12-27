@@ -26,6 +26,7 @@ struct DdgiSettings {
     static constexpr float kMinNearBudget = 0.20f, kMaxNearBudget = 0.80f;
     static constexpr float kMinLocalBudget = 0.05f, kMaxLocalBudget = 0.75f;
     static constexpr float kMinLocalRadius = 1.f, kMaxLocalRadius = 4.f;
+    static constexpr float kMinSkinRadius = 0.5f, kMaxSkinRadius = 4.f;
     static constexpr float kMinConvergence = 0.001f, kMaxConvergence = 0.10f;
 
     bool enabled = false;
@@ -37,6 +38,10 @@ struct DdgiSettings {
     DdgiSchedule schedule = DdgiSchedule::RoundRobin;
     float localBudget = 0.25f; // Fraction of each layer's existing budget.
     float localRadius = 1.5f;  // Padding in probe cells around each endpoint.
+    bool skinnedOcclusion = false; // Light visibility, independent of reflections and contact shadows.
+    bool skinnedBounce = false;    // Also let primary probe rays hit animated surfaces.
+    float skinnedRadius = 1.25f;   // Padding around each pose, in cells.
+    float skinnedResponse = 0.65f; // Local rejection of old radiance when visibility changes.
     float hysteresis = 0.90f;
     float normalBias = 0.20f; // Fraction of probe spacing.
     float viewBias = 0.0f; // Fraction of probe spacing, toward the camera at visible receivers.
@@ -93,6 +98,8 @@ struct DdgiStatus {
     // CPU scheduling statistics for this submission. GPU ray counts lag by the frame fence.
     std::uint32_t prioritized{}, localUpdated{}, localPending{}, oldestPending{}, placementChecks{};
     std::uint32_t fixedCursor{}, nearCursor{};
+    std::uint32_t skinnedDraws{}, skinnedUpdated{};
+    bool skinnedChanged{}, skinnedFallback{};
     float scheduleUs{};
     bool fullPlacement{};
     bool responding{};

@@ -210,6 +210,7 @@ struct RenderSettings {
     float taaHistoryWeight = 0.9f;
     uint32_t shadowMapResolution = kDefaultShadowMapResolution; // Side length in texels per layer.
     ContactShadowSettings contactShadows;
+    bool rayAlphaTest = false; // Shared cutout visibility, independent of the reflection-only option.
     bool iblEnabled = true;
     EnvironmentLightingSettings environment;
     ToneMappingSettings toneMapping;

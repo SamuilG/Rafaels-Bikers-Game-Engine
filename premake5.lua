@@ -460,6 +460,8 @@ workspace (player and playerName or "EngineWorkspace")
             }
         filter (reflection_rays .. " or files:Assets/Shaders/reflection_resolve.frag or files:Assets/Shaders/reflection_filter*.frag or files:Assets/Shaders/reflection_spatial.frag")
             buildinputs { "Assets/Shaders/reflection_common.glsl", "Assets/Shaders/reflection_view.glsl", "Assets/Shaders/pbr_scene.glsl", "Assets/Shaders/sky_clouds.glsl", "Assets/Shaders/pbr_common.glsl", "Assets/Shaders/pbr_specular_ibl.glsl", "Assets/Shaders/environment.glsl" }
+        filter (ray_filter)
+            buildinputs { "Assets/Shaders/ray_cutout.glsl" }
         filter (reflection_rays)
             buildinputs { "Assets/Shaders/reflection_trace.glsl", "Assets/Shaders/reflection_hit.glsl", "Assets/Shaders/ddgi_material.glsl" }
         filter (advanced_reflections)

@@ -44,7 +44,8 @@ Pure **SSR** always uses its original screen-only path.
 | RT hit distance | Off | Yellow indicates a near ray hit and blue a distant one, scaled logarithmically. SSR and misses are black. |
 | Hit material | Balanced | Proxy uses 16 × 16 maps. Balanced and High limit the effective longest dimension to 128 and 512 texels. Native uses the original mip chain. |
 | Hit normal maps | On | Use tangent-space normal maps and material normal scale at textured ray hits. Vertex normals remain available without normal maps. |
-| RT alpha test | Off | Evaluate the base alpha and cutoff of masked meshes during reflected-ray traversal. Profile dense foliage before enabling it. Reflection hit-point shadow rays remain opaque. |
+| RT alpha test | Off | Original reflection-only option for textured hits. Its shadow rays keep opaque traversal. |
+| Shared RT alpha test | Off | Under Rendering path. Uses one [cutout test](RayQuery.md#shared-rt-alpha-test) for all reflection techniques, their hit-point shadows, DDGI and contact rays. Takes priority over the reflection-only option. |
 | Hybrid SSR steps | 64 | Budget from 16 to 128 steps. Legacy and plain SSR keep 128. Reducing steps can shift more work to RT. |
 | Mirror roughness | 0.08 | In GGX mode the ray direction transitions to the stochastic lobe across the next 0.08 roughness units. Hybrid fades the planar screen hit across this band and skips the screen march above it. |
 | RT spatial filter / strength | On / 1 | Limit unsupported peaks. GGX also filters the lobe at two spatial scales, weighting by the receiver plane, normal and roughness. |
@@ -63,12 +64,12 @@ Increasing the budget to 64,000 admits the whole rider again. A maximum of
 cost of fragmented or sparsely indexed meshes. The limits apply before
 camera culling. A mesh outside the view can still be visible in a mirror.
 
-[Sun contact shadows](ContactShadows.md) share this budget, the TLAS update
+[Sun contact shadows](ContactShadows.md) and [DDGI](DDGI.md) share this budget, the TLAS update
 policy and the poses. Each effect has its own caster switch. For example, a
 rider can cast a contact shadow even with SSR alone. Turning off animated
 reflections masks the rider out of reflection rays and their hit-point
 occlusion, while the shadow pass can keep using the same geometry.
-The engine retires animated resources after both users release them.
+The engine retires animated resources after the last consumer releases them.
 
 [GPU skinning](../Assets/Shaders/ray_skin.comp) produces positions, normals
 and displacement from the last rendered pose. The same joint weights, bone
@@ -200,9 +201,9 @@ allocate these images.
   Disabling the master switch disables both reflection traces. Specular IBL
   remains controlled by the environment settings.
 - The acceleration structure contains eligible rigid triangles and optional
-  animated meshes. DDGI queries use the rigid subset. Portal clones are
-  excluded and rays do not cross portals. Cutouts are solid unless RT alpha
-  testing and indexed textures are both active.
+  animated meshes. Each consumer selects its own subset. Portal clones are
+  excluded and rays do not cross portals. Cutouts are solid in reflections
+  unless shared alpha testing or the textured reflection-only option is active.
 - The glossy estimator is single bounce. Very small sources and changing
   visibility can leave residual noise. The short pose key can collide, and
   camera-only reprojection cannot recover every moving receiver.

@@ -85,5 +85,5 @@ void main() {
         words[skyFiltered(address)] = packIrradiance(sky.rgb, sky.w);
     }
     if (grid.ring.w != 0) measureDrift(lane, delta);
-    probes[address].filtered = packIrradiance(filtered, value.a);
+    probes[address].filtered = packIrradiance(filtered, abs(value.a));
 }

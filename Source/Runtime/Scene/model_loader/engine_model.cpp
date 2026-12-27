@@ -240,6 +240,7 @@ static std::vector<EngineMaterial> loadMaterials(const tinygltf::Model& gltf)
 
         // 6. Alpha Masking
         if (mat.alphaMode == "MASK") {
+            m.alphaMasked = true;
             m.alphaMaskTexture = m.baseColorTexture; // alpha in baseColor.a
             m.alphaCutoff = static_cast<float>(mat.alphaCutoff);
         }

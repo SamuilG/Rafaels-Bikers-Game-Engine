@@ -13,7 +13,11 @@ layout(push_constant) uniform Reflection {
     vec4 trace; // maximum roughness, ray length, strength, pixel step
     uvec4 mode; // hybrid, debug, flags (1 GGX, 2 history, 8 cutouts, 16 second scale, 32 motion, 64 skins), sequence
     vec4 filterParams; // mirror threshold, spatial strength, history cap, texture cap
+#ifdef REFLECTION_TRACE
+    uvec2 cutouts;
+#else
     vec4 eyeDelta;
+#endif
 } pc;
 
 struct Receiver {

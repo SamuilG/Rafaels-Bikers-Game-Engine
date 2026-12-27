@@ -26,7 +26,8 @@
 | Contact bias | 0.002 | 沿几何法线偏移射线起点，范围 0.0001 至 0.03。过小会自遮挡，过大会脱离接触面 |
 | Half-resolution contacts | 开 | 每个 2 × 2 像素块追一条短射线。细线、轮辐或远处小物体有跳动时可试全分辨率 |
 | Skinned contact casters | 开 | 让骨骼动画参与遮挡，与蒙皮反射分开控制 |
-| Shared RT geometry budget | 64,000 三角形，Refit TLAS 开 | 与反射共用一份预算、骨骼姿势和加速结构。Bikers 骑手需 35,858 个三角形，超预算按整组骨骼跳过 |
+| Shared RT geometry budget | 64,000 三角形，Refit TLAS 开 | 与反射和 DDGI 共用一份预算、骨骼姿势和加速结构。Bikers 骑手需 35,858 个三角形，超预算按整组骨骼跳过 |
+| Shared RT alpha test | 关 | 在渲染管线中开启。接触阴影会沿用 DDGI 和反射的裁剪阈值，孔隙后方的实体仍可遮挡光线 |
 | Reset contacts | — | 在混合模式内恢复接触阴影参数。共享预算和反射参数保持不变 |
 
 [场景读写](../Source/Runtime/Project/RenderSettingsSerialization.hpp)使用 `renderSettings.contactShadows`，
@@ -36,7 +37,8 @@
 
 1. [RenderSystem](../Source/Runtime/Renderer/RenderSystem.hpp)只为主视图延迟渲染的第一盏主方向光请求射线。
    反射、DDGI 与接触阴影复用同一个 [RayQueryScene](RayQuery.md)。实例掩码分别标出刚体和蒙皮的实体投影物，
-   材质或投影属性变更时更新掩码。透明、折射和带裁剪贴图的网格不投射实体接触阴影，保留各自的原有处理。
+   材质或投影属性变更时更新掩码。透明混合、折射表面不投射实体接触阴影。带裁剪贴图的网格默认交给 CSM，
+   启用[共享光追 Alpha 裁剪](RayQuery.md#shared-rt-alpha-test)后才加入短射线查询。
    支持视锥外的实体投影物。传送门克隆和穿透、聚光灯及点光源沿用原有路径。
 2. [短射线](../Assets/Shaders/contact_shadow.frag)从深度和当前抖动投影恢复位置。
    从相邻深度选择更接近的切向差分，估计几何法线。偏移还考虑世界坐标浮点精度和屏幕像素覆盖范围。

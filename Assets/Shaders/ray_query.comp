@@ -2,6 +2,8 @@
 #extension GL_EXT_ray_query : require
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_buffer_reference_uvec2 : require
+#extension GL_GOOGLE_include_directive : require
+#include "ray_cutout.glsl"
 
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0) uniform accelerationStructureEXT world;
@@ -21,6 +23,7 @@ layout(push_constant) uniform Camera {
     mat4 inverseViewProjection;
     vec4 eye;
     uvec4 info; // width, height, RayQueryView, reserved
+    uvec2 cutouts;
 } pc;
 
 vec3 vertex(Positions positions, uint index) {
@@ -55,8 +58,8 @@ void main() {
     }
 
     rayQueryEXT ray;
-    rayQueryInitializeEXT(ray, world, gl_RayFlagsOpaqueEXT, 0x03, origin, 0.001, direction, 5000.0);
-    while (rayQueryProceedEXT(ray)) {}
+    rayQueryInitializeEXT(ray, world, cutoutFlags(pc.cutouts), 0x03, origin, 0.001, direction, 5000.0);
+    traverseMasked(ray, pc.cutouts);
     vec3 color = vec3(0.005, 0.009, 0.015);
     if (rayQueryGetIntersectionTypeEXT(ray, true) == gl_RayQueryCommittedIntersectionTriangleEXT) {
         Mesh mesh = meshes[rayQueryGetIntersectionInstanceCustomIndexEXT(ray, true)];

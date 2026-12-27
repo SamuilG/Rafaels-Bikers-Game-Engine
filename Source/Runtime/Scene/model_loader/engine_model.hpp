@@ -58,6 +58,7 @@ struct EngineMaterial {
     float _pad2;
 
     bool  alphaBlend = false;
+    bool  alphaMasked = false; // glTF MASK may have a constant factor and no texture.
     MaterialProperties imported{};
     bool refractive = false;
     bool fromGltf = false; // Procedural meshes retain the engine's legacy defaults.

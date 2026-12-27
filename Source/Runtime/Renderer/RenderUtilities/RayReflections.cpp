@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 
 namespace engine {
 namespace {
@@ -32,7 +33,9 @@ struct Constants {
     glm::vec4 trace; // maximum roughness, distance, strength, pixel step
     glm::uvec4 mode; // hybrid, debug, flags, sequence
     glm::vec4 filter; // mirror threshold, spatial blend, history cap, max texture extent
-    glm::vec4 eyeDelta; // previous camera relative to the current camera
+    // Only the filter needs eyeDelta. Reuse the tail for the alpha table
+    // during trace, keeping the Vulkan 128-byte push-constant limit.
+    glm::vec4 eyeDelta;
 };
 static_assert(sizeof(Constants) == 128);
 
@@ -170,6 +173,7 @@ struct RayReflections::Impl {
     VkDeviceSize limit{};
     uint32_t textureBudget{}, sequence{}, writeIndex{};
     bool qualitySupported{}, historyValid{}, recorded{}, skinned{};
+    VkDeviceAddress cutouts{};
     glm::mat4 previousVP{1.f}, pendingVP{1.f};
     glm::vec3 previousEye{}, pendingEye{};
     ReflectionSettings settings;
@@ -404,7 +408,7 @@ bool RayReflections::Prepare(const lut::VulkanWindow& window, const lut::Allocat
         auto& frame = state.slots.at(slot);
         // Contact shadows can request animation even when reflections must
         // keep their rigid material table and original history.
-        const auto rays = settings.skinned ? scene->ReflectionInputs() : scene->LightingInputs();
+        const auto rays = settings.skinned ? scene->SurfaceInputs() : scene->LightingInputs();
         if (rays.batches.empty()) {
             Invalidate();
             return false;
@@ -412,6 +416,8 @@ bool RayReflections::Prepare(const lut::VulkanWindow& window, const lut::Allocat
         const bool advanced = settings.technique != ReflectionTechnique::Legacy;
         if (advanced && !state.qualitySupported)
             throw lut::Error("RT filtering requires RG32UI render targets and 17 sampled images. Try Legacy.");
+        if (bool(state.cutouts) != bool(rays.cutouts)) ResetHistory();
+        state.cutouts = rays.cutouts;
         if (state.settings != settings || inputs.ddgi != state.inputs.ddgi || rays.layoutChanged || rays.materialsChanged)
             ResetHistory();
         if (!state.materials || rays.layoutChanged || rays.materialsChanged || advanced != state.Advanced() ||
@@ -500,11 +506,12 @@ void RayReflections::Record(VkCommandBuffer cmd, VkDescriptorSet scene, const gl
         s.maxRoughness > s.mirrorRoughness && (s.debug == ReflectionDebug::Off || s.debug == ReflectionDebug::Filtered);
     const uint32_t flags = (s.technique == ReflectionTechnique::Ggx ? 1u : 0u) |
         (state.historyValid ? 2u : 0u) | (state.skinned ? 64u : 0u) |
-        (s.alphaTest && state.materials->cutouts ? 8u : 0u) | (refine ? 16u : 0u) | (motion.view ? 32u : 0u);
+        (!state.cutouts && s.alphaTest && state.materials->cutouts ? 8u : 0u) | (refine ? 16u : 0u) | (motion.view ? 32u : 0u);
     constexpr float levels[]{16.f, 128.f, 512.f, 65536.f};
     Constants pc{glm::inverse(viewProjection), {s.maxRoughness, s.maxDistance, s.strength, s.halfResolution ? 2.f : 1.f},
         {Hybrid() ? 1u : 0u, uint32_t(s.debug), flags, state.sequence},
         {s.mirrorRoughness, s.spatial ? s.spatialStrength : 0.f, float(s.historyFrames), levels[size_t(s.material)]}};
+    std::memcpy(&pc.eyeDelta, &state.cutouts, sizeof(state.cutouts));
     const VkDescriptorSet sets[]{scene, state.set, state.probeSet};
     auto draw = [&](VkPipeline pipe, VkExtent2D extent, VkImageView target,
                     VkImageView metadata = VK_NULL_HANDLE, bool probes = false) {

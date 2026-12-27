@@ -2,6 +2,9 @@
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_scalar_block_layout : require
 #extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+#include "ray_cutout.glsl"
 #include "pbr_scene.glsl"
 #include "reflection_view.glsl"
 
@@ -11,7 +14,7 @@ layout(set=1, binding=4) uniform sampler2D depths;
 layout(set=2, binding=0) uniform accelerationStructureEXT world;
 layout(push_constant) uniform Contact {
     vec4 limits; // ray length, fade end, normal bias, strength
-    uvec4 trace; // pixel step, instance mask
+    uvec4 trace; // pixel step, instance mask, shared cutout table address
 } pc;
 layout(location=0) out float occlusion;
 
@@ -64,9 +67,9 @@ void main() {
     if (tMin >= pc.limits.x) return;
     // Nearest blocker keeps the length fade independent of traversal order.
     rayQueryEXT ray;
-    rayQueryInitializeEXT(ray, world, gl_RayFlagsOpaqueEXT, pc.trace.y,
+    rayQueryInitializeEXT(ray, world, cutoutFlags(pc.trace.zw), pc.trace.y,
         point + N * bias, tMin, L, pc.limits.x);
-    while (rayQueryProceedEXT(ray)) {}
+    traverseMasked(ray, pc.trace.zw);
     if (rayQueryGetIntersectionTypeEXT(ray,true) == gl_RayQueryCommittedIntersectionNoneEXT) return;
     float t = rayQueryGetIntersectionTEXT(ray,true);
     float range = 1.0 - smoothstep(0.75 * pc.limits.y, pc.limits.y, distanceToEye);

@@ -1019,6 +1019,27 @@ void TestRenderSettingsPanel() {
     };
     Require(render.ddgi.schedule == DdgiSchedule::RoundRobin, "Changed DDGI schedule default");
     schedule(1, "Local priority");
+    Require(!render.ddgi.skinnedOcclusion && !render.ddgi.skinnedBounce && !render.rayAlphaTest,
+        "Dynamic indirect lighting should be opt-in");
+    const auto originalRays = render.reflections;
+    const auto originalShadows = render.contactShadows;
+    control("Skinned indirect occlusion");
+    control("Character bounce and sky");
+    control("Shared RT alpha test");
+    Require(render.ddgi.skinnedOcclusion && render.ddgi.skinnedBounce && render.rayAlphaTest &&
+        render.reflections == originalRays && render.contactShadows == originalShadows,
+        "DDGI skin or shared cutout checkbox changed another ray path");
+    render.ddgi.skinnedRadius = 3.f;
+    render.ddgi.skinnedResponse = .25f;
+    control("Reset pose tuning");
+    Require(render.ddgi.skinnedRadius == DdgiSettings{}.skinnedRadius &&
+        render.ddgi.skinnedResponse == DdgiSettings{}.skinnedResponse && render.ddgi.skinnedBounce,
+        "Pose reset lost the mode or did not restore the defaults");
+    control("Skinned indirect occlusion");
+    control("Shared RT alpha test");
+    Require(!render.ddgi.skinnedOcclusion && render.ddgi.skinnedBounce && !render.rayAlphaTest,
+        "Disabling dynamic GI lost the bounce preference");
+    std::cout << "[PASS] Independent skinned DDGI and shared RT cutout settings\n";
     render.ddgi.localRadius = 2.f;
     render.ddgi.localBudget = .5f;
     control("Show local updates");
@@ -1266,6 +1287,11 @@ void TestNativeBikersCompatibility(const fs::path& outputDirectory) {
     savedSettings.ddgi.schedule = DdgiSchedule::LocalPriority;
     savedSettings.ddgi.localBudget = .35f;
     savedSettings.ddgi.localRadius = 2.25f;
+    savedSettings.ddgi.skinnedOcclusion = true;
+    savedSettings.ddgi.skinnedBounce = true;
+    savedSettings.ddgi.skinnedRadius = 1.75f;
+    savedSettings.ddgi.skinnedResponse = .82f;
+    savedSettings.rayAlphaTest = true;
     savedSettings.superResolution = SuperResolution::DlssQuality;
     savedSettings.taaEnabled = true;
     savedSettings.taaHistoryWeight = 0.72f;

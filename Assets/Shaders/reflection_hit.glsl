@@ -1,5 +1,6 @@
 #ifndef STEER_REFLECTION_HIT_GLSL
 #define STEER_REFLECTION_HIT_GLSL
+#include "ray_cutout.glsl"
 
 #ifdef DDGI_PROBE_SET
 #include "ddgi_reflection.glsl"
@@ -29,9 +30,9 @@ bool reflectionOccluded(vec3 point, vec3 n, vec3 dir, float distanceToLight) {
     float bias = max(0.002, dot(abs(point), vec3(4.0e-7)));
     if (distanceToLight <= 2.0 * bias) return false;
     rayQueryEXT shadow;
-    rayQueryInitializeEXT(shadow, world, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT,
+    rayQueryInitializeEXT(shadow, world, cutoutFlags(pc.cutouts) | gl_RayFlagsTerminateOnFirstHitEXT,
         reflectionMask(), point + n * bias, 0.001, dir, distanceToLight - bias);
-    while (rayQueryProceedEXT(shadow)) {}
+    traverseMasked(shadow, pc.cutouts);
     return rayQueryGetIntersectionTypeEXT(shadow, true) != gl_RayQueryCommittedIntersectionNoneEXT;
 }
 
