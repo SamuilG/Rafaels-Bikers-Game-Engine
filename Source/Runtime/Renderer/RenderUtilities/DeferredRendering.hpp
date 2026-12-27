@@ -1,7 +1,10 @@
 #pragma once
 #include "setup.hpp"
 #include "../FrameGraph.hpp"
+#include "../../UserState/ContactShadowSettings.hpp"
 #include <array>
+#include <memory>
+#include <string>
 
 namespace engine {
 class FrameGraphCapture;
@@ -9,6 +12,8 @@ class FrameGraphCapture;
 // outputs keep the existing contracts with forward surfaces and post effects.
 class DeferredRendering {
 public:
+    DeferredRendering();
+    ~DeferredRendering();
     bool NeedsConfigure(VkExtent2D extent, VkImageView normal, VkImageView depth) const;
     void Configure(const labut2::VulkanWindow&, const labut2::Allocator&, VkPipelineLayout geometryLayout,
         VkPipelineLayout skinnedLayout, VkDescriptorSetLayout sceneLayout, VkDescriptorSetLayout ssrLayout,
@@ -16,6 +21,11 @@ public:
     void Shutdown(); // Device work has completed.
     void BeginGeometry(VkCommandBuffer, const ImageAndView& normal, const ImageAndView& depth, FrameGraphCapture&, bool resume = false);
     void EnableGi(const labut2::VulkanWindow&);
+    bool RequestContacts(bool enabled);
+    void PrepareContacts(const labut2::VulkanWindow&, const labut2::Allocator&, VkDescriptorSetLayout sceneLayout,
+        std::size_t slot, std::size_t frameCount, VkAccelerationStructureKHR world, bool giSource,
+        const ContactShadowSettings&, ContactShadowStatus&);
+    void DisplayContacts(VkCommandBuffer, const ImageAndView& output, VkExtent2D, FrameGraph*) const;
     void Light(VkCommandBuffer, const glsl::SceneUniform&, VkDescriptorSet scene, const ImageAndView& color,
         const ImageAndView& bright, const ImageAndView& normal, const ImageAndView& depth,
         VkImage shadow, VkClearColorValue clearColor, FrameGraph*, ImageAndView giSource = {});
@@ -28,6 +38,9 @@ public:
     VkPipeline SkinnedPipeline() const { return mSkinned.handle; }
     VkPipeline CheckpointPipeline() const { return mCheckpoint.handle; }
 private:
+    struct ContactPass;
+    std::unique_ptr<ContactPass> mContacts;
+    std::string mContactFailure;
     std::array<labut2::ImageWithView, 3> mImages; // Albedo/alpha, emissive/metallic, AO/dielectric specular.
     labut2::DescriptorSetLayout mSetLayout;
     labut2::PipelineLayout mLightLayout, mReflectionLayout;

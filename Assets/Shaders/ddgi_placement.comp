@@ -27,7 +27,7 @@ float signedDistance(vec3 pos, vec3 dir, vec3 stepSize) {
     // make probes many floors above a road appear close to that road.
     vec3 rate = abs(gridVector(dir) / stepSize);
     float reach = largeScene() ? 1.5 / max(rate.x, max(rate.y, rate.z)) : 1.5 * length(stepSize);
-    rayQueryInitializeEXT(q, world, gl_RayFlagsOpaqueEXT, 0xff, pos, 0.0001, dir, reach);
+    rayQueryInitializeEXT(q, world, gl_RayFlagsOpaqueEXT, 0x01, pos, 0.0001, dir, reach);
     while (rayQueryProceedEXT(q)) {}
     if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) return 0.0;
     float t = rayQueryGetIntersectionTEXT(q, true);
@@ -78,7 +78,8 @@ void main() {
     int revision = int(grid.revision.x);
     if (lane == 0u) {
         int previous = probeGeneration(id);
-        cached = abs(previous) == revision ? 1u : 0u;
+        bool recheck = localSchedule() && (updateTask(gl_WorkGroupID.x) & DDGI_CHECK) != 0u;
+        cached = !recheck && abs(previous) == revision ? 1u : 0u;
         if (cached != 0u && previous > 0) atomicAdd(stats.z, grid.counts.w);
         offset = vec3(0);
         resetCell = 0u;

@@ -13,6 +13,12 @@ struct SampleGeometry {
     uint age;
 };
 
+// When skins are present the 9-bit key distinguishes rigid hits from
+// skinned instance + motion class, without another history attachment.
+bool hasSkins() { return (pc.mode.z & 64u) != 0u; }
+bool skinHit(SampleGeometry s) { return hasSkins() && (s.key & 256u) != 0u; }
+uint skinSpeed(SampleGeometry s) { return skinHit(s) ? (s.key >> 6u) & 3u : 0u; }
+
 vec2 octFold(vec2 xy) {
     return (1.0 - abs(xy.yx)) * mix(vec2(-1), vec2(1), greaterThanEqual(xy, vec2(0)));
 }

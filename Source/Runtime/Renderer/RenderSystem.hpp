@@ -893,8 +893,13 @@ namespace engine {
             mBoneFrames.resize(mCmdBuffers.size());
             for (auto& frame : mBoneFrames) {
                 constexpr auto bytes = kMaxBoneMatrices * sizeof(glm::mat4);
-                frame.buffer = lut::create_buffer(mAllocator, bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                frame.buffer = lut::create_buffer(mAllocator, bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                    (mWindow.rayQueryEnabled ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0),
                     VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
+                if (mWindow.rayQueryEnabled) {
+                    VkBufferDeviceAddressInfo address{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, nullptr, frame.buffer.buffer};
+                    frame.address = vkGetBufferDeviceAddress(mWindow.device, &address);
+                }
                 frame.descriptor = lut::alloc_desc_set(mWindow, mDescPool.handle, mBoneLayout.handle);
                 VkDescriptorBufferInfo boneBI{ frame.buffer.buffer, 0, bytes };
                 VkWriteDescriptorSet w{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.descriptor, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &boneBI, nullptr };
@@ -1939,7 +1944,23 @@ namespace engine {
             // 1. 在提交命令前，把这一帧收集的线上传到 GPU
             mDebugRenderer.Upload(mAllocator);
 
-            std::vector<RenderBatch> skinnedBatches;
+            const auto& reflections = mState->render.reflections;
+            auto contacts = mState->render.contactShadows;
+            const bool deferredRays = defaultMode && !restrictedPlayerView && mWindow.rayQueryEnabled &&
+                mState->render.path == RenderPath::Deferred;
+            // The same primary light and shadow strength drive CSM and contacts,
+            // including time-of-day changes. A disabled sun incurs no extra AS work.
+            const auto& sun = sceneUniforms.lights[0];
+            const bool shadowedSun = sceneUniforms.lightCount > 0 && sun.position.w == 0.f && sun.params.w == 1.f &&
+                sun.color.a > 0.f && sceneUniforms.directionalShadow.raster.z >= 0.5f &&
+                sceneUniforms.directionalShadow.sampling.w > 0.f && sceneUniforms.cascadeSplits.z > 0.f;
+            contacts.maxDistance = std::min(contacts.maxDistance, sceneUniforms.cascadeSplits.z);
+            const bool requestContacts = mDeferred.RequestContacts(deferredRays &&
+                mState->editor.rayQueryView == RayQueryView::Off && contacts.mode == DirectionalShadowMode::Hybrid &&
+                shadowedSun && contacts.strength > 0.f);
+            const bool useRaySkins = (requestContacts && contacts.skinned) ||
+                (deferredRays && reflections.skinned && mState->render.ssrEnabled && reflections.mode != ReflectionMode::Ssr);
+            std::vector<RenderBatch> skinnedBatches, raySkins;
             std::vector<glm::mat4> temporalBones;
             uint64_t portalShadowSkinFingerprint = 0;
             const auto& boneFrame = mBoneFrames[mFrameIndex];
@@ -1950,6 +1971,9 @@ namespace engine {
                 size_t boneCount = 0;
                 skinnedBatches = mSceneRenderer.BuildSkinned(
                     static_cast<glm::mat4*>(ptr), kMaxBoneMatrices, boneCount);
+                // The lighting worker may overlap the portal clone pass. Take
+                // only original, unculled draws, before checkpoint replicas.
+                if (useRaySkins) raySkins = skinnedBatches;
                 if (!mCheckpointReplica.skinned.empty() && boneCount <= kMaxBoneMatrices &&
                     mCheckpointReplica.bones.size() <= kMaxBoneMatrices - boneCount) {
                     auto* matrices = static_cast<glm::mat4*>(ptr);
@@ -1965,7 +1989,7 @@ namespace engine {
                     pose.Bytes(ptr, std::min(boneCount, kMaxBoneMatrices) * sizeof(glm::mat4));
                     portalShadowSkinFingerprint = pose.value;
                 }
-                if ((mState->render.taaEnabled || UsesScreenSpaceGi(mState->render) ||
+                if ((!raySkins.empty() || mState->render.taaEnabled || UsesScreenSpaceGi(mState->render) ||
                     sceneUniforms.directionalShadow.raster.z >= 0.5f ||
                     mForceFrameGraphCapture || mState->editor.showFrameGraph) && ActiveRenderMode() == view_mode::Default) {
                     const auto* matrices = static_cast<const glm::mat4*>(ptr);
@@ -2089,21 +2113,28 @@ namespace engine {
                 ? mState->editor.rayQueryView : RayQueryView::Off;
             const bool requestDdgi = defaultMode && !restrictedPlayerView && rayView == RayQueryView::Off &&
                 UsesDdgi(mState->render);
-            const auto& reflections = mState->render.reflections;
             const bool requestReflections = defaultMode && !restrictedPlayerView && rayView == RayQueryView::Off &&
                 mState->render.path == RenderPath::Deferred && mState->render.ssrEnabled &&
                 reflections.mode != ReflectionMode::Ssr;
-            const bool requestRayLighting = requestDdgi || requestReflections;
+            const bool requestRayLighting = requestDdgi || requestReflections || requestContacts;
+            std::uint64_t rayPlayer = 0;
+            if (!raySkins.empty() && !mRestrictedPlayerPath.empty()) {
+                const auto player = mSceneManager->find_entity(mRestrictedPlayerPath.c_str());
+                if (IsEntityAlive(player)) rayPlayer = player.id();
+            }
+            const RayQueryScene::Skins skinInputs{raySkins, temporalBones, boneFrame.address, rayPlayer,
+                static_cast<std::uint32_t>(std::clamp(reflections.skinnedBudget, ReflectionSettings::kMinSkinTriangles,
+                    ReflectionSettings::kMaxSkinTriangles)), reflections.refitTlas};
             const auto& rigidChanges = mSceneManager ? mSceneManager->RigidChanges() : emptyChanges;
             bool rayQueryActive = false, ddgiActive = false, reflectionsActive = false;
             // Visibility and lighting read the same immutable candidates. The worker
             // owns ray-query and DDGI state until we join before composing the view.
             const auto prepareLighting = [&](const glsl::SceneUniform& lightingUniforms) {
                 rayQueryActive = mRayQueryScene.Prepare(mWindow, mAllocator, mFrameIndex,
-                    mCmdBuffers.size(), mRayQueryGeometry, rigidCandidates,
+                    mCmdBuffers.size(), mRayQueryGeometry, rigidCandidates, mModel.materials,
                     dlssActive ? mDlss.OutputExtent() : mSceneExtent, rayView,
                     profileProjection * lightingUniforms.camera, camPosWorld, mState->capabilities.rayQuery, requestRayLighting,
-                    rigidChanges, mRayQueryGeneration);
+                    rigidChanges, mRayQueryGeneration, skinInputs);
                 DdgiRenderer::Inputs ddgiInputs{};
                 if (requestDdgi && rayQueryActive) {
                     ddgiInputs = {{mDepthBuffer.image, mDepthBuffer.view}, {mNormalImage.image, mNormalImage.view},
@@ -2330,6 +2361,14 @@ namespace engine {
             const auto& probes = mState->render.ddgi;
             const auto& screenGi = mState->render.ssgi;
             const bool giEnabled = UsesScreenSpaceGi(mState->render) && defaultMode && !ddgiActive;
+            auto& contactStatus = mState->capabilities.contactShadows;
+            const auto contactWorld = requestContacts && rayQueryActive
+                ? mRayQueryScene.LightingInputs().world : VK_NULL_HANDLE;
+            mDeferred.PrepareContacts(mWindow, mAllocator, mSceneLayout.handle, mFrameIndex, mCmdBuffers.size(),
+                contactWorld, giEnabled, contacts, contactStatus);
+            if (requestContacts && !rayQueryActive)
+                contactStatus.message = mState->capabilities.rayQuery.message;
+            const auto contactState = contactStatus.active ? contacts : ContactShadowSettings{};
             const bool probeSky = ddgiActive && probes.skyMode == DdgiSkyMode::Ddgi && probes.skyContribution > 0.f;
             const bool screenSky = giEnabled && screenGi.SkyActive() && !screenGi.CascadeDebugActive() &&
                 sceneUniforms.iblEnabled && rayView == RayQueryView::Off;
@@ -2364,17 +2403,19 @@ namespace engine {
                 sceneUniforms.sunLens = {sunSettings.ghostIntensity, sunSettings.streakIntensity, std::exp2(environment.backgroundEv),
                     dlssActive ? 2.f : temporalEnabled && mState->render.path == RenderPath::Deferred ? 1.f : 0.f};
             }
-            const uint32_t probeMarkers = ddgiActive && probes.showProbes ? (probes.showInactive ? 2u : 1u) : 0u;
+            const uint32_t probeMarkers = !ddgiActive ? 0u : probes.ShowLocalUpdates() ? 3u :
+                probes.showProbes ? (probes.showInactive ? 2u : 1u) : 0u;
             const bool nearGrid = ddgiActive && mState->capabilities.ddgi.nearCount != 0;
             const auto probeView = ddgiActive ? probes.DebugView() : 0u;
             // SSGI history alpha changes encoding when sky visibility is enabled.
             const bool skyTakeover = probeSky || screenSky;
-            const auto reflectionState = reflectionsActive ? reflections : ReflectionSettings{};
-            if (reflectionState != mLastReflections || ddgiActive != mDdgiWasActive ||
+            const auto reflectionState = reflectionsActive ? reflections : kNoRayReflections;
+            if (contactState != mLastContactShadows || reflectionState != mLastReflections || ddgiActive != mDdgiWasActive ||
                 probeMarkers != mDdgiMarkerMode || nearGrid != mDdgiHadNearGrid ||
                 probeView != mDdgiView || skyTakeover != mHadDeferredSky) {
                 mTemporalAa.ResetHistory();
                 mRayReflections.ResetHistory();
+                mLastContactShadows = contactState;
                 mLastReflections = reflectionState;
                 mDdgiWasActive = ddgiActive;
                 mDdgiView = probeView;
@@ -2588,6 +2629,10 @@ namespace engine {
                 configuration.Add(reflectionState.temporal); configuration.Add(reflectionState.spatial);
                 configuration.Add(reflectionState.historyFrames); configuration.Add(reflectionState.hybridSteps);
                 configuration.Add(reflectionState.mirrorRoughness); configuration.Add(reflectionState.spatialStrength);
+                configuration.Add(reflectionState.skinned);
+                if (reflectionState.skinned) {
+                    configuration.Add(reflectionState.skinnedBudget); configuration.Add(reflectionState.refitTlas);
+                }
                 configuration.Add(aoMode);
                 configuration.Add(aoParameters);
                 configuration.Add(restrictedPlayerView);
@@ -2607,6 +2652,11 @@ namespace engine {
                     configuration.Add(settings.ddgi.multiBounce); configuration.Add(settings.ddgi.feedback);
                     configuration.Add(settings.ddgi.clearance);
                     configuration.Add(probeMarkers); configuration.Add(mState->capabilities.ddgi.largeScene);
+                    configuration.Add(settings.ddgi.schedule);
+                    if (settings.ddgi.schedule == DdgiSchedule::LocalPriority) {
+                        configuration.Add(settings.ddgi.localBudget);
+                        configuration.Add(settings.ddgi.localRadius);
+                    }
                     configuration.Add(mState->capabilities.ddgi.emitterCount);
                     configuration.Add(nearGrid); configuration.Add(settings.ddgi.nearScale);
                     configuration.Add(settings.ddgi.nearBudget); configuration.Add(settings.ddgi.fastResponse);
@@ -2679,6 +2729,10 @@ namespace engine {
                 configuration.Add(settings.environment.ignoreSceneOverride); configuration.Add(settings.toneMapping.acesEnabled);
                 configuration.Add(settings.toneMapping.acesCurve); configuration.Add(sceneUniforms.directionalShadow);
                 configuration.Add(mShadowMap.resolution);
+                configuration.Add(contactState.mode); configuration.Add(contactState.rayLength);
+                configuration.Add(contactState.maxDistance); configuration.Add(contactState.normalBias);
+                configuration.Add(contactState.strength); configuration.Add(contactState.halfResolution);
+                configuration.Add(contactState.skinned); configuration.Add(contactState.showMask);
                 context.settings = configuration.value;
                 ProfileHash sceneCamera;
                 sceneCamera.Add(reinterpret_cast<uintptr_t>(mSceneRenderer.Source()));
@@ -4353,12 +4407,14 @@ namespace engine {
             if (rayUsage) RegisterRayQueryGeometry({&meshIdx, 1});
         }
 
-        void UploadSkinningBuffers(lut::UploadBatch& batch, const EngineMesh& mesh, uint32_t meshIdx) {
+        void UploadSkinningBuffers(lut::UploadBatch& batch, const EngineMesh& mesh, uint32_t meshIdx, bool ray) {
             if (mesh.jointIndices.empty() || mesh.jointWeights.empty()) return;
+            const VkBufferUsageFlags usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
+                (ray ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT : 0);
             mMeshJointIndices.emplace(meshIdx, batch.UploadBuffer(mesh.jointIndices.data(),
-                mesh.jointIndices.size() * sizeof(glm::uvec4), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT));
+                mesh.jointIndices.size() * sizeof(glm::uvec4), usage));
             mMeshJointWeights.emplace(meshIdx, batch.UploadBuffer(mesh.jointWeights.data(),
-                mesh.jointWeights.size() * sizeof(glm::vec4), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT));
+                mesh.jointWeights.size() * sizeof(glm::vec4), usage));
         }
 
         VkDescriptorSet BuildPostDesc(VkImageView imageView, VkBuffer mosaicBuf)
@@ -4434,7 +4490,11 @@ namespace engine {
         ScreenSpaceGi mScreenSpaceGi;
         RayQueryScene mRayQueryScene;
         RayReflections mRayReflections;
-        ReflectionSettings mLastReflections{};
+        // Inactive RT must differ from the default Hybrid settings, so that
+        // toggling the master switch or falling back to SSR resets history.
+        static constexpr ReflectionSettings kNoRayReflections{.mode = ReflectionMode::Ssr};
+        ReflectionSettings mLastReflections = kNoRayReflections;
+        ContactShadowSettings mLastContactShadows;
         DdgiRenderer mDdgi;
         bool mDdgiWasActive{}, mHadDeferredSky{}, mDdgiHadNearGrid{};
         std::uint32_t mDdgiView{}, mDdgiMarkerMode{};
@@ -4534,6 +4594,7 @@ namespace engine {
         static constexpr size_t kMaxBoneMatrices = 2048; // shared across distinct visible palettes
         struct BoneFrame {
             lut::Buffer buffer;
+            VkDeviceAddress address{};
             VkDescriptorSet descriptor = VK_NULL_HANDLE;
         };
         std::vector<BoneFrame> mBoneFrames;

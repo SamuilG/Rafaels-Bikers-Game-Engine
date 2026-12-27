@@ -6,7 +6,7 @@ layout(std430, set = 0, binding = 5) readonly buffer DdgiTexels { uvec2 ddgiTexe
 bool ddgiOccluded(vec3 point, vec3 toLight, float distance) {
     rayQueryEXT shadow;
     rayQueryInitializeEXT(shadow, ddgiWorld, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT,
-        0xff, point, 0.001, toLight, distance);
+        0x01, point, 0.001, toLight, distance);
     while (rayQueryProceedEXT(shadow)) {}
     return rayQueryGetIntersectionTypeEXT(shadow, true) != gl_RayQueryCommittedIntersectionNoneEXT;
 }
@@ -18,7 +18,7 @@ float emitterVisibility(vec3 origin, vec3 dir, float distance, float radius) {
     // the light. Use the closest blocker so a nearby wall still wins.
     rayQueryEXT shadow;
     rayQueryInitializeEXT(shadow, ddgiWorld, gl_RayFlagsOpaqueEXT,
-        0xff, origin, 0.001, dir, distance - inner);
+        0x01, origin, 0.001, dir, distance - inner);
     while (rayQueryProceedEXT(shadow)) {}
     if (rayQueryGetIntersectionTypeEXT(shadow, true) == gl_RayQueryCommittedIntersectionNoneEXT) return 1.0;
     float remaining = distance - rayQueryGetIntersectionTEXT(shadow, true);

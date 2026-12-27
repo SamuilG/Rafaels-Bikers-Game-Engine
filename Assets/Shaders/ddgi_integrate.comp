@@ -8,6 +8,7 @@ layout(std430, set = 0, binding = 2) readonly buffer RayData { DdgiRay rays[]; }
 layout(std430, set = 0, binding = 3) buffer ProbeData { ProbeTexel probes[]; };
 shared DdgiRay samples[128];
 shared vec4 skySamples[128];
+shared uint movedLobes;
 
 float largest(vec3 v) { return max(v.x, max(v.y, v.z)); }
 
@@ -16,6 +17,7 @@ void main() {
     uint probe = updatedProbe(slot);
     if (probeState(probe) <= 0.0) return;
     uint lane = gl_LocalInvocationIndex;
+    if (lane == 0u) movedLobes = 0u;
     for (uint i = lane; i < grid.counts.w; i += 64u) {
         uint index = slot * grid.counts.w + i;
         samples[i] = rays[index];
@@ -53,7 +55,8 @@ void main() {
     // A moving sun, cloud shadow or new procedural capture should track
     // faster without rejecting bounce history or destabilizing visibility.
     bool skyMotion = (grid.revision.y & 8u) != 0u;
-    bool changedScene = (grid.revision.y & 7u) != 0u;
+    bool localMotion = (grid.revision.y & 16u) != 0u && (updateTask(slot) & DDGI_LOCAL) != 0u;
+    bool changedScene = localMotion || (grid.revision.y & 7u) != 0u;
     float depthBlend = blend;
     if (skyMotion) blend = min(blend, 0.70);
     if (traceSky()) {
@@ -71,23 +74,40 @@ void main() {
         words[skyHistory(address)] = packIrradiance(sky.rgb, clamp(sky.a, 0.0, 1.0));
     }
     float confidence = min(128.0, old.w + 1.0);
+    float motion = 0.0;
+    if (localMotion || (grid.revision.y & 2u) != 0u) {
+        // A mixed-depth direction beside an edge naturally varies between
+        // sweeps. React to displacement beyond that uncertainty.
+        float sigma = sqrt(max(0.0, oldDepth.y - oldDepth.x * oldDepth.x)) +
+            sqrt(max(0.0, distanceMoments.y - distanceMoments.x * distanceMoments.x));
+        float displacement = abs(oldDepth.x - distanceMoments.x) - 0.5 * sigma;
+        motion = smoothstep(0.04, 0.22, displacement / maxDepth);
+        depthBlend = mix(depthBlend, min(depthBlend, 0.06), motion);
+    }
+    // Irradiance integrates a broad hemisphere but each depth kernel is
+    // narrow. Test for displacement anywhere on this probe. The task tag
+    // and mode are uniform across the group, even during initial filling.
+    if (localMotion) {
+        if (old.w > 0.0 && motion > 0.5) atomicOr(movedLobes, 1u);
+        barrier();
+    }
     if ((changedScene || grid.shift.w > 0) && old.w > 0.0) {
-        float motion = 0.0;
-        if ((grid.revision.y & 2u) != 0u) {
-            // A mixed-depth direction beside an edge naturally varies between
-            // sweeps. React to displacement beyond that uncertainty.
-            float sigma = sqrt(max(0.0, oldDepth.y - oldDepth.x * oldDepth.x)) +
-                sqrt(max(0.0, distanceMoments.y - distanceMoments.x * distanceMoments.x));
-            float displacement = abs(oldDepth.x - distanceMoments.x) - 0.5 * sigma;
-            motion = smoothstep(0.04, 0.22, displacement / maxDepth);
-            depthBlend = mix(depthBlend, min(depthBlend, 0.06), motion);
-        }
         // Include hue changes at constant brightness. The floor limits noise
         // amplification in dark corners. Lighting edits leave visibility alone.
         float scale = largest(max(incoming, old.rgb)) + 0.005;
         float change = smoothstep(0.20, 0.65, largest(abs(incoming - old.rgb)) / scale);
         float response = (grid.revision.y & 1u) != 0u ? change : change * motion;
         float target = 0.035;
+        // A surface can leave the local volume entirely. In that case
+        // the distance kernel may still contain mixed-depth neighbors.
+        // Reject a strong disappearing signal only on a changed cell.
+        if (localMotion && movedLobes != 0u) {
+            float peak = largest(old.rgb);
+            float loss = (peak - largest(incoming)) / (peak + 0.005);
+            float vanished = smoothstep(0.80, 0.97, loss) * smoothstep(0.03, 0.12, peak);
+            response = max(response, vanished);
+            target = mix(target, 0.005, vanished);
+        }
         if (grid.shift.w > 0) {
             // A sudden light change can recycle old colored illumination even
             // when the ordinary history weight is zero. Remove only the cached

@@ -2086,10 +2086,33 @@ namespace engine {
             if (useNear)
                 ImGui::Text(_SL("Both grids share up to %d updates and %d probe rays per frame."),
                     budget, budget * ddgi.raysPerProbe);
+            else if (ddgi.schedule == DdgiSchedule::LocalPriority)
+                ImGui::Text(_SL("Up to %d probe rays per frame. Local work shares this budget."), budget * ddgi.raysPerProbe);
             else
                 ImGui::Text(_SL("Full grid in %d frames at up to %d probe rays per frame."),
                     (count + budget - 1) / budget, budget * ddgi.raysPerProbe);
             ImGui::EndTooltip();
+        }
+        const char* schedules[]{_SL("Round robin"), _SL("Local priority")};
+        int schedule = static_cast<int>(ddgi.schedule);
+        if (ImGui::Combo(_SL("Probe scheduling"), &schedule, schedules, IM_ARRAYSIZE(schedules))) {
+            ddgi.schedule = static_cast<DdgiSchedule>(schedule);
+            ddgi.showLocalUpdates = false;
+        }
+        if (ddgi.schedule == DdgiSchedule::LocalPriority) {
+            numeric_edit::SliderFloat(_SL("Local budget share"), &ddgi.localBudget, D::kMinLocalBudget, D::kMaxLocalBudget, "%.2f", clamp);
+            ImGui::SetItemTooltip("%s", _SL("Fraction of each grid's budget for moving rigid objects. Unused updates return to the normal sweep."));
+            numeric_edit::SliderFloat(_SL("Local radius"), &ddgi.localRadius, D::kMinLocalRadius, D::kMaxLocalRadius, "%.2f", clamp);
+            ImGui::SetItemTooltip("%s", _SL("Expand the previous and current bounds by this many probe cells. Placement checks keep their own safe range."));
+            if (ImGui::Checkbox(_SL("Show local updates"), &ddgi.showLocalUpdates) && ddgi.showLocalUpdates)
+                ddgi.showProbes = false;
+            if (ddgi.showLocalUpdates)
+                ImGui::TextWrapped("%s", _SL("Magenta = prioritized, green = reached by the regular sweep. White rings mark near-grid probes."));
+            if (ImGui::Button(_SL("Reset local scheduling"))) {
+                ddgi.localBudget = D{}.localBudget;
+                ddgi.localRadius = D{}.localRadius;
+                ddgi.showLocalUpdates = false;
+            }
         }
         numeric_edit::SliderFloat(_SL("History Weight"), &ddgi.hysteresis, 0.0f, D::kMaxHysteresis, "%.2f", clamp);
         ImGui::SetItemTooltip("%s", _SL("Higher weights smooth noise and delay the response to lighting changes."));
@@ -2099,7 +2122,8 @@ namespace engine {
         ImGui::SetItemTooltip("%s", _SL("Offsets probe sampling toward the camera. 0 disables this offset."));
         numeric_edit::SliderFloat(_SL("GI Intensity"), &ddgi.intensity, 0.0f, D::kMaxIntensity, "%.2f", clamp);
         ImGui::Checkbox(_SL("Probe Relocation"), &ddgi.relocation);
-        ImGui::Checkbox(_SL("Probe Visualization"), &ddgi.showProbes);
+        if (ImGui::Checkbox(_SL("Probe Visualization"), &ddgi.showProbes) && ddgi.showProbes)
+            ddgi.showLocalUpdates = false;
         if (ddgi.showProbes) {
             ImGui::Checkbox(_SL("Include inactive and pending probes"), &ddgi.showInactive);
             ImGui::TextWrapped("%s", _SL("Cyan = active, orange = relocated, red = inactive, gray = pending."));
@@ -2170,6 +2194,15 @@ namespace engine {
             else if (ddgi.adaptiveUpdates)
                 ImGui::TextWrapped("%s", _SL("Measuring relative probe change..."));
             ImGui::TextWrapped(_SL("Probes processed %u / %u   Updated %u"), status.valid, status.probeCount, status.updated);
+            if (ddgi.schedule == DdgiSchedule::LocalPriority) {
+                ImGui::TextWrapped(_SL("Local updates %u   Prioritized %u"), status.localUpdated, status.prioritized);
+                ImGui::TextWrapped(_SL("Waiting %u   Oldest %u frames"), status.localPending, status.oldestPending);
+                ImGui::TextWrapped(_SL("Local placement checks %u   CPU %.1f us"), status.placementChecks, status.scheduleUs);
+                ImGui::TextWrapped(_SL("Sweep cursor %u / %u"), status.fixedCursor, status.probeCount - status.nearCount);
+                if (status.nearCount)
+                    ImGui::TextWrapped(_SL("Near cursor %u / %u"), status.nearCursor, status.nearCount);
+                if (status.fullPlacement) ImGui::TextWrapped("%s", _SL("Rechecking placement across the grid."));
+            }
             if (status.nearCount) {
                 ImGui::TextWrapped(_SL("Fixed grid %u / %u   Updated %u"), status.valid - status.nearValid,
                     status.probeCount - status.nearCount, status.updated - status.nearUpdated);
@@ -2218,7 +2251,7 @@ namespace engine {
             "Panorama shows normals from the camera position along fixed world directions."};
         static_assert(IM_ARRAYSIZE(hints) == IM_ARRAYSIZE(views));
         ImGui::TextWrapped("%s", _SL(hints[view]));
-        ImGui::TextWrapped("%s", _SL("MASK surfaces are opaque. Skinned meshes are excluded."));
+        ImGui::TextWrapped("%s", _SL("MASK surfaces are opaque. Skinned meshes follow the reflection settings and budget."));
         if (!stats.message.empty())
             ImGui::TextWrapped("%s", _SL(stats.message.c_str()));
         else
@@ -2226,11 +2259,78 @@ namespace engine {
         if (!stats.active) return;
 
         ImGui::TextWrapped(_SL("BLAS %u   TLAS instances %u   Skipped %u"),
-            stats.blasCount, stats.instanceCount, stats.skippedCount);
+            stats.blasCount, stats.instanceCount, stats.skippedCount + stats.skippedSkins);
         ImGui::TextWrapped(_SL("Triangles %llu   AS memory %.2f MiB"),
             static_cast<unsigned long long>(stats.triangleCount), static_cast<double>(stats.bytes) / (1024.0 * 1024.0));
         ImGui::TextWrapped(_SL("Builds   BLAS %llu   TLAS %llu"),
             static_cast<unsigned long long>(stats.blasBuilds), static_cast<unsigned long long>(stats.tlasBuilds));
+    }
+
+    static void DrawAnimatedRayBudget(ReflectionSettings& settings, const RenderCapabilities& capabilities, bool active) {
+        using R = ReflectionSettings;
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.47f);
+        numeric_edit::SliderInt(_SL("Skin triangle budget"), &settings.skinnedBudget,
+            R::kMinSkinTriangles, R::kMaxSkinTriangles, "%d", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::Checkbox(_SL("Refit TLAS"), &settings.refitTlas);
+        ImGui::SetItemTooltip("%s", _SL("Update the top level when its layout is stable. Disable to compare against a full build."));
+        const auto& rays = capabilities.rayQuery;
+        if (active) {
+            ImGui::TextWrapped(_SL("Skinned draws %u, triangles %u, skipped %u"),
+                rays.skinnedInstances, rays.skinnedTriangles, rays.skippedSkins);
+            ImGui::TextWrapped(_SL("Dynamic RT %.2f MiB, BLAS/TLAS updates %llu/%llu"),
+                double(rays.skinnedBytes) / 1048576., static_cast<unsigned long long>(rays.blasUpdates),
+                static_cast<unsigned long long>(rays.tlasUpdates));
+        }
+        if (!rays.skinMessage.empty()) ImGui::TextWrapped("%s", rays.skinMessage.c_str());
+    }
+
+    static void DrawContactShadowSettings(RenderSettings& render, const EditorState& editor,
+        const RenderCapabilities& capabilities) {
+        using C = ContactShadowSettings;
+        auto& s = render.contactShadows;
+        const auto& status = capabilities.contactShadows;
+        ImGui::PushID("SunContact");
+        const char* modes[]{_SL("Cascaded shadow maps (CSM)"), _SL("CSM + RT contact shadows")};
+        int mode = static_cast<int>(s.mode);
+        ImGui::TextUnformatted(_SL("Main directional shadows"));
+        ImGui::SetNextItemWidth(-1.f);
+        if (ImGui::Combo("##SunShadowMode", &mode, modes, IM_ARRAYSIZE(modes))) {
+            s.mode = static_cast<DirectionalShadowMode>(mode);
+            s.showMask = false;
+        }
+        if (s.mode == DirectionalShadowMode::Hybrid) {
+            if (render.path != RenderPath::Deferred || !capabilities.rayQueryEnabled)
+                ImGui::TextWrapped("%s", _SL("Using CSM. Contact shadows require Deferred rendering and Vulkan Ray Query."));
+            else if (editor.rayQueryView != RayQueryView::Off)
+                ImGui::TextWrapped("%s", _SL("Set Ray view to Off to see contact shadows."));
+            else if (!status.message.empty())
+                ImGui::TextWrapped("%s", status.message.c_str());
+            else if (!status.active)
+                ImGui::TextWrapped("%s", _SL("Inactive. Check the main sun, shadow strength and Default shading."));
+            else
+                ImGui::TextWrapped(_SL("Sun contact rays up to %u x %u"), status.width, status.height);
+            constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
+            ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.45f);
+            numeric_edit::SliderFloat(_SL("Contact strength"), &s.strength, 0.f, 1.f, "%.2f", clamp);
+            numeric_edit::SliderFloat(_SL("Contact ray length"), &s.rayLength, C::kMinLength, C::kMaxLength, "%.3f", clamp);
+            ImGui::SetItemTooltip("%s", _SL("Maximum blocker distance towards the sun, in scene units."));
+            numeric_edit::SliderFloat(_SL("Contact range"), &s.maxDistance, C::kMinDistance, C::kMaxDistance, "%.1f", clamp);
+            ImGui::SetItemTooltip("%s", _SL("Fade back to CSM over the last quarter of this camera distance."));
+            numeric_edit::SliderFloat(_SL("Contact bias"), &s.normalBias, C::kMinBias, C::kMaxBias, "%.4f", clamp);
+            ImGui::SetItemTooltip("%s", _SL("Offset along the surface normal. A large bias separates shadows from their casters."));
+            ImGui::PopItemWidth();
+            ImGui::Checkbox(_SL("Half-resolution contacts"), &s.halfResolution);
+            ImGui::Checkbox(_SL("Skinned contact casters"), &s.skinned);
+            if (s.skinned && ImGui::TreeNode(_SL("Shared RT geometry budget"))) {
+                ImGui::TextWrapped("%s", _SL("The same triangle budget and TLAS updates apply to reflections and shadows."));
+                DrawAnimatedRayBudget(render.reflections, capabilities, status.active);
+                ImGui::TreePop();
+            }
+            ImGui::Checkbox(_SL("Show contact mask"), &s.showMask);
+            ImGui::SetItemTooltip("%s", _SL("White marks short-ray occlusion before combining with CSM."));
+            if (ImGui::Button(_SL("Reset contacts"))) s = C{.mode = DirectionalShadowMode::Hybrid};
+        }
+        ImGui::PopID();
     }
 
     static void DrawReflectionSettings(RenderSettings& render, const EditorState& editor,
@@ -2276,6 +2376,9 @@ namespace engine {
             settings.debug = ReflectionDebug::Off;
         }
         ImGui::SetItemTooltip("%s", _SL("Stable filters mirror rays over time. GGX also scatters rays on rough surfaces."));
+        ImGui::Checkbox(_SL("Skinned reflections (7.4)"), &settings.skinned);
+        ImGui::SetItemTooltip("%s", _SL("Trace animated meshes even off screen. The budget admits whole skeletons, prioritizing the rider."));
+        if (settings.skinned) DrawAnimatedRayBudget(settings, capabilities, status.active);
         ImGui::Checkbox(_SL("Half-resolution RT"), &settings.halfResolution);
         ImGui::SetItemTooltip("%s", _SL("Trace at half width and height. SSR keeps its original resolution."));
         ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.47f);
@@ -2316,16 +2419,24 @@ namespace engine {
             }
         }
         const char* views[] = {_SL("Off"), _SL("Reflection source"), _SL("RT hit distance"),
-            _SL("Raw RT"), _SL("Filtered RT"), _SL("RT history length"), _SL("RT history rejection")};
-        static_assert(IM_ARRAYSIZE(views) == static_cast<int>(ReflectionDebug::Rejection) + 1);
+            _SL("Raw RT"), _SL("Filtered RT"), _SL("RT history length"), _SL("RT history rejection"), _SL("Skinned RT hits")};
+        static_assert(IM_ARRAYSIZE(views) == static_cast<int>(ReflectionDebug::Skinned) + 1);
+        const int viewCount = !advanced ? static_cast<int>(ReflectionDebug::Raw)
+            : settings.skinned ? IM_ARRAYSIZE(views) : static_cast<int>(ReflectionDebug::Skinned);
         int view = static_cast<int>(settings.debug);
+        if (view >= viewCount) {
+            settings.debug = ReflectionDebug::Off;
+            view = static_cast<int>(settings.debug);
+        }
         ImGui::BeginDisabled(!status.active);
-        if (ImGui::Combo(_SL("Reflection debug"), &view, views, advanced ? IM_ARRAYSIZE(views) : 3))
+        if (ImGui::Combo(_SL("Reflection debug"), &view, views, viewCount))
             settings.debug = static_cast<ReflectionDebug>(view);
         ImGui::EndDisabled();
         ImGui::PopItemWidth();
         if (status.active && settings.debug == ReflectionDebug::Source)
             ImGui::TextWrapped("%s", _SL("Cyan shows SSR, orange shows RT, blue shows IBL and black marks excluded pixels."));
+        if (status.active && settings.debug == ReflectionDebug::Skinned)
+            ImGui::TextWrapped("%s", _SL("Green shows stationary skinned hits, yellow and red show increasing motion. SSR hits are excluded."));
         if (status.active && settings.debug == ReflectionDebug::HitDistance)
             ImGui::TextWrapped("%s", _SL("Yellow is near, blue is far. Only ray-traced hits are shown."));
         if (status.active && settings.debug == ReflectionDebug::Rejection)
@@ -2595,6 +2706,7 @@ namespace engine {
             if (render.path == RenderPath::Deferred)
                 ImGui::TextWrapped("Deferred uses 1x sampling. Enable TAA to smooth the main view and visible portal views.");
             DrawShadowMapResolution(render.shadowMapResolution);
+            DrawContactShadowSettings(render, editor, capabilities);
             DrawRayQuerySettings(editor, capabilities);
             ImGui::SeparatorText("Presentation");
             ImGui::Checkbox("VSync", &render.vsyncEnabled);

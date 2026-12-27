@@ -89,6 +89,8 @@ vec4 estimate(ivec2 cell, SampleGeometry s, vec3 offset, float gloss,
 bool reproject(ivec2 cell, SampleGeometry s, vec3 offset, float gloss,
                out vec4 history, out float age) {
     if ((pc.mode.z & 2u) == 0u) return false;
+    uint speed = skinSpeed(s);
+    if (speed == 3u) return false;
     mat4 prevVP = pc.transform;
     vec3 prevForward = vec3(prevVP[0].w, prevVP[1].w, prevVP[2].w);
     if (dot(prevForward, -transpose(mat3(uScene.camera))[2]) < 0.8 ||
@@ -133,6 +135,9 @@ bool reproject(ivec2 cell, SampleGeometry s, vec3 offset, float gloss,
         SampleGeometry b = unpackGeometry(texelFetch(previousInfo, q, 0).xy);
         if (b.age == 0u || b.z <= 0.0 || abs(b.z - z) > max(0.022, z * 0.025) ||
             abs(b.rough - s.rough) > 0.055 || dot(b.n, s.n) < mix(0.992, 0.945, gloss)) continue;
+        // For a rough lobe, a change of hit is expected. Still reject a
+        // fast limb that has just vacated a stationary reflector.
+        if (skinSpeed(b) >= 2u && !skinHit(s)) continue;
         // Stochastic rays legitimately see different objects each frame.
         // A deterministic mirror must agree on the hit and its distance.
         if (gloss < 0.25) {
@@ -145,12 +150,13 @@ bool reproject(ivec2 cell, SampleGeometry s, vec3 offset, float gloss,
         float w = factors.x * factors.y;
         vec4 old = texelFetch(previousColor, q, 0);
         history += old * w;
-        age += float(b.age) * w;
+        age += min(float(b.age), skinSpeed(b) != 0u ? 2.0 : 32.0) * w;
         sum += w;
     }
     if (sum < 0.2) return false;
     history /= sum;
     age = min(age / sum, pc.filterParams.z - 1.0);
+    if (speed != 0u) age = min(age, speed == 1u ? 2.0 : 0.5);
     age = mix(age, min(age, 2.0), smoothstep(1.0, 8.0, receiverMotion));
     // Repeated fractional bilinear shifts diffuse fine mirror details even
     // with perfect motion. Limit feedback by the width of that interpolation

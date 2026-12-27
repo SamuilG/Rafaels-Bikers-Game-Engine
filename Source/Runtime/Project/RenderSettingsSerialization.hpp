@@ -118,6 +118,17 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
     root.Number("shadowMapResolution", settings.shadowMapResolution);
     if (settings.shadowMapResolution != ValidatedShadowMapResolution(settings.shadowMapResolution))
         Reader::Invalid(root.Field("shadowMapResolution"), "expected 1024, 2048 or 4096 texels");
+    if (const auto block = root.Object("contactShadows")) {
+        using C = ContactShadowSettings;
+        auto& s = settings.contactShadows;
+        block->Choice("mode", s.mode, DirectionalShadowMode::Hybrid);
+        block->Number("rayLength", s.rayLength, C::kMinLength, C::kMaxLength);
+        block->Number("maxDistance", s.maxDistance, C::kMinDistance, C::kMaxDistance);
+        block->Number("strength", s.strength, 0.f, 1.f);
+        block->Number("normalBias", s.normalBias, C::kMinBias, C::kMaxBias);
+        block->Boolean("halfResolution", s.halfResolution);
+        block->Boolean("skinned", s.skinned);
+    }
     root.Boolean("iblEnabled", settings.iblEnabled);
     root.Boolean("giEnabled", settings.giEnabled);
     root.Boolean("bloomEnabled", settings.bloomEnabled);
@@ -140,6 +151,9 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
         reflections->Number("hybridSteps", r.hybridSteps, R::kMinSteps, R::kMaxSteps);
         reflections->Number("mirrorRoughness", r.mirrorRoughness, 0.f, R::kMaxMirror);
         reflections->Number("spatialStrength", r.spatialStrength, 0.f, 1.f);
+        reflections->Boolean("skinned", r.skinned);
+        reflections->Number("skinnedBudget", r.skinnedBudget, R::kMinSkinTriangles, R::kMaxSkinTriangles);
+        reflections->Boolean("refitTlas", r.refitTlas);
     }
     root.Boolean("ssaoEnabled", settings.ssaoEnabled);
     root.Choice("ambientOcclusionMode", settings.ambientOcclusionMode, AmbientOcclusionMode::Gtao);
@@ -265,6 +279,9 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
             {D::kMinCount, D::kMinCount, D::kMinCount}, {D::kMaxCount, D::kMaxCount, D::kMaxCount});
         ddgi->Number("raysPerProbe", probes.raysPerProbe, D::kMinRays, D::kMaxRays);
         ddgi->Number("probesPerFrame", probes.probesPerFrame, D::kMinBudget, D::kMaxBudget);
+        ddgi->Choice("schedule", probes.schedule, DdgiSchedule::LocalPriority);
+        ddgi->Number("localBudget", probes.localBudget, D::kMinLocalBudget, D::kMaxLocalBudget);
+        ddgi->Number("localRadius", probes.localRadius, D::kMinLocalRadius, D::kMaxLocalRadius);
         ddgi->Number("hysteresis", probes.hysteresis, 0.0f, D::kMaxHysteresis);
         ddgi->Number("normalBias", probes.normalBias, 0.0f, D::kMaxNormalBias);
         ddgi->Number("viewBias", probes.viewBias, 0.0f, D::kMaxViewBias);
@@ -396,6 +413,15 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
             {"gaussianScanTemplate", static_cast<std::uint32_t>(scanner.gaussianScanTemplate)},
             {"gaussianCenterDensity", scanner.gaussianCenterDensity}}}
     };
+    auto contacts = settings.contactShadows;
+    contacts.showMask = false;
+    if (contacts != ContactShadowSettings{}) {
+        value["contactShadows"] = {
+            {"mode", static_cast<std::uint32_t>(contacts.mode)}, {"rayLength", contacts.rayLength},
+            {"maxDistance", contacts.maxDistance}, {"strength", contacts.strength}, {"normalBias", contacts.normalBias},
+            {"halfResolution", contacts.halfResolution}, {"skinned", contacts.skinned}
+        };
+    }
     auto reflections = settings.reflections;
     reflections.debug = ReflectionDebug::Off;
     if (reflections != ReflectionSettings{}) {
@@ -417,8 +443,15 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
         if (reflections.hybridSteps != defaults.hybridSteps) json["hybridSteps"] = reflections.hybridSteps;
         if (reflections.mirrorRoughness != defaults.mirrorRoughness) json["mirrorRoughness"] = reflections.mirrorRoughness;
         if (reflections.spatialStrength != defaults.spatialStrength) json["spatialStrength"] = reflections.spatialStrength;
+        if (reflections.skinned != defaults.skinned) json["skinned"] = reflections.skinned;
+        if (reflections.skinnedBudget != defaults.skinnedBudget) json["skinnedBudget"] = reflections.skinnedBudget;
+        if (reflections.refitTlas != defaults.refitTlas) json["refitTlas"] = reflections.refitTlas;
     }
     if (ddgi.viewBias != 0.0f) value["ddgi"]["viewBias"] = ddgi.viewBias;
+    if (ddgi.schedule != DdgiSchedule::RoundRobin)
+        value["ddgi"]["schedule"] = static_cast<std::uint32_t>(ddgi.schedule);
+    if (ddgi.localBudget != DdgiSettings{}.localBudget) value["ddgi"]["localBudget"] = ddgi.localBudget;
+    if (ddgi.localRadius != DdgiSettings{}.localRadius) value["ddgi"]["localRadius"] = ddgi.localRadius;
     // Leave the original document shape unchanged for legacy environments.
     if (env.backgroundEv != 0.0f) value["environment"]["backgroundEv"] = env.backgroundEv;
     if (!env.skyboxAsset.empty()) value["environment"]["skyboxAsset"] = env.skyboxAsset;

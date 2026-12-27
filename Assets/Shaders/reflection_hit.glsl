@@ -6,7 +6,7 @@
 #endif
 
 // Instance custom indices address both tables in the same TLAS order.
-struct ReflectionMesh { uvec2 positions, indices, entity; uint material, padding; };
+struct ReflectionMesh { uvec2 positions, indices, entity; uint material, skinVertices; };
 layout(std430, set = 1, binding = 1) readonly buffer ReflectionMeshes { ReflectionMesh reflectionMeshes[]; };
 layout(std430, set = 1, binding = 5) readonly buffer ReflectionTexels { uvec2 ddgiTexels[]; };
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer ReflectionPositions { float v[]; };
@@ -20,6 +20,9 @@ vec3 reflectionVertex(ReflectionPositions positions, uint i) {
     return vec3(positions.v[offset], positions.v[offset + 1u], positions.v[offset + 2u]);
 }
 
+// The TLAS may contain animated casters for contact shadows alone.
+uint reflectionMask() { return (pc.mode.z & 64u) != 0u ? 0x03u : 0x01u; }
+
 // A reflected hit can be outside every camera shadow cascade. Only the primary
 // light gets a visibility query, terminating as soon as an occluder is found.
 bool reflectionOccluded(vec3 point, vec3 n, vec3 dir, float distanceToLight) {
@@ -27,7 +30,7 @@ bool reflectionOccluded(vec3 point, vec3 n, vec3 dir, float distanceToLight) {
     if (distanceToLight <= 2.0 * bias) return false;
     rayQueryEXT shadow;
     rayQueryInitializeEXT(shadow, world, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT,
-        0xff, point + n * bias, 0.001, dir, distanceToLight - bias);
+        reflectionMask(), point + n * bias, 0.001, dir, distanceToLight - bias);
     while (rayQueryProceedEXT(shadow)) {}
     return rayQueryGetIntersectionTypeEXT(shadow, true) != gl_RayQueryCommittedIntersectionNoneEXT;
 }
@@ -38,7 +41,7 @@ bool reflectionOccluded(vec3 point, vec3 n, vec3 dir, float distanceToLight) {
 
 vec3 reflectionHit(uint id, uint prim, vec2 bary, mat4x3 transform, vec3 point, vec3 viewDir
 #ifdef REFLECTION_QUALITY
-                   , mat3 normalMatrix, float footprint
+                   , mat3 normalMatrix, float footprint, out float skinMotion
 #endif
                    ) {
     ReflectionMesh mesh = reflectionMeshes[id];
@@ -46,6 +49,17 @@ vec3 reflectionHit(uint id, uint prim, vec2 bary, mat4x3 transform, vec3 point, 
     ReflectionPositions positions = ReflectionPositions(mesh.positions);
     uint k = 3u * prim;
     uvec3 tri = uvec3(indices.v[k], indices.v[k + 1u], indices.v[k + 2u]);
+#ifdef REFLECTION_QUALITY
+    skinMotion = -1.0;
+    // The same triangle and barycentrics identify the point on the previous
+    // skeleton even when the limb has moved completely outside the viewport.
+    if (mesh.skinVertices != 0u) {
+        uvec3 d = tri + 2u * mesh.skinVertices;
+        vec3 delta = (1.0 - bary.x - bary.y) * reflectionVertex(positions, d.x) +
+            bary.x * reflectionVertex(positions, d.y) + bary.y * reflectionVertex(positions, d.z);
+        skinMotion = length(transform * vec4(delta, 0.0));
+    }
+#endif
     vec3 a = reflectionVertex(positions, tri.x);
     vec3 ab = transform * vec4(reflectionVertex(positions, tri.y) - a, 0.0);
     vec3 ac = transform * vec4(reflectionVertex(positions, tri.z) - a, 0.0);
@@ -57,6 +71,8 @@ vec3 reflectionHit(uint id, uint prim, vec2 bary, mat4x3 transform, vec3 point, 
     vec4 base, glow;
 #ifdef REFLECTION_QUALITY
     vec3 geometricNormal = n;
+    // skinned.vert transforms each vertex normal by mat3(root * pose).
+    if (mesh.skinVertices != 0u) normalMatrix = mat3(transform);
     readReflectionSurface(id, tri, vec3(1.0 - bary.x - bary.y, bary), normalMatrix, ab, ac, footprint, n, base, glow);
     if (dot(n, viewDir) <= 0.0) n = geometricNormal;
     vec4 dielectric = ddgiMaterials[id].dielectric;

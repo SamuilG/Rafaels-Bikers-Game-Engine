@@ -68,7 +68,7 @@ void main() {
 #ifdef REFLECTION_TEXTURES
     if ((pc.mode.z & 8u) != 0u) flags = gl_RayFlagsNoOpaqueEXT;
 #endif
-    rayQueryInitializeEXT(ray, world, flags, 0xff, origin, 0.002, dir, pc.trace.y);
+    rayQueryInitializeEXT(ray, world, flags, reflectionMask(), origin, 0.002, dir, pc.trace.y);
     while (rayQueryProceedEXT(ray)) {
 #ifdef REFLECTION_TEXTURES
         if (rayQueryGetIntersectionTypeEXT(ray, false) == gl_RayQueryCandidateIntersectionTriangleEXT &&
@@ -91,11 +91,23 @@ void main() {
         max(1.0, abs(uScene.projection[1][1]) * float(textureSize(depthMap, 0).y));
     float footprint = (length(offset) + t) * pixelCone + t * gloss * r.roughness * r.roughness * 0.03;
     mat3 normalMatrix = transpose(mat3(rayQueryGetIntersectionWorldToObjectEXT(ray, true)));
-    hit.rgb = reflectionHit(id, prim, bary, object, origin + dir * t, -dir, normalMatrix, footprint);
+    float skinMotion;
+    hit.rgb = reflectionHit(id, prim, bary, object, origin + dir * t, -dir, normalMatrix, footprint, skinMotion);
     // A moving reflected object can cross a stationary mirror. Include its
     // rigid pose in the compact key so that a mirror cannot keep its old image.
     uint pose = floatBitsToUint(dot(object[3], vec3(1,3,7)) + dot(object[0], vec3(11,5,3)));
-    sampleInfo = packGeometry(r, chosen, t, reflectionHash(id ^ pose));
+    uint key = reflectionHash(id ^ pose);
+    if (hasSkins()) {
+        key &= 255u;
+        if (skinMotion >= 0.0) {
+            float pixels = skinMotion / max(1e-6, (length(offset) + t) * pixelCone);
+            uint speed = pixels < 0.15 ? 0u : pixels < 0.6 ? 1u : pixels < 1.5 ? 2u : 3u;
+            // The animated suffix has at most 64 consecutive indices. Its low
+            // six bits are unique even when the suffix straddles a multiple of 64.
+            key = 256u | (speed << 6u) | (id & 63u);
+        }
+    }
+    sampleInfo = packGeometry(r, chosen, t, key);
 #else
     vec3 radiance = reflectionHit(id, prim, bary, object, origin + dir * t, -dir);
     hit = vec4(radiance, hitCode(chosen, t));

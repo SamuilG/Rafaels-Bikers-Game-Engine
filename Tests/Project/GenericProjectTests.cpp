@@ -81,6 +81,11 @@ static void ValidateDocuments() {
     bad([](Json& j) { j["entities"][2]["parent"]=nullptr; j["entities"][2]["name"]="Parent"; }, "accepted duplicate sibling name");
     bad([](Json& j) { j["entities"][2]["model"]={{"instance","missing"},{"part",0}}; }, "accepted missing model import");
     bad([](Json& j) { j[kSceneRenderSettings]["msaaSamples"] = 3; }, "accepted an invalid MSAA sample count");
+    bad([](Json& j) { j[kSceneRenderSettings]["contactShadows"]["rayLength"] = 0; }, "accepted zero contact ray");
+    bad([](Json& j) { j[kSceneRenderSettings]["contactShadows"]["maxDistance"] = 101; }, "accepted excessive contact range");
+    bad([](Json& j) { j[kSceneRenderSettings]["contactShadows"]["strength"] = 1.1; }, "accepted excessive contact strength");
+    bad([](Json& j) { j[kSceneRenderSettings]["contactShadows"]["normalBias"] = -0.1; }, "accepted negative contact bias");
+    bad([](Json& j) { j[kSceneRenderSettings]["contactShadows"]["skinned"] = "yes"; }, "accepted invalid contact flag");
     bad([](Json& j) { j[kSceneRenderSettings]["shadowMapResolution"] = 3072; }, "accepted an invalid shadow map tier");
     bad([](Json& j) { j[kSceneRenderSettings]["shadowMapResolution"] = 2048.5; }, "accepted a fractional shadow map size");
     bad([](Json& j) { j[kSceneRenderSettings]["superResolution"] = 3; }, "accepted an unknown super-resolution mode");
@@ -110,6 +115,9 @@ static void ValidateDocuments() {
     bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["temporal"] = 1; }, "accepted numeric RT temporal flag");
     bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["historyFrames"] = 33; }, "accepted excessive RT history");
     bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["hybridSteps"] = 15; }, "accepted invalid hybrid steps");
+    bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["skinnedBudget"] = 999; }, "accepted low skin budget");
+    bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["skinnedBudget"] = 256001; }, "accepted high skin budget");
+    bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["skinned"] = "on"; }, "accepted invalid skin flag");
     bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["mirrorRoughness"] = 0.26; }, "accepted invalid mirror cutoff");
     bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["spatialStrength"] = -0.1; }, "accepted negative RT filter");
     bad([](Json& j) { j[kSceneRenderSettings]["ambientOcclusionMode"] = 2; }, "accepted an unknown AO mode");
@@ -164,6 +172,11 @@ static void ValidateDocuments() {
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["convergenceThreshold"] = "0.025"; }, "accepted string DDGI threshold");
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["convergenceThreshold"] = 0.0009; }, "accepted low DDGI threshold");
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["convergenceThreshold"] = 0.101; }, "accepted high DDGI threshold");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["schedule"] = 2; }, "accepted unknown DDGI schedule");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["localBudget"] = 0.01; }, "accepted empty local reserve");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["localBudget"] = 1; }, "accepted a starved cyclic walk");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["localRadius"] = 0.5; }, "accepted incomplete interpolation support");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["localRadius"] = 4.1; }, "accepted excessive local padding");
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["rapidRelight"] = "false"; }, "accepted string DDGI rapid relight");
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["skyMode"] = -1; }, "accepted negative DDGI sky mode");
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["skyMode"] = 2; }, "accepted unknown DDGI sky mode");
@@ -220,22 +233,45 @@ static void ValidateDocuments() {
     Require(legacySettings && !legacySettings->ssgi.enabled &&
         legacySettings->ssgi.method == ScreenSpaceGiMethod::VisibilitySlices, "changed the default GI mode");
     Require(legacySettings->ddgi == DdgiSettings{} && !legacySettings->ddgi.enabled, "legacy scene activated DDGI");
-    Require(legacySettings->reflections == ReflectionSettings{} && legacySettings->reflections.mode == ReflectionMode::Ssr &&
-        !SerializeRenderSettings(*legacySettings).contains("reflections"), "legacy scene lost default SSR");
+    const RenderSettings defaults{};
+    Require(defaults.contactShadows.mode == DirectionalShadowMode::Cascades &&
+        legacySettings->contactShadows == defaults.contactShadows &&
+        !SerializeRenderSettings(defaults).contains("contactShadows"), "contact shadows changed a legacy scene");
+    auto contacts = defaults;
+    contacts.contactShadows = {.mode = DirectionalShadowMode::Hybrid, .rayLength = 2.f, .maxDistance = 11.f,
+        .strength = .6f, .normalBias = .015f, .halfResolution = false, .skinned = false};
+    auto mask = contacts;
+    mask.contactShadows.showMask = true;
+    Require(DeserializeRenderSettings(SerializeRenderSettings(mask)) == contacts &&
+        !SerializeRenderSettings(mask).at("contactShadows").contains("showMask"), "contact settings or transient mask roundtrip");
+    Require(defaults.ssrEnabled && defaults.reflections.mode == ReflectionMode::Hybrid &&
+        defaults.reflections.technique == ReflectionTechnique::Ggx && defaults.reflections.hybridSteps == 64 &&
+        !defaults.reflections.skinned && defaults.reflections.skinnedBudget == 64000 &&
+        legacySettings->reflections == defaults.reflections && !SerializeRenderSettings(*legacySettings).contains("reflections"),
+        "New and unconfigured scenes must use Hybrid GGX with 64 SSR steps");
     const auto hybrid = DeserializeRenderSettings({{"ssrEnabled", false}, {"reflections", {{"mode", 1}, {"debug", 2}}}});
-    Require(hybrid.reflections.technique == ReflectionTechnique::Legacy &&
-        !SerializeRenderSettings(hybrid).at("reflections").contains("technique"), "legacy hybrid settings were migrated silently");
-    for (int technique : {1, 2}) {
+    Require(hybrid.reflections == defaults.reflections && !SerializeRenderSettings(hybrid).contains("reflections"),
+        "Hybrid settings without a technique must inherit the default");
+    const auto screen = DeserializeRenderSettings({{"reflections", {{"mode", 0}}}});
+    Require(screen.reflections.mode == ReflectionMode::Ssr && DeserializeRenderSettings(SerializeRenderSettings(screen)) == screen,
+        "Explicit SSR selection was lost");
+    for (int technique : {0, 1, 2}) {
         const auto quality = DeserializeRenderSettings({{"reflections", {{"mode", 1}, {"technique", technique},
             {"material", 3}, {"normalMaps", false}, {"alphaTest", true}, {"temporal", false}, {"spatial", false},
             {"historyFrames", 32}, {"hybridSteps", 16}, {"mirrorRoughness", .25f}, {"spatialStrength", .2f}}}});
-        auto debug = quality;
-        debug.reflections.debug = ReflectionDebug::Rejection;
-        Require(quality.reflections.material == ReflectionMaterial::Native && quality.reflections.alphaTest &&
+        auto skin = quality;
+        skin.reflections.skinned = true;
+        skin.reflections.skinnedBudget = 36000;
+        skin.reflections.refitTlas = !defaults.reflections.refitTlas;
+        auto debug = skin;
+        debug.reflections.debug = ReflectionDebug::Skinned;
+        Require(quality.reflections.technique == static_cast<ReflectionTechnique>(technique) &&
+            quality.reflections.hybridSteps == 16 && quality.reflections.material == ReflectionMaterial::Native && quality.reflections.alphaTest &&
             !quality.reflections.normalMaps && quality.reflections.historyFrames == 32 &&
-            DeserializeRenderSettings(SerializeRenderSettings(debug)) == quality, "RT quality roundtrip or diagnostic leak");
+            DeserializeRenderSettings(SerializeRenderSettings(quality)) == quality &&
+            DeserializeRenderSettings(SerializeRenderSettings(debug)) == skin, "RT quality roundtrip or diagnostic leak");
     }
-    Require(!hybrid.ssrEnabled && hybrid.reflections == ReflectionSettings{.mode = ReflectionMode::Hybrid} &&
+    Require(!hybrid.ssrEnabled && hybrid.reflections.debug == ReflectionDebug::Off &&
         DeserializeRenderSettings(SerializeRenderSettings(hybrid)) == hybrid,
         "partial reflection settings lost the master switch or restored a transient view");
     for (bool upper : {false, true}) {
@@ -275,6 +311,18 @@ static void ValidateDocuments() {
             sky.ddgi.skyContribution == (upper ? 1.f : 0.f) && sky.ddgi.skyRadianceClamp == (upper ? 100.f : 0.1f) &&
             DeserializeRenderSettings(SerializeRenderSettings(sky)).ddgi == sky.ddgi,
             "DDGI sky settings must preserve both endpoints");
+    }
+    const auto defaultGrid = SerializeRenderSettings(partialDdgi).at("ddgi");
+    Require(partialDdgi.ddgi.schedule == DdgiSchedule::RoundRobin && !defaultGrid.contains("schedule") &&
+        !defaultGrid.contains("localBudget") && !defaultGrid.contains("localRadius"),
+        "Unmodified scenes must preserve cyclic scheduling and their original document shape");
+    for (const bool upper : {false, true}) {
+        const auto local = DeserializeRenderSettings({{"ddgi", {{"schedule", 1},
+            {"localBudget", upper ? 0.75 : 0.05}, {"localRadius", upper ? 4.0 : 1.0}}}});
+        Require(local.ddgi.schedule == DdgiSchedule::LocalPriority &&
+            local.ddgi.localBudget == (upper ? 0.75f : 0.05f) && local.ddgi.localRadius == (upper ? 4.f : 1.f) &&
+            DeserializeRenderSettings(SerializeRenderSettings(local)).ddgi == local.ddgi,
+            "DDGI local scheduling limits failed to round-trip");
     }
     for (double threshold : {0.001, 0.10}) {
         const auto boundary = DeserializeRenderSettings({{"ddgi", {{"convergenceThreshold", threshold}}}});
@@ -705,7 +753,8 @@ static void SaveRoundTrip() {
     settings.ssgi.skyIntensity = 1.25f;
     settings.ssgi.skyContribution = 0.7f;
     settings.ddgi = {.enabled = true, .indirectOnly = true, .intensity = 1.5f, .counts = {24, 10, 14},
-        .raysPerProbe = 96, .probesPerFrame = 512, .hysteresis = 0.75f, .normalBias = 0.1f,
+        .raysPerProbe = 96, .probesPerFrame = 512, .schedule = DdgiSchedule::LocalPriority,
+        .localBudget = 0.35f, .localRadius = 1.75f, .hysteresis = 0.75f, .normalBias = 0.1f,
         .viewBias = 0.25f,
         .visibilityPower = 4.0f, .radianceClamp = 16.0f, .autoBounds = false, .adaptLargeScenes = false,
         .center = {-2.25f, 7.5f, 0.75f}, .size = {18.5f, 12.0f, 14.75f},
@@ -716,6 +765,7 @@ static void SaveRoundTrip() {
     auto diagnostics = settings;
     diagnostics.reflections.debug = ReflectionDebug::Source;
     diagnostics.ddgi.showProbes = diagnostics.ddgi.showInactive = true;
+    diagnostics.ddgi.showLocalUpdates = true;
     Require(diagnostics.ddgi.DebugView() == 1, "DDGI isolation did not select the indirect view");
     diagnostics.ddgi.skyOnly = true;
     Require(diagnostics.ddgi.DebugView() == 2, "DDGI sky isolation did not select the sky view");
@@ -725,7 +775,7 @@ static void SaveRoundTrip() {
     Require(!snapshot.at("reflections").contains("debug") && DeserializeRenderSettings(snapshot).reflections == settings.reflections,
         "reflection diagnostics must stay out of saved scenes");
     Require(!snapshot.at("ddgi").contains("showProbes") && !snapshot.at("ddgi").contains("showInactive") &&
-        !snapshot.at("ddgi").contains("skyOnly") &&
+        !snapshot.at("ddgi").contains("showLocalUpdates") && !snapshot.at("ddgi").contains("skyOnly") &&
         !snapshot.at("ddgi").contains("skyOcclusion") && DeserializeRenderSettings(snapshot).ddgi == settings.ddgi,
         "DDGI probe markers and sky diagnostics must stay out of saved scenes");
     diagnostics.ddgi.skyMode = DdgiSkyMode::LegacyIbl;

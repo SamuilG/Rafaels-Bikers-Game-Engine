@@ -1,6 +1,7 @@
 # DDGI phase 1 · World-space ray queries
 
-The same geometry supports [DDGI](DDGI.md) and [single-bounce reflections](RayReflections.md).
+The same geometry supports [DDGI](DDGI.md), [single-bounce reflections](RayReflections.md)
+and [sun contact shadows](ContactShadows.md).
 
 Use **Render Settings → Ray Query diagnostics → Ray view** with **Default** shading.
 The selection is temporary and starts at **Off**. The controls are disabled when
@@ -28,15 +29,26 @@ The SSGI, SSR and lighting settings are independent of this diagnostic.
   share the immutable BLAS lookup and mesh buffer. Material overrides update
   the DDGI hit table independently. Changes to mesh uploads, visibility, slot
   order or eligibility and gaps in the snapshot sequence trigger a full refresh.
-- Meshes are two-sided, solid triangles, including alpha masks. Skinned geometry,
-  portal clones and procedural surfaces outside the rigid mesh stream are excluded.
-  Rays have a range of 5,000 world units. This phase does not shade hit materials,
-  update irradiance probes or add indirect lighting.
+- [Skinned reflections](RayReflections.md) and skinned sun contact shadows can
+  independently request the same animated instance range after the rigid prefix. Each pose uses private, updatable
+  BLAS storage per frame slot. The instance indices match the corresponding
+  mesh and reflection material records. Visibility bits `0x01` (rigid) and
+  `0x02` (skinned) select geometry for reflections, hit-point occlusion and
+  diagnostics. Reflections use `0x01` when their own skin switch is off and
+  `0x03` when animated hits are enabled. Sun contact rays use separate solid
+  caster bits `0x04` (rigid) and `0x08` (skinned). Opacity or caster changes
+  update the instance masks without rebuilding triangle geometry.
+  DDGI uses `0x01` and tracks the rigid scene revision, so pose changes alone
+  leave probe placement intact.
+  A diagnostic by itself does not request animated geometry.
+- Diagnostic rays treat meshes as two-sided, solid triangles, including
+  alpha masks. Portal clones and procedural surfaces outside the mesh streams
+  are excluded. The diagnostic range is 5,000 world units.
 - Vulkan Ray Query, acceleration structures, buffer device addresses and a graphics
   queue with compute support are required. Compatible devices register mesh buffer
   addresses during upload. The first active frame creates the pipelines and builds
-  the acceleration structures. With DDGI, ray-traced reflections and diagnostics off there are no build or trace
-  passes. In-flight frames release their references after the corresponding fences.
+  the acceleration structures. Build and trace work stops when DDGI, ray-traced
+  reflections, contact shadows and diagnostics are all off. In-flight frames release their references after the corresponding fences.
 - Independent BLAS builds use disjoint, aligned scratch ranges. Each build
   call handles up to 256 meshes within a 16 MiB scratch budget. A single
   larger build gets the space it needs. A barrier protects scratch reuse
@@ -46,6 +58,10 @@ The SSGI, SSR and lighting settings are independent of this diagnostic.
   four-byte output per viewport pixel per frame slot. The frame graph reports
   **Ray Query build BLAS**, **Ray Query build TLAS**, **Ray Query trace** and
   **Ray Query display** separately. Trace measures one primary ray per pixel.
+  Animated scenes also report **Ray Query skinning** and **Ray Query build
+  skinned BLAS**. The **Dynamic RT** counter in either panel tracks
+  animated allocations across active frame slots. It overlaps AS memory,
+  so these counters should not be added together.
 
 ## Sponza integration test
 

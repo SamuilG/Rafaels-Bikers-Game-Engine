@@ -7,6 +7,7 @@
 namespace engine {
 
 enum class DdgiSkyMode : std::uint32_t { LegacyIbl, Ddgi };
+enum class DdgiSchedule : std::uint32_t { RoundRobin, LocalPriority };
 
 struct DdgiSettings {
     static constexpr int kMinCount = 2, kMaxCount = 32;
@@ -23,6 +24,8 @@ struct DdgiSettings {
     static constexpr float kMinClearance = 0.02f, kMaxClearance = 0.35f;
     static constexpr float kMinNearScale = 0.20f, kMaxNearScale = 0.80f;
     static constexpr float kMinNearBudget = 0.20f, kMaxNearBudget = 0.80f;
+    static constexpr float kMinLocalBudget = 0.05f, kMaxLocalBudget = 0.75f;
+    static constexpr float kMinLocalRadius = 1.f, kMaxLocalRadius = 4.f;
     static constexpr float kMinConvergence = 0.001f, kMaxConvergence = 0.10f;
 
     bool enabled = false;
@@ -31,6 +34,9 @@ struct DdgiSettings {
     std::array<int, 3> counts{16, 8, 12};
     int raysPerProbe = 64;
     int probesPerFrame = 256;
+    DdgiSchedule schedule = DdgiSchedule::RoundRobin;
+    float localBudget = 0.25f; // Fraction of each layer's existing budget.
+    float localRadius = 1.5f;  // Padding in probe cells around each endpoint.
     float hysteresis = 0.90f;
     float normalBias = 0.20f; // Fraction of probe spacing.
     float viewBias = 0.0f; // Fraction of probe spacing, toward the camera at visible receivers.
@@ -61,6 +67,9 @@ struct DdgiSettings {
     bool skyOcclusion = false;
     bool showProbes = false;
     bool showInactive = false;
+    bool showLocalUpdates = false;
+
+    bool ShowLocalUpdates() const { return schedule == DdgiSchedule::LocalPriority && showLocalUpdates; }
 
     // Matches the DDGI composite shader's view selector.
     std::uint32_t DebugView() const {
@@ -81,6 +90,11 @@ struct DdgiStatus {
     std::array<float, 3> spacing{}, nearSpacing{};
     std::uint32_t probeCount{}, updated{}, valid{}, rayCount{};
     std::uint32_t nearCount{}, nearValid{}, nearUpdated{}, scrolled{}; // Subset of the totals above.
+    // CPU scheduling statistics for this submission. GPU ray counts lag by the frame fence.
+    std::uint32_t prioritized{}, localUpdated{}, localPending{}, oldestPending{}, placementChecks{};
+    std::uint32_t fixedCursor{}, nearCursor{};
+    float scheduleUs{};
+    bool fullPlacement{};
     bool responding{};
     bool sleeping{}, driftReady{};
     float drift{};

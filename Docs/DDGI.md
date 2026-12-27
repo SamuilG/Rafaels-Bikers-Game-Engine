@@ -1,10 +1,10 @@
 # DDGI · Large scenes and diffuse sky lighting
 
 Choose **Deferred**, leave the viewport in **Default** shading and set
-**Ray Query diagnostics → Ray view** to **Off**. In **Render Settings → Rendering**,
-enable **DDGI (world-space probes)**. Use **Show DDGI only** to inspect the
+**Ray Query diagnostics → Ray view** to **Off**. Under **Render Settings → Global Illumination**,
+enable **GI** and select **DDGI** in **GI Method**. Use **Show DDGI only** to inspect the
 indirect contribution. DDGI defaults to off. The editor saves lighting
-settings with the scene and keeps **Show probe markers** local to the viewport.
+settings with the scene and keeps diagnostic displays local to the viewport.
 Large scenes automatically use a second, denser grid. For other scenes enable
 **Camera-following near grid** for more detail near the viewer.
 Disable **Adaptive probe updates** and **Rapid relight** for phase 4 behavior.
@@ -53,12 +53,15 @@ scenes keep their previous behavior.
 Disable **Adapt to large scenes** to restore the original automatic fit and
 manual near-grid toggle. Use **Clear DDGI history** after major geometry edits.
 
-Both Bikers levels retain SSGI at startup. When enabling DDGI with the supplied
-scene settings, **DDGI strength** is 2, **Sky Lighting Mode** is DDGI and
-**Sky Contribution** is 0.65. This lets shaded streets receive indirect sky
-light even when the directional light is off. Keep IBL on and allow several
-sweeps to settle. In **Show DDGI only** the sky background is black. For a
-matched lit reference keep DDGI enabled and set both **DDGI strength** and
+Bikers [Level 1](../Projects/Bikers/Scenes/Main.snapshot.json) starts with SSGI
+and stores **DDGI strength** 2 for use when enabled.
+[BackToLeeds](../Projects/Bikers/Scenes/BackToLeeds.scene.json) requests DDGI
+at strength 4.8 and retains SSGI as a fallback. Both levels store **Sky Lighting
+Mode** DDGI and **Sky Contribution** 0.65. With DDGI active, shaded streets
+can receive indirect sky light even when the directional light is off.
+Keep IBL on and allow several sweeps to settle. In **Show DDGI only** the
+sky background is black. For a matched lit reference keep DDGI enabled
+and set both **DDGI strength** and
 **Sky Contribution** to zero. This preserves the legacy diffuse IBL baseline.
 
 ### Streetlights and small emitters
@@ -89,7 +92,7 @@ disabled keep the original probe sampling for all sources.
 
 ## Choosing the diffuse sky source
 
-Open **Render Settings → Rendering → DDGI (world-space probes) → Sky Lighting Mode**.
+Open **Render Settings → Global Illumination → DDGI Settings → Advanced DDGI Settings → Sky Lighting Mode**.
 Scenes with no saved sky settings use **Legacy IBL**. Choose **DDGI** to let
 the probe rays see the sky through windows and other openings. Keep **Image-based
 Lighting (IBL)** enabled. The two modes share total intensity, diffuse strength,
@@ -127,7 +130,11 @@ Changing the environment rotation, radiance clamp or geometry wakes the grid.
 | --- | --- | --- |
 | Probes (XYZ) | 16 × 8 × 12 | Dimensions per grid. Each probe stores 64 directional texels, 1.5 KiB total. |
 | Rays per probe | 64 | Uniform sphere samples per update. Secondary shadow rays depend on visible lights. |
-| Probes per frame | 256 | Upper bound on updated probes. A coprime stride distributes updates across the volume. |
+| Update Budget | 256 | Upper bound on scheduled probes across both layers, shared by local work and the ordinary sweep. |
+| Probe scheduling | Round robin | Local priority refreshes cells near changed rigid geometry earlier. Both paths keep the current lighting when switching. |
+| Local budget share | 0.25 | Fraction of each layer's budget reserved for local work, from 0.05 to 0.75. Unused slots return to the ordinary sweep. |
+| Local radius | 1.50 | Extra lighting coverage around each old and new bound, from 1 to 4 probe spacings on each axis. |
+| Show local updates | Off | Magenta marks priority visits and green marks affected probes reached by the ordinary sweep. A white rim identifies the near layer. |
 | Fit grid to scene | On | Fits rigid geometry and tries the dominant mesh's yaw if that reduces the horizontal footprint by at least 10%. Manual center and size use world axes. |
 | Adapt to large scenes | On | Fits the vertical range and enables a dense near grid when automatic spacing is too large. |
 | DDGI strength | 1 | Scales local bounced light independently of the dedicated sky cache. |
@@ -136,7 +143,7 @@ Changing the environment rotation, radiance clamp or geometry wakes the grid.
 | Classify probes | On | Skips lighting rays and shading for probes inside solids or far from any detected surface. |
 | Multiple diffuse bounces | On | Adds indirect lighting from the last filtered probe atlas at diffuse ray hits. |
 | Bounce feedback | 0.50 | Scales the returned diffuse light. Zero gives a single bounce. Maximum 0.85. |
-| Show probe markers | Off | Depth-tested markers. Cyan means active and orange relocated. White rims identify the near grid. |
+| Probe Visualization | Off | Depth-tested markers. Cyan means active and orange relocated. White rims identify the near grid. |
 | Include inactive and pending probes | Off | Adds red inactive and gray pending slots to the viewport. Both marker controls are temporary. |
 | Camera-following near grid | Off | Manually adds a scrolling grid when large-scene adaptation is inactive. Both grids share the ray budget. |
 | Near spacing | 0.50 | Fraction of fixed-grid spacing, adjustable from 0.20 to 0.80. Smaller values concentrate probes closer to the eye. |
@@ -150,7 +157,7 @@ Changing the environment rotation, radiance clamp or geometry wakes the grid.
 | Visibility power | 3 | Suppresses probes whose directional distance distribution suggests occlusion. |
 | Radiance clamp | 12 | Limits peak scene-linear radiance from an individual ray, preserving color ratios. |
 
-The default budget visits 1,536 probes in six frames with up to 16,384 primary
+Round robin at the default budget visits 1,536 probes in six frames with up to 16,384 primary
 rays per frame. At an even split the two grids visit 128 probes each per frame
 and need 12 frames for a full sweep of 3,072 cells. The default near grid adds
 about 2.27 MiB of probe data. Inactive cells still take a turn in the update
@@ -176,9 +183,52 @@ and still run as needed when the probe atlas is sleeping.
 
 **Clear DDGI history** also refits automatic bounds. Use it after changing the
 size of the scene. The base grid stays fixed while the camera or a rigid prop moves.
-Geometry changes and clearance edits recheck placement on each cell's
-next scheduled visit. Moving a probe or changing its activity clears its own
+Round robin rechecks placement on each cell's next visit after a geometry change.
+Clearance edits with relocation enabled recheck both modes. Moving a probe or changing its activity clears its own
 history. Switching placement, near-grid or bounce modes resets the full volume.
+
+## Local priority for rigid motion
+
+Select **DDGI Settings → Probe scheduling → Local priority**. Start at 0.25 and
+1.50. Increase the share if the oldest queued update keeps getting older. Reduce
+the radius if too many cells compete for the same slots. Larger shares can slow
+down distant bounces. **Reset local scheduling** restores the two sliders and
+hides the local markers. The scene stores the mode and slider overrides. Existing
+scenes continue to use round robin. Switching back triggers one global placement
+revision so no deferred placement check is lost.
+
+The scheduler caches the last rigid world bounds. It projects the old and new
+boxes separately onto each oriented grid. A teleport affects both endpoints
+without marking the intervening path. The lighting queue is independent of
+placement checks. The latter include the survey range and a possible relocation
+of 0.45 cells. They execute on the next visit even outside the priority radius.
+The toroidal near grid retains pending work for overlapping cells and retires
+work when a slot is recycled. A change to the rigid layout, a missed revision,
+invalid bounds or a workload over 2,048 moved batches or 65,536 cell visits
+falls back to a global placement revision within the same per-frame budget.
+
+Empty cells have first claim on the budget. Then each layer takes distinct
+lighting tasks in arrival order, followed by the ordinary coprime walk. At
+default settings up to 64 of the 256 slots are prioritized. The share rounds
+down per layer with at least one priority slot when available. At least one
+ordinary visit remains per layer. On large adapted volumes, repeated visits
+would trace the same directions. A probe refreshed for a moving object skips
+the priority queue for the next frame only. Its task stays queued and eligible
+for an ordinary visit until processed. A sky replacement takes a complete ordinary
+sweep. Global response and convergence count cursor advances, including any
+prioritized cell encountered again during that same walk. Each cell is written
+at most once per frame. The shader consumes a packed task list in the existing
+uniform block. No extra acceleration structure, GPU buffer or dispatch is needed.
+
+With **Fast response** enabled, affected probes compare the old and new
+distance distributions. A displaced surface in any direction can shorten
+the history of a strong signal that disappears from the probe's broader
+irradiance kernel. Other probes keep their normal history. The editor shows
+current CPU queue lengths, oldest wait, placement requests, cursors and CPU
+scheduling time. GPU placement rays and active rays arrive after the frame
+fence. Inactive cells can consume a slot without firing a lighting ray.
+Camera movement or rider pose alone does not enqueue rigid lighting work.
+The rider can still be visible in reflections and contact shadows.
 
 ## Scrolling and convergence
 
@@ -315,6 +365,24 @@ and low-frequency variation. Rapid changes in occlusion can leave residual
 light while distance moments and multi-bounce history converge.
 
 ## Verification
+
+Run `Tests/Rendering/run-ray-reflection-integration-tests.ps1 -LocalDdgi`
+after a Release x64 build. Use `-Scene chart`, `-Scene sponza`, `-Scene bikers`,
+`-Scene level1` or `-Scene level2`
+to isolate a group. The full run exercises the offscreen emitter, Sponza Main,
+PBR Studio, Color Room and two Bikers levels including live gameplay, matched
+replays, headlight changes, a rigid-only pass and the no-Ray-Query fallback.
+Captures, per-frame timestamps and `summary-all.csv` are written under
+`Intermediate/Diagnostics/ddgi-scheduling`. See [Phase 9.0](RayTracingRoadmap.md)
+for the test conditions and measured results. BackToLeeds runs in 30-frame
+blocks to limit differences between adjacent samples from the two modes.
+Each four-block round still covers the same 120-frame path. The other levels
+run a complete path per block.
+
+To isolate the rigid-only comparison from viewport resizing, use
+`-LocalDdgi -Scene level2 -RigidOnly` or the same command with `level1`.
+Each mode gets 960 samples at 1280 × 720 after a 240-frame warmup and
+the regular per-block warmup. This writes a separate `fixed-720p` folder.
 
 After a Release x64 Editor build, run
 `Tests/Rendering/run-ray-query-integration-tests.ps1` on a Ray Query device.

@@ -11,7 +11,7 @@ layout(set=1,binding=9) uniform sampler2D screenHits;
 layout(push_constant) uniform Reflection {
     mat4 transform; // inverse VP for trace, previous jittered VP for filter
     vec4 trace; // maximum roughness, ray length, strength, pixel step
-    uvec4 mode; // hybrid, debug, flags (1 GGX, 2 history, 8 cutouts, 16 second scale, 32 motion), sequence
+    uvec4 mode; // hybrid, debug, flags (1 GGX, 2 history, 8 cutouts, 16 second scale, 32 motion, 64 skins), sequence
     vec4 filterParams; // mirror threshold, spatial strength, history cap, texture cap
     vec4 eyeDelta;
 } pc;

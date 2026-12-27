@@ -1428,7 +1428,14 @@ void RunEditorRegression() {
         // Flush both rolling windows after previous camera/effect changes, then
         // prove that the actual renderer's context fingerprints allow a match.
         for(int i=0;i<130;++i) frame();
+        const auto forwardSettings = renderer.GetFrameGraph().profileContext.settings;
         state.render.path=RenderPath::Deferred;
+        frame(); frame();
+        if (state.capabilities.reflections.active)
+            Require(renderer.GetFrameGraph().profileContext.settings != forwardSettings,
+                "Hybrid RT must not be profiled as Forward's SSR fallback");
+        // Match the actual reflection workload on the two render paths.
+        state.render.reflections.mode = ReflectionMode::Ssr;
         for(int i=0;i<130;++i) frame();
         const auto& profiles=renderer.GetFrameGraph().comparison;
         if(!ComparableProfiles(profiles[0],profiles[1]))

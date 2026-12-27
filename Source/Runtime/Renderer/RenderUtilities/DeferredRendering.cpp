@@ -2,9 +2,12 @@
 #include "FullscreenEffectPipeline.hpp"
 #include "../FrameGraphCapture.hpp"
 #include "../../Rhi/load.hpp"
+#include "../../Rhi/descriptors.hpp"
 #include "../../Rhi/error.hpp"
+#include "../../Rhi/synch.hpp"
 #include <glm/gtc/matrix_inverse.hpp>
 #include <algorithm>
+#include <vector>
 
 namespace {
 namespace lut = labut2;
@@ -22,12 +25,13 @@ void Barrier(VkCommandBuffer cmd, VkImage image, VkImageLayout before, VkImageLa
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
         0, 0, nullptr, 0, nullptr, 1, &barrier);
 }
-lut::Pipeline LightingPipeline(const lut::VulkanContext& context, VkPipelineLayout layout, bool gi = false) {
+lut::Pipeline LightingPipeline(const lut::VulkanContext& context, VkPipelineLayout layout, bool gi = false, bool contacts = false) {
     using Shader = lut::UniqueHandle<VkShaderModule, VkDevice, vkDestroyShaderModule>;
     std::array<Shader, 2> modules;
     VkPipelineShaderStageCreateInfo stages[2]{};
-    const char* paths[]{"Assets/Shaders/spirv/fullscreen.vert.spv", gi ?
-        "Assets/Shaders/spirv/deferred_gi_lighting.frag.spv" : "Assets/Shaders/spirv/deferred_lighting.frag.spv"};
+    const char* paths[]{"Assets/Shaders/spirv/fullscreen.vert.spv", contacts
+        ? (gi ? "Assets/Shaders/spirv/deferred_contact_gi_lighting.frag.spv" : "Assets/Shaders/spirv/deferred_contact_lighting.frag.spv")
+        : (gi ? "Assets/Shaders/spirv/deferred_gi_lighting.frag.spv" : "Assets/Shaders/spirv/deferred_lighting.frag.spv")};
     for (int i = 0; i < 2; ++i) {
         const auto code = lut::load_file_u32(paths[i]);
         VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO}; info.codeSize = code.size() * 4; info.pCode = code.data();
@@ -58,6 +62,11 @@ lut::Pipeline LightingPipeline(const lut::VulkanContext& context, VkPipelineLayo
 }
 }
 namespace engine {
+#include "DeferredContactShadows.inl"
+
+DeferredRendering::DeferredRendering() = default;
+DeferredRendering::~DeferredRendering() = default;
+
 bool DeferredRendering::NeedsConfigure(VkExtent2D extent, VkImageView normal, VkImageView depth) const {
     return !mSet || mExtent.width != extent.width || mExtent.height != extent.height || mNormal != normal || mDepth != depth;
 }
@@ -110,6 +119,8 @@ void DeferredRendering::Configure(const lut::VulkanWindow& window, const lut::Al
     mExtent = extent; mNormal = normal; mDepth = depth;
 }
 void DeferredRendering::Shutdown() {
+    mContacts.reset();
+    mContactFailure.clear();
     mPool = {}; mSet = VK_NULL_HANDLE; for (auto& image : mImages) image = {};
     mGeometry = {}; mInstancedGeometry = {}; mSkinned = {}; mCheckpoint = {};
     mLighting = {}; mGiLighting = {}; mLightLayout = {}; mSetLayout = {}; mSampler = {};
@@ -165,14 +176,32 @@ void DeferredRendering::Light(VkCommandBuffer cmd, const glsl::SceneUniform& uni
     const ImageAndView& color, const ImageAndView& bright, const ImageAndView& normal, const ImageAndView& depth,
     VkImage shadow, VkClearColorValue clearColor, FrameGraph* frameGraph, ImageAndView giSource) {
     FrameGraphCapture graph(frameGraph); using Access = FrameGraph::Access;
-    graph.Pass("Deferred lighting (PBR / shadows / IBL)", "Deferred lighting");
-    graph.Viewport(mExtent);
+    const bool contacts = mContacts && mContacts->set;
+    if (contacts) {
+        const auto& target = *mContacts->target;
+        graph.Image(target.mask.image, "Sun contact mask", target.size, VK_FORMAT_R8_UNORM);
+        graph.Pass("RT contact shadows (sun)", "Contact shadows");
+        graph.Viewport(target.size);
+    } else {
+        graph.Pass("Deferred lighting (PBR / shadows / IBL)", "Deferred lighting");
+        graph.Viewport(mExtent);
+    }
     for (const auto& image : mImages) {
         Barrier(cmd, image.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        graph.Use(image.image, Access::Sample);
     }
     Barrier(cmd, normal.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     Barrier(cmd, depth.image, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_DEPTH_BIT);
+    if (contacts) {
+        graph.Use(normal.image, Access::Sample);
+        graph.Use(depth.image, Access::Sample);
+        graph.Use(mImages[2].image, Access::Sample);
+        graph.Use(mContacts->target->mask.image, Access::Color);
+        mContacts->Trace(cmd, scene, mSet);
+        graph.Pass("Deferred lighting (PBR / shadows / IBL)", "Deferred lighting");
+        graph.Viewport(mExtent);
+        graph.Use(mContacts->target->mask.image, Access::Sample);
+    }
+    for (const auto& image : mImages) graph.Use(image.image, Access::Sample);
     graph.Use(normal.image, Access::Sample); graph.Use(depth.image, Access::Sample);
     if (uniform.directionalShadow.raster.z >= 0.5f)
         for (uint32_t i = 0; i < kCascadeCount - 1; ++i)
@@ -197,12 +226,15 @@ void DeferredRendering::Light(VkCommandBuffer cmd, const glsl::SceneUniform& uni
     vkCmdBeginRendering(cmd, &pass);
     const VkViewport viewport{0, 0, float(mExtent.width), float(mExtent.height), 0, 1}; const VkRect2D scissor{{0, 0}, mExtent};
     vkCmdSetViewport(cmd, 0, 1, &viewport); vkCmdSetScissor(cmd, 0, 1, &scissor);
-    const VkDescriptorSet sets[]{scene, mSet};
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, giSource.image ? mGiLighting.handle : mLighting.handle);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mLightLayout.handle, 0, 2, sets, 0, nullptr);
+    const VkDescriptorSet sets[]{scene, mSet, contacts ? mContacts->set : VK_NULL_HANDLE};
+    const auto layout = contacts ? mContacts->layout.handle : mLightLayout.handle;
+    const auto lighting = contacts ? mContacts->lighting[giSource.image ? 1 : 0].handle :
+        (giSource.image ? mGiLighting.handle : mLighting.handle);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, lighting);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, contacts ? 3 : 2, sets, 0, nullptr);
     struct alignas(16) Parameters { glm::mat4 inverseViewProjection; VkClearColorValue clearColor; };
     const Parameters parameters{glm::inverse(uniform.projCam), clearColor}; static_assert(sizeof(Parameters) == 80);
-    vkCmdPushConstants(cmd, mLightLayout.handle, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(parameters), &parameters);
+    vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(parameters), &parameters);
     vkCmdDraw(cmd, 3, 1, 0, 0); vkCmdEndRendering(cmd);
     if (giSource.image)
         Barrier(cmd, giSource.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);

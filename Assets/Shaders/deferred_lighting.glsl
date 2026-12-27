@@ -4,6 +4,9 @@
 const float PI = 3.14159265359;
 vec3 v2fPos;
 #define PBR_DEFERRED_LIGHTING
+#ifdef PBR_CONTACT_SHADOWS
+float contactVisibility;
+#endif
 #include "pbr_lighting.glsl"
 layout(location = 0) out vec4 oColor;
 layout(location = 1) out vec4 oSceneMask;
@@ -15,6 +18,9 @@ layout(set = 1, binding = 1) uniform sampler2D gNormal;
 layout(set = 1, binding = 2) uniform sampler2D gEmissive;
 layout(set = 1, binding = 3) uniform sampler2D gMaterial;
 layout(set = 1, binding = 4) uniform sampler2D gDepth;
+#ifdef PBR_CONTACT_SHADOWS
+#include "contact_shadow_resolve.glsl"
+#endif
 layout(push_constant) uniform DeferredParameters {
     mat4 inverseViewProjection;
     vec4 clearColor;
@@ -98,6 +104,10 @@ void main() {
 #endif
         return;
     }
+#ifdef PBR_CONTACT_SHADOWS
+    float contact = contactOcclusion(pixel, normalize(normal.xyz), depth);
+    contactVisibility = 1.0 - contact * uScene.directionalShadowSampling.w;
+#endif
     vec3 color = evaluatePbr(albedo.rgb, emission.a, normal.a, material.r, emission.rgb,
         normalize(normal.xyz), pbrUnpackDielectric(material.gba));
     oColor = vec4(color * albedo.a, albedo.a);

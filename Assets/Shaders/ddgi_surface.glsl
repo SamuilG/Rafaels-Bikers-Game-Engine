@@ -8,7 +8,8 @@ vec3 ddgiDiffuseSky(vec3 n, vec4 sky, float coverage, vec3 response, float alpha
                     samplerCube environment, bool isolated, out vec3 fallback) {
     // Keep the first sweep on IBL. A per-corner hand-off alone leaves dark
     // islands at the first few probes the scheduler happens to visit.
-    float progress = float(grid.work.z) + float(grid.work.x + grid.revision.z) / float(gridSize());
+    uint cursor = grid.work.x + (localSchedule() ? 0u : grid.revision.z);
+    float progress = float(grid.work.z) + float(cursor) / float(gridSize());
     float weight = grid.sky.x * coverage * smoothstep(1.0, 2.0, progress);
     vec3 gain = response * alpha * grid.environment.x * grid.environment.y;
     // Replace only the uncovered fraction of this lobe. A dark probe in a

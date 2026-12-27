@@ -55,7 +55,7 @@ void main() {
     }
 
     rayQueryEXT ray;
-    rayQueryInitializeEXT(ray, world, gl_RayFlagsOpaqueEXT, 0xff, origin, 0.001, direction, 5000.0);
+    rayQueryInitializeEXT(ray, world, gl_RayFlagsOpaqueEXT, 0x03, origin, 0.001, direction, 5000.0);
     while (rayQueryProceedEXT(ray)) {}
     vec3 color = vec3(0.005, 0.009, 0.015);
     if (rayQueryGetIntersectionTypeEXT(ray, true) == gl_RayQueryCommittedIntersectionTriangleEXT) {

@@ -10,6 +10,7 @@
 #include "DdgiSettings.hpp"
 #include "SceneScannerSettings.hpp"
 #include "ShadowMapResolution.hpp"
+#include "ContactShadowSettings.hpp"
 #include "AtmosphereSettings.hpp"
 
 namespace engine {
@@ -208,6 +209,7 @@ struct RenderSettings {
     SuperResolution superResolution = SuperResolution::Off;
     float taaHistoryWeight = 0.9f;
     uint32_t shadowMapResolution = kDefaultShadowMapResolution; // Side length in texels per layer.
+    ContactShadowSettings contactShadows;
     bool iblEnabled = true;
     EnvironmentLightingSettings environment;
     ToneMappingSettings toneMapping;
@@ -272,6 +274,7 @@ struct RenderCapabilities {
     bool rayQueryEnabled = false;
     RayQueryStatistics rayQuery;
     ReflectionStatus reflections;
+    ContactShadowStatus contactShadows;
     DdgiStatus ddgi;
     SkyboxStatus skybox;
     uint32_t msaaSampleCounts = 1; // Bit mask of supported sample counts (1, 2, 4, 8).

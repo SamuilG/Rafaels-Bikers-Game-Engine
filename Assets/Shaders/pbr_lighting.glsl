@@ -75,6 +75,12 @@ vec3 evaluatePbr(vec3 baseColor, float metalness, float roughness, float ao, vec
         float VdotH = max(dot(V, H), 0.0);
 
         float currentShadow = (light.params.w == 1.0) ? shadow : 1.0;
+#ifdef PBR_CONTACT_SHADOWS
+        // Visibility from the same occluder is counted once. Keep dark CSM
+        // regions, light strength, local lights and all ambient terms intact.
+        if (i == 0u && light.params.w == 1.0 && light.position.w == 0.0)
+            currentShadow = min(currentShadow, contactVisibility);
+#endif
         if (i == 0u && light.position.w == 0.0 && uScene.atmosphere.sun.w > 0.0)
             currentShadow *= cloudSunVisibility(uScene.atmosphere, v2fPos);
         vec3 Li = light.color.rgb * light.color.a * attenuation * currentShadow;

@@ -1,4 +1,6 @@
 #include "DdgiRenderer.hpp"
+#include "DdgiLocalSchedule.hpp"
+#include <chrono>
 #include "FullscreenEffectPipeline.hpp"
 #include "../FrameGraphCapture.hpp"
 #include "../../Rhi/descriptors.hpp"
@@ -56,7 +58,7 @@ struct alignas(16) Parameters {
     glm::ivec4 ring, shift;
     glm::vec4 blendCenter;
     GpuLight lights[16];
-    glm::uvec4 nearWork[DdgiSettings::kMaxBudget / 4];
+    glm::uvec4 workList[DdgiSettings::kMaxBudget / 4];
     glm::vec4 sky, eye;
     AtmosphereData atmosphere;
 };
@@ -64,7 +66,7 @@ struct Composite {
     glm::mat4 inverseVP;
     glm::uvec4 flags;
 };
-static_assert(offsetof(Parameters, lights) == 224 && offsetof(Parameters, nearWork) == 1248 &&
+static_assert(offsetof(Parameters, lights) == 224 && offsetof(Parameters, workList) == 1248 &&
     offsetof(Parameters, sky) == 5344 && offsetof(Parameters, atmosphere) == 5376 &&
     sizeof(Parameters) == 5440 && sizeof(Composite) == 80);
 static_assert(DdgiSettings::kMaxCount * DdgiSettings::kMaxCount * DdgiSettings::kMaxCount * 2 <= 65536);
@@ -363,10 +365,63 @@ struct NearGrid {
             const auto id = order[cursor];
             if (++cursor == n) cursor = 0;
             if (samples[id] == 0) ++valid;
-            params.nearWork[i / 4][i % 4] = (n + id) | (std::uint32_t(samples[id] & 127u) << 16);
+            const auto slot = params.revision.z + i;
+            params.workList[slot / 4][slot % 4] = (n + id) | (std::uint32_t(samples[id] & 127u) << 16);
             samples[id] = (samples[id] & 127u) + 1u;
         }
         status.nearValid = valid;
+    }
+};
+
+// The ray scene compacts the contiguous rigid snapshot in slot order. Cache
+// only values, never retain batch pointers across snapshot changes.
+struct LocalSchedule {
+    ddgi::LocalQueue fixed, nearLayer;
+    std::vector<std::uint8_t> samples;
+    std::vector<RenderBounds> previous;
+
+    void Snapshot(const RayQueryScene::Inputs& rays, std::uint32_t n, bool detail) {
+        fixed.Reset(n);
+        nearLayer.Reset(detail ? n : 0u);
+        previous.resize(rays.batches.size());
+        for (std::size_t i = 0; i < previous.size(); ++i) previous[i] = rays.batches[i]->bounds;
+    }
+
+    // Switching from a live cyclic walk does not invalidate irradiance or
+    // restart the sky hand-off. Recover each fixed probe's next sample phase.
+    void Start(std::uint32_t n, std::uint32_t stride, std::uint32_t cursor, std::uint32_t sweep) {
+        samples.assign(n, 0);
+        for (std::uint32_t i = 0; i < n; ++i) {
+            const auto visits = sweep + std::uint32_t(i < cursor);
+            if (visits) samples[(i * stride) % n] = std::uint8_t(((visits - 1) & 127u) + 1u);
+        }
+    }
+
+    bool Track(const RayQueryScene::Inputs& rays, const Grid& grid, const Parameters& params,
+               const DdgiStatus& status, float radius) {
+        if (rays.layoutChanged || rays.moved.empty() || previous.size() != rays.batches.size()) return false;
+        const ddgi::LayerMapping base{grid.origin, grid.spacing, grid.counts, {}, grid.axis, grid.large};
+        const ddgi::LayerMapping detail{glm::vec3(params.fine),
+            {status.nearSpacing[0], status.nearSpacing[1], status.nearSpacing[2]},
+            grid.counts, glm::uvec3(params.ring), grid.axis, grid.large};
+        // Bound CPU work even if thousands of objects move at once. A global
+        // revision still rechecks placement within the usual GPU budget.
+        std::uint32_t remaining = 65536;
+        if (rays.moved.size() > 2048) return false;
+        auto mark = [&](const RenderBounds& b) {
+            return fixed.Mark(base, b, radius, remaining) &&
+                (!status.nearCount || nearLayer.Mark(detail, b, radius, remaining));
+        };
+        for (const auto* batch : rays.moved) {
+            const auto pos = std::lower_bound(rays.batches.begin(), rays.batches.end(), batch);
+            if (pos == rays.batches.end() || *pos != batch) return false;
+            auto& old = previous[pos - rays.batches.begin()];
+            const auto& box = batch->bounds;
+            if (!mark(old) || ((old.center != box.center || old.halfExtent != box.halfExtent) && !mark(box)))
+                return false;
+            old = box;
+        }
+        return true;
     }
 };
 
@@ -439,6 +494,31 @@ struct LightingState {
     }
 };
 
+// A sweep completes when the ordinary walk has covered both layers.
+// With a single layer the same cursor advance is recorded twice.
+struct SweepProgress {
+    std::uint32_t fixed{}, detail{};
+
+    bool Advance(SweepProgress step, std::uint32_t cells) {
+        fixed += step.fixed;
+        detail += step.detail;
+        if (std::min(fixed, detail) < cells) return false;
+        fixed = detail = 0;
+        return true;
+    }
+};
+
+// Count real sweeps, including when unused priority slots return to the
+// ordinary walk or the budget changes during a global lighting edit.
+struct ResponseWindow {
+    std::uint32_t remaining{};
+    SweepProgress progress{};
+
+    void Advance(SweepProgress step, std::uint32_t cells) {
+        if (remaining && progress.Advance(step, cells)) --remaining;
+    }
+};
+
 // Read back completed frame slots only. Evaluate full sweeps so a quiet slice
 // or a high near-grid budget cannot mask changes in the other layer.
 struct Convergence {
@@ -449,12 +529,14 @@ struct Convergence {
         std::uint32_t active{};
         float Mean() const { return active ? float(sum / active) : 0.f; }
     } layers[2];
-    std::uint32_t frames{}, sweeps{}, stable{};
+    SweepProgress progress;
+    std::uint32_t sweeps{}, stable{};
     float drift{};
     float retained{1.f};
     bool sleeping{};
 
-    void Observe(const Readback& data, std::uint32_t count, std::uint32_t fixed, std::uint32_t sweepFrames) {
+    void Observe(const Readback& data, std::uint32_t count, std::uint32_t fixed,
+                 SweepProgress step, std::uint32_t cells) {
         for (std::uint32_t i = 0; i < count; ++i) {
             const float delta = data.drift[i];
             if (delta < 0.f) continue; // inactive probe
@@ -462,8 +544,9 @@ struct Convergence {
             layer.sum += std::isfinite(delta) ? delta : 1.f;
             ++layer.active;
         }
-        if (++frames < sweepFrames) return;
-        frames = 0;
+        // Count the ordinary cursor advances of the retired submission.
+        // Repeated visits to a busy cell must never complete a sweep.
+        if (!progress.Advance(step, cells)) return;
         ++sweeps;
         drift = std::max(layers[0].Mean(), layers[1].Mean());
         layers[0] = layers[1] = {};
@@ -477,7 +560,8 @@ struct Convergence {
 
     void CheckInputs(DdgiSettings next, bool dirty) {
         // Receiver-only controls do not change any cached lighting.
-        next.showProbes = next.showInactive = next.indirectOnly = false;
+        next.showProbes = next.showInactive = next.showLocalUpdates = next.indirectOnly = false;
+        if (next.schedule == DdgiSchedule::RoundRobin) next.localBudget = next.localRadius = 0.f;
         next.skyOnly = next.skyOcclusion = false;
         next.skyIntensity = 1.f; // Applied only at the receiver.
         next.intensity = 1.f;
@@ -486,7 +570,8 @@ struct Convergence {
         if (!dirty && inputs == next) return;
         ++epoch;
         inputs = next;
-        frames = sweeps = stable = 0;
+        progress = {};
+        sweeps = stable = 0;
         retained = 1.f;
         layers[0] = layers[1] = {};
         drift = 0.f;
@@ -500,11 +585,11 @@ struct Volume {
     VkDeviceSize probeBytes{}, rayBytes{}, placementBytes{};
     std::uint32_t count{}, stride{}, cursor{}, sweep{}, valid{};
     std::uint32_t placementRevision{};
-    std::uint64_t tlasBuilds{};
+    std::uint64_t rigidRevision{};
     NearGrid detail;
+    std::unique_ptr<LocalSchedule> local;
     LightingState lighting;
-    std::uint32_t lightFrames{}, geometryFrames{}, relightFrames{}, skyMotionFrames{};
-    std::uint32_t skyRefreshFixed{}, skyRefreshNear{};
+    ResponseWindow lightResponse, geometryResponse, relight, skyMotion, skyRefresh;
     Convergence convergence;
     Counters lastStats{};
     VkImageView skybox{}, irradiance{};
@@ -519,6 +604,7 @@ struct Frame {
     std::uint64_t statsEpoch{};
     std::uint64_t driftEpoch{};
     std::uint32_t measured{};
+    SweepProgress walk;
     std::shared_ptr<Volume> volume;
     std::shared_ptr<Materials> materials;
 };
@@ -666,7 +752,7 @@ struct DdgiRenderer::Impl {
     glm::mat4 viewProjection{};
     glm::vec4 feedback{};
     std::uint64_t statsEpoch{};
-    bool showProbes{}, showInactive{};
+    bool showProbes{}, showInactive{}, showLocalUpdates{};
     std::size_t slot{};
     std::uint32_t updateCount{}, resetSequence{};
     bool autoBounds{}, adaptLargeScenes{};
@@ -692,6 +778,13 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
     const EngineModel& model, std::span<const DdgiTexture> textures, DdgiStatus& status) {
     status = {};
     auto settings = requested;
+    const bool local = settings.schedule == DdgiSchedule::LocalPriority;
+    settings.localBudget = std::isfinite(settings.localBudget)
+        ? std::clamp(settings.localBudget, DdgiSettings::kMinLocalBudget, DdgiSettings::kMaxLocalBudget)
+        : DdgiSettings{}.localBudget;
+    settings.localRadius = std::isfinite(settings.localRadius)
+        ? std::clamp(settings.localRadius, DdgiSettings::kMinLocalRadius, DdgiSettings::kMaxLocalRadius)
+        : DdgiSettings{}.localRadius;
     // RenderSystem has waited for this frame's fence. Older submissions retain
     // their own bindings, volume and material tables across edits and resizes.
     if (mImpl && mImpl->pipelines) {
@@ -703,9 +796,9 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
             mImpl->spare = std::move(retired.materials->entries);
         retired.materials.reset();
     }
-    if (!rayScene) {
+    if (!rayScene || rayScene->LightingInputs().batches.empty()) {
         Invalidate();
-        if (settings.enabled) status.message = rayStats.message;
+        if (settings.enabled) status.message = rayScene ? "DDGI requires rigid geometry." : rayStats.message;
         return false;
     }
     if (!mImpl) mImpl = std::make_unique<Impl>();
@@ -828,18 +921,15 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         state.clear = allocate || volume.grid != grid || resetSequence != state.resetSequence ||
             state.feedback.z != feedback.z || state.feedback.w != feedback.w ||
             (state.feedback.x > 0.f) != (feedback.x > 0.f);
-        const bool geometryChange = volume.tlasBuilds != rayStats.tlasBuilds;
-        if (state.clear || geometryChange ||
-            (settings.relocation && state.feedback.y != feedback.y)) {
-            volume.placementRevision = 1u + volume.placementRevision % 0x7fffffffu;
-            volume.tlasBuilds = rayStats.tlasBuilds;
-        }
+        const bool geometryChange = volume.rigidRevision != rayStats.rigidRevision;
+        const bool clearanceChange = settings.relocation && state.feedback.y != feedback.y;
         if (state.clear) {
             volume.valid = volume.cursor = volume.sweep = 0;
             ++state.statsEpoch;
         }
         state.feedback = feedback;
-        state.showProbes = settings.showProbes;
+        state.showLocalUpdates = settings.ShowLocalUpdates();
+        state.showProbes = settings.showProbes || state.showLocalUpdates;
         state.showInactive = settings.showInactive;
         volume.grid = grid;
         state.autoBounds = settings.autoBounds;
@@ -890,6 +980,33 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
             volume.detail.Locate(params, grid, glm::vec3(scene.cameraPos), scale, volume.stride, state.clear, status, rays.batches);
         }
         state.scroll = status.scrolled != 0;
+        const auto scheduleStart = std::chrono::steady_clock::now();
+        const bool changedMode = bool(volume.local) != local;
+        bool globalGeometry = geometryChange;
+        if (local) {
+            if (!volume.local) volume.local = std::make_unique<LocalSchedule>();
+            auto& scheduler = *volume.local;
+            const bool start = changedMode || state.clear;
+            if (start) scheduler.Start(layerCount, volume.stride, volume.cursor, volume.sweep);
+            else if (state.scroll) scheduler.nearLayer.Scroll(volume.detail.samples);
+
+            // Any missed delta invalidates the endpoint cache. For a valid
+            // delta, postpone the wider placement survey until the slot is
+            // actually visited, independently of its lighting priority.
+            if (!start && geometryChange && volume.rigidRevision + 1 == rayStats.rigidRevision)
+                globalGeometry = !scheduler.Track(rays, grid, params, status, settings.localRadius);
+            if (start || globalGeometry)
+                scheduler.Snapshot(rays, layerCount, settings.nearField);
+        } else if (changedMode) {
+            // Recheck pending placements when returning to the cyclic path.
+            volume.local.reset();
+            globalGeometry = true;
+        }
+        status.fullPlacement = state.clear || globalGeometry || clearanceChange;
+        if (status.fullPlacement) volume.placementRevision = 1u + volume.placementRevision % 0x7fffffffu;
+        volume.rigidRevision = rayStats.rigidRevision;
+        params.revision.x = volume.placementRevision;
+        const auto trackTime = std::chrono::steady_clock::now() - scheduleStart;
         if (!scene.iblEnabled) params.environment.scalesRotation.x = 0.f;
         std::copy_n(scene.lights, lights, params.lights);
         // HDRI replacements and discontinuous procedural edits visit each layer
@@ -897,14 +1014,10 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         // Retain visibility and keep displaying unvisited cells during the sweep.
         const bool replaced = volume.skybox && (volume.skybox != inputs.skybox || volume.irradiance != inputs.irradiance);
         const bool skyCut = replaced && !ContinuousSky(volume.skySnapshot, inputs.skySnapshot);
-        if (state.clear || skyCut) {
-            volume.skyRefreshFixed = state.clear ? 0u : layerCount;
-            volume.skyRefreshNear = settings.nearField ? volume.skyRefreshFixed : 0u;
-        }
-        if (volume.skyRefreshFixed || volume.skyRefreshNear) {
+        if (state.clear) volume.skyRefresh = {};
+        else if (skyCut) volume.skyRefresh = {1};
+        if (volume.skyRefresh.remaining) {
             params.revision.y |= 4u;
-            volume.skyRefreshFixed -= std::min(volume.skyRefreshFixed, fixedUpdates);
-            volume.skyRefreshNear -= std::min(volume.skyRefreshNear, status.nearUpdated);
             status.responding = true;
         }
         const bool skyChange = skyCut || (skyEnabled && (volume.skyClamp != skyClamp ||
@@ -920,23 +1033,18 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         // shouldn't restart global history rejection on every frame.
         const bool lightChange = lighting.source || materialChange || skyChange ||
             (!grid.large && lighting.localMotion);
-        const auto slowest = settings.nearField ? std::min(fixedUpdates, status.nearUpdated) : fixedUpdates;
-        const auto sweepFrames = (layerCount + slowest - 1u) / slowest;
         if (state.clear || !settings.fastResponse) {
-            volume.lightFrames = volume.geometryFrames = volume.relightFrames = volume.skyMotionFrames = 0;
+            volume.lightResponse = volume.geometryResponse = volume.relight = volume.skyMotion = {};
         } else {
-            if (lightChange) volume.lightFrames = sweepFrames;
-            if (geometryChange) volume.geometryFrames = sweepFrames;
-            if (skyMotion) volume.skyMotionFrames = sweepFrames;
-            if (volume.lightFrames) { params.revision.y |= 1u; --volume.lightFrames; }
-            if (volume.geometryFrames) { params.revision.y |= 2u; --volume.geometryFrames; }
-            if (volume.skyMotionFrames) { params.revision.y |= 8u; --volume.skyMotionFrames; }
-            if (!settings.rapidRelight) volume.relightFrames = 0;
-            else if (lightChange) volume.relightFrames = 3 * sweepFrames;
-            if (volume.relightFrames) {
-                params.shift.w = 1 + (volume.relightFrames - 1) / sweepFrames;
-                --volume.relightFrames;
-            }
+            if (lightChange) volume.lightResponse = {1};
+            if (globalGeometry) volume.geometryResponse = {1};
+            if (skyMotion) volume.skyMotion = {1};
+            if (volume.lightResponse.remaining) params.revision.y |= 1u;
+            if (volume.geometryResponse.remaining) params.revision.y |= 2u;
+            if (volume.skyMotion.remaining) params.revision.y |= 8u;
+            if (!settings.rapidRelight) volume.relight = {};
+            else if (lightChange) volume.relight = {3};
+            params.shift.w = volume.relight.remaining;
             status.responding = params.revision.y != 0 || params.shift.w != 0;
         }
         auto& convergence = volume.convergence;
@@ -951,7 +1059,7 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
             volume.lastStats = result.counters;
             status.statsReady = true;
             if (frame.measured && frame.driftEpoch == convergence.epoch && !convergence.sleeping)
-                convergence.Observe(result, frame.measured, fixedUpdates, sweepFrames);
+                convergence.Observe(result, frame.measured, fixedUpdates, frame.walk, layerCount);
         }
         // Preserve full-sweep measurements even during continuous animation.
         // Resuming sleep requires fresh stable sweeps after the last change.
@@ -965,23 +1073,60 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         status.sleeping = convergence.sleeping;
         status.relocated = volume.lastStats.relocated;
         status.inactive = volume.lastStats.inactive;
+        const auto dispatchStart = std::chrono::steady_clock::now();
+        frame.walk = {fixedUpdates, settings.nearField ? status.nearUpdated : fixedUpdates};
         if (status.sleeping) {
             state.updateCount = status.nearUpdated = 0;
             status.nearValid = volume.detail.valid;
             status.statsReady = true;
         } else {
-            if (settings.nearField) volume.detail.Schedule(params, status);
+            if (local) {
+                auto& scheduler = *volume.local;
+                // A discontinuous sky replacement needs one complete normal
+                // walk. An arriving near slab already preempts the local FIFO.
+                const float share = (params.revision.y & 4u) ? 0.f : settings.localBudget;
+                const auto write = [&](std::uint32_t slot, std::uint32_t task) {
+                    params.workList[slot / 4][slot % 4] = task;
+                };
+                const auto prior = volume.cursor;
+                frame.walk.fixed = scheduler.fixed.Schedule(scheduler.samples, volume.valid, volume.cursor,
+                    fixedUpdates, share, 0, [&](auto i) { return (i * volume.stride) % layerCount; }, write, status, grid.large);
+                if (prior + frame.walk.fixed >= layerCount) ++volume.sweep;
+                if (settings.nearField) {
+                    auto& nearGrid = volume.detail;
+                    frame.walk.detail = scheduler.nearLayer.Schedule(nearGrid.samples, nearGrid.valid, nearGrid.cursor,
+                        status.nearUpdated, share, layerCount, [&](auto i) { return nearGrid.order[i]; },
+                        [&](auto i, auto task) { write(fixedUpdates + i, task); }, status, grid.large);
+                    status.nearValid = nearGrid.valid;
+                } else frame.walk.detail = frame.walk.fixed;
+                status.responding |= status.localUpdated != 0;
+            } else {
+                if (settings.nearField) volume.detail.Schedule(params, status);
+                volume.valid = std::min(layerCount, volume.valid + fixedUpdates);
+                volume.cursor += fixedUpdates;
+                if (volume.cursor >= layerCount) {
+                    volume.cursor -= layerCount;
+                    ++volume.sweep;
+                }
+            }
+            for (auto* window : {&volume.skyRefresh, &volume.lightResponse, &volume.geometryResponse,
+                                 &volume.skyMotion, &volume.relight})
+                window->Advance(frame.walk, layerCount);
             if (status.statsReady) {
                 status.rayCount = volume.lastStats.rays;
                 status.placementRays = volume.lastStats.placementRays;
             }
-            volume.valid = std::min(layerCount, volume.valid + fixedUpdates);
-            volume.cursor += fixedUpdates;
-            if (volume.cursor >= layerCount) {
-                volume.cursor -= layerCount;
-                ++volume.sweep;
-            }
         }
+        status.fixedCursor = volume.cursor;
+        status.nearCursor = volume.detail.cursor;
+        if (local) {
+            // A zero stride selects the explicit task list for both layers.
+            // Supply actual fixed sweep progress for the sky cross-fade.
+            params.work = {volume.cursor, 0, volume.sweep, lights};
+            if (settings.fastResponse) params.revision.y |= 16u;
+        }
+        status.scheduleUs = std::chrono::duration<float, std::micro>(
+            trackTime + (std::chrono::steady_clock::now() - dispatchStart)).count();
         frame.statsEpoch = status.sleeping ? 0 : state.statsEpoch;
         frame.driftEpoch = convergence.epoch;
         frame.measured = settings.adaptiveUpdates ? state.updateCount : 0;
@@ -1123,11 +1268,12 @@ void DdgiRenderer::RecordComposite(VkCommandBuffer cmd, const ImageAndView& outp
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipes.composite.handle);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipes.layout.handle, 0, 1, &frame.set, 0, nullptr);
     vkCmdDraw(cmd, 3, 1, 0, 0);
-    if (state.showProbes) {
-        const Composite markers{state.viewProjection, {state.showInactive ? 1u : 0u, 0, state.extent.width, state.extent.height}};
+    if (state.showProbes && (!state.showLocalUpdates || state.updateCount)) {
+        const Composite markers{state.viewProjection, {state.showInactive ? 1u : 0u, state.showLocalUpdates ? 1u : 0u,
+            state.extent.width, state.extent.height}};
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipes.markers.handle);
         vkCmdPushConstants(cmd, pipes.layout.handle, kPushStages, 0, sizeof(markers), &markers);
-        vkCmdDraw(cmd, 6, state.volume->count, 0, 0);
+        vkCmdDraw(cmd, 6, state.showLocalUpdates ? state.updateCount : state.volume->count, 0, 0);
     }
     vkCmdEndRendering(cmd);
 }

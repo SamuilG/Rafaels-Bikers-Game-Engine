@@ -1,11 +1,17 @@
 # Single-bounce reflections with indirect lighting
 
 In **Render Settings → Rendering**, enable **Reflections** and select **Reflection Mode**.
-Use the Deferred renderer and Default shading. **SSR** remains the default for new
-and existing scenes. Older scene files retain their `ssrEnabled` setting.
-For **Hybrid** and **Ray Traced**, a second dropdown called **RT technique** selects
-the algorithm. Existing scenes open in **Legacy (7.1)**. The dropdowns and
-quality controls are saved with the scene. Diagnostics are temporary.
+Use the Deferred renderer and Default shading. The default preset is **Hybrid
+SSR + RT**, **GGX glossy (7.3)** and **64 Hybrid SSR steps**. The step count
+limits the screen-space march. Each eligible RT cell still traces at most
+one reflection ray. Forward rendering and devices without ray queries use SSR.
+
+New scenes and missing fields in older scenes inherit these defaults. For
+example, a saved Hybrid mode without a technique now uses GGX. Explicit
+mode, technique, step budget, distance, strength and `ssrEnabled` settings
+are preserved, including disabled reflections. For **Hybrid** and **Ray Traced**,
+use **RT technique** to select **Legacy (7.1)**, **Stable (7.2)** or **GGX
+glossy (7.3)**. Diagnostics are temporary.
 
 ## Choosing a technique
 
@@ -25,7 +31,11 @@ Pure **SSR** always uses its original screen-only path.
 
 | Control | Default | Effect |
 | --- | --- | --- |
-| Reflection Mode | SSR | SSR uses the existing screen trace. Hybrid uses SSR and fills missing or fading regions with ray queries. Ray Traced skips the SSR trace. |
+| Reflection Mode | Hybrid SSR + RT | SSR uses the existing screen trace. Hybrid uses SSR and fills missing or fading regions with ray queries. Ray Traced skips the SSR trace. |
+| RT technique | GGX glossy (7.3) | Select the reflection algorithm independently of the source. |
+| Skinned reflections (7.4) | Off | Include animated meshes in Hybrid and Ray Traced hits, even outside the camera view. Works with all three RT techniques. |
+| Skin triangle budget | 64,000 | Total animated triangles, from 1,000 to 256,000. Admit whole bone palettes with player attachments first. |
+| Refit TLAS | On | Update an existing top-level structure for a compatible animated scene. Turn off to compare with a full build. |
 | Half-resolution RT | On | Trace one sample per 2 × 2 cell, then reconstruct at full resolution. The hybrid screen pass still runs at full resolution. |
 | Max roughness | 0.45 | Fade the replacement back to GGX IBL towards this limit. |
 | Ray distance | 40 | Maximum length of the reflected world-space ray in scene units. |
@@ -34,17 +44,55 @@ Pure **SSR** always uses its original screen-only path.
 | RT hit distance | Off | Yellow indicates a near ray hit and blue a distant one, scaled logarithmically. SSR and misses are black. |
 | Hit material | Balanced | Proxy uses 16 × 16 maps. Balanced and High limit the effective longest dimension to 128 and 512 texels. Native uses the original mip chain. |
 | Hit normal maps | On | Use tangent-space normal maps and material normal scale at textured ray hits. Vertex normals remain available without normal maps. |
-| RT alpha test | Off | Evaluate the base alpha and cutoff of masked meshes during reflected-ray traversal. Profile dense foliage before enabling it. Shadow rays remain opaque. |
+| RT alpha test | Off | Evaluate the base alpha and cutoff of masked meshes during reflected-ray traversal. Profile dense foliage before enabling it. Reflection hit-point shadow rays remain opaque. |
 | Hybrid SSR steps | 64 | Budget from 16 to 128 steps. Legacy and plain SSR keep 128. Reducing steps can shift more work to RT. |
 | Mirror roughness | 0.08 | In GGX mode the ray direction transitions to the stochastic lobe across the next 0.08 roughness units. Hybrid fades the planar screen hit across this band and skips the screen march above it. |
 | RT spatial filter / strength | On / 1 | Limit unsupported peaks. GGX also filters the lobe at two spatial scales, weighting by the receiver plane, normal and roughness. |
 | RT temporal filter / history frames | On / 12 | Accumulate 2–32 frames independently of TAA. Higher caps trade response speed for lower variance. |
 | Raw RT / Filtered RT | Off | Compare incoming ray light before the material response. The display uses the engine's buffer viewer. |
 | RT history length / rejection | Off | Brightness shows the fraction of the history cap. Red starts a new history, green reuses history and black skips RT. Allow a few frames after changing the diagnostic. |
+| Skinned RT hits | Off | Stable and GGX only. Green marks stationary animated hits. Yellow, orange and red indicate increasing motion. Other hits, including SSR, are black. |
+
+## Animated reflections in 7.4
+
+In **Hybrid** or **Ray Traced**, enable **Skinned reflections (7.4)** and
+watch the draw, triangle and skipped draw counts. The Bikers rider uses
+two draws and 35,858 triangles. At a budget of 20,000 both draws are skipped.
+Increasing the budget to 64,000 admits the whole rider again. A maximum of
+64 animated draws and three vertices per budgeted triangle also bound the
+cost of fragmented or sparsely indexed meshes. The limits apply before
+camera culling. A mesh outside the view can still be visible in a mirror.
+
+[Sun contact shadows](ContactShadows.md) share this budget, the TLAS update
+policy and the poses. Each effect has its own caster switch. For example, a
+rider can cast a contact shadow even with SSR alone. Turning off animated
+reflections masks the rider out of reflection rays and their hit-point
+occlusion, while the shadow pass can keep using the same geometry.
+The engine retires animated resources after both users release them.
+
+[GPU skinning](../Assets/Shaders/ray_skin.comp) produces positions, normals
+and displacement from the last rendered pose. The same joint weights, bone
+palette and root transform drive the raster and ray paths. The
+[ray scene](RayQuery.md) reuses indices, UVs and rigid BLAS storage. Each
+in-flight slot owns its writable vertex buffers, animated BLAS and TLAS.
+Changes to pose update the affected BLAS. When only the root moves, the
+TLAS can move the instance without deforming its geometry. Layout changes
+start a new build. The refit toggle affects the TLAS only.
+
+Stable and GGX interpolate displacement at the actual hit using the triangle's
+barycentric coordinates. This includes root and joint motion and excludes
+camera motion. The diagnostic changes color at 0.15, 0.6 and 1.5 estimated
+RT sample widths of displacement. The existing packed guide carries the
+motion class and the low six bits of each animated instance index. The
+animated range is contiguous with at most 64 entries, so the indices remain
+distinct even across a 64-entry boundary. Fast hits reject history locally,
+while slower motion limits the number of reused frames. Stationary regions
+can accumulate as usual. No extra screen-sized target is needed. Legacy
+uses the deformed triangles directly and has no temporal filter.
 
 ## Hit shading and reconstruction in 7.2 and 7.3
 
-The shared BLAS and TLAS continue to use the original position and index streams.
+Rigid BLAS use the original position and index streams.
 The hit material extends the probe record with a vertex-normal address, texture
 indices, normal scale, cutoff and dielectric factors. Barycentrics interpolate
 UVs and normals. The inverse-transpose transform handles nonuniform scale.
@@ -151,9 +199,10 @@ allocate these images.
 - Forward, unsupported hardware or unavailable ray geometry fall back to SSR.
   Disabling the master switch disables both reflection traces. Specular IBL
   remains controlled by the environment settings.
-- The acceleration structure contains eligible rigid triangles. Skinned objects
-  and portal clones are excluded. Cutouts are solid unless RT alpha testing
-  and indexed textures are both active. Rays do not cross portals.
+- The acceleration structure contains eligible rigid triangles and optional
+  animated meshes. DDGI queries use the rigid subset. Portal clones are
+  excluded and rays do not cross portals. Cutouts are solid unless RT alpha
+  testing and indexed textures are both active.
 - The glossy estimator is single bounce. Very small sources and changing
   visibility can leave residual noise. The short pose key can collide, and
   camera-only reprojection cannot recover every moving receiver.
@@ -181,6 +230,19 @@ allocate these images.
   Additional cases set metallic to 1, roughness to 0 and specular IBL to 0.
   With the sun disabled they isolate diffuse sky on a visible and an offscreen
   card. A separate red panel tests local DDGI bounce with all sky light disabled.
+- Run `Tests/Rendering/run-ray-reflection-integration-tests.ps1 -Skinned` for
+  the [Phase 7.4 checks and performance comparison](RayTracingRoadmap.md).
+  Use `-Scene sponza` or `-Scene bikers` to limit the run. Results are in
+  `Intermediate/Diagnostics/reflection-skinned/`. The full run exercises
+  all three native Sponza views, in-memory animated probes, the real Bikers
+  Level 1 controller and rider, an offscreen mirror, budget changes, a
+  recorded pose replay and a separate process without ray queries. In
+  `skinned-bikers/replay.csv`, `inclusive_ms` already includes shared AS
+  work and skinning once per frame. Compare that column by mode and check
+  `frame_ms` for the corresponding whole GPU frame. The script writes a
+  `summary.csv` next to the replay with medians, P95 and peak buffer sizes.
+  It warns if refit adds over 0.30 ms at the median or 0.50 ms at P95
+  compared with the same replay with animated reflections off.
 - Run `Tests/Rendering/run-ray-reflection-integration-tests.ps1 -Quality` on
   a ray-query device for the extended comparison. Use `-Scene sponza`,
   `-Scene bikers` or `-Scene chart` to limit it. Output goes to

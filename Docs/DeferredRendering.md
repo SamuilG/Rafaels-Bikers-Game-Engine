@@ -10,6 +10,10 @@ The [world-space ray query views](RayQuery.md) can be used with Default shading
 to inspect the geometry available for DDGI in either rendering path.
 See [DDGI diffuse probe lighting](DDGI.md) for the optional Deferred lighting
 pass, probe update budgets and comparisons against SSGI.
+[Main directional shadows](ContactShadows.md) defaults to cascaded shadow maps.
+The optional hybrid mode traces a short ray towards the sun after G-buffer
+generation. Deferred lighting combines this R8 mask with the cascade visibility
+for direct light. Other light sources keep their original shadows.
 
 Deferred moves the main viewport's opaque material rendering to a G-buffer,
 then evaluates lighting in a fullscreen pass. Static, skinned and procedural

@@ -10,7 +10,7 @@ layout(std140, set = DDGI_PROBE_SET, binding = 6) uniform DdgiFrame {
     vec4 origin;       // first probe, maximum trace distance
     vec4 spacing;      // world units, radiance clamp
     uvec4 counts;      // X/Y/Z, rays per probe
-    uvec4 work;        // cyclic start, coprime permutation stride, sweep, lights
+    uvec4 work;        // cursor, stride (0 = explicit list), sweep, lights
     vec4 settings;     // history weight, bias, visibility exponent, intensity
     vec4 environment;
     vec4 tint;
@@ -22,7 +22,7 @@ layout(std140, set = DDGI_PROBE_SET, binding = 6) uniform DdgiFrame {
     ivec4 shift;       // movement xyz, rapid relighting phase (3 to 1)
     vec4 blendCenter;  // sub-cell displacement for a continuous transition
     DdgiLight lights[16];
-    uvec4 nearWork[256]; // low 16 bits physical id, next 7 bits sample rotation
+    uvec4 workList[256]; // near slots in cyclic mode, both layers in local mode
     vec4 sky;          // takeover fraction, intensity, source clamp, scene trace distance
     vec4 eye;          // camera position, receiver view bias in probe cells
     AtmosphereData atmosphere;
@@ -69,13 +69,17 @@ vec3 levelSpacing(bool detail) {
 }
 vec3 probeSpacing(uint id) { return levelSpacing(fineProbe(id)); }
 
-uint nearUpdate(uint slot) {
-    uint i = slot - grid.revision.z;
-    return grid.nearWork[i >> 2u][i & 3u];
+// Same packing as ddgi::LocalQueue. Every pass uses the same physical ID.
+const uint DDGI_CHECK = 1u << 23u;
+const uint DDGI_LOCAL = 1u << 24u;
+const uint DDGI_PRIORITY = 1u << 25u;
+bool localSchedule() { return grid.work.y == 0u; }
+uint updateTask(uint slot) {
+    return grid.workList[slot >> 2u][slot & 3u];
 }
 
 uint updatedProbe(uint slot) {
-    if (slot >= grid.revision.z) return nearUpdate(slot) & 0xffffu;
+    if (localSchedule() || slot >= grid.revision.z) return updateTask(slot) & 0xffffu;
     return ((grid.work.x + slot) * grid.work.y) % gridSize();
 }
 

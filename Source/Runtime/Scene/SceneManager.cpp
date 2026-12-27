@@ -874,7 +874,7 @@ namespace engine {
                 changes.layoutChanged |= batch.entityId != id || batch.meshIndex != mesh.meshIndex ||
                     batch.materialIndex != material.materialIndex;
                 // The DDGI surface table also classifies stationary emitters.
-                changes.materialsChanged |= materialChanged || retagged;
+                changes.materialsChanged |= materialChanged || retagged || batch.castShadow != casts;
                 if (moved && !changes.layoutChanged) changes.moved.push_back(static_cast<uint32_t>(slot));
                 // Fade and HLOD changes affect only this frame's selection.
                 staticChanged |= retagged || (staticTable && (moved || materialChanged));

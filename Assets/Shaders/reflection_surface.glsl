@@ -31,9 +31,20 @@ void readReflectionSurface(uint id, uvec3 tri, vec3 weights, mat3 normalMatrix,
     DdgiMaterial mat = ddgiMaterials[id];
     vec3 face = n;
     if (any(notEqual(mat.normals, uvec2(0)))) {
-        ReflectionPositions stream = ReflectionPositions(mat.normals);
-        vec3 smoothN = normalMatrix * (weights.x * reflectionVertex(stream, tri.x) +
-            weights.y * reflectionVertex(stream, tri.y) + weights.z * reflectionVertex(stream, tri.z));
+        // Animated normals occupy the second float3 stream, after the
+        // positions. Material descriptors stay immutable across pose changes.
+        ReflectionMesh mesh = reflectionMeshes[id];
+        ReflectionPositions stream = ReflectionPositions(mesh.skinVertices != 0u ? mesh.positions : mat.normals);
+        uvec3 index = tri + mesh.skinVertices;
+        vec3 na = reflectionVertex(stream, index.x), nb = reflectionVertex(stream, index.y);
+        vec3 nc = reflectionVertex(stream, index.z);
+        vec3 smoothN;
+        if (mesh.skinVertices != 0u) {
+            smoothN = weights.x * normalize(normalMatrix * na) + weights.y * normalize(normalMatrix * nb) +
+                      weights.z * normalize(normalMatrix * nc);
+        } else {
+            smoothN = normalMatrix * (weights.x * na + weights.y * nb + weights.z * nc);
+        }
         if (dot(smoothN, smoothN) > 1e-12) {
             n = normalize(smoothN);
             if (dot(n, face) < 0.0) n = -n;

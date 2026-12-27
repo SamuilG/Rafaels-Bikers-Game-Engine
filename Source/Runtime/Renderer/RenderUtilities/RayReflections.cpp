@@ -169,7 +169,7 @@ struct RayReflections::Impl {
     std::shared_ptr<Materials> materials;
     VkDeviceSize limit{};
     uint32_t textureBudget{}, sequence{}, writeIndex{};
-    bool qualitySupported{}, historyValid{}, recorded{};
+    bool qualitySupported{}, historyValid{}, recorded{}, skinned{};
     glm::mat4 previousVP{1.f}, pendingVP{1.f};
     glm::vec3 previousEye{}, pendingEye{};
     ReflectionSettings settings;
@@ -402,14 +402,21 @@ bool RayReflections::Prepare(const lut::VulkanWindow& window, const lut::Allocat
             mImpl = std::make_unique<Impl>(window, sceneLayout, uint32_t(frameCount));
         auto& state = *mImpl;
         auto& frame = state.slots.at(slot);
-        const auto rays = scene->LightingInputs();
+        // Contact shadows can request animation even when reflections must
+        // keep their rigid material table and original history.
+        const auto rays = settings.skinned ? scene->ReflectionInputs() : scene->LightingInputs();
+        if (rays.batches.empty()) {
+            Invalidate();
+            return false;
+        }
         const bool advanced = settings.technique != ReflectionTechnique::Legacy;
         if (advanced && !state.qualitySupported)
             throw lut::Error("RT filtering requires RG32UI render targets and 17 sampled images. Try Legacy.");
         if (state.settings != settings || inputs.ddgi != state.inputs.ddgi || rays.layoutChanged || rays.materialsChanged)
             ResetHistory();
         if (!state.materials || rays.layoutChanged || rays.materialsChanged || advanced != state.Advanced() ||
-            settings.normalMaps != state.settings.normalMaps || settings.material != state.settings.material) {
+            settings.skinned != state.settings.skinned || settings.normalMaps != state.settings.normalMaps ||
+            settings.material != state.settings.material) {
             state.materials = PrepareMaterials(allocator, state.limit, rays, geometry, model,
                 textures, inputs, settings, state.textureBudget);
         }
@@ -436,6 +443,7 @@ bool RayReflections::Prepare(const lut::VulkanWindow& window, const lut::Allocat
         }
         state.inputs = inputs;
         state.settings = settings;
+        state.skinned = rays.skinnedCount != 0;
         frame.targets = state.targets;
         frame.materials = state.materials;
         state.set = frame.set;
@@ -491,7 +499,7 @@ void RayReflections::Record(VkCommandBuffer cmd, VkDescriptorSet scene, const gl
     const bool refine = s.technique == ReflectionTechnique::Ggx && s.spatial && s.spatialStrength > 0.f &&
         s.maxRoughness > s.mirrorRoughness && (s.debug == ReflectionDebug::Off || s.debug == ReflectionDebug::Filtered);
     const uint32_t flags = (s.technique == ReflectionTechnique::Ggx ? 1u : 0u) |
-        (state.historyValid ? 2u : 0u) |
+        (state.historyValid ? 2u : 0u) | (state.skinned ? 64u : 0u) |
         (s.alphaTest && state.materials->cutouts ? 8u : 0u) | (refine ? 16u : 0u) | (motion.view ? 32u : 0u);
     constexpr float levels[]{16.f, 128.f, 512.f, 65536.f};
     Constants pc{glm::inverse(viewProjection), {s.maxRoughness, s.maxDistance, s.strength, s.halfResolution ? 2.f : 1.f},

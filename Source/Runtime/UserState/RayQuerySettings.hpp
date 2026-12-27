@@ -12,6 +12,11 @@ struct RayQueryStatistics {
     bool active = false;
     std::uint32_t blasCount{}, instanceCount{}, skippedCount{};
     std::uint64_t triangleCount{}, blasBuilds{}, tlasBuilds{}, bytes{};
+    std::uint64_t blasUpdates{}, tlasUpdates{};
+    std::uint64_t rigidRevision{}; // DDGI placement is independent of skinned AS work.
+    std::uint32_t skinnedInstances{}, skinnedTriangles{}, skippedSkins{};
+    std::uint64_t skinnedBytes{}; // live dynamic allocations across all in-flight slots
+    std::string skinMessage;
     std::string message;
 };
 

@@ -137,8 +137,10 @@ int main(int argc, char** argv) try {
         fs::copy(project.assetRoot / name, fs::path("Assets") / name, fs::copy_options::recursive);
     fs::create_directories("Assets/Models");
     fs::create_directories("Assets/Skybox");
+    // Both the atrium and Color Room reference the beacon mesh.
+    fs::copy_file(project.assetRoot / "Models/Beacon.glb", "Assets/Models/Beacon.glb");
     if (sponza) {
-        for (auto name : {"Models/Beacon.glb", "Models/sponza.glb", "Skybox/StandardCubeMap.png"})
+        for (auto name : {"Models/sponza.glb", "Skybox/StandardCubeMap.png"})
             fs::copy_file(project.assetRoot / name, fs::path("Assets") / name);
     } else {
         fs::copy_file(project.assetRoot / "Models/ColorRoom.glb", "Assets/Models/ColorRoom.glb");

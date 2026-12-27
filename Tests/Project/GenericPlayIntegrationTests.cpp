@@ -948,7 +948,7 @@ void TestSceneMenu(Context& context, const ProjectDescriptor& project) {
     std::cout << "[PASS] Recent Open selects a non-startup level through the actual menu and save/discard guard\n";
 }
 
-void TestGiPanel() {
+void TestRenderSettingsPanel() {
     const std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
     auto& io = ImGui::GetIO();
     io.IniFilename = nullptr;
@@ -1010,6 +1010,55 @@ void TestGiPanel() {
     Require(render.ddgi.enabled && render.ssgi.enabled && render.ssgi.method == ScreenSpaceGiMethod::RadianceCascades,
         "DDGI selection did not retain the configured screen-space fallback");
     std::cout << "[PASS] Render Settings GI master, all four methods and independent IBL\n";
+
+    const auto schedule = [&](int index, const char* label) {
+        control("Probe scheduling");
+        const auto& popups = context->OpenPopupStack;
+        Require(!popups.empty() && popups.back().Window, "DDGI scheduler selector did not open");
+        activate(ImHashStr(label, 0, popups.back().Window->GetID(index)));
+    };
+    Require(render.ddgi.schedule == DdgiSchedule::RoundRobin, "Changed DDGI schedule default");
+    schedule(1, "Local priority");
+    render.ddgi.localRadius = 2.f;
+    render.ddgi.localBudget = .5f;
+    control("Show local updates");
+    Require(render.ddgi.ShowLocalUpdates() && !render.ddgi.showProbes, "Local DDGI preview failed to activate");
+    control("Reset local scheduling");
+    Require(render.ddgi.localRadius == 1.5f && render.ddgi.localBudget == .25f && !render.ddgi.showLocalUpdates &&
+        render.ddgi.schedule == DdgiSchedule::LocalPriority, "Reset lost the active scheduler");
+    control("Show local updates");
+    schedule(0, "Round robin");
+    Require(render.ddgi.schedule == DdgiSchedule::RoundRobin && !render.ddgi.showLocalUpdates &&
+        render.ssgi.enabled && render.ddgi.enabled, "Switching back to cyclic scheduling changed GI");
+    std::cout << "[PASS] DDGI scheduling selector, local preview and parameter reset\n";
+
+    const auto sunControl = [&](const char* label) {
+        activate(ImHashStr(label,0,panel->GetID("SunContact")));
+    };
+    const auto chooseShadow = [&](int index, const char* name) {
+        sunControl("##SunShadowMode");
+        const auto& popups = context->OpenPopupStack;
+        Require(!popups.empty() && popups.back().Window, "Main shadow selector did not open");
+        activate(ImHashStr(name,0,popups.back().Window->GetID(index)));
+    };
+    const auto reflections = render.reflections;
+    Require(render.contactShadows.mode == DirectionalShadowMode::Cascades, "Changed legacy shadow default");
+    chooseShadow(1,"CSM + RT contact shadows");
+    auto& contacts = render.contactShadows;
+    Require(contacts.mode == DirectionalShadowMode::Hybrid && contacts.halfResolution && contacts.skinned,
+        "Could not enable sun contacts");
+    sunControl("Half-resolution contacts");
+    sunControl("Skinned contact casters");
+    sunControl("Show contact mask");
+    Require(!contacts.halfResolution && !contacts.skinned && contacts.showMask && render.reflections == reflections,
+        "Contact controls changed reflections or did not update the preview");
+    sunControl("Reset contacts");
+    Require(contacts == ContactShadowSettings{.mode = DirectionalShadowMode::Hybrid},
+        "Reset did not restore contact defaults");
+    sunControl("Show contact mask");
+    chooseShadow(0,"Cascaded shadow maps (CSM)");
+    Require(contacts == ContactShadowSettings{}, "Returning to CSM left a diagnostic mask enabled");
+    std::cout << "[PASS] Render Settings directional shadow selector, mask, skin, resolution and reset\n";
 }
 
 void TestMultipleProjectScenes(const fs::path& outputDirectory) {
@@ -1088,7 +1137,7 @@ void TestMultipleProjectScenes(const fs::path& outputDirectory) {
         Require(simulated, "Standalone Demo exited before loading the startup level");
     }
     std::cout << "[PASS] Editor Play/Stop isolates a selected non-startup scene and Demo runs the saved startup scene\n";
-    TestGiPanel();
+    TestRenderSettingsPanel();
 }
 
 struct NativeContext {
@@ -1210,6 +1259,13 @@ void TestNativeBikersCompatibility(const fs::path& outputDirectory) {
     savedSettings.path = RenderPath::Forward;
     savedSettings.vsyncEnabled = true;
     savedSettings.msaaSamples = 8;
+    // Forward keeps this preference even though it uses ordinary CSM.
+    savedSettings.contactShadows.mode = DirectionalShadowMode::Hybrid;
+    savedSettings.contactShadows.rayLength = .32f;
+    savedSettings.contactShadows.skinned = false;
+    savedSettings.ddgi.schedule = DdgiSchedule::LocalPriority;
+    savedSettings.ddgi.localBudget = .35f;
+    savedSettings.ddgi.localRadius = 2.25f;
     savedSettings.superResolution = SuperResolution::DlssQuality;
     savedSettings.taaEnabled = true;
     savedSettings.taaHistoryWeight = 0.72f;

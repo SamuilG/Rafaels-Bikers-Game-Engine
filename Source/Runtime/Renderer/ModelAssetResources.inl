@@ -215,7 +215,7 @@ private:
             }
             // Even meshes with skin attributes can be used as rigid props.
             // Animated draws bind the shared base slices and their own skin streams.
-            if (mesh.isSkinned) UploadSkinningBuffers(uploads, mesh, slot);
+            if (mesh.isSkinned) UploadSkinningBuffers(uploads, mesh, slot, rayUsage != 0);
             if (i % 32 == 0) glfwPollEvents();
         }
 
@@ -246,6 +246,19 @@ private:
             if (mModel.meshes[slot].isSkinned) {
                 allocatedBytes += ModelAllocationBytes(mMeshJointIndices.at(slot).allocation);
                 allocatedBytes += ModelAllocationBytes(mMeshJointWeights.at(slot).allocation);
+                if (rayUsage) {
+                    auto& input = mRayQueryGeometry[slot];
+                    const auto& mesh = mModel.meshes[slot];
+                    if (input.generation && mesh.jointIndices.size() >= input.vertexCount &&
+                        mesh.jointWeights.size() >= input.vertexCount) {
+                        const auto address = [&](const lut::Buffer& buffer) {
+                            VkBufferDeviceAddressInfo info{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, nullptr, buffer.buffer};
+                            return vkGetBufferDeviceAddress(mWindow.device, &info) + buffer.offset;
+                        };
+                        input.joints = address(mMeshJointIndices.at(slot));
+                        input.weights = address(mMeshJointWeights.at(slot));
+                    }
+                }
             }
         }
         return allocatedBytes;

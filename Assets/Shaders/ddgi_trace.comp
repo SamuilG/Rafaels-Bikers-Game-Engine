@@ -28,7 +28,7 @@ vec3 rayDirection(uint probe, uint slot, uint index) {
     // Compact static emitters have a separate visibility estimator. Keep
     // directions stable for the remaining city hits (e.g. textured signs)
     // so a rare hit cannot flash across a whole cell between sweeps.
-    uint sweep = fineProbe(probe) ? (nearUpdate(slot) >> 16u)
+    uint sweep = (localSchedule() || fineProbe(probe)) ? ((updateTask(slot) >> 16u) & 127u)
         : grid.work.z + (grid.work.x + slot) / gridSize();
     if (largeScene()) sweep = 0u;
     float phase = fract(float(probe) * 0.75487767 + float(sweep % 128u) * 0.61803399);
@@ -91,7 +91,7 @@ void main() {
         vec3 dir = rayDirection(probe, slot, i);
         rayQueryEXT ray;
         float reach = max(grid.origin.w, grid.sky.w);
-        rayQueryInitializeEXT(ray, ddgiWorld, gl_RayFlagsOpaqueEXT, 0xff, origin, 0.001, dir, reach);
+        rayQueryInitializeEXT(ray, ddgiWorld, gl_RayFlagsOpaqueEXT, 0x01, origin, 0.001, dir, reach);
         while (rayQueryProceedEXT(ray)) {}
         vec3 L = vec3(0.0);
         vec3 sky = vec3(0);

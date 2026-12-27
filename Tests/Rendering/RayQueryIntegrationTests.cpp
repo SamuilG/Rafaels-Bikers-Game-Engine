@@ -1194,7 +1194,14 @@ void CheckSkyLighting(RenderSystem& renderer, SceneManager& scene, UserState& st
             "Restoring the HDRI failed after dynamic DDGI");
     }
     gi.nearField = gi.adaptiveUpdates = gi.skyOnly = false;
-    if (id == "color-room") CheckSkyRoof(scene, state, capture);
+    if (id == "color-room") {
+        CheckSkyRoof(scene, state, capture);
+        const auto saved = gi;
+        gi.schedule = DdgiSchedule::LocalPriority;
+        auto localCapture = [&](const std::string& name, uint32_t sweeps) { return capture("local-"+name,sweeps); };
+        CheckSkyRoof(scene, state, localCapture);
+        gi = saved;
+    }
 
     // Outside a manual volume, even a full takeover must match ordinary IBL.
     gi.skyOcclusion = false;
@@ -1399,6 +1406,10 @@ void CheckDdgi(RenderSystem& renderer, SceneManager& scene, UserState& state, gl
         if (id == "color-room") {
             CheckOffscreenBounce(scene, state, camera, capture, tick, renderer, output);
             CheckProbePlacement(scene, state, camera, capture);
+            settings.schedule = DdgiSchedule::LocalPriority;
+            auto localCapture = [&](const std::string& name) { return capture("local-"+name); };
+            CheckProbePlacement(scene, state, camera, localCapture);
+            settings.schedule = DdgiSchedule::RoundRobin;
         }
 
         settings.counts = {8, 4, 6};
@@ -1613,6 +1624,9 @@ int main(int argc, char** argv) try {
             reference.direction = {-0.489768f, -0.502694f, -0.712338f};
             roomSun.set<LightComponent>(reference);
         }
+        // Isolate query/debug and DDGI ownership of the acceleration structures.
+        // Default Hybrid would legitimately keep the TLAS alive with both off.
+        state.render.reflections.mode = ReflectionMode::Ssr;
         // The authored scene can opt into DDGI. Capture a known SSGI baseline first.
         state.render.ddgi = DdgiSettings{};
         state.render.path = RenderPath::Deferred;

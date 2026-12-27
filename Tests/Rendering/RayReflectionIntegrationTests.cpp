@@ -6,6 +6,7 @@
 #include "Runtime/Project/SceneDocument.hpp"
 #include "Runtime/Renderer/RenderSystem.hpp"
 #include "Runtime/Renderer/RenderUtilities/DdgiMaterial.hpp"
+#include "Runtime/Renderer/RenderUtilities/DdgiLocalSchedule.hpp"
 #include "Runtime/Scene/RenderBatch.hpp"
 #include "Runtime/Scene/model_loader/stb_image_write.h"
 #include "Runtime/UserState/UserState.hpp"
@@ -79,6 +80,12 @@ namespace engine {
 struct RayQueryTestAccess {
     static RendererStateView& State(RenderSystem& renderer) { return *renderer.mState; }
     static SceneManager& Scene(RenderSystem& renderer) { return *renderer.mSceneManager; }
+    static const EngineMesh& Mesh(RenderSystem& renderer, uint32_t index) { return renderer.mModel.meshes.at(index); }
+    static auto Rigid(RenderSystem& renderer) { return renderer.mRayQueryScene.LightingInputs(); }
+    static auto UploadPanel(RenderSystem& renderer, const std::string& id, EngineModel model) {
+        return renderer.UploadModelAsset("@runtime/gi-panel-"+id,std::move(model));
+    }
+    static float HybridSteps(RenderSystem& renderer) { return renderer.mRayReflections.ScreenParameters()[1]; }
     // Buffer diagnostics bypass the HDR composite. Read the final viewport
     // in every mode and opt only this test's image into transfer source use.
     static void EnableCapture(RenderSystem& renderer) {
@@ -160,7 +167,7 @@ struct RayQueryTestAccess {
     struct Targets { flecs::entity mirror, card; };
 
     static Targets AddTargets(RenderSystem& renderer, SceneManager& scene, const glm::mat4& camera,
-                              const std::string& name, bool chart = false) {
+                              const std::string& name, bool chart = false, bool mirrorOnly = false, bool skinnedCard = false) {
         EngineModel model;
         model.materials.resize(3);
         model.meshes.resize(3);
@@ -185,6 +192,13 @@ struct RayQueryTestAccess {
         };
         quad(0, 1);
         quad(2, -1);
+        if (skinnedCard) {
+            auto& mesh = model.meshes[2];
+            mesh.isSkinned = true;
+            mesh.jointIndices.assign(4, glm::uvec4(0));
+            mesh.jointWeights.assign(4, glm::vec4(1,0,0,0));
+            model.materials[2].emissiveFactor = glm::vec4(1,.06,.01,1);
+        }
         if (chart) {
             // One texel block per square is just below the Nyquist limit of
             // the old 16x16 proxy. The center also contains an alpha cutout.
@@ -230,8 +244,10 @@ struct RayQueryTestAccess {
         };
         const float h = 1.6f * std::tan(.5f * glm::radians(renderer.RenderCameraState().cameraFov));
         auto mirror = add(0, {-.32f*h,0,-1.6f}, {.82f*h,.54f*h,1});
+        if (mirrorOnly) return {mirror, flecs::entity::null()};
         add(1, {1.02f*h,-.14f*h,-1.6f}, glm::vec3(.39f*h));
         auto light = add(2, {0,0,.35f}, {.82f*h,.36f*h,1});
+        if (skinnedCard) light.set<SkinComponent>({-1, {glm::mat4(1.f)}, {}});
         const auto toEye = glm::inverse(camera) * light.get<WorldTransform>().matrix;
         for (auto p : asset->model.meshes[2].positions)
             Require((toEye*glm::vec4(p,1)).z > 0.f, "The test emitter is on screen");
@@ -245,7 +261,7 @@ static bool HasPass(const FrameGraph& graph, const char* name) {
 }
 
 struct ReflectionTimings {
-    double ssr{}, trace{}, filter{}, resolve{}, correction{}, builds{};
+    double ssr{}, trace{}, filter{}, resolve{}, correction{}, builds{}, skinning{}, rigidBlas{}, skinBlas{}, tlas{};
     explicit ReflectionTimings(const FrameGraph& graph) {
         for (const auto& pass : graph.passes) {
             const auto t = pass.gpu.milliseconds.value_or(0);
@@ -255,6 +271,10 @@ struct ReflectionTimings {
             if (pass.name == "RT reflections resolve") resolve += t;
             if (pass.name == "GI reflection correction") correction += t;
             if (pass.name.starts_with("Ray Query build")) builds += t;
+            if (pass.name == "Ray Query skinning") skinning += t;
+            if (pass.name == "Ray Query build BLAS") rigidBlas += t;
+            if (pass.name == "Ray Query build skinned BLAS") skinBlas += t;
+            if (pass.name == "Ray Query build TLAS") tlas += t;
         }
     }
     double Total() const { return ssr + trace + filter + resolve + correction; }
@@ -298,7 +318,7 @@ static void CheckIndirectMetal(SceneManager& scene, UserState& state, const glm:
     auto& render = state.render;
     auto& rt = render.reflections;
     auto& gi = render.ddgi;
-    rt = {};
+    rt = {.mode = ReflectionMode::Ssr, .technique = ReflectionTechnique::Legacy};
     render.environment.specularIntensity = 0.f;
     render.environment.diffuseIntensity = 4.f;
     render.bloomExposure = 4.5f;
@@ -453,7 +473,8 @@ static void CheckScene(RenderSystem& renderer, SceneManager& scene, UserState& s
     render.ssrEnabled = true;
     render.reflections = {};
     auto& rt = render.reflections;
-    Require(rt.mode == ReflectionMode::Ssr, "Existing scenes must default to SSR");
+    Require(rt.mode == ReflectionMode::Hybrid && rt.technique == ReflectionTechnique::Ggx && rt.hybridSteps == 64,
+        "Default reflection preset must be Hybrid GGX 64");
     state.editor.editorViewportGrid = state.editor.editorViewportBackdrop = false;
     state.editor.editorViewportSkybox = true;
     const glm::vec3 eye(-3.4663f, 5.7572f, -5.3805f);
@@ -508,7 +529,16 @@ static void CheckScene(RenderSystem& renderer, SceneManager& scene, UserState& s
     Require(state.capabilities.rayQueryEnabled == hardware, "Unexpected hardware support");
     RayQueryTestAccess::EnableCapture(renderer);
     std::cout << graph.profileContext.device << " 1280x720 " << id << std::endl;
+    const auto defaultScene = capture("default-hybrid-ggx", true);
+    if (hardware)
+        Require(HasPass(graph, "RT reflections spatial") && RayQueryTestAccess::HybridSteps(renderer) == 64.f,
+            "Default Hybrid did not select GGX filtering and a 64-step screen trace");
+    else
+        Require(!stats.filterBytes && !state.capabilities.rayQuery.bytes, "Default fallback allocated ray resources");
+    rt = {.mode = ReflectionMode::Ssr, .technique = ReflectionTechnique::Legacy};
     const auto native = capture("ssr", true);
+    if (!hardware) Require(MeanDelta(native, defaultScene) < .5, "Default Hybrid fallback differs from SSR");
+    std::cout << "PASS " << id << " default Hybrid GGX 64 " << (hardware ? "active" : "SSR fallback") << std::endl;
     rt.mode = ReflectionMode::Hybrid;
     const auto hybridScene = capture("hybrid", true);
     rt.mode = ReflectionMode::RayTraced;
@@ -591,9 +621,7 @@ static void CheckScene(RenderSystem& renderer, SceneManager& scene, UserState& s
         Require(capture(name + "-ddgi").center.b > 50 && state.capabilities.ddgi.active, "Filtered DDGI reflection missing");
         render.ddgi.enabled = false;
     }
-    rt = {};
-    rt.halfResolution = false;
-    rt.mode = ReflectionMode::Hybrid;
+    rt = {.mode = ReflectionMode::Hybrid, .halfResolution = false, .technique = ReflectionTechnique::Legacy};
     rt.debug = ReflectionDebug::Source;
     auto source = capture("source");
     Require(source.center.r > source.center.b + 35, "Ray source not marked on mirror");
@@ -700,12 +728,26 @@ int main(int argc, char** argv) try {
     const bool hardware = args.at(2) == "hardware";
     CheckHitMaterials();
     apps::UseRepositoryAssets(args.front());
+    if (args.at(2) == "skinned-bikers") return CheckBikersQuality(output, LiveMode::Skinned);
+    if (args.at(2) == "skinned-fallback") return CheckBikersQuality(output, LiveMode::Fallback);
+    if (args.at(2) == "skinned-sponza") return CheckSponzaQuality(output, SponzaSuite::Skinned);
+    if (args.at(2) == "contact-bikers") return CheckBikersQuality(output, LiveMode::Contacts);
+    if (args.at(2) == "contact-fallback") return CheckBikersQuality(output, LiveMode::ContactFallback);
+    if (args.at(2) == "ddgi-sponza") return CheckSponzaQuality(output, SponzaSuite::LocalDdgi);
+    if (args.at(2) == "ddgi-level1") return CheckBikersQuality(output, LiveMode::DdgiOne);
+    if (args.at(2) == "ddgi-level2") return CheckBikersQuality(output, LiveMode::DdgiTwo);
+    if (args.at(2) == "ddgi-rigid-level1") return CheckBikersQuality(output, LiveMode::DdgiOne, true);
+    if (args.at(2) == "ddgi-rigid-level2") return CheckBikersQuality(output, LiveMode::DdgiTwo, true);
+    if (args.at(2) == "ddgi-fallback") return CheckBikersQuality(output, LiveMode::DdgiFallback);
+    if (args.at(2) == "ddgi-chart") return CheckSponzaQuality(output, SponzaSuite::LocalChart);
+    if (args.at(2) == "contact-chart") return CheckSponzaQuality(output, SponzaSuite::ContactChart);
+    if (args.at(2) == "contact-sponza") return CheckSponzaQuality(output, SponzaSuite::Contacts);
     if (args.at(2) == "bikers") return CheckBikersQuality(output, LiveMode::GgxHybrid);
     if (args.at(2) == "bikers-fast") return CheckBikersQuality(output, LiveMode::GgxFast);
     if (args.at(2) == "bikers-rt") return CheckBikersQuality(output, LiveMode::GgxRt);
     if (args.at(2) == "bikers-legacy") return CheckBikersQuality(output, LiveMode::LegacyHybrid);
     if (args.at(2) == "sponza") return CheckSponzaQuality(output);
-    if (args.at(2) == "chart") return CheckSponzaQuality(output, true);
+    if (args.at(2) == "chart") return CheckSponzaQuality(output, SponzaSuite::ReflectionChart);
     const auto project = ProjectDescriptor::Load("Projects/Sponza/Sponza.steerproj");
     Require(project.scenes.at(0).id == "main" && project.scenes.at(2).id == "color-room",
         "Expected Sponza levels 1 and 3");

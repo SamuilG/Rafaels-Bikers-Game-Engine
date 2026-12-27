@@ -2939,6 +2939,8 @@ void record_commands(
 	// 杞崲 aFinalSceneColor 鐨勭姸鎬侊紝鍥犱负瀹冪幇鍦ㄦ槸 3D 鍦烘櫙鐨勮浇浣擄紝ImGui 闇€瑕佹妸瀹冨綋璐村浘璇?
 	if (aRayQuery && aRayQuery->DebugView())
 		aRayQuery->Record(aCmdBuff, aFinalSceneColor.image, aFinalSceneColor.view, aFrameGraph);
+	else if (deferred)
+		aDeferred->DisplayContacts(aCmdBuff, aFinalSceneColor, outputExtent, aFrameGraph);
 	finishFrame();
 }
 

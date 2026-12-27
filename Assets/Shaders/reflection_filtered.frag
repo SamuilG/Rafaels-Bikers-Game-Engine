@@ -24,6 +24,12 @@ vec4 diagnostic(ivec2 pixel) {
     if (pc.mode.y == 3u) return vec4(texelFetch(rawHits, cell, 0).rgb, 1.0);
     if (pc.mode.y == 4u) return vec4(resolvedColor(cell).rgb, 1.0);
     if (pc.mode.y == 5u) return vec4(vec3(float(s.age) / pc.filterParams.z), 1.0);
+    if (pc.mode.y == 7u) {
+        if (!skinHit(s)) return vec4(0,0,0,1);
+        uint speed = skinSpeed(s);
+        return vec4(speed == 0u ? vec3(0,1,0) : speed == 1u ? vec3(1,1,0) :
+            speed == 2u ? vec3(1,.35,0) : vec3(1,0,0), 1);
+    }
     return s.age > 1u ? vec4(.02, .65, .06, 1) : vec4(1, .025, .005, 1);
 }
 
