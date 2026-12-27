@@ -3,21 +3,21 @@
     {
       "camera": {
         "freeTransform": [
-          0.8437698483467102,
+          0.9994634985923767,
           0.0,
-          0.5365166664123535,
+          0.019500330090522766,
           0.0,
-          0.07751763612031937,
-          0.9894345998764038,
-          -0.12191206216812134,
+          -0.005298139527440071,
+          0.9622224569320679,
+          0.2713479995727539,
           0.0,
-          -0.5308576226234436,
-          0.14448216557502747,
-          0.8348619937896729,
+          -0.018775513395667076,
+          -0.27148956060409546,
+          0.9617342352867126,
           0.0,
-          -3.00639009475708,
-          5.2365264892578125,
-          -6.769632339477539,
+          -2.2365028858184814,
+          2.4529640674591064,
+          -4.356128692626953,
           1.0
         ],
         "settings": {
@@ -45,21 +45,21 @@
         "visible": true
       },
       "transform": [
-        0.8437698483467102,
+        0.9994634985923767,
         0.0,
-        0.5365166664123535,
+        0.019500330090522766,
         0.0,
-        0.07751763612031937,
-        0.9894345998764038,
-        -0.12191206216812134,
+        -0.005298139527440071,
+        0.9622224569320679,
+        0.2713479995727539,
         0.0,
-        -0.5308576226234436,
-        0.14448216557502747,
-        0.8348619937896729,
+        -0.018775513395667076,
+        -0.27148956060409546,
+        0.9617342352867126,
         0.0,
-        -3.00639009475708,
-        5.2365264892578125,
-        -6.769632339477539,
+        -2.2365028858184814,
+        2.4529640674591064,
+        -4.356128692626953,
         1.0
       ]
     },
@@ -74,9 +74,9 @@
           0.800000011920929
         ],
         "direction": [
-          -0.4897679090499878,
-          -0.5026943683624268,
-          -0.7123382091522217
+          0.0,
+          -1.0,
+          0.0
         ],
         "innerCutOff": 12.5,
         "intensity": 2.5,
@@ -106,17 +106,17 @@
         "visible": true
       },
       "transform": [
-        0.27552181482315063,
-        -0.8660886883735657,
-        0.41710561513900757,
+        0.999999463558197,
         0.0,
-        0.9493553638458252,
-        0.31332334876060486,
-        0.023489825427532196,
         0.0,
-        -0.15103331208229065,
-        0.38950976729393005,
-        0.9085540175437927,
+        0.0,
+        0.0,
+        0.999999463558197,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.9999996423721313,
         0.0,
         0.0,
         0.0,
@@ -441,6 +441,135 @@
       ]
     },
     {
+      "id": "e066fc69e4e1f223-11",
+      "layer": 0,
+      "materialInstance": {
+        "baseColorFactor": [
+          0.05059586465358734,
+          0.8005045056343079,
+          0.020674461498856544,
+          1.0
+        ],
+        "emissiveFactor": [
+          0.0,
+          0.09000000357627869,
+          0.0
+        ],
+        "metallicFactor": 0.0,
+        "properties": {
+          "anisotropyRotation": 0.0,
+          "anisotropyStrength": 0.0,
+          "attenuationColor": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "attenuationDistance": 0.0,
+          "clearcoatFactor": 0.0,
+          "clearcoatNormalScale": 1.0,
+          "clearcoatRoughness": 0.0,
+          "diffuseTransmissionColor": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "diffuseTransmissionFactor": 0.0,
+          "emissiveStrength": 1.0,
+          "fadeOutDistance": 0.0,
+          "heightSource": 0,
+          "ior": 1.5,
+          "iridescenceFactor": 0.0,
+          "iridescenceIor": 1.2999999523162842,
+          "iridescenceThicknessMax": 400.0,
+          "iridescenceThicknessMin": 100.0,
+          "normalScale": 1.0,
+          "occlusionStrength": 1.0,
+          "parallaxScale": 0.0,
+          "parallaxSteps": 24,
+          "sheenColor": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "sheenRoughness": 0.0,
+          "specularColorFactor": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "specularFactor": 1.0,
+          "subsurfaceColor": [
+            1.0,
+            0.3499999940395355,
+            0.20000000298023224
+          ],
+          "subsurfaceFactor": 0.0,
+          "subsurfaceRadius": 0.029999999329447746,
+          "thickness": 0.0,
+          "transmissionFactor": 0.0,
+          "useExtensionTextures": true,
+          "useSpecularTextures": true
+        },
+        "roughnessFactor": 0.5
+      },
+      "model": {
+        "instance": "e066fc69e4e1f223-10",
+        "part": 0
+      },
+      "name": "立方体_14",
+      "parent": "e066fc69e4e1f223-12",
+      "status": {
+        "physics": true,
+        "visible": true
+      },
+      "transform": [
+        1.041664958000183,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.041664958000183,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.041664958000183,
+        0.0,
+        -6.800000190734863,
+        0.10000000149011612,
+        -13.300000190734863,
+        1.0
+      ]
+    },
+    {
+      "id": "e066fc69e4e1f223-12",
+      "layer": 0,
+      "name": "Beacon",
+      "parent": null,
+      "status": {
+        "physics": false,
+        "visible": true
+      },
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        2.643972635269165,
+        1.5010359287261963,
+        -0.4864463806152344,
+        1.0
+      ]
+    },
+    {
       "id": "floor",
       "layer": 0,
       "model": {
@@ -535,6 +664,7 @@
           ],
           "diffuseTransmissionFactor": 0.0,
           "emissiveStrength": 0.0,
+          "fadeOutDistance": 0.0,
           "heightSource": 0,
           "ior": 1.0,
           "iridescenceFactor": 0.0,
@@ -721,6 +851,30 @@
         -15.51720142364502,
         1.0
       ]
+    },
+    {
+      "asset": "Assets/Models/Beacon.glb",
+      "id": "e066fc69e4e1f223-10",
+      "mass": 0.0,
+      "physicsType": 0,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        2.643972635269165,
+        0.39999985694885254,
+        -0.4864463806152344,
+        1.0
+      ]
     }
   ],
   "particles": [],
@@ -733,14 +887,15 @@
       "threshold": 0.18000000715255737
     },
     "bloomEnabled": true,
-    "bloomExposure": 4.5,
+    "bloomExposure": 3.0,
     "bloomStrength": 1.4600000381469727,
     "clusterLodEnabled": true,
     "clusterLodPixelError": 0.25,
     "clusterStreamBudgetMiB": 40,
     "clusterStreamingEnabled": true,
     "ddgi": {
-      "adaptiveUpdates": true,
+      "adaptLargeScenes": false,
+      "adaptiveUpdates": false,
       "autoBounds": true,
       "center": [
         0.0,
@@ -749,14 +904,14 @@
       ],
       "classification": true,
       "clearance": 0.11999999731779099,
-      "convergenceThreshold": 0.02500000037252903,
+      "convergenceThreshold": 0.05730000138282776,
       "counts": [
         16,
         8,
         12
       ],
       "enabled": true,
-      "fastResponse": true,
+      "fastResponse": false,
       "feedback": 0.5,
       "hysteresis": 0.8999999761581421,
       "indirectOnly": false,
@@ -776,19 +931,40 @@
         10.0,
         20.0
       ],
-      "skyContribution": 1.0,
-      "skyIntensity": 0.7099999785423279,
+      "skyContribution": 0.2199999988079071,
+      "skyIntensity": 8.0,
       "skyMode": 1,
       "skyRadianceClamp": 10.0,
       "visibilityPower": 3.0
     },
     "environment": {
-      "diffuseIntensity": 4.0,
+      "atmosphere": {
+        "animateTime": true,
+        "cloudCoverage": 0.47999998927116394,
+        "cloudDensity": 1.0,
+        "cloudHeight": 1800.0,
+        "cloudShadow": 0.6499999761581421,
+        "clouds": true,
+        "dayLengthSeconds": 7.0,
+        "dayOfYear": 172,
+        "enabled": true,
+        "latitude": 53.79999923706055,
+        "mie": 1.0,
+        "northDegrees": 0.0,
+        "ozone": 1.0,
+        "rayleigh": 1.0,
+        "sunIntensity": 2.5,
+        "timeHours": 24.0,
+        "useTimeOfDay": true,
+        "windDegrees": 45.0,
+        "windSpeed": 12.0
+      },
+      "diffuseIntensity": 0.75,
       "ignoreSceneOverride": false,
       "intensity": 0.9900000095367432,
       "rotationDegrees": 0.0,
       "saturation": 1.0,
-      "specularIntensity": 0.0,
+      "specularIntensity": 0.14000000059604645,
       "tint": [
         1.0,
         1.0,
@@ -797,6 +973,7 @@
     },
     "frustumCullingEnabled": true,
     "frustumCullingPadding": 0.5,
+    "giEnabled": true,
     "gpuDrivenEnabled": true,
     "gpuInstancingEnabled": true,
     "gtaoBias": 0.014999999664723873,
@@ -825,7 +1002,7 @@
     "ssaoRadius": 1.5,
     "ssaoStrength": 1.0,
     "ssgi": {
-      "enabled": false,
+      "enabled": true,
       "indirectOnly": false,
       "intensity": 3.1700000762939453,
       "method": 1,
@@ -860,10 +1037,10 @@
     },
     "volumetricLighting": {
       "anisotropy": 0.3499999940395355,
-      "density": 0.008999999612569809,
-      "enabled": true,
+      "density": 0.014999999664723873,
+      "enabled": false,
       "maxDistance": 40.0,
-      "scatteringStrength": 0.41999998688697815,
+      "scatteringStrength": 1.0,
       "stepCount": 16
     },
     "vsyncEnabled": false
