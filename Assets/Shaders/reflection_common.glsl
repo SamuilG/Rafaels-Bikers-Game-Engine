@@ -2,6 +2,7 @@
 #include "environment.glsl"
 #include "pbr_scene.glsl"
 #include "pbr_specular_ibl.glsl"
+#include "reflection_view.glsl"
 
 layout(set=1,binding=2) uniform sampler2D depthMap;
 layout(set=1,binding=3) uniform sampler2D normals;
@@ -34,10 +35,12 @@ bool readReceiver(ivec2 pixel, out Receiver r) {
     return true;
 }
 
-vec3 receiverPoint(ivec2 pixel, float z) {
+// At depth near one, directly applying inverse VP cancels two large
+// translations and can put the ray behind its own wall. Stay relative
+// to the eye until the trace needs a world-space origin.
+vec3 receiverOffset(ivec2 pixel, float z) {
     vec2 uv = (vec2(pixel) + 0.5) / vec2(textureSize(depthMap, 0));
-    vec4 p = pc.inverseVP * vec4(uv * 2.0 - 1.0, z, 1.0);
-    return p.xyz / p.w;
+    return transpose(mat3(uScene.camera)) * reflectionViewPosition(uv, z);
 }
 
 ivec2 receiverPixel(ivec2 cell, int corner) {

@@ -12,6 +12,7 @@ struct Style {
     float reserve;    // fraction of the arm kept in flexion at a normal hit
     float recovery;   // seconds of the clip over which the correction fades
     bool net, lift, overhead, brush;
+    bool clear=false;
 };
 
 inline Style style(const Match& m) {
@@ -24,7 +25,8 @@ inline Style style(const Match& m) {
     const bool net=brush || (h.swingGuard!=Guard::Up && !lift && !h.swingAttack);
     return {h.swingGuard==Guard::Left?-1.f:1.f,
             net?.075f:lift?.113f:high?.018f:.054f,
-            net?.221f:lift?.178f:high?.145f:.128f,net,lift,high,brush};
+            net?.221f:lift?.178f:high?.145f:.128f,net,lift,high,brush,
+            motion==Motion::HighUpClear || motion==Motion::LowUpClear};
 }
 
 // Rotate the racket around the cork. Keeping the wrist on the sphere of
@@ -49,8 +51,8 @@ inline glm::quat aim(const Style& style,glm::vec3 ray,glm::vec3 lever,float leng
 
 // Anchor the tangent to the strike, then hand control back to the clip.
 // Angular velocity is expressed in the player's frame (rad / clip second).
-inline glm::quat release(glm::quat pose,glm::quat grip,glm::vec3 spin,float phase) {
-    const float amount=1-glm::smoothstep(0.f,.060f,std::abs(phase));
+inline glm::quat release(glm::quat pose,glm::quat grip,glm::vec3 spin,float phase,float weight=1) {
+    const float amount=weight*(1-glm::smoothstep(0.f,.072f,std::abs(phase)));
     const float speed=glm::length(spin);
     if (amount<=0 || speed<.001f) return pose;
     const auto target=glm::angleAxis(speed*phase,spin/speed)*grip;

@@ -400,7 +400,7 @@ static void CheckScene(RenderSystem& renderer, SceneManager& scene, UserState& s
     state.editor.editorViewportGrid = state.editor.editorViewportBackdrop = false;
     state.editor.editorViewportSkybox = true;
     const glm::vec3 eye(-3.4663f, 5.7572f, -5.3805f);
-    const auto camera = glm::inverse(id == "main"
+    auto camera = glm::inverse(id == "main"
         ? glm::lookAt(glm::vec3(-25.17f,5,-2.57f), glm::vec3(9.83f,3,-3.07f), glm::vec3(0,1,0))
         : glm::lookAt(eye, eye + glm::vec3(.6053f,-.055f,-.794f), glm::vec3(0,1,0)));
     const auto& graph = renderer.GetFrameGraph();
@@ -542,6 +542,61 @@ static void CheckScene(RenderSystem& renderer, SceneManager& scene, UserState& s
     rt.mode = ReflectionMode::Ssr;
     Require(MeanDelta(blueSsr, capture("ssr-restored")) < .5, "Switching back changed SSR");
     CheckIndirectMetal(scene, state, camera, mirror, light, capture, tick);
+    if (id == "color-room") {
+        // A long, isolated wall at Bikers world coordinates. The center rays
+        // graze the wall and reflect into empty space. Source must be blue
+        // (IBL), never orange (self-hit) or black (missing receiver).
+        render.ddgi.enabled = false;
+        rt.mode = ReflectionMode::RayTraced;
+        rt.debug = ReflectionDebug::Source;
+        const glm::vec3 wall(60, 100, 500);
+        const auto plane = glm::scale(glm::translate(glm::mat4(1), wall), glm::vec3(100, 40, 1));
+        mirror.set<LocalTransform>({plane}).set<WorldTransform>({plane});
+        for (bool halfResolution : {false, true}) {
+            rt.halfResolution = halfResolution;
+            for (int i = 0; i < 4; ++i) {
+                const auto position = wall + glm::vec3(32, 0, 2.f + i * .001f);
+                camera = glm::inverse(glm::lookAt(position, position + glm::vec3(-1, 0, -.1f), glm::vec3(0,1,0)));
+                const auto frame = capture(std::string(halfResolution ? "wall-half-" : "wall-full-") + std::to_string(i));
+                // Blue minus red is 199 in UNORM and 192 in sRGB for a clean miss.
+                Require(frame.center.b - frame.center.r > 180, "Grazing reflection ray hit its own wall");
+            }
+        }
+        std::cout << "PASS large wall reflections under subpixel camera motion" << std::endl;
+
+        // Project an offscreen lamp onto one odd/odd pixel so both trace
+        // resolutions sample it. Compare a rough dielectric with a smooth
+        // one and keep a wide lamp as a control for contiguous highlights.
+        rt.debug = ReflectionDebug::Off;
+        render.bloomExposure = 2.f;
+        camera = glm::translate(glm::mat4(1), wall + glm::vec3(0,0,2));
+        emit({1.f,.61f,.195f});
+        auto& surface = *mirror.get_mut<MaterialComponent>().instance;
+        surface.baseColorFactor = glm::vec4(0,0,0,1);
+        surface.metallicFactor = 0.f;
+        const float pixel = 6.f * std::tan(.5f * glm::radians(renderer.RenderCameraState().cameraFov)) / 360.f;
+        auto lamp = [&](const std::string& label, float roughness, float radius) {
+            surface.roughnessFactor = roughness;
+            mirror.modified<MaterialComponent>();
+            const auto center = wall + glm::vec3(-.5f * pixel, .5f * pixel, 4.f);
+            const auto pose = glm::scale(glm::translate(glm::mat4(1), center), glm::vec3(radius*pixel,radius*pixel,1));
+            light.set<LocalTransform>({pose}).set<WorldTransform>({pose});
+            const auto frame = capture(label);
+            return int(frame.rgb[3 * (359 * 1280 + 639)]);
+        };
+        for (bool half : {false, true}) {
+            rt.halfResolution = half;
+            rt.mode = half ? ReflectionMode::Hybrid : ReflectionMode::RayTraced;
+            const std::string prefix = half ? "lamp-half-" : "lamp-full-";
+            const int smooth = lamp(prefix+"smooth", .04f, .4f);
+            const int isolated = lamp(prefix+"rough", .3f, .4f);
+            const int wide = lamp(prefix+"wide", .3f, 6.f);
+            std::cout << prefix << "red peaks " << smooth << " " << isolated << " " << wide << std::endl;
+            Require(smooth > 80 && wide > 80, "Lost a mirror highlight or a resolved lamp");
+            Require(isolated < smooth / 2 && isolated < wide / 2, "Isolated ray produced a bright flash on a rough surface");
+        }
+        std::cout << "PASS isolated and resolved lamp reflections" << std::endl;
+    }
     std::cout << "PASS " << id << " SSR, hybrid, ray reflections, GI and controls" << std::endl;
 }
 

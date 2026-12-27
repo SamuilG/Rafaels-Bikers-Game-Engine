@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Match.hpp"
+#include "TrajectoryReach.hpp"
 #include "Runtime/UI/SceneViewport.hpp"
 #include <imgui.h>
 #include <algorithm>
@@ -18,6 +18,7 @@ constexpr ImU32 muted = IM_COL32(141, 166, 189, 255);
 constexpr ImU32 gold = IM_COL32(255, 170, 56, 255);
 constexpr ImU32 ember = IM_COL32(255, 54, 10, 255);
 constexpr ImU32 cobalt = IM_COL32(11, 111, 255, 255);
+constexpr ImU32 reachBlue = IM_COL32(4, 55, 255, 255);
 constexpr ImU32 mint = IM_COL32(50, 249, 173, 255);
 constexpr ImU32 ice = IM_COL32(83, 199, 255, 255);
 constexpr ImU32 shadow = IM_COL32(0, 1, 3, 135);
@@ -635,6 +636,58 @@ struct Canvas {
         draw->AddRectFilled(at(-.8f,-5.3f),at(.8f,-1.7f),white(.92f),unit);
     }
 
+    // Project a small curved patch of the actual ellipsoid. Vertex alpha
+    // fades to zero at its edge and rises slightly at grazing view angles.
+    void reachSurface(const HudView& h,const auto& project,const ReachZone& zone,
+                      glm::vec3 hit,float opacity) const {
+        const auto n=glm::normalize((hit-zone.center)/zone.radii);
+        const auto up=std::abs(n.y)<.98f?glm::vec3(0,1,0):glm::vec3(0,0,1);
+        const auto u=glm::normalize(glm::cross(up,n)),v=glm::cross(n,u);
+        const auto eye=glm::inverse(h.viewProjection)*glm::vec4(0,0,1,0);
+        if (std::abs(eye.w)<.00001f) return;
+        const auto localEye=rotate(glm::vec3(eye)/eye.w-h.player,-h.playerTurn);
+        const auto view=(localEye-zone.center)/zone.radii;
+
+        constexpr int half=8, side=2*half+1;
+        struct Vertex { ImVec2 point; float glow; bool visible; };
+        Vertex grid[side][side]{};
+        const auto uv=ImGui::GetFontTexUvWhitePixel();
+        draw->PrimReserve((side-1)*(side-1)*6,side*side);
+        const unsigned base=draw->_VtxCurrentIdx;
+        int skipped=0;
+        for (int y=0;y<side;++y) for (int x=0;x<side;++x) {
+            const glm::vec2 d{float(x-half)/half,float(y-half)/half};
+            const auto q=glm::normalize(n+.72f*(d.x*u+d.y*v));
+            const auto local=zone.center+zone.radii*q;
+            auto& p=grid[y][x];
+            p.visible=project(h.player+rotate(local,h.playerTurn),p.point);
+            p.glow=opacity*(1-glm::smoothstep(0.f,1.f,glm::dot(d,d)));
+            const auto ray=view-q;
+            const float cosine=std::abs(glm::dot(q,ray))/std::max(.0001f,glm::length(ray));
+            const float grazing=1-glm::smoothstep(0.f,.52f,cosine);
+            draw->PrimWriteVtx(p.point,uv,fade(reachBlue,p.glow*(.21f+.13f*grazing)));
+            if (!x || !y) continue;
+            if (!p.visible || !grid[y-1][x].visible || !grid[y][x-1].visible || !grid[y-1][x-1].visible) {
+                skipped+=6;
+                continue;
+            }
+            const unsigned i=base+y*side+x;
+            for (auto index:{i-side-1,i-side,i,i,i-1,i-side-1}) draw->PrimWriteIdx(ImDrawIdx(index));
+        }
+        if (skipped) draw->PrimUnreserve(skipped,0);
+
+        // Short meridians make the curvature legible even without F6.
+        const auto arc=[&](const Vertex& a,const Vertex& b) {
+            if (!a.visible || !b.visible) return;
+            const ImVec2 points[]{a.point,b.point};
+            draw->AddPolyline(points,2,fade(ice,.21f*(a.glow+b.glow)),0,1.1f*scale);
+        };
+        for (int i:{half-3,half,half+3}) for (int j=1;j<side;++j) {
+            arc(grid[i][j-1],grid[i][j]);
+            arc(grid[j-1][i],grid[j][i]);
+        }
+    }
+
     void flightPath(const HudView& h, const auto& project, ImU32 tint) const {
         int count=int(h.trajectory.size());
         const int next=std::clamp(h.pathNext,1,count);
@@ -644,28 +697,67 @@ struct Canvas {
         // the visible part of the arc until the athlete retreats.
         while (count>next && !project(h.trajectory[count-1],end)) --count;
 
-        // A subdued solid line shows the part of this flight already flown.
+        const TrajectoryReach reach(h);
+        const ReachZone* lastZone=nullptr;
+        glm::vec3 lastHit{};
+        // Both passes run backwards. The displayed shuttle replaces the
+        // last simulated sample, including on a fractional contact frame.
+        const auto sample=[&](int i){return i==next-1?h.shuttle:h.trajectory[i];};
+        const auto walk=[&](int first,int last,float opacity,const auto& segment) {
+            bool visible=true;
+            const auto surface=[&](const ReachZone& zone,glm::vec3 local) {
+                // A tangent can produce two almost identical roots on
+                // adjacent ticks. Don't double the opacity at the rim.
+                if (lastZone==&zone && glm::distance(lastHit,local)<.02f) return;
+                lastZone=&zone;
+                lastHit=local;
+                reachSurface(h,project,zone,local,opacity);
+            };
+            for (int i=first;i>last && visible;--i) {
+                reach.split(sample(i),sample(i-1),[&](glm::vec3 point,bool inside) {
+                    ImVec2 p;
+                    visible=visible && project(point,p);
+                    if (visible) segment(p,inside?reachBlue:tint);
+                },surface);
+            }
+        };
+        // Keep the solid history subdued, including the part in reach.
         if (next>1) {
-            ImVec2 p;
-            for (int i=0;i<next-1;i+=3)
-                if (project(h.trajectory[i],p)) draw->PathLineTo(p);
+            ImVec2 last=head;
+            ImU32 color=0;
             draw->PathLineTo(head);
-            draw->PathStroke(fade(tint,.38f),0,1.4f*scale);
+            walk(next-1,0,.38f,[&](ImVec2 p,ImU32 nextColor) {
+                if (color && color!=nextColor) {
+                    draw->PathStroke(fade(color,.38f),0,1.4f*scale);
+                    draw->PathLineTo(last);
+                }
+                color=nextColor;
+                draw->PathLineTo(p);
+                last=p;
+            });
+            draw->PathStroke(fade(color,.38f),0,1.4f*scale);
         }
         if (next==count) return;
 
         // Anchor the dashes at the impact point and space them in screen
         // pixels. Their spacing stays readable even near a slow apex.
+        ImU32 color=tint;
         const auto stroke=[&](ImVec2 a,ImVec2 b) {
-            draw->AddLine(a,b,shadow,3.6f*scale);
-            draw->AddLine(a,b,tint,1.8f*scale);
+            const float weight=color==reachBlue?2.5f:1.8f;
+            draw->AddLine(a,b,shadow,(weight+1.8f)*scale);
+            draw->AddLine(a,b,color,weight*scale);
         };
         ImVec2 a=end, start=end;
         bool gap=true;
         float remaining=6.f*scale;
-        for (int i=count-2;i>=next-1;--i) {
-            ImVec2 b=head;
-            if (i>=next && !project(h.trajectory[i],b)) return;
+        walk(count-1,next-1,1.f,[&](ImVec2 b,ImU32 nextColor) {
+            // A boundary can bisect a dash. Keep the remaining length and
+            // gap phase anchored to the landing point as the player moves.
+            if (!gap && color!=nextColor) {
+                stroke(start,a);
+                start=a;
+            }
+            color=nextColor;
             const float dx=b.x-a.x, dy=b.y-a.y;
             const float distance=std::hypot(dx,dy);
             float s=0;
@@ -680,8 +772,8 @@ struct Canvas {
             }
             remaining-=distance-s;
             a=b;
-        }
-        if (!gap) stroke(start,head);
+        });
+        if (!gap) stroke(start,a);
     }
 
 #ifndef STEER_PLAYER_ONLY

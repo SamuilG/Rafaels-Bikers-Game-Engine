@@ -89,7 +89,7 @@ struct HudView {
     std::vector<glm::vec3> trajectory;
     int pathNext = 0;
     bool pathNet = false;
-    bool assisted = true, paused = false, gamepad = false, needsFocus = false;
+    bool assisted = false, paused = false, gamepad = false, needsFocus = false;
     bool gm = false, repeat = false;
     int feed = -1; // selected digit, including 0
     const char* attempt = nullptr; // last player contact check in practice

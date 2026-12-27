@@ -127,7 +127,9 @@ class Locomotion {
         const float lateral=dir.x*dir.x;
         const float width=clip.width-.043f*(1-ramp(.5f,3.4f,speed));
         const float lead=glm::mix(.058f,.037f,lateral);
-        const float turn=clip.pelvis*(1-.38f*lateral);
+        // Aim the opening foot into the run and let the trailing shoe
+        // close underneath. A planted foot never goes through target().
+        const float turn=glm::mix(clip.pelvis,-dir.x*(side*dir.x>0?.62f:.23f),lateral);
         const float opening=dir.z>.3f && turn<-.35f ? .28f : .20f;
         const V offset{side*width,0,side*clip.stagger};
         const float forecast=std::min(.27f,remaining+lead);
@@ -312,15 +314,16 @@ class Locomotion {
             }
         }
         blend=glm::mix(blend,run,weight)*(1-settle);
-        pelvis=glm::mix(pelvis,body.pelvis-.135f*shift*heading.z,weight);
-        chest=glm::mix(chest,body.chest+.102f*shift*heading.z,weight);
+        pelvis=glm::mix(pelvis,body.pelvis,weight);
+        chest=glm::mix(chest,body.chest,weight);
+        twist=glm::mix(twist,shift*heading.z,weight);
         bank=glm::mix(bank,body.bank+.041f*shift,weight);
         lean=glm::mix(lean,body.lean,weight);
     }
 
 public:
     bool active=false;
-    float pelvis=0, chest=0, bank=0, lean=0, blend=0;
+    float pelvis=0, chest=0, twist=0, bank=0, lean=0, blend=0;
 
     Pose walk(const Pose& raw,const Pose& last,Base base,V lastBase,float high,float dt) {
         const V motion=flat(base.position-lastBase);

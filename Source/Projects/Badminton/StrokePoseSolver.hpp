@@ -2,6 +2,7 @@
 #include "Match.hpp"
 #include "StrokeFootwork.hpp"
 #include "StrokeDetail.hpp"
+#include "StrokeFlow.hpp"
 #include "Runtime/Animation/AnimationSystem.hpp"
 #include <glm/gtx/quaternion.hpp>
 
@@ -34,6 +35,8 @@ class StrokePoseSolver {
     engine::TwoBoneIK counterArm{};
     std::unique_ptr<Rig> sample;
     StrokeFootwork footwork;
+    stroke::StrokeFlow flow;
+    stroke::Tangent tangent{};
     stroke::Rhythm rhythm;
     int freeCollar=-1;
     std::array<int,5> digits{};
@@ -276,9 +279,9 @@ class StrokePoseSolver {
         // Blend into the contact path, leaving its tangent free to pass
         // through the shot. A net reply stays out in front for longer.
         const float span=style.net?(t<0?.125f:.205f):style.lift?.104f:.075f;
-        const float fadeOut=t>0 ? glm::smoothstep(0.f,.10f,weight) : 1.f;
-        const float influence=(1-glm::smoothstep(0.f,span,distance))*fadeOut;
-        glm::vec3 velocity{};
+        const float active=glm::smoothstep(0.f,.22f,weight);
+        const float influence=(1-glm::smoothstep(0.f,span,distance))*active;
+        auto velocity=tangent.velocity;
         if (style.net) {
             velocity={-.18f*style.side,.42f,-.58f};
             // Very little change in grip during contact. Let the fingers
@@ -286,22 +289,11 @@ class StrokePoseSolver {
             const float yield=.085f*glm::smoothstep(0.f,.045f,t);
             const auto press=glm::angleAxis(.48f*t+yield,glm::vec3(1,0,0));
             palm=glm::slerp(palm,guide.grip*press,influence);
-        } else if (style.lift) {
-            velocity={-.54f*style.side,2.55f,-1.30f};
-            const glm::vec3 spin(5,5*style.side,14*style.side);
-            palm=stroke::release(palm,guide.grip,spin,t);
-        } else if (style.overhead) {
-            velocity={-1.f,-3.2f,-3.9f};
-            // Start laying the head back while the elbow is rising.
-            // Spread the turn over the whole wind-up instead of waiting
-            // until the last two baked keys before the release.
-            const float load=glm::smoothstep(-.185f,-.084f,t)*(1-glm::smoothstep(-.084f,0.f,t));
-            const auto laidBack=glm::angleAxis(-.28f*load,glm::vec3(0,1,0))*guide.grip*
-                                glm::angleAxis(1.23f*load,glm::vec3(1,0,0));
-            const float blend=glm::smoothstep(-.185f,-.120f,t)*(1-glm::smoothstep(-.096f,-.038f,t));
-            palm=glm::slerp(palm,laidBack,.74f*blend*glm::smoothstep(0.f,.28f,weight));
-            palm=stroke::release(palm,guide.grip,{-22.f,-10.f,-4.f},t);
-        } else velocity={-.25f*style.side,-.48f,-2.f};
+        } else {
+            // Use the action's own forearm rotation through the solved
+            // contact. In particular a clear is still rising at release.
+            palm=stroke::release(palm,guide.grip,tangent.spin,t,active);
+        }
 
         const float travel=std::clamp(t,-.08f,.085f);
         engine::TwoBoneIK chain{joints[Shoulder],joints[Elbow],joints[Hand]};
@@ -309,7 +301,17 @@ class StrokePoseSolver {
         // straight tangent at near-full extension used to lock the elbow
         // for several frames and then release it all at once.
         chain.target=shoulder+stroke::arc(pos(Hand)-shoulder,guide.wrist,velocity*travel,influence);
-        chain.pole=glm::mix(pos(Elbow),shoulder+guide.pole,influence);
+        // Transport both elbow planes to the new wrist direction first.
+        // Mixing fixed poles can put the pole on the wrong side of a
+        // nearly straight arm in the last few milliseconds of a clear.
+        const auto transport=[&](glm::vec3 from,glm::vec3 pole) {
+            const auto to=chain.target-shoulder;
+            if (glm::length(from)<.001f || glm::length(to)<.001f) return pole;
+            return glm::rotation(glm::normalize(from),glm::normalize(to))*pole;
+        };
+        const auto posePole=transport(pos(Hand)-shoulder,pos(Elbow)-shoulder);
+        const auto hitPole=transport(guide.wrist,guide.pole);
+        chain.pole=shoulder+glm::mix(posePole,hitPole,influence);
         Animation::SolveChain(rig,chain,glm::mat4(1));
         // Fade the wrist limits at the pin itself, where the contact
         // solve has already applied them and reprojected onto the strings.
@@ -336,6 +338,10 @@ class StrokePoseSolver {
             rig.pose[node].rotation=glm::normalize(rig.asset->rest[node].rotation*open);
         }
         if (impact) return;
+        applyRotations(rig,d);
+    }
+
+    void applyRotations(Rig& rig,const stroke::Detail& d) const {
         Animation::RefreshGlobals(rig);
         const auto add=[&](int node,glm::vec3 degrees) {
             if (node<0) return;
@@ -346,7 +352,9 @@ class StrokePoseSolver {
             auto& local=rig.pose[node].rotation;
             local=glm::normalize(glm::angleAxis(glm::radians(angle),axis)*local);
         };
+        add(joints[Spine],d.spine);
         add(joints[Chest],d.chest);
+        add(neck,d.neck);
         add(joints[Clavicle],d.collar);
         add(joints[Shoulder],d.upper);
         add(joints[Elbow],d.lower);
@@ -365,7 +373,12 @@ class StrokePoseSolver {
         unsigned swing=0;
         float fraction=0;
         bool saved=false;
-        std::array<glm::quat,Count+4+5> local{};
+        std::array<glm::quat,Count+4+5+2> local{};
+        float strength(const Match& m) const {
+            if (!saved || swing!=m.swingId || !m.hud.windingUp() || !m.hud.swingAttack ||
+                m.hud.swingPrecision || m.contact || fraction>=1.f) return 0;
+            return glm::smoothstep(.18f,.37f,fraction);
+        }
     } join;
     void blendJoin(Rig& rig,const Match& m,bool impact) {
         const auto& h=m.hud;
@@ -375,9 +388,11 @@ class StrokePoseSolver {
         }
         const float phase=rig.animator.currentTime/m.strokeMarker();
         const auto pelvis=orientation(rig,rig.asset->nodes[joints[Spine]].parentIndex);
+        // Carry the neck and head with the chest through a drive-to-smash
+        // change. The live shuttle look is applied once, after this blend.
         const std::array nodes{joints[Spine],joints[Chest],joints[Clavicle],joints[Shoulder],
             joints[Elbow],joints[Hand],freeCollar,counterArm.root,counterArm.mid,counterArm.end,
-            digits[0],digits[1],digits[2],digits[3],digits[4]};
+            digits[0],digits[1],digits[2],digits[3],digits[4],neck,head};
         if (!h.swingAttack) {
             join.saved=true;
             join.swing=m.swingId;
@@ -389,11 +404,11 @@ class StrokePoseSolver {
             join.local[0]=pelvis*join.local[0];
             return;
         }
-        if (!join.saved || join.swing!=m.swingId || join.fraction>=1.f) return;
+        const float strength=join.strength(m);
+        if (strength<=0) return;
         const float end=std::min(1.f,join.fraction+.56f);
         if (phase>=end) return;
-        const float weight=glm::smoothstep(.18f,.37f,join.fraction)*
-                           (1-glm::smoothstep(join.fraction,end,phase));
+        const float weight=strength*(1-glm::smoothstep(join.fraction,end,phase));
         if (weight<=0) return;
         for (size_t i=0;i<nodes.size();++i) if (nodes[i]>=0) {
             auto& q=rig.pose[nodes[i]].rotation;
@@ -405,6 +420,51 @@ class StrokePoseSolver {
     int neck=-1, head=-1;
     glm::vec2 gaze{};
     unsigned gazeStep=0;
+
+    // Yaw of the visible bones, not the actor transform used by the
+    // simulation, camera and reach volumes. Some guards already turn the
+    // shoulders by more than forty degrees before we take a single step.
+    static float heading(const Rig& rig,int node) {
+        const auto forward=-glm::vec3(rig.globals[node][2]);
+        return std::atan2(-forward.x,-forward.z);
+    }
+    void carryGuard(Rig& rig,const Match& m,float fade) const {
+        const auto& run=footwork.runningGuard();
+        const auto& facing=run.facing;
+        if (fade<=0 || (run.weight==0 && facing.chest.weight==0 && facing.eyes.weight==0)) return;
+        Animation::RefreshGlobals(rig);
+        const float turn=fade*facing.chest.offset(heading(rig,joints[Chest]));
+        const float glance=head<0 ? 0.f : fade*facing.eyes.offset(heading(rig,head));
+        if (run.weight>0) {
+            applyRotations(rig,run.pose(m.hud.stanceBlend,fade));
+            Animation::RefreshGlobals(rig);
+        }
+        // All turns are about the same vertical axis, in the same
+        // pre-turn model frame. The partial turns add along each chain.
+        const auto yaw=[&](int node,float angle) {
+            if (node<0) return;
+            const int parent=rig.asset->nodes[node].parentIndex;
+            const auto axis=glm::inverse(orientation(rig,parent))*glm::vec3(0,1,0);
+            auto& local=rig.pose[node].rotation;
+            local=glm::normalize(glm::angleAxis(angle,axis)*local);
+        };
+        // Keep the lumbar spine between pelvis and chest even if the
+        // authored guard was facing the opposite sideline.
+        const int hips=rig.asset->nodes[joints[Spine]].parentIndex;
+        const float middle=glm::mix(heading(rig,hips),heading(rig,joints[Chest])+turn,.55f);
+        const float waist=glm::mix(.57f*turn,middle-heading(rig,joints[Spine]),fade*facing.chest.weight);
+        yaw(joints[Spine],waist);
+        yaw(joints[Chest],turn-waist);
+        yaw(neck,glance-turn);
+        // Keep the racket in its selected sector when travelling away
+        // from it. Share the compensation along the arm, not just the wrist.
+        const float across=turn<0 ? run.guard.y : run.guard.z;
+        yaw(joints[Shoulder],-turn*(.41f+.33f*across));
+        yaw(joints[Elbow],-turn*(.22f+.14f*across));
+        yaw(joints[Hand],-turn*(.18f-.14f*across));
+        yaw(counterArm.root,-turn*.18f);
+        Animation::RefreshGlobals(rig);
+    }
 
     void lookAtShuttle(Rig& rig,const Match& m,bool impact) {
         if (neck<0 || head<0) return;
@@ -446,8 +506,12 @@ public:
                 asset.FindNode("RightUpperArm"),asset.FindNode("RightLowerArm"),asset.FindNode("RightHand")};
         for(int node:joints) if(!asset.Valid(node) || !asset.Valid(asset.nodes[node].parentIndex)) return;
         sample=std::make_unique<Rig>(rig.asset);
+        flow.bind(*sample,{joints[Spine],joints[Chest],joints[Clavicle],joints[Shoulder],
+            joints[Elbow],joints[Hand],freeCollar,counterArm.root,counterArm.mid,counterArm.end,
+            asset.FindNode("Hips")});
         footwork.bind(rig);
     }
+    void startFade(engine::Animator& a) { flow.startFade(a); }
     void reset() {
         planned=false;
         previousGuard=Guard::Neutral;
@@ -459,10 +523,12 @@ public:
         gazeStep=0;
         rhythm={};
         join={};
+        flow.reset();
         footwork.reset();
     }
     void modify(Rig& rig,const Match& match,bool impact) {
         if (!sample) return;
+        flow.apply(rig,*sample,match,impact,join.strength(match));
         modifyStroke(rig,match,impact);
         applyDetail(rig,match,impact);
         blendJoin(rig,match,impact);
@@ -474,6 +540,7 @@ private:
         auto player=match.players[0];
         // The wrist and its IK release follow the pose actually on screen.
         if (player.striking()) player.elapsed=rig.animator.currentTime;
+        if (!impact) carryGuard(rig,match,player.striking()?1-glm::smoothstep(0.f,.10f,player.elapsed):1.f);
         // During a fast release and re-lock, carry the grip around the
         // face in a short arc instead of straight across the chest. This
         // lets the close-up clear the head without a steep camera swing.
@@ -521,13 +588,15 @@ private:
             plannedMotion=player.motion;
         }
         const auto style=stroke::style(match);
+        const float marker=match.contact?match.contact->elapsed:match.strokeMarker();
+        if (!planned || (impact && std::abs(marker-match.strokeMarker())>.0001f))
+            tangent=flow.measure(*sample,rig.animator.animIndex,marker);
         if (impact) {
             before=glm::length(measureBed(rig.globals[socket],*target).point);
             solve(rig,*target,style);
             planned=true;
             return;
         }
-        const float marker=match.contact?match.contact->elapsed:match.strokeMarker();
         const float phase=player.elapsed-marker;
         // Late hits have less clip left. Finish the correction before unlock.
         const float release=std::min(style.recovery,std::max(tick,match.hud.recoveryTotal*Match::swingTempo));

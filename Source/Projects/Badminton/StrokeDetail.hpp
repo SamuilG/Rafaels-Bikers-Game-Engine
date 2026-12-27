@@ -6,7 +6,7 @@ namespace badminton::stroke {
 // Additive rotations, in degrees in player space. All are relative to the
 // same solved pose, so the shoulder carries the elbow and wrist with it.
 struct Detail {
-    glm::vec3 chest{}, collar{}, upper{}, lower{}, hand{};
+    glm::vec3 spine{}, chest{}, neck{}, collar{}, upper{}, lower{}, hand{};
     glm::vec3 freeCollar{}, freeUpper{}, freeLower{}, freeHand{};
     // Opening from the curled bind pose, in order from index to thumb.
     std::array<float,5> open{};
@@ -101,9 +101,10 @@ inline void follow(Detail& out,const Style& style,float t,float remaining,float 
     const float forearm=arc(.32f+.09f*power,.87f+.12f*power);
     const float wrist=arc(.42f+.07f*power,1.f);
     const float side=style.side;
-    // Lift up through the cork, carry an overhead down across the body,
-    // keep the soft reply in front. The counter-arm gathers a beat later.
-    const glm::vec3 axis=style.overhead?glm::vec3(-.64f,.81f,-.56f):
+    // Continue through a clear before folding the arm. A smash pulls
+    // down sooner and more steeply, with the counter-arm gathering behind.
+    const glm::vec3 axis=style.clear?glm::vec3(-.22f,.87f,-.25f):
+        style.overhead?glm::vec3(-.76f,.81f,-.56f):
         style.net?glm::vec3(.75f,.42f*side,0):
         style.lift?glm::vec3(1,.50f*side,.20f*side):glm::vec3(-.55f,.84f*side,-.21f*side);
     const float extent=style.brush?.47f:style.net?(.54f+5.f*power):(1.f+6.6f*power);
@@ -151,7 +152,8 @@ inline Detail detail(const Match& m,const Rhythm& rhythm,float elapsed,float dur
         const bool soft=shot==Shot::Drop || shot==Shot::ShortServe;
         power=soft?.24f:shot==Shot::Smash?1.f:shot==Shot::Clear?.81f:.51f;
         backhand=float(p.motion==Motion::Backhand);
-        const Style type{backhand?-1.f:1.f,0,0,soft,p.motion==Motion::Low,p.motion==Motion::Overhead,false};
+        const Style type{backhand?-1.f:1.f,0,0,soft,p.motion==Motion::Low,p.motion==Motion::Overhead,
+                         false,shot==Shot::Clear && p.motion==Motion::Overhead};
         if (p.motion!=Motion::Serve) follow(out,type,t,remaining,power);
     }
     out.open=grip(p.striking()?t:-1.f,remaining,power,.92f*std::sin(rhythm.phase-.8f),backhand);

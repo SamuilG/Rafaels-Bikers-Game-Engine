@@ -25,12 +25,20 @@ The dropdown and quality controls are saved with the scene. Diagnostics are temp
    active. The existing HDR scratch image contains direct and environment
    lighting, AO and diffuse GI. There is no reflection correction in this
    image, so the trace cannot feed its own output back into the mirror.
-3. **SSR** uses the existing depth hierarchy in hybrid mode. It publishes HDR
+3. **SSR** uses the existing depth hierarchy. Linear depth filtering can create
+   a false intersection between a narrow foreground object and a distant wall.
+   After refinement, the trace checks the facing and tangent plane of the
+   nearest unfiltered depth and normal sample. Rejected hits leave the IBL
+   intact in SSR mode and request a ray in hybrid mode. Hybrid publishes HDR
    radiance and screen edge and distance confidence separately from the material
    response. Independent ray tracing skips the screen pass. Radiance Cascades can
    still request the depth hierarchy for its own use.
-4. **RT reflections trace** reconstructs the receiver in world space from the
-   current inverse view-projection matrix. Each eligible pixel or half-resolution
+4. **RT reflections trace** shares [view-space reconstruction](../Assets/Shaders/reflection_view.glsl)
+   with SSR, including the current projection jitter. Trace and resolve rotate
+   the receiver offset into world axes and keep it relative to the camera.
+   Only the ray origin needs the camera translation. This avoids cancellation
+   near depth 1 that can place a ray inside its own wall, especially at grazing
+   angles far from the world origin. Each eligible pixel or half-resolution
    cell launches at most one reflected ray. In hybrid mode a fully covered SSR hit
    skips traversal. The hit shader interpolates UVs and evaluates emission, GGX
    direct lighting, environment lighting and the hit material's diffuse response.
@@ -38,8 +46,16 @@ The dropdown and quality controls are saved with the scene. Diagnostics are temp
    Local bounce and sky use the same near-grid blend, coverage and sky handoff
    as visible surfaces. The query gathers no diffuse light on a fully metallic
    hit. It can trace one primary shadow ray. No extra GI ray is launched.
-5. **RT reflections resolve** reconstructs the half-resolution result using the
-   sampled receiver's normal and distance to the center pixel's tangent plane.
+5. **RT reflections resolve** checks bright ray hits against the eight adjacent
+   trace cells before upsampling. The second brightest neighbor sets a soft
+   limit on isolated peaks, so a single ray hitting a small lamp cannot
+   reinforce itself through interpolation. Misses have zero radiance. Skipped
+   and out-of-bounds cells do not count. With fewer than two neighbors the
+   sample passes through. Roughness and local normal variation control the
+   compression at both resolutions. This also covers glossy, normal-mapped
+   wet roads. Smooth flat mirrors and the diagnostic views bypass compression.
+   Half-resolution reconstruction weights the sampled receiver's normal and
+   distance to the center pixel's tangent plane.
    A skipped ray and a miss are distinct. A miss contributes the original IBL.
    The screen and ray weights sum to at most one. The resolve applies the
    receiver's GGX split-sum response, material AO and alpha once, subtracting
@@ -60,8 +76,9 @@ The dropdown and quality controls are saved with the scene. Diagnostics are temp
 - This version uses geometric normals and compact 16 × 16 material maps for
   offscreen hits. The reflection direction is deterministic. Rough surfaces use
   an IBL fade, without stochastic glossy sampling or a dedicated temporal denoiser.
-  Bright highlights and thin geometry can alias. Try full resolution on small
-  curved objects. A screen trace cannot see offscreen surfaces. If a trace
+  Small isolated highlights can appear dimmer on rough or bumpy surfaces.
+  Thin geometry can still alias. Try full resolution on small curved objects.
+  A screen trace cannot see offscreen surfaces. If a trace
   misses with specular IBL set to zero there is no environment fallback.
 - SSR sees visible AO, sky and diffuse bounce. An offscreen ray uses world-space
   [DDGI](DDGI.md) when available. Without DDGI it uses diffuse IBL in place of
@@ -73,6 +90,13 @@ The dropdown and quality controls are saved with the scene. Diagnostics are temp
   and an offscreen emissive surface in memory. It switches the emission from red
   to blue, checks half/full resolution, debug views, distance, roughness, gain,
   DDGI, SSGI and a separate process with `STEER_DISABLE_RAY_QUERY=1`.
+  The Color Room test also moves the camera past an isolated, nearly edge-on
+  mirror far from the origin. The center patch must keep the blue environment
+  source at both trace resolutions. It also checks a subpixel offscreen lamp
+  against a smooth mirror and a wider emitter at both resolutions.
+  `Tests/Rendering/run-deferred-gpu-tests.ps1`
+  checks that jittered SSR preserves a real strip reflection and rejects
+  back-facing and interpolated hits in front of a wall.
   Additional cases set metallic to 1, roughness to 0 and specular IBL to 0.
   With the sun disabled they isolate diffuse sky on a visible and an offscreen
   card. A separate red panel tests local DDGI bounce with all sky light disabled.
