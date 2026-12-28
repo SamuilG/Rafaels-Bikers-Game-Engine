@@ -20,7 +20,7 @@ layout(std140, set = DDGI_PROBE_SET, binding = 6) uniform DdgiFrame {
     vec4 fine;         // first near probe in grid space, relative spacing (zero disables)
     ivec4 ring;        // positive ring offset xyz, measure convergence
     ivec4 shift;       // movement xyz, rapid relighting phase (3 to 1)
-    vec4 blendCenter;  // sub-cell displacement for a continuous transition
+    vec4 blendCenter;  // sub-cell displacement xyz, horizontal crossfade width in cells
     DdgiLight lights[16];
     uvec4 workList[256]; // near slots in cyclic mode, both layers in local mode
     vec4 sky;          // takeover fraction, intensity, source clamp, scene trace distance
@@ -40,8 +40,8 @@ layout(std430, set=DDGI_PROBE_SET, binding=17) buffer PlacementData {
 layout(std430, set=DDGI_PROBE_SET, binding=17) readonly buffer PlacementData {
 #endif
     uvec4 stats;       // relocated, inactive, primary rays, placement rays
-    // Each placement occupies two words. Optional sky history, filtered
-    // irradiance and ray scratch follow it without another storage descriptor.
+    // Two words per placement, optional sky history and filtered sky, then
+    // one word per automatic near-grid survey and optional sky ray scratch.
     uvec2 words[];
 };
 vec3 probeOffset(uint id) { return uintBitsToFloat(uvec3(words[id*2u], words[id*2u+1u].x)); }
@@ -56,15 +56,18 @@ void placeProbe(uint id, vec3 offset, int generation) {
 
 uint gridSize() { return grid.revision.w; }
 bool traceSky() { return grid.sky.x > 0.0; }
+bool unifiedLighting() { return (grid.revision.y & 32u) != 0u; }
 // During the first sweep after a hot swap, a neighbor can still hold the old sky.
 bool refreshSky() { return (grid.revision.y & 4u) != 0u; }
 bool refreshLocal() { return refreshSky() && grid.sky.x < 1.0; }
 uint probeCount() { return gridSize() * (grid.fine.w > 0.0 ? 2u : 1u); }
 uint skyHistory(uint address) { return 2u * probeCount() + address; }
 uint skyFiltered(uint address) { return 66u * probeCount() + address; }
-uint skyRay(uint index) { return 130u * probeCount() + index; }
 bool fineProbe(uint id) { return id >= gridSize(); }
 bool largeScene() { return grid.basis.w > 0.0; }
+uint surveyBase() { return (traceSky() ? 130u : 2u) * probeCount(); }
+uint planeIndex(uint id) { return surveyBase() + (id - gridSize()); }
+uint skyRay(uint index) { return surveyBase() + (largeScene() ? gridSize() : 0u) + index; }
 vec3 levelSpacing(bool detail) {
     if (!detail) return grid.spacing.xyz;
     vec3 base = largeScene() ? min(grid.spacing.xyz, vec3(grid.basis.w)) : grid.spacing.xyz;
@@ -110,6 +113,22 @@ uint probeIndex(uvec3 c, bool detail) {
 vec3 gridVector(vec3 p) {
     return vec3(dot(p.xz, grid.basis.xy), p.y, dot(p.xz, vec2(-grid.basis.y, grid.basis.x)));
 }
+
+const float kPlaneScale = 512.0;
+const float kPlaneFade = 0.018; // in cells
+
+// Only the automatic near grid has survey storage. Each signed axis
+// has a 10-bit distance in units of 1/512 cell. Zero means unconfirmed.
+vec3 planeMargins(uint id, vec3 delta, vec3 spacing) {
+    uvec2 planes = words[planeIndex(id)];
+    if ((planes.x | planes.y) == 0u) return vec3(1.0);
+    vec3 dir = gridVector(delta) / spacing;
+    uvec3 bits = mix(planes.xxx, planes.yyy, greaterThan(dir, vec3(0)));
+    bits = (bits >> uvec3(0, 10, 20)) & 1023u;
+    vec3 margin = vec3(bits) * (1.0 / kPlaneScale) - abs(dir);
+    return mix(vec3(1.0), margin, notEqual(bits, uvec3(0)));
+}
+
 vec3 worldVector(vec3 p) {
     return vec3(grid.basis.x * p.x - grid.basis.y * p.z, p.y, dot(p.xz, grid.basis.yx));
 }

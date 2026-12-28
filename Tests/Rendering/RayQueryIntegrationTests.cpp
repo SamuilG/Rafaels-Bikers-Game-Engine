@@ -24,6 +24,8 @@ void Require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
 
+#include "TexturePackingTests.inl"
+
 void Check(VkResult value, const char* operation) {
     if (value != VK_SUCCESS) throw std::runtime_error(std::string(operation) + ": " + std::to_string(value));
 }
@@ -1557,6 +1559,7 @@ int main(int argc, char** argv) try {
     const auto args = apps::CommandLinePaths(argc, argv);
     const auto output = fs::absolute(args.at(1));
     const bool hardware = args.at(2) == "hardware";
+    CheckTexturePacking();
     CheckEmitterMaterials();
     apps::UseRepositoryAssets(args.front());
     const auto project = ProjectDescriptor::Load("Projects/Sponza/Sponza.steerproj");
@@ -1625,9 +1628,13 @@ int main(int argc, char** argv) try {
             roomSun.set<LightComponent>(reference);
         }
         // Isolate query/debug and DDGI ownership of the acceleration structures.
-        // Default Hybrid would legitimately keep the TLAS alive with both off.
+        // Hybrid reflections and the Color Room's contact shadows would
+        // independently keep the TLAS alive with both off.
         state.render.reflections.mode = ReflectionMode::Ssr;
+        state.render.contactShadows.mode = DirectionalShadowMode::Cascades;
         // The authored scene can opt into DDGI. Capture a known SSGI baseline first.
+        state.render.giLighting = {};
+        state.render.giEnabled = true;
         state.render.ddgi = DdgiSettings{};
         state.render.path = RenderPath::Deferred;
         state.render.particlesEnabled = false;

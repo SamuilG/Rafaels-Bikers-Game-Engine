@@ -163,7 +163,7 @@ struct RayReflections::Impl {
     VkDevice device{};
     lut::DescriptorSetLayout setLayout, probeSetLayout;
     lut::PipelineLayout layout, probeLayout;
-    lut::Pipeline trace, resolve, probeTrace, filteredResolve, filter, spatial;
+    lut::Pipeline trace, resolve, probeTrace, filteredResolve, filter, stabilizedFilter, spatial;
     lut::Pipeline quality[2][2]; // probe lighting, indexed textures
     lut::Sampler sampler;
     lut::DescriptorPool pool;
@@ -173,6 +173,7 @@ struct RayReflections::Impl {
     VkDeviceSize limit{};
     uint32_t textureBudget{}, sequence{}, writeIndex{};
     bool qualitySupported{}, historyValid{}, recorded{}, skinned{};
+    glm::uvec4 movedRigidHits{};
     VkDeviceAddress cutouts{};
     glm::mat4 previousVP{1.f}, pendingVP{1.f};
     glm::vec3 previousEye{}, pendingEye{};
@@ -265,13 +266,15 @@ struct RayReflections::Impl {
             pipeline = CreateFullscreenEffectPipeline(window, probes ? probeLayout.handle : layout.handle,
                 path, kFormat, 15, 2, VK_FORMAT_UNDEFINED, nullptr, kMetadata);
         }
-        if (!filter.handle)
-            filter = CreateFullscreenEffectPipeline(window, layout.handle, "Assets/Shaders/spirv/reflection_filter.frag.spv",
+        auto& temporal = settings.Stabilized() ? stabilizedFilter : filter;
+        if (!temporal.handle)
+            temporal = CreateFullscreenEffectPipeline(window, layout.handle, settings.Stabilized() ?
+                "Assets/Shaders/spirv/reflection_filter_stable.frag.spv" : "Assets/Shaders/spirv/reflection_filter.frag.spv",
                 kFormat, 15, 2, VK_FORMAT_UNDEFINED, nullptr, kMetadata);
         if (!filteredResolve.handle)
             filteredResolve = CreateFullscreenEffectPipeline(window, layout.handle,
                 "Assets/Shaders/spirv/reflection_filtered.frag.spv", kFormat);
-        if (!spatial.handle && settings.technique == ReflectionTechnique::Ggx && settings.spatial)
+        if (!spatial.handle && settings.Glossy() && settings.spatial)
             spatial = CreateFullscreenEffectPipeline(window, layout.handle,
                 "Assets/Shaders/spirv/reflection_spatial.frag.spv", kFormat);
     }
@@ -450,6 +453,7 @@ bool RayReflections::Prepare(const lut::VulkanWindow& window, const lut::Allocat
         state.inputs = inputs;
         state.settings = settings;
         state.skinned = rays.skinnedCount != 0;
+        state.movedRigidHits = rays.movedRigidHits;
         frame.targets = state.targets;
         frame.materials = state.materials;
         state.set = frame.set;
@@ -477,7 +481,7 @@ std::array<float, 6> RayReflections::ScreenParameters() const {
     const auto& s = mImpl->settings;
     if (!mImpl->Advanced()) return {.05f, 128.f, .3f, -100.f, .45f, 1.f};
     return {.05f, float(s.hybridSteps), .3f, -100.f, std::min(.45f, s.maxRoughness),
-        s.technique == ReflectionTechnique::Ggx ? s.mirrorRoughness : 1.f};
+        s.Glossy() ? s.mirrorRoughness : 1.f};
 }
 bool RayReflections::Diagnostic() const { return mImpl->settings.debug != ReflectionDebug::Off; }
 
@@ -502,15 +506,19 @@ void RayReflections::Record(VkCommandBuffer cmd, VkDescriptorSet scene, const gl
             0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &velocity};
         vkUpdateDescriptorSets(state.device, 1, &write, 0, nullptr);
     }
-    const bool refine = s.technique == ReflectionTechnique::Ggx && s.spatial && s.spatialStrength > 0.f &&
-        s.maxRoughness > s.mirrorRoughness && (s.debug == ReflectionDebug::Off || s.debug == ReflectionDebug::Filtered);
-    const uint32_t flags = (s.technique == ReflectionTechnique::Ggx ? 1u : 0u) |
+    const bool combined = s.debug == ReflectionDebug::Off || s.debug == ReflectionDebug::Combined;
+    const bool refine = s.Glossy() && s.spatial && s.spatialStrength > 0.f &&
+        s.maxRoughness > s.mirrorRoughness && (combined || s.debug == ReflectionDebug::Filtered);
+    // Raw/filtered and source diagnostics remain ray-only or source separated.
+    const uint32_t transition = s.Stabilized() && s.temporal && combined && Hybrid() ?
+        uint32_t(std::clamp(s.screenStability, 0.f, 1.f) * 255.f + .5f) : 0u;
+    const uint32_t flags = (s.Glossy() ? 1u : 0u) | (s.Stabilized() ? 4u : 0u) | (transition << 8u) |
         (state.historyValid ? 2u : 0u) | (state.skinned ? 64u : 0u) |
         (!state.cutouts && s.alphaTest && state.materials->cutouts ? 8u : 0u) | (refine ? 16u : 0u) | (motion.view ? 32u : 0u);
     constexpr float levels[]{16.f, 128.f, 512.f, 65536.f};
     Constants pc{glm::inverse(viewProjection), {s.maxRoughness, s.maxDistance, s.strength, s.halfResolution ? 2.f : 1.f},
         {Hybrid() ? 1u : 0u, uint32_t(s.debug), flags, state.sequence},
-        {s.mirrorRoughness, s.spatial ? s.spatialStrength : 0.f, float(s.historyFrames), levels[size_t(s.material)]}};
+        {s.mirrorRoughness, s.spatial ? s.spatialStrength : 0.f, float(s.HistoryLimit()), levels[size_t(s.material)]}};
     std::memcpy(&pc.eyeDelta, &state.cutouts, sizeof(state.cutouts));
     const VkDescriptorSet sets[]{scene, state.set, state.probeSet};
     auto draw = [&](VkPipeline pipe, VkExtent2D extent, VkImageView target,
@@ -566,6 +574,7 @@ void RayReflections::Record(VkCommandBuffer cmd, VkDescriptorSet scene, const gl
         graph.Image(dst.metadata.image, "RT filtered geometry", t.traceSize, kMetadata);
         graph.Pass("RT reflections filter", "Reflections");
         graph.Use(state.inputs.depth.image, Access::Sample);
+        if (transition) graph.Use(t.screen.image, Access::Sample);
         if (motion.image) graph.Use(motion.image, Access::Sample);
         graph.Use(t.radiance.image, Access::Sample);
         graph.Use(t.metadata.image, Access::Sample);
@@ -580,9 +589,16 @@ void RayReflections::Record(VkCommandBuffer cmd, VkDescriptorSet scene, const gl
         BeginTarget(cmd, dst.color.image);
         BeginTarget(cmd, dst.metadata.image);
         state.pendingEye = eye;
-        pc.eyeDelta = glm::vec4(state.previousEye - state.pendingEye, 0.f);
+        // The trace's material LOD and cutout address are free for the filter.
+        pc.eyeDelta = glm::vec4(state.previousEye - state.pendingEye, s.motionResponse);
+        pc.filter.w = s.historySigma;
         pc.transform = state.previousVP;
-        draw(state.filter.handle, t.traceSize, dst.color.view, dst.metadata.view);
+        // Reprojection uses eye-relative vectors (w=0). The three matrix
+        // columns leave 16 bytes for a moved-instance mask in the same
+        // push-constant range.
+        if (s.Stabilized()) std::memcpy(&pc.transform[3], &state.movedRigidHits, sizeof(glm::uvec4));
+        draw(s.Stabilized() ? state.stabilizedFilter.handle : state.filter.handle,
+            t.traceSize, dst.color.view, dst.metadata.view);
         Publish(cmd, dst.color.image);
         Publish(cmd, dst.metadata.image);
         state.pendingVP = viewProjection;

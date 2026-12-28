@@ -12863,13 +12863,13 @@
             },
             "Name": "::PlayerCamera",
             "Position": [
-                -23.38308,
-                107.23982,
-                205.2562
+                -9.7164,
+                106.04967,
+                252.33647
             ],
             "Rotation": [
-                -35.62121,
-                43.69556,
+                -31.0371,
+                -11.51638,
                 0.0
             ],
             "Scale": [
@@ -13066,6 +13066,13 @@
         "frustumCullingEnabled": true,
         "frustumCullingPadding": 0.5,
         "giEnabled": true,
+        "giLighting": {
+            "intensity": 1.0,
+            "mode": 1,
+            "multiBounce": true,
+            "quality": 1,
+            "skyIntensity": 1.0
+        },
         "gpuDrivenEnabled": true,
         "gpuInstancingEnabled": true,
         "gtaoBias": 0.014999999664723873,
@@ -13086,6 +13093,17 @@
             "maxRoughness": 0.44999998807907104,
             "mode": 1,
             "strength": 1.5399999618530273
+        },
+        "rtgi": {
+            "enabled": true,
+            "fallback": true,
+            "halfResolution": true,
+            "historyWeight": 0.9399999976158142,
+            "maxDistance": 80.0,
+            "normalBias": 0.02500000037252903,
+            "radianceClamp": 8.0,
+            "samples": 1,
+            "sunShadows": true
         },
         "sceneScanner": {
             "gaussianCenterDensity": 0.3499999940395355,

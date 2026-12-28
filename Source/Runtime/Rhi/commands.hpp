@@ -34,7 +34,8 @@ namespace labut2
 		// slice. A geometry stream then needs one copy and one barrier.
 		using Segment = std::span<const std::byte>;
 		Buffer UploadBuffer(std::span<const Segment> segments, VkBufferUsageFlags usage, VkDeviceSize tailBytes = 0);
-		Image UploadImageRgba8(const void* pixels, uint32_t width, uint32_t height, VkFormat format);
+		// Tightly packed R8, RG8 or RGBA8. The format determines the source stride.
+		Image UploadImage8(const void* pixels, uint32_t width, uint32_t height, VkFormat format);
 		// A later upload can flush this command buffer. Call after all uploads
 		// when appending rendering or readback commands to the final submission.
 		VkCommandBuffer Commands();

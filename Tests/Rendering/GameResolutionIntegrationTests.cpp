@@ -88,10 +88,14 @@ namespace {
             frame();
             frame();
         };
-        const auto settingsControl = [&](const char* label) {
+        const auto settingsControl = [&](const char* label) -> ImGuiID {
             auto* panel = ImGui::FindWindowByName(editor_layout::kRenderSettings);
             Require(panel && panel->Active && !panel->SkipItems, "Render Settings is not visible");
-            return panel->GetID(label);
+            const auto output = panel->GetID("##RenderOutputBody");
+            for (auto* child : panel->DC.ChildWindows)
+                if (child->ChildId == output && child->Active && !child->SkipItems)
+                    return child->GetID(label);
+            throw std::runtime_error("Render Settings must open on the Output page");
         };
         const auto chooseGameSize = [&](const char* label) {
             activate(settingsControl("###GameResolution"));

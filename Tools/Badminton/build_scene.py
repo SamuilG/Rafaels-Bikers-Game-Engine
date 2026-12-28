@@ -177,14 +177,22 @@ def scene():
 
 
 def racket_level(document):
-    """Reuse the same render settings, model paths, meshes, clips and racket sockets."""
+    """Keep the floor, players and their animation graphs. Add removable stands."""
     from copy import deepcopy
+    from arena import Arena
     level = deepcopy(document)
     transforms = {"Net": pose(0, -25, 0), "Shuttle": pose(0, -25, 0),
-                  "Player_A": pose(0, 0, 1.32), "Player_B": pose(0, 0, -1.32, 180)}
+                  "Player_A": pose(0, 0, 1.66), "Player_B": pose(0, 0, -1.66, 180)}
     for entry in level["entities"] + level["models"]:
         if entry["id"] in transforms:
             entry["transform"] = transforms[entry["id"]]
+    asset = "Assets/Models/RacketHall.glb"
+    hall = Arena().build().write(PACKAGE / asset)
+    level["models"].append(dict(id="RacketHall", asset=asset, transform=IDENTITY, physicsType=0, mass=-1))
+    level["entities"].append(entity("RacketHall", "Racket hall", IDENTITY))
+    for i, (name, transform) in enumerate(parts(hall)):
+        level["entities"].append(entity(f"RacketHall-{i}", name, transform, "RacketHall",
+                                        model=dict(instance="RacketHall", part=i)))
     return level
 
 

@@ -132,6 +132,14 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
     }
     root.Boolean("iblEnabled", settings.iblEnabled);
     root.Boolean("giEnabled", settings.giEnabled);
+    if (const auto block = root.Object("giLighting")) {
+        auto& lighting = settings.giLighting;
+        block->Choice("mode", lighting.mode, GiLightingMode::Unified);
+        block->Choice("quality", lighting.quality, GiQuality::High);
+        block->Number("intensity", lighting.intensity, 0.f, GiLightingSettings::kMaxIntensity);
+        block->Number("skyIntensity", lighting.skyIntensity, 0.f, GiLightingSettings::kMaxIntensity);
+        block->Boolean("multiBounce", lighting.multiBounce);
+    }
     root.Boolean("bloomEnabled", settings.bloomEnabled);
     root.Boolean("ssrEnabled", settings.ssrEnabled);
     if (const auto reflections = root.Object("reflections")) {
@@ -142,7 +150,7 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
         reflections->Number("maxRoughness", r.maxRoughness, R::kMinRoughness, R::kMaxRoughness);
         reflections->Number("maxDistance", r.maxDistance, R::kMinDistance, R::kMaxDistance);
         reflections->Number("strength", r.strength, 0.f, R::kMaxStrength);
-        reflections->Choice("technique", r.technique, ReflectionTechnique::Ggx);
+        reflections->Choice("technique", r.technique, ReflectionTechnique::StabilizedGgx);
         reflections->Choice("material", r.material, ReflectionMaterial::Native);
         reflections->Boolean("normalMaps", r.normalMaps);
         reflections->Boolean("alphaTest", r.alphaTest);
@@ -152,6 +160,10 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
         reflections->Number("hybridSteps", r.hybridSteps, R::kMinSteps, R::kMaxSteps);
         reflections->Number("mirrorRoughness", r.mirrorRoughness, 0.f, R::kMaxMirror);
         reflections->Number("spatialStrength", r.spatialStrength, 0.f, 1.f);
+        reflections->Number("stableHistory", r.stableHistory, R::kMinHistory, R::kMaxStableHistory);
+        reflections->Number("historySigma", r.historySigma, R::kMinSigma, R::kMaxSigma);
+        reflections->Number("motionResponse", r.motionResponse, 0.f, 1.f);
+        reflections->Number("screenStability", r.screenStability, 0.f, 1.f);
         reflections->Boolean("skinned", r.skinned);
         reflections->Number("skinnedBudget", r.skinnedBudget, R::kMinSkinTriangles, R::kMaxSkinTriangles);
         reflections->Boolean("refitTlas", r.refitTlas);
@@ -315,6 +327,30 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
         ddgi->Number("skyContribution", probes.skyContribution, 0.0f, 1.0f);
         ddgi->Number("skyRadianceClamp", probes.skyRadianceClamp, D::kMinRadianceClamp, D::kMaxRadianceClamp);
     }
+    if (const auto block = root.Object("rtgi")) {
+        using R = RtgiSettings;
+        auto& rtgi = settings.rtgi;
+        block->Boolean("enabled", rtgi.enabled);
+        block->Boolean("fallback", rtgi.fallback);
+        block->Boolean("halfResolution", rtgi.halfResolution);
+        block->Boolean("sunShadows", rtgi.sunShadows);
+        block->Number("samples", rtgi.samples, 1, R::kMaxSamples);
+        block->Number("maxDistance", rtgi.maxDistance, R::kMinDistance, R::kMaxDistance);
+        block->Number("normalBias", rtgi.normalBias, R::kMinBias, R::kMaxBias);
+        block->Number("radianceClamp", rtgi.radianceClamp, R::kMinClamp, R::kMaxClamp);
+        block->Number("historyWeight", rtgi.historyWeight, 0.f, R::kMaxHistoryWeight);
+        block->Choice("technique", rtgi.technique, RtgiTechnique::VarianceGuided);
+        block->Number("varianceStrength", rtgi.varianceStrength, 0.f, 1.f);
+        block->Boolean("sampleEmitters", rtgi.sampleEmitters);
+        block->Number("emitterCandidates", rtgi.emitterCandidates, 1, R::kMaxCandidates);
+        block->Number("emitterRate", rtgi.emitterRate, 1, 4);
+        block->Boolean("skinnedOcclusion", rtgi.skinnedOcclusion);
+        block->Boolean("skinnedBounce", rtgi.skinnedBounce);
+        block->Number("poseResponse", rtgi.poseResponse, 0.f, 1.f);
+        block->Boolean("adaptive", rtgi.adaptive);
+        block->Number("stableRate", rtgi.stableRate, 1, 4);
+        block->Number("noiseThreshold", rtgi.noiseThreshold, R::kMinNoise, R::kMaxNoise);
+    }
     if (const auto volumetricLighting = root.Object("volumetricLighting")) {
         auto& fog = settings.volumetricLighting;
         volumetricLighting->Boolean("enabled", fog.enabled);
@@ -419,6 +455,16 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
             {"gaussianCenterDensity", scanner.gaussianCenterDensity}}}
     };
     if (settings.rayAlphaTest) value["rayAlphaTest"] = true;
+    // Save authored controls separately from the resolved DDGI/SSGI presets.
+    // Unmodified legacy scenes retain their original document shape.
+    auto lighting = settings.giLighting;
+    lighting.debugView = GiDebugView::Off;
+    if (lighting != GiLightingSettings{}) {
+        value["giLighting"] = {
+            {"mode", static_cast<std::uint32_t>(lighting.mode)}, {"quality", static_cast<std::uint32_t>(lighting.quality)},
+            {"intensity", lighting.intensity}, {"skyIntensity", lighting.skyIntensity}, {"multiBounce", lighting.multiBounce}
+        };
+    }
     auto contacts = settings.contactShadows;
     contacts.showMask = false;
     if (contacts != ContactShadowSettings{}) {
@@ -449,6 +495,10 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
         if (reflections.hybridSteps != defaults.hybridSteps) json["hybridSteps"] = reflections.hybridSteps;
         if (reflections.mirrorRoughness != defaults.mirrorRoughness) json["mirrorRoughness"] = reflections.mirrorRoughness;
         if (reflections.spatialStrength != defaults.spatialStrength) json["spatialStrength"] = reflections.spatialStrength;
+        if (reflections.stableHistory != defaults.stableHistory) json["stableHistory"] = reflections.stableHistory;
+        if (reflections.historySigma != defaults.historySigma) json["historySigma"] = reflections.historySigma;
+        if (reflections.motionResponse != defaults.motionResponse) json["motionResponse"] = reflections.motionResponse;
+        if (reflections.screenStability != defaults.screenStability) json["screenStability"] = reflections.screenStability;
         if (reflections.skinned != defaults.skinned) json["skinned"] = reflections.skinned;
         if (reflections.skinnedBudget != defaults.skinnedBudget) json["skinnedBudget"] = reflections.skinnedBudget;
         if (reflections.refitTlas != defaults.refitTlas) json["refitTlas"] = reflections.refitTlas;
@@ -462,6 +512,28 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
         value["ddgi"]["schedule"] = static_cast<std::uint32_t>(ddgi.schedule);
     if (ddgi.localBudget != DdgiSettings{}.localBudget) value["ddgi"]["localBudget"] = ddgi.localBudget;
     if (ddgi.localRadius != DdgiSettings{}.localRadius) value["ddgi"]["localRadius"] = ddgi.localRadius;
+    auto savedRtgi = settings.rtgi;
+    savedRtgi.debug = RtgiDebug::Off;
+    if (const auto& r = savedRtgi; r != RtgiSettings{}) {
+        value["rtgi"] = {
+            {"enabled", r.enabled}, {"fallback", r.fallback}, {"halfResolution", r.halfResolution},
+            {"sunShadows", r.sunShadows}, {"samples", r.samples}, {"maxDistance", r.maxDistance},
+            {"normalBias", r.normalBias}, {"radianceClamp", r.radianceClamp}, {"historyWeight", r.historyWeight}
+        };
+        auto& block = value["rtgi"];
+        const RtgiSettings defaults;
+        if (r.technique != defaults.technique) block["technique"] = static_cast<std::uint32_t>(r.technique);
+        if (r.varianceStrength != defaults.varianceStrength) block["varianceStrength"] = r.varianceStrength;
+        if (r.sampleEmitters != defaults.sampleEmitters) block["sampleEmitters"] = r.sampleEmitters;
+        if (r.emitterCandidates != defaults.emitterCandidates) block["emitterCandidates"] = r.emitterCandidates;
+        if (r.emitterRate != defaults.emitterRate) block["emitterRate"] = r.emitterRate;
+        if (r.skinnedOcclusion != defaults.skinnedOcclusion) block["skinnedOcclusion"] = r.skinnedOcclusion;
+        if (r.skinnedBounce != defaults.skinnedBounce) block["skinnedBounce"] = r.skinnedBounce;
+        if (r.poseResponse != defaults.poseResponse) block["poseResponse"] = r.poseResponse;
+        if (r.adaptive != defaults.adaptive) block["adaptive"] = r.adaptive;
+        if (r.stableRate != defaults.stableRate) block["stableRate"] = r.stableRate;
+        if (r.noiseThreshold != defaults.noiseThreshold) block["noiseThreshold"] = r.noiseThreshold;
+    }
     // Leave the original document shape unchanged for legacy environments.
     if (env.backgroundEv != 0.0f) value["environment"]["backgroundEv"] = env.backgroundEv;
     if (!env.skyboxAsset.empty()) value["environment"]["skyboxAsset"] = env.skyboxAsset;

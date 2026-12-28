@@ -1,5 +1,9 @@
 # DDGI · Large scenes and diffuse sky lighting
 
+For the shared DDGI and SSGI controls see [GI calibration (Phase 11.0)](GiLighting.md).
+The per-method options below describe Legacy mode. Unified mode keeps them
+saved while using a shared preset for the current frame.
+
 Choose **Deferred**, leave the viewport in **Default** shading and set
 **Ray Query diagnostics → Ray view** to **Off**. Under **Render Settings → Global Illumination**,
 enable **GI** and select **DDGI** in **GI Method**. Use **Show DDGI only** to inspect the
@@ -29,11 +33,13 @@ scenes keep their previous behavior.
   bottom and top independently and trims the outer 2% at each end of the
   height range. It leaves a guard cell where the original bounds permit.
   With fewer than 50 valid bounds it retains the full height.
-* The near grid follows the camera with a step of
+* During follow-camera gameplay the near grid follows the player, so orbiting
+  or zooming with a stationary rider keeps the lighting field in place.
+  Free, editor scene and portal cameras use the eye position. The grid step is
   `min(fixed step, 8) × Near spacing` on each axis. The default gives at most
   4 units. The panel shows the actual spacing of each grid. The two grids
   share the existing update budget and use separate atlas slots.
-* As the camera crosses horizontal cells, nearby mesh bounds guide the height
+* As the focus crosses horizontal cells, nearby mesh bounds guide the height
   of the near grid. This keeps probes close to streets while looking down from
   above. The near grid can also shade an elevated surface beyond the fixed
   grid. A distant isolated tower above both volumes receives the ordinary
@@ -43,6 +49,12 @@ scenes keep their previous behavior.
   axis. This prevents a long horizontal spacing from keeping distant probes
   active high above a road. The receiver normal bias uses a step of at most
   8 units, giving a maximum offset of 1.6 units at default bias.
+* The near grid reuses the placement rays to recognize walls and floors
+  aligned with the grid. An axial hit needs matching projected depths along
+  both tangents. The filter and the receiver reject samples across these
+  planes. At a joint, two confirmed planes allow a small tolerance for
+  mixed depths. Slopes and unconfirmed surfaces retain moment visibility.
+  Disabling both relocation and classification skips this survey.
 * Each probe keeps its ray directions across sweeps, including when the near
   grid scrolls past it. Other grids rotate the directions between sweeps.
   Geometry, visibility and lighting are still traced on scheduled updates.
@@ -99,6 +111,12 @@ Lighting (IBL)** enabled. The two modes share total intensity, diffuse strength,
 environment rotation, tint and saturation. The visible background, specular
 environment and SSR keep their own paths. The scene stores the mode and three
 sliders. Sky debug views are local to the current session.
+
+Probe sky uses the same view-independent diffuse material response as the
+local bounce on standard PBR surfaces. The remaining legacy IBL fraction
+keeps its original Fresnel weighting. A nonzero receiver view bias still
+deliberately moves the sample toward the eye. Use zero to compare two views
+of the same surface point. Reflections can still change at grazing angles.
 
 | Control | Default | Effect |
 | --- | --- | --- |
@@ -170,7 +188,8 @@ extra rays per scheduled cell, or 13,312 per frame at the default budget.
 Static scenes reuse placement after the first sweep. A moving rigid object
 can trigger placement work every frame. The editor reads GPU counters a few
 frames later and excludes shadow rays from both ray counts. The memory figure
-covers the probe atlas, 16 bytes of placement data per cell, counters, ray
+covers the probe atlas, 16 bytes of placement data per cell, 8 extra bytes
+per automatic near cell for the plane survey (12 KiB for 1,536 cells), counters, ray
 scratch, frame uniforms, hit materials and the optional emitter index. The acceleration
 structures, raster targets and resources retained by earlier submissions are
 separate. The probe update budget is independent of viewport size. The final
@@ -288,7 +307,10 @@ recycles the full near grid and keeps the fixed grid.
 
 The receiver and fine-grid hit shader blend the grids near the boundary,
 falling back to fixed lighting while the fine neighborhood is incomplete.
-The blend follows the continuous camera position. The fixed grid reads only
+The blend follows the continuous focus position. On large scenes the horizontal
+transition spans 1.75 to 3.25 cells, depending on grid dimensions. Moving the
+focus far enough still replaces local lighting with a coarser estimate.
+The fixed grid reads only
 its own previous lighting, keeping its feedback independent of the camera.
 The per-frame update budget applies across both levels. Blending and the
 extra atlas still have a cost, especially at high viewport resolution.
@@ -428,6 +450,12 @@ written to the instance buffer separately from total live allocations.
 Use `-Phase10 -Scene level2 -FixedResolution 720p` or `1080p` for a separate
 Bikers replay without changing viewport size. This also works for `level1`.
 These timing-only outputs live in `fixed-720p` and `fixed-1080p` respectively.
+
+Use `-Phase10 -FunctionalOnly -Scene level1` for the Level 1 rider and wall
+checks. The `checks/ddgi-corners` captures compare a strip above the floor to
+the same wall one unit higher in the lit and indirect views. The sky check
+isolates a fixed point at normal and grazing incidence. The camera check
+orbits the stationary player and requires zero recycled cells after arrival.
 
 Run `Tests/Rendering/run-ray-reflection-integration-tests.ps1 -LocalDdgi`
 after a Release x64 build. Use `-Scene chart`, `-Scene sponza`, `-Scene bikers`,

@@ -69,17 +69,18 @@ void main() {
         vec4 surface = texelFetch(gMaterial, pixel, 0);
         vec3 diffuse = base.rgb;
         // Layered receivers have already evaluated their diffuse response.
-        vec3 skyResponse = base.rgb;
+        vec3 iblResponse = base.rgb;
+        float ao = surface.r;
         if (surface.r >= 0.0) {
             float metal = texelFetch(emission, pixel, 0).a;
             vec4 fresnel = pbrFresnelTerms(base.rgb, metal, pbrUnpackDielectric(surface.gba));
             diffuse = ddgiDiffuse(base.rgb, metal, fresnel);
-            if (traceSky()) {
+            if (traceSky() && !unifiedLighting()) {
                 float NoV = clamp(dot(n, normalize(grid.eye.xyz - world)), 0.0001, 1.0);
-                skyResponse *= pbrDiffuseIblWeight(fresnel, metal, normalRoughness.a, NoV) * surface.r;
+                iblResponse *= pbrDiffuseIblWeight(fresnel, metal, normalRoughness.a, NoV);
             }
         } else if (traceSky()) {
-            skyResponse *= normalRoughness.a;
+            ao = normalRoughness.a;
         }
         vec4 sky;
         float coverage;
@@ -90,18 +91,26 @@ void main() {
             if (distanceSquared > 1e-12) towardEye = toCamera * inversesqrt(distanceSquared);
         }
         vec3 local = gatherIrradiance(world, n, towardEye, true, sky, coverage);
+        if (pc.flags.x == 4u) {
+            color.rgb = giGainView(grid.settings.w, grid.environment.x * grid.environment.y,
+                ddgiSkyWeight(coverage));
+            return;
+        }
         if (pc.flags.z != 0u) local += emitterLight(pixel, p.w, n);
         indirect = local * diffuse * base.a * grid.settings.w;
         if (traceSky()) {
             vec3 fallback;
-            skyIndirect = ddgiDiffuseSky(n, sky, coverage, skyResponse, base.a, irradianceMap, isolated, fallback);
+            skyIndirect = ddgiDiffuseSky(n, sky, coverage, diffuse, iblResponse, base.a * ao,
+                irradianceMap, isolated, fallback);
             visibility = sky.a * coverage;
-            color.rgb += fallback;
+            if (isolated) skyIndirect += fallback;
+            else color.rgb += fallback;
         }
     }
     vec3 hdr = indirect + skyIndirect;
     if (!isolated) {
-        hdr = indirect + applyDeferredScreenEffects(color.rgb + skyIndirect, vec3(0), texelFetch(ssao, pixel, 0).r);
+        hdr = indirect + composeGiSky(color.rgb, skyIndirect, visibility,
+            texelFetch(ssao, pixel, 0).r, unifiedLighting());
     } else if (pc.flags.x == 2u) hdr = skyIndirect;
     else if (pc.flags.x == 3u) hdr = vec3(visibility);
     color.rgb = clamp(hdr, 0.0, 65504.0);

@@ -32,6 +32,16 @@ vec2 moments(uint id, vec3 direction) {
     return mix(mix(a,b,f.x), mix(c,d,f.x), f.y);
 }
 
+// Reject light through a confirmed plane. Use the ordinary moment test
+// around openings and on surfaces that the survey could not classify.
+float planeVisibility(vec3 margin, out float corner) {
+    // The footprint of a depth lobe straddles both faces at a concave
+    // joint. Its mean is shorter than the ray to the visible edge.
+    vec3 pairs = max(margin, margin.yzx);
+    corner = 1.0 - smoothstep(0.05, 0.24, min(pairs.x, min(pairs.y, pairs.z)));
+    return smoothstep(0.0, kPlaneFade, min(margin.x, min(margin.y, margin.z)));
+}
+
 vec4 gatherLevel(vec3 world, vec3 n, vec3 towardEye, vec3 cells, bool detail, out vec4 sky, out float coverage) {
     vec3 upper = vec3(grid.counts.xyz) - 1.0;
     vec3 spacing = levelSpacing(detail);
@@ -60,6 +70,8 @@ vec4 gatherLevel(vec3 world, vec3 n, vec3 towardEye, vec3 cells, bool detail, ou
     vec4 skySum = vec4(0);
     float initialized = 0.0;
     float ready = 0.0;
+    float available = 0.0;
+    bool localSurvey = largeScene() && detail;
     for (uint i = 0u; i < 8u; ++i) {
         uvec3 corner = (uvec3(i) >> uvec3(0,1,2)) & 1u;
         uvec3 coord = uvec3(lo) + corner;
@@ -67,15 +79,15 @@ vec4 gatherLevel(vec3 world, vec3 n, vec3 towardEye, vec3 cells, bool detail, ou
         vec3 tri = mix(1.0 - f, f, vec3(corner));
         float weight = tri.x * tri.y * tri.z;
         float state = probeState(id);
-        // Dormant corners far from geometry on a sparse outdoor grid have
-        // no sky estimate. Never use the brightness itself as a validity test.
-        if (state > 0.0 || (!largeScene() && state < 0.0)) initialized += weight;
+        // Classified cells are complete, even if they are inside the wall.
+        // The sparse fixed grid may also be dormant far from any geometry.
+        if (state > 0.0 || (state < 0.0 && (detail || !largeScene()))) initialized += weight;
         if (state <= 0.0) continue;
         vec3 probe = worldVector((detail ? grid.fine.xyz : grid.origin.xyz) + spacing * vec3(coord)) + probeOffset(id);
         vec3 delta = biased - probe;
         float d = max(length(delta), 1e-5);
         vec3 dir = delta / d;
-        if (detail) ready += weight;
+        if (detail && !localSurvey) ready += weight;
         // Reject probes across the receiver plane before the moment test.
         // Wide variance at windows would otherwise admit exterior sunlight.
         float facing = dot(probe - world, n);
@@ -83,9 +95,16 @@ vec4 gatherLevel(vec3 world, vec3 n, vec3 towardEye, vec3 cells, bool detail, ou
         float cosine = max(0.0, -dot(dir, n));
         float w = weight * side * (0.12 + cosine * cosine);
         if (w < 0.00001) continue;
+        float joint = 0.0;
+        if (localSurvey) {
+            w *= planeVisibility(planeMargins(id, delta, spacing), joint);
+            if (w < 1e-6) continue;
+        }
+        available += w;
         vec2 m = moments(id, dir);
         float variance = max(m.y - m.x*m.x, 1e-6);
-        float excess = max(d - m.x, 0.0);
+        float allowance = joint * min(0.12 * d, 1.25 * sqrt(variance));
+        float excess = max(d - m.x - allowance, 0.0);
         w *= pow(variance / (variance + excess * excess), grid.settings.z);
         if (w < 0.00001) continue;
         vec4 value = irradiance(id, ivec2(floor(texel)), fract(texel));
@@ -96,12 +115,20 @@ vec4 gatherLevel(vec3 world, vec3 n, vec3 towardEye, vec3 cells, bool detail, ou
             skySum += vec4(sqrt(s.rgb), s.a) * w;
         }
     }
-    vec3 average = sum.rgb / max(sum.w, 0.01);
-    sky = skySum / max(sum.w, 0.01);
+    // At a joint only a small fraction of the trilinear support can be
+    // on this side of both walls. Scale trust to that fraction, with a
+    // floor so a vanishing sample cannot light a fully occluded receiver.
+    float reference = localSurvey ? clamp(available * 0.15, 0.0005, 0.025) : 0.025;
+    // The fixed outdoor layer has no fallback. Keep the old limit
+    // for well-supported samples, but scale it down at sparse edges.
+    float minWeight = largeScene() && !detail ? clamp(available * 0.02, 0.0005, 0.01) : 0.4 * reference;
+    float normalization = max(sum.w, minWeight);
+    vec3 average = sum.rgb / normalization;
+    sky = skySum / normalization;
     sky.rgb *= sky.rgb;
     coverage = smoothstep(0.0, 1.0, initialized);
     // Fall back to the fixed volume while the local neighborhood fills in.
-    float confidence = smoothstep(0.1, 0.9, ready) * smoothstep(0.0, 0.025, sum.w);
+    float confidence = smoothstep(0.1, 0.9, localSurvey ? initialized : ready) * smoothstep(0.0, reference, sum.w);
     return vec4(average * average, confidence);
 }
 
@@ -125,7 +152,8 @@ vec3 gatherIrradiance(vec3 world, vec3 n, vec3 towardEye, bool allowDetail, out 
         vec3 q = (p - grid.fine.xyz) / levelSpacing(true);
         vec3 relative = q - grid.blendCenter.xyz;
         vec3 distanceToEdge = min(relative, upper - relative);
-        vec3 blend = smoothstep(vec3(0.0), min(vec3(1.75), upper * 0.5), distanceToEdge);
+        vec3 width = vec3(grid.blendCenter.w, 1.75, grid.blendCenter.w);
+        vec3 blend = smoothstep(vec3(0.0), min(width, upper * 0.5), distanceToEdge);
         float weight = blend.x * blend.y * blend.z;
         if (weight > 0.0) {
             local = gatherLevel(world, n, towardEye, q, true, localSky, localCoverage);
@@ -143,12 +171,18 @@ vec3 gatherIrradiance(vec3 world, vec3 n, vec3 towardEye, bool allowDetail, out 
     if (fade <= 0.0) return vec3(0);
     vec4 coarse = gatherLevel(world, n, towardEye, cells, false, sky, coverage);
     if (largeScene()) {
+        if (local.a <= 0.0) {
+            coverage *= fade;
+            return fade * coarse.rgb;
+        }
         float fixedWeight = fade * (1.0 - local.a);
         float fixedSky = coverage * fixedWeight;
         float detailSky = localCoverage * local.a;
         coverage = fixedSky + detailSky;
         sky = (sky * fixedSky + localSky * detailSky) / max(coverage, 1e-6);
-        return coarse.rgb * fixedWeight + local.rgb * local.a;
+        // Blend in the same square-root space as the individual corners.
+        vec3 root = sqrt(coarse.rgb) * fixedWeight + sqrt(local.rgb) * local.a;
+        return root * root / max(fixedWeight + local.a, 1e-6);
     }
     sky = mix(sky, localSky, local.a);
     // Newly scrolled near cells can borrow a complete coarse sky solution.

@@ -23,13 +23,25 @@ vec2 octFold(vec2 xy) {
     return (1.0 - abs(xy.yx)) * mix(vec2(-1), vec2(1), greaterThanEqual(xy, vec2(0)));
 }
 
+// The guide has just six roughness bits. Keep stochastic rays on the
+// glossy side of the threshold, even when the closest code is a mirror.
+// Otherwise the filter can reject valid GGX hits every other frame.
+uint guideRoughnessCode(float roughness) {
+    float code = round(clamp(roughness, 0.0, 1.0) * 63.0);
+    if (stabilizedGgx()) {
+        float lastMirror = floor(pc.filterParams.x * 63.0);
+        code = roughness <= pc.filterParams.x ? min(code, lastMirror) : max(code, lastMirror + 1.0);
+    }
+    return uint(code);
+}
+
 uvec2 packGeometry(Receiver r, int corner, float distanceToHit, uint key) {
     vec3 n = r.normal / dot(abs(r.normal), vec3(1.0));
     vec2 oct = n.z < 0.0 ? octFold(n.xy) : n.xy;
     uint depth = packHalf2x16(vec2(clamp(-reflectionViewZ(r.depth), 0.0001, 65504.0), 0.0));
     uint code = distanceToHit > 0.0 ?
         1u + uint(round(510.0 * log2(1.0 + distanceToHit) / log2(1.0 + pc.trace.y))) : 0u;
-    uint rough = uint(round(clamp(r.roughness, 0.0, 1.0) * 63.0));
+    uint rough = guideRoughnessCode(r.roughness);
     return uvec2(depth | (packSnorm4x8(vec4(oct, 0, 0)) << 16u),
         uint(corner) | (min(511u, code) << 2u) | (rough << 11u) | ((key & 511u) << 17u));
 }
@@ -57,4 +69,12 @@ vec3 sampleOffset(ivec2 cell, SampleGeometry s) {
 float glossyAmount(float roughness) {
     if ((pc.mode.z & 1u) == 0u) return 0.0;
     return smoothstep(pc.filterParams.x, pc.filterParams.x + 0.08, roughness);
+}
+
+// Split partial screen confidence between the temporal estimate and the
+// live full-resolution image. Use the same quantized roughness at resolve.
+float screenHistoryShare(float roughness) {
+    float blend = float((pc.mode.z >> 8u) & 255u) / 255.0;
+    float gloss = glossyAmount(roughness);
+    return blend * smoothstep(0.0, 0.5, gloss) * (1.0 - step(1.0, gloss));
 }

@@ -1855681,6 +1855681,13 @@
     "frustumCullingEnabled": true,
     "frustumCullingPadding": 0.5,
     "giEnabled": true,
+    "giLighting": {
+      "intensity": 4.0,
+      "mode": 1,
+      "multiBounce": true,
+      "quality": 1,
+      "skyIntensity": 4.0
+    },
     "gpuDrivenEnabled": true,
     "gpuInstancingEnabled": true,
     "gtaoBias": 0.014999999664723873,
@@ -1855695,6 +1855702,14 @@
     "msaaSamples": 1,
     "particlesEnabled": true,
     "path": 1,
+    "reflections": {
+      "halfResolution": true,
+      "maxDistance": 150.39999389648438,
+      "maxRoughness": 0.44999998807907104,
+      "mode": 1,
+      "strength": 1.0,
+      "technique": 0
+    },
     "sceneScanner": {
       "gaussianCenterDensity": 0.3499999940395355,
       "gaussianSampleCount": 950000,

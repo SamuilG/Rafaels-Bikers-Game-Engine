@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <array>
@@ -103,6 +104,64 @@ struct GtaoSettings {
 enum class ScreenSpaceGiMethod : uint32_t { VisibilitySlices, RayMarch, RadianceCascades };
 enum class SsgiSkyMode : uint32_t { LegacyIbl, Ssgi };
 
+enum class GiLightingMode : uint32_t { Legacy, Unified };
+enum class GiQuality : uint32_t { Low, Balanced, High };
+enum class RtgiTechnique : uint32_t { Classic, VarianceGuided };
+enum class RtgiDebug : uint32_t { Off, Sun, LocalLights, Emission, Variance, History, Sampling, Characters };
+
+// One diffuse bounce. Sampling density and temporal reuse are independent
+// of the unified quality preset used by the optional screen-space fallback.
+struct RtgiSettings {
+    static constexpr int kMaxSamples = 4;
+    static constexpr float kMinDistance = 1.f, kMaxDistance = 500.f;
+    static constexpr float kMinBias = .001f, kMaxBias = .2f;
+    static constexpr float kMinClamp = .1f, kMaxClamp = 50.f;
+    static constexpr float kMaxHistoryWeight = .98f;
+    bool enabled = false, fallback = true, halfResolution = true, sunShadows = true;
+    int samples = 1;
+    float maxDistance = 80.f, normalBias = .025f, radianceClamp = 8.f, historyWeight = .94f;
+    // Existing scenes keep their trace, filter and memory footprint. The
+    // guided preset can be toggled without rewriting any of these controls.
+    RtgiTechnique technique = RtgiTechnique::Classic;
+    float varianceStrength = 1.f;
+    bool sampleEmitters = true;
+    int emitterCandidates = 4, emitterRate = 2; // 1..4 quarters of the trace grid
+    bool skinnedOcclusion = true, skinnedBounce = true;
+    float poseResponse = .75f;
+    bool adaptive = true;
+    int stableRate = 2; // 1..4 updates per four frames on converged surfaces
+    float noiseThreshold = .18f;
+    RtgiDebug debug = RtgiDebug::Off; // Viewport only, never serialized.
+    static constexpr int kMaxCandidates = 8;
+    static constexpr float kMinNoise = .01f, kMaxNoise = .5f;
+    bool Guided() const { return technique == RtgiTechnique::VarianceGuided; }
+    bool UsesSkins() const { return Guided() && skinnedOcclusion; }
+    bool Inspecting() const { return Guided() && debug != RtgiDebug::Off; }
+    bool UnitlessView() const { return Guided() && debug >= RtgiDebug::Variance; }
+    bool operator==(const RtgiSettings&) const = default;
+};
+
+struct RtgiStatus {
+    bool active{};
+    uint32_t width{}, height{};
+    uint64_t rayBudget{}; // Primary ceiling. At most one sun query per hit.
+    uint64_t emitterRayBudget{}; // Separate ceiling for guided emission.
+    uint32_t emitterCount{}, skinnedCount{};
+    bool emitterFallback{};
+    std::string message;
+};
+
+struct GiLightingSettings {
+    static constexpr float kMaxIntensity = 4.f;
+    GiLightingMode mode = GiLightingMode::Legacy;
+    GiQuality quality = GiQuality::Balanced;
+    float intensity = 1.f;
+    float skyIntensity = 1.f;
+    bool multiBounce = true;
+    GiDebugView debugView = GiDebugView::Off; // Viewport only.
+    bool operator==(const GiLightingSettings&) const = default;
+};
+
 struct RadianceCascadeSettings {
     static constexpr int kMinCascadeCount = 1;
     static constexpr int kMaxCascadeCount = 5;
@@ -157,6 +216,8 @@ struct ScreenSpaceGiSettings {
     // Sky diagnostics are transient, like the cascade debug view.
     bool skyOnly = false;
     bool skyOcclusion = false;
+    bool unifiedLighting = false;
+    GiDebugView unifiedView = GiDebugView::Off;
 
     bool SkyActive() const {
         return skyMode == SsgiSkyMode::Ssgi && skyContribution > 0.0f;
@@ -165,6 +226,7 @@ struct ScreenSpaceGiSettings {
         return method == ScreenSpaceGiMethod::RadianceCascades && rc.debugView != 0;
     }
     uint32_t DebugView() const {
+        if (unifiedLighting) return static_cast<uint32_t>(unifiedView);
         // Cascade diagnostics have their own shader selector and take priority.
         if (CascadeDebugActive()) return 0u;
         if (SkyActive()) {
@@ -218,6 +280,8 @@ struct RenderSettings {
     bool giEnabled = true; // Master gate; retain the selected method and its fallback while off.
     ScreenSpaceGiSettings ssgi;
     DdgiSettings ddgi;
+    RtgiSettings rtgi;
+    GiLightingSettings giLighting;
     VolumetricLightingSettings volumetricLighting;
     bool bloomEnabled = true;
     BloomSettings bloom;
@@ -245,11 +309,68 @@ struct RenderSettings {
     SceneScannerSettings sceneScanner;
     bool operator==(const RenderSettings&) const = default;
 };
+struct ResolvedGiLighting {
+    DdgiSettings ddgi;
+    ScreenSpaceGiSettings ssgi;
+};
+
+// Never bake a preset into the authored backend settings. Switching back
+// must restore even the inactive solver and its fallback exactly.
+inline ResolvedGiLighting ResolveGiLighting(const RenderSettings& settings) {
+    const auto& shared = settings.giLighting;
+    if (!settings.rtgi.enabled && shared.mode != GiLightingMode::Unified) return {settings.ddgi, settings.ssgi};
+    ResolvedGiLighting result{};
+    auto& d = result.ddgi;
+    auto& s = result.ssgi;
+    d.enabled = settings.ddgi.enabled && !settings.rtgi.enabled;
+    d.skinnedOcclusion = settings.ddgi.skinnedOcclusion;
+    d.skinnedBounce = settings.ddgi.skinnedBounce;
+    s.enabled = settings.rtgi.enabled ? settings.rtgi.fallback : settings.ssgi.enabled;
+    s.method = settings.ssgi.method;
+    d.unifiedLighting = s.unifiedLighting = true;
+    d.unifiedView = s.unifiedView = shared.debugView;
+    d.intensity = s.intensity = std::clamp(shared.intensity, 0.f, GiLightingSettings::kMaxIntensity);
+    d.skyIntensity = s.skyIntensity = std::clamp(shared.skyIntensity, 0.f, GiLightingSettings::kMaxIntensity);
+    d.skyMode = DdgiSkyMode::Ddgi;
+    s.skyMode = SsgiSkyMode::Ssgi;
+    d.skyContribution = s.skyContribution = 1.f;
+    d.multiBounce = shared.multiBounce;
+    d.schedule = DdgiSchedule::LocalPriority;
+    // Quality controls work per frame, keeping the spatial scale and
+    // response to light identical across presets.
+    switch (shared.quality) {
+    case GiQuality::Low:
+        d.probesPerFrame = 128;
+        s.sliceCount = 1;
+        s.sliceSteps = 8;
+        s.rc.probeSpacing = 8;
+        s.rc.steps = 6;
+        break;
+    case GiQuality::High:
+        d.probesPerFrame = 384;
+        d.raysPerProbe = 96;
+        s.sliceCount = 3;
+        s.sliceSteps = 16;
+        s.rayCount = 12;
+        s.rc.baseDirections = 16;
+        s.rc.steps = 12;
+        break;
+    default:
+        s.rayCount = 8;
+        break;
+    }
+    return result;
+}
+
 inline bool UsesScreenSpaceGi(const RenderSettings& settings) {
-    return settings.path == RenderPath::Deferred && settings.giEnabled && settings.ssgi.enabled;
+    return settings.path == RenderPath::Deferred && settings.giEnabled &&
+        (settings.rtgi.enabled ? settings.rtgi.fallback : settings.ssgi.enabled);
+}
+inline bool UsesRtgi(const RenderSettings& settings) {
+    return settings.path == RenderPath::Deferred && settings.giEnabled && settings.rtgi.enabled;
 }
 inline bool UsesDdgi(const RenderSettings& settings) {
-    return settings.path == RenderPath::Deferred && settings.giEnabled && settings.ddgi.enabled;
+    return settings.path == RenderPath::Deferred && settings.giEnabled && !settings.rtgi.enabled && settings.ddgi.enabled;
 }
 inline uint32_t RequestedSceneSamples(const RenderSettings& settings) {
     return settings.path == RenderPath::Deferred ? 1u : settings.msaaSamples;
@@ -277,6 +398,7 @@ struct RenderCapabilities {
     ReflectionStatus reflections;
     ContactShadowStatus contactShadows;
     DdgiStatus ddgi;
+    RtgiStatus rtgi;
     SkyboxStatus skybox;
     uint32_t msaaSampleCounts = 1; // Bit mask of supported sample counts (1, 2, 4, 8).
     uint32_t activeMsaaSamples = 1;

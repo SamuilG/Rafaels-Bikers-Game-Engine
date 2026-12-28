@@ -1881,7 +1881,9 @@ static void testTrajectoryReach() {
         hud_detail::TrajectoryReach(h).split(world(a),world(b),[&](glm::vec3 point,bool inside){
             assert(n<3 && inside==(n==1) && glm::distance(point,ends[n])<.0001f);
             ++n;
-        },[&](const ReachZone& zone,glm::vec3 hit) {
+        },[&](const ReachZone& zone,glm::vec3 hit,Guard direction,float fraction) {
+            assert(direction!=Guard::Neutral && fraction>=0 && fraction<1);
+            assert(glm::distance(glm::mix(a,b,fraction),hit)<.0001f);
             assert(std::abs(glm::length((hit-zone.center)/zone.radii)-1)<.0001f);
             assert(glm::length(glm::cross(hit-a,b-a))<.0001f);
             ++hits;
@@ -1907,12 +1909,12 @@ static void testTrajectoryReach() {
     hud_detail::TrajectoryReach(h).split(left,left,[&](glm::vec3,bool inside){
         assert(!inside);
         ++pieces;
-    },[](const ReachZone&,glm::vec3){assert(false);});
+    },[](const ReachZone&,glm::vec3,Guard,float){assert(false);});
     assert(pieces==1);
     // No surface patch at consecutive interior samples or a stopped shuttle.
     const auto centre=world(zone.center);
     const auto inside=[](glm::vec3,bool blue){assert(blue);};
-    const auto noPatch=[](const ReachZone&,glm::vec3){assert(false);};
+    const auto noPatch=[](const ReachZone&,glm::vec3,Guard,float){assert(false);};
     hud_detail::TrajectoryReach(h).split(centre,centre,inside,noPatch);
     hud_detail::TrajectoryReach(h).split(centre,world(zone.center+.5f*shift),inside,noPatch);
 
@@ -1934,6 +1936,99 @@ static void testTrajectoryReach() {
     }
     h.receiver=0;
     check(zone.center-2.f*shift,zone.center+2.f*shift,zone.center-shift,zone.center+shift);
+}
+
+static void testReachMarkers() {
+    HudView h;
+    h.phase=Phase::Rally;
+    h.receiver=0;
+    h.trajectory={{2,1,-.72f},{-2,1,-.72f}};
+    hud_detail::ReachMarkers markers;
+    const auto frame=[&](float dt) {
+        markers.advance(h,dt);
+        markers.patches.clear();
+        if (h.showTrajectory) {
+            // Like F8, walk backwards. Left is emitted first but the
+            // incoming shuttle crosses right first within this one tick.
+            hud_detail::TrajectoryReach(h).split(h.trajectory.back(),h.trajectory.front(),
+                [](glm::vec3,bool){},[&](const ReachZone& zone,glm::vec3 p,Guard dir,float t) {
+                    markers.patches.push_back({zone,p,dir,1.f-t,1.f});
+                });
+        }
+        markers.resolve();
+        return markers.style(Guard::Right);
+    };
+    const auto start=frame(tick);
+    assert(markers.patches.size()==4 && start.opacity==0 && start.stroke(0).whiteTip==0);
+    // The centre cross grows continuously before the outer wires start.
+    const auto early=frame(.105f);
+    assert(early.stroke(0).whiteTip==1 && early.stroke(0).blueTip==0);
+    assert(early.stroke(2).whiteTip>0 && early.stroke(2).whiteTip<1);
+    assert(early.stroke(3).whiteTip==0 && early.fill(0,0)==0);
+    const auto paused=frame(0);
+    assert(paused.stroke(2).whiteTip==early.stroke(2).whiteTip);
+    const auto branch=frame(.073f);
+    assert(branch.stroke(3).whiteTip==1 && branch.stroke(3).blueTip==0);
+    assert(branch.stroke(1).blueTip>0 && branch.stroke(1).blueTip<1);
+    assert(branch.fill(0,0)==0);
+    const auto mid=frame(.116f);
+    assert(mid.stroke(3).blueTip==1 && mid.fill(0,0)>0 && mid.fill(1,1)==0);
+    const auto film=frame(.050f);
+    assert(film.fill(3,0)>film.fill(2,1) && film.fill(2,1)>0);
+    assert(film.fill(-2,1)==film.fill(1,-2));
+    const auto primary=frame(.50f), secondary=markers.style(Guard::Left);
+    assert(primary.span==.72f && primary.opacity==1 && primary.pale==0);
+    assert(primary.stroke(10).settled==1 && primary.fill(5,6)==1);
+    assert(secondary.span<primary.span && secondary.opacity<primary.opacity);
+    assert(secondary.pale>primary.pale && secondary.pale<.1f);
+    assert(primary.whiteFront==secondary.whiteFront && primary.filmFront==secondary.filmFront);
+
+    // A single eased path through all the branches. The first part
+    // accelerates gently, then the last quarter glides to a stop.
+    using Markers=hud_detail::ReachMarkers;
+    const auto sweep=Markers::sweep;
+    assert(sweep(0)==0 && sweep(1)==1 && sweep(.25f)>0);
+    assert(sweep(.5f)-sweep(.25f)>sweep(.25f));
+    assert(sweep(.75f)-sweep(.5f)>1.f-sweep(.75f));
+    assert(1.f-sweep(.99f)<.001f);
+    for (int fps:{30,60,120}) {
+        markers={};
+        auto previous=frame(0);
+        for (int i=1;i<=fps;++i) {
+            const auto current=frame(1.f/fps);
+            assert(current.whiteFront>=previous.whiteFront && current.blueFront>=previous.blueFront);
+            assert(current.whiteFront>=current.blueFront && current.filmFront>=previous.filmFront);
+            if (i==fps/2) assert(std::abs(current.blueFront-11.f*sweep(.38f/.48f))<.0001f);
+            for (int j=0;j<Markers::half;++j) {
+                assert(current.fill(j,0)>=previous.fill(j,0));
+                if (current.blueFront<j) assert(current.fill(j,0)==0);
+            }
+            previous=current;
+        }
+        assert(previous.stroke(10).settled==1 && previous.fill(5,6)==1);
+    }
+
+    // Reprojecting a moving player, changing path length, and locking a
+    // single guard do not restart the reveal on an existing volume.
+    h.player.x=.1f;
+    h.trajectory.insert(h.trajectory.begin()+1,glm::vec3(0,1,-.72f));
+    h.focused=true;
+    h.focusGuard=Guard::Left;
+    frame(.10f);
+    assert(markers.patches.size()==2 && markers.style(Guard::Left).opacity==1);
+    h.focused=false;
+    assert(frame(tick).opacity==0 && markers.style(Guard::Left).opacity>0);
+    assert(frame(.45f).stroke(0).settled==1);
+    h.showTrajectory=false;
+    frame(tick);
+    h.showTrajectory=true;
+    assert(frame(tick).opacity==0);
+    frame(.17f);
+    h.receiver=1;
+    frame(tick);
+    assert(markers.patches.empty());
+    h.receiver=0;
+    assert(frame(tick).stroke(0).whiteTip==0);
 }
 
 static void testTrajectoryPreview() {
@@ -2924,6 +3019,7 @@ int main() {
     testReachZones();
     testTimingSliders();
     testTrajectoryReach();
+    testReachMarkers();
     testTrajectoryPreview();
     testFocus();
     testFocusSlowZone();

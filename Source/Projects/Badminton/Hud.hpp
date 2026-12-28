@@ -754,7 +754,18 @@ struct Canvas {
     // Project a small curved patch of the actual ellipsoid. Vertex alpha
     // fades to zero at its edge and rises slightly at grazing view angles.
     void reachSurface(const HudView& h,const auto& project,const ReachZone& zone,
-                      glm::vec3 hit,float opacity) const {
+                      glm::vec3 hit,float opacity,ReachMarkers::Style style) const {
+        opacity*=style.opacity;
+        if (opacity<=0) return;
+        const auto tint=[&](ImU32 blue) {
+            const auto c=ImGui::ColorConvertU32ToFloat4(blue);
+            return glm::mix(glm::vec3(c.x,c.y,c.z),glm::vec3(1),style.pale);
+        };
+        const auto color=[](glm::vec3 c) {
+            return ImGui::ColorConvertFloat4ToU32({c.x,c.y,c.z,1.f});
+        };
+        const auto blue=tint(reachBlue), wire=tint(ice);
+        const auto fill=color(blue), line=color(wire);
         const auto n=glm::normalize((hit-zone.center)/zone.radii);
         const auto up=std::abs(n.y)<.98f?glm::vec3(0,1,0):glm::vec3(0,0,1);
         const auto u=glm::normalize(glm::cross(up,n)),v=glm::cross(n,u);
@@ -763,7 +774,7 @@ struct Canvas {
         const auto localEye=rotate(glm::vec3(eye)/eye.w-h.player,-h.playerTurn);
         const auto view=(localEye-zone.center)/zone.radii;
 
-        constexpr int half=8, side=2*half+1;
+        constexpr int half=ReachMarkers::half, spacing=ReachMarkers::spacing, side=2*half+1;
         struct Vertex { ImVec2 point; float glow; bool visible; };
         Vertex grid[side][side]{};
         const auto uv=ImGui::GetFontTexUvWhitePixel();
@@ -772,7 +783,7 @@ struct Canvas {
         int skipped=0;
         for (int y=0;y<side;++y) for (int x=0;x<side;++x) {
             const glm::vec2 d{float(x-half)/half,float(y-half)/half};
-            const auto q=glm::normalize(n+.72f*(d.x*u+d.y*v));
+            const auto q=glm::normalize(n+style.span*(d.x*u+d.y*v));
             const auto local=zone.center+zone.radii*q;
             auto& p=grid[y][x];
             p.visible=project(h.player+rotate(local,h.playerTurn),p.point);
@@ -780,7 +791,8 @@ struct Canvas {
             const auto ray=view-q;
             const float cosine=std::abs(glm::dot(q,ray))/std::max(.0001f,glm::length(ray));
             const float grazing=1-glm::smoothstep(0.f,.52f,cosine);
-            draw->PrimWriteVtx(p.point,uv,fade(reachBlue,p.glow*(.21f+.13f*grazing)));
+            const float film=style.fill(x-half,y-half);
+            draw->PrimWriteVtx(p.point,uv,fade(fill,p.glow*(.21f+.13f*grazing)*film));
             if (!x || !y) continue;
             if (!p.visible || !grid[y-1][x].visible || !grid[y][x-1].visible || !grid[y-1][x-1].visible) {
                 skipped+=6;
@@ -791,19 +803,40 @@ struct Canvas {
         }
         if (skipped) draw->PrimUnreserve(skipped,0);
 
-        // Short meridians make the curvature legible even without F6.
-        const auto arc=[&](const Vertex& a,const Vertex& b) {
+        // Clip both moving tips inside the segment so even a short stroke
+        // grows continuously between grid vertices. The head stays white
+        // while the blue trail settles to the normal thin ice-blue wire.
+        const auto arc=[&](const Vertex& a,const Vertex& b,int distance) {
             if (!a.visible || !b.visible) return;
-            const ImVec2 points[]{a.point,b.point};
-            draw->AddPolyline(points,2,fade(ice,.21f*(a.glow+b.glow)),0,1.1f*scale);
+            const float glow=.5f*(a.glow+b.glow);
+            if (glow<=0) return;
+            const auto wave=style.stroke(distance);
+            const auto point=[&](float t) {
+                return ImVec2(glm::mix(a.point.x,b.point.x,t),glm::mix(a.point.y,b.point.y,t));
+            };
+            if (wave.blueTip>0) {
+                const float s=wave.settled;
+                const ImVec2 segment[]{a.point,point(wave.blueTip)};
+                // Let the blue pick up the white tip before it cools to ice.
+                const float mix=glm::smoothstep(0.f,1.f,wave.blueTip);
+                const auto c=s>=1?line:color(glm::mix(glm::mix(glm::vec3(1),blue,mix),wire,s));
+                draw->AddPolyline(segment,2,fade(c,glow*glm::mix(.86f,.42f,s)),0,
+                                  glm::mix(1.4f,1.1f,s)*scale);
+            }
+            if (wave.whiteTip>wave.blueTip) {
+                const ImVec2 segment[]{point(wave.blueTip),point(wave.whiteTip)};
+                draw->AddPolyline(segment,2,fade(IM_COL32_WHITE,.80f*glow),0,1.3f*scale);
+            }
         };
-        for (int i:{half-3,half,half+3}) for (int j=1;j<side;++j) {
-            arc(grid[i][j-1],grid[i][j]);
-            arc(grid[j-1][i],grid[j][i]);
+        for (int offset:{-spacing,0,spacing}) for (int sign:{-1,1}) for (int j=0;j<half;++j) {
+            const int i=half+offset, from=half+sign*j, to=from+sign;
+            const int distance=std::abs(offset)+j;
+            arc(grid[i][from],grid[i][to],distance);
+            arc(grid[from][i],grid[to][i],distance);
         }
     }
 
-    void flightPath(const HudView& h, const auto& project, ImU32 tint) const {
+    void flightPath(const HudView& h, const auto& project, ImU32 tint,ReachMarkers& markers) const {
         int count=int(h.trajectory.size());
         const int next=std::clamp(h.pathNext,1,count);
         ImVec2 head, end;
@@ -813,27 +846,23 @@ struct Canvas {
         while (count>next && !project(h.trajectory[count-1],end)) --count;
 
         const TrajectoryReach reach(h);
-        const ReachZone* lastZone=nullptr;
-        glm::vec3 lastHit{};
         // Both passes run backwards. The displayed shuttle replaces the
         // last simulated sample, including on a fractional contact frame.
         const auto sample=[&](int i){return i==next-1?h.shuttle:h.trajectory[i];};
         const auto walk=[&](int first,int last,float opacity,const auto& segment) {
             bool visible=true;
-            const auto surface=[&](const ReachZone& zone,glm::vec3 local) {
-                // A tangent can produce two almost identical roots on
-                // adjacent ticks. Don't double the opacity at the rim.
-                if (lastZone==&zone && glm::distance(lastHit,local)<.02f) return;
-                lastZone=&zone;
-                lastHit=local;
-                reachSurface(h,project,zone,local,opacity);
-            };
             for (int i=first;i>last && visible;--i) {
                 reach.split(sample(i),sample(i-1),[&](glm::vec3 point,bool inside) {
                     ImVec2 p;
                     visible=visible && project(point,p);
                     if (visible) segment(p,inside?reachBlue:tint);
-                },surface);
+                },[&](const ReachZone& zone,glm::vec3 local,Guard direction,float t) {
+                    // A tangent can produce almost identical roots on
+                    // adjacent ticks. Avoid doubling the glow at the rim.
+                    for (const auto& p:markers.patches)
+                        if (p.direction==direction && glm::distance(p.hit,local)<.02f) return;
+                    markers.patches.push_back({zone,local,direction,float(i)-t,opacity});
+                });
             }
         };
         // Keep the solid history subdued, including the part in reach.
@@ -977,7 +1006,7 @@ struct Canvas {
     }
 #endif
 
-    std::optional<ImVec2> court(const HudView& h) const {
+    std::optional<ImVec2> court(const HudView& h,ReachMarkers& markers) const {
         // Project the actual XZ circles. Camera pitch and aspect determine the ellipse.
         auto project=[&](glm::vec3 pos, ImVec2& p) {
             const auto clip=h.viewProjection*glm::vec4(pos,1);
@@ -991,7 +1020,11 @@ struct Canvas {
 #endif
         const bool trace=h.showTrajectory && h.phase==Phase::Rally && h.trajectory.size()>1;
         const auto pathColor=h.receiver==0?gold:mint;
-        if (trace) flightPath(h,project,pathColor);
+        markers.patches.clear();
+        if (trace) flightPath(h,project,pathColor,markers);
+        markers.resolve();
+        for (const auto& p:markers.patches)
+            reachSurface(h,project,p.zone,p.hit,p.opacity,markers.style(p.direction));
 #ifndef STEER_PLAYER_ONLY
         if (h.showZones) returnArrows(h,project);
 #endif
@@ -1093,7 +1126,7 @@ inline Canvas canvas(ImVec2 origin, ImVec2 size) {
 }
 } // namespace hud_detail
 
-inline void drawHud(const HudView& h, ImVec2 origin, ImVec2 size) {
+inline void drawHud(const HudView& h, ImVec2 origin, ImVec2 size,hud_detail::ReachMarkers& markers) {
     if (size.x<240 || size.y<140) return;
     const auto c=hud_detail::canvas(origin,size);
     auto* draw=c.draw;
@@ -1105,7 +1138,7 @@ inline void drawHud(const HudView& h, ImVec2 origin, ImVec2 size) {
                         (size.y<ImGui::GetMainViewport()->Size.y-1);
     const float y=embedded ? (std::max)(pad,34.f/s) : pad;
     draw->PushClipRect(origin,ImVec2(origin.x+size.x,origin.y+size.y),true);
-    const auto head=c.court(h);
+    const auto head=c.court(h,markers);
     // In a small editor viewport the top prompt can cover a high clear.
     // Keep just the live cork above the prompt, leaving its trail behind.
     const bool foreground=!h.paused && !h.needsFocus &&

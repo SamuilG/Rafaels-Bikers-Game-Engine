@@ -102,6 +102,10 @@ void main() {
     // rigid pose in the compact key so that a mirror cannot keep its old image.
     uint pose = floatBitsToUint(dot(object[3], vec3(1,3,7)) + dot(object[0], vec3(11,5,3)));
     uint key = reflectionHash(id ^ pose);
+    // Even a narrow GGX lobe may hit a different object on the next
+    // frame. Use the rigid motion key for all stochastic rays.
+    if (stabilizedGgx() && gloss > 0.0)
+        key = 1u + (id & 127u);
     if (hasSkins()) {
         key &= 255u;
         if (skinMotion >= 0.0) {

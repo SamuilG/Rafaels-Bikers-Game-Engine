@@ -592,7 +592,7 @@
         0,
         0,
         0,
-        1.32,
+        1.66,
         1
       ]
     },
@@ -1004,7 +1004,7 @@
         0,
         0,
         0,
-        -1.32,
+        -1.66,
         1
       ]
     },
@@ -1975,6 +1975,450 @@
         3.4800000190734863,
         1.0
       ]
+    },
+    {
+      "id": "RacketHall",
+      "name": "Racket hall",
+      "parent": null,
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      }
+    },
+    {
+      "id": "RacketHall-0",
+      "name": "Acoustic liner",
+      "parent": "RacketHall",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "RacketHall",
+        "part": 0
+      }
+    },
+    {
+      "id": "RacketHall-1",
+      "name": "Slate",
+      "parent": "RacketHall",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "RacketHall",
+        "part": 1
+      }
+    },
+    {
+      "id": "RacketHall-2",
+      "name": "Rubber",
+      "parent": "RacketHall",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "RacketHall",
+        "part": 2
+      }
+    },
+    {
+      "id": "RacketHall-3",
+      "name": "Brushed truss",
+      "parent": "RacketHall",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "RacketHall",
+        "part": 3
+      }
+    },
+    {
+      "id": "RacketHall-4",
+      "name": "Aluminium",
+      "parent": "RacketHall",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "RacketHall",
+        "part": 4
+      }
+    },
+    {
+      "id": "RacketHall-5",
+      "name": "Indigo",
+      "parent": "RacketHall",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "RacketHall",
+        "part": 5
+      }
+    },
+    {
+      "id": "RacketHall-6",
+      "name": "Madder",
+      "parent": "RacketHall",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "RacketHall",
+        "part": 6
+      }
+    },
+    {
+      "id": "RacketHall-7",
+      "name": "Champagne",
+      "parent": "RacketHall",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "RacketHall",
+        "part": 7
+      }
+    },
+    {
+      "id": "RacketHall-8",
+      "name": "Upper stand",
+      "parent": "RacketHall",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "RacketHall",
+        "part": 8
+      }
+    },
+    {
+      "id": "RacketHall-9",
+      "name": "Lower stand",
+      "parent": "RacketHall",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "RacketHall",
+        "part": 9
+      }
+    },
+    {
+      "id": "RacketHall-10",
+      "name": "Fluorescent",
+      "parent": "RacketHall",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "RacketHall",
+        "part": 10
+      }
+    },
+    {
+      "id": "RacketHall-11",
+      "name": "Ice",
+      "parent": "RacketHall",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "RacketHall",
+        "part": 11
+      }
+    },
+    {
+      "id": "RacketHall-12",
+      "name": "Heat",
+      "parent": "RacketHall",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      "layer": 0,
+      "status": {
+        "visible": true,
+        "physics": false
+      },
+      "model": {
+        "instance": "RacketHall",
+        "part": 12
+      }
     }
   ],
   "models": [
@@ -22321,7 +22765,7 @@
         0,
         0,
         0,
-        1.32,
+        1.66,
         1
       ]
     },
@@ -42620,7 +43064,7 @@
         0,
         0,
         0,
-        -1.32,
+        -1.66,
         1
       ]
     },
@@ -42647,6 +43091,30 @@
         0,
         1
       ]
+    },
+    {
+      "id": "RacketHall",
+      "asset": "Assets/Models/RacketHall.glb",
+      "transform": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      "physicsType": 0,
+      "mass": -1
     }
   ],
   "particles": [],

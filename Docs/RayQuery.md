@@ -1,7 +1,7 @@
 # DDGI phase 1 · World-space ray queries
 
-The same geometry supports [DDGI](DDGI.md), [single-bounce reflections](RayReflections.md)
-and [sun contact shadows](ContactShadows.md).
+The same geometry supports [DDGI](DDGI.md), [per-pixel RTGI](Rtgi.md),
+[single-bounce reflections](RayReflections.md) and [sun contact shadows](ContactShadows.md).
 
 Use **Render Settings → Ray Query diagnostics → Ray view** with **Default** shading.
 The selection is temporary and starts at **Off**. The controls are disabled when
@@ -29,14 +29,16 @@ The SSGI, SSR and lighting settings are independent of this diagnostic.
   share the immutable BLAS lookup and mesh buffer. Material overrides update
   the DDGI hit table independently. Changes to mesh uploads, visibility, slot
   order or eligibility and gaps in the snapshot sequence trigger a full refresh.
-- [Skinned reflections](RayReflections.md), [sun contact shadows](ContactShadows.md)
-  and [DDGI](DDGI.md) can independently request the same animated instance
+- [Skinned reflections](RayReflections.md), [sun contact shadows](ContactShadows.md),
+  [DDGI](DDGI.md) and [variance-guided RTGI](Rtgi.md) can independently request the same animated instance
   range after the rigid prefix. Each pose uses private, updatable
   BLAS storage per frame slot. The instance indices match the corresponding
   mesh and reflection material records. Visibility bits `0x01` (rigid) and
   `0x02` (skinned) select geometry for reflections, hit-point occlusion and
-  diagnostics. Reflections use `0x01` when their own skin switch is off and
-  `0x03` when animated hits are enabled. Sun contact rays use separate solid
+  diagnostics. Reflections and RTGI use `0x01` when their own skin switch is off and
+  `0x03` when animated hits are enabled. Classic RTGI always uses the rigid prefix.
+  The occlusion-only path accepts animated hits before looking up surface materials.
+  Sun contact rays use separate solid
   caster bits `0x04` (rigid) and `0x08` (skinned), with `0x10` and `0x20`
   for textured cutout casters. Opacity or caster changes update the instance
   masks without rebuilding triangle geometry. DDGI always fits and places
@@ -77,11 +79,22 @@ page runs cause a full upload. Both transforms and caster flags participate.
 **TLAS upload** shows the bytes written this frame alongside the full
 instance table size. The counter excludes vertex skinning and AS storage.
 
-At 16,384 instances or more, the [animated TLAS](../Source/Runtime/Renderer/RenderUtilities/RayQueryScene.cpp)
-gets a dedicated device-preferred allocation per active frame slot. This
-separates the storage repeatedly accessed by refits from other scene data.
-The instance inputs still use mapped memory. Rigid-only TLAS allocations
-keep their original policy.
+At 16,384 rigid instances or more, **Refit TLAS** also enables page tracking
+and in-place updates for [rigid-only worlds](../Source/Runtime/Renderer/RenderUtilities/RayQueryScene.cpp).
+A slot must have completed its fence, own its TLAS exclusively and retain
+the same mesh table. A change in instance layout (e.g. collecting an item)
+requires a new build in each active slot. Static frames can share the last
+world without uploading or submitting a job. Disabling refit or failing to
+allocate the updatable TLAS falls back to a full build for moving objects.
+Smaller rigid-only worlds keep the previous policy.
+
+Large animated TLAS and large updatable rigid TLAS get dedicated
+device-preferred storage. The instance inputs still use mapped memory.
+The material uploader also [packs redundant channels](../Source/Runtime/Rhi/TexturePacking.hpp)
+into R8 or RG8 when sampling, filtering and mip generation are supported.
+It checks every source pixel, preserves dimensions and color space, and
+reconstructs repeated or zero/one channels with an image-view swizzle.
+CPU alpha and probe maps are captured before packing.
 
 When the rigid list reaches 16,384 instances, newly built rigid BLAS use
 the [Vulkan low-memory build hint](https://docs.vulkan.org/refpages/latest/refpages/source/VkBuildAccelerationStructureFlagBitsKHR.html)

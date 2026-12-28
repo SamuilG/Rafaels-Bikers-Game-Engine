@@ -387,16 +387,23 @@ namespace labut2
 	{
 		Image image;
 		UploadBatch batch(aContext, aCmdPool, aAllocator, 4);
-		image = batch.UploadImageRgba8(aPixels, aWidth, aHeight, format);
+		image = batch.UploadImage8(aPixels, aWidth, aHeight, format);
 		batch.Finish();
 		return image;
 	}
 
-	Image UploadBatch::UploadImageRgba8(const void* pixels, uint32_t width, uint32_t height, VkFormat format)
+	Image UploadBatch::UploadImage8(const void* pixels, uint32_t width, uint32_t height, VkFormat format)
 	{
+		uint32_t stride;
+		switch (format) {
+		case VK_FORMAT_R8_UNORM: case VK_FORMAT_R8_SRGB: stride = 1; break;
+		case VK_FORMAT_R8G8_UNORM: case VK_FORMAT_R8G8_SRGB: stride = 2; break;
+		case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R8G8B8A8_SRGB: stride = 4; break;
+		default: throw Error("Unsupported texture upload format {}", int(format));
+		}
 		if (!width || !height || VkDeviceSize(width) * height > std::numeric_limits<VkDeviceSize>::max() / 4)
-			throw Error("Invalid RGBA8 upload extent {} x {}", width, height);
-		const auto source = Stage(pixels, VkDeviceSize(width) * height * 4);
+			throw Error("Invalid texture upload extent {} x {}", width, height);
+		const auto source = Stage(pixels, VkDeviceSize(width) * height * stride);
 		const auto mipLevels = compute_mip_level_count(width, height);
 		constexpr auto kBaseUsage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 		auto image = create_image_texture2d(mAllocator, width, height, format,

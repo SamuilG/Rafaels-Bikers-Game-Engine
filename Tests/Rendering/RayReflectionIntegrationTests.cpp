@@ -64,6 +64,23 @@ static void CheckHitMaterials() {
     Require(table.materials[0].roughness == .6f && table.materials[1].roughness == .35f &&
         table.materials[0].emission.g == 3 && table.materials[1].emission.g == 2,
         "Hit records lost material instance overrides");
+    // Emitter proxies are only a proposal distribution for RTGI. DDGI
+    // substitutes its disk estimator and must still suppress ordinary hits.
+    a.isStatic = true;
+    a.transform = glm::mat4(1.f);
+    geometry.generation = 1;
+    m.emissiveTexture = -1;
+    auto& mesh = model.meshes.emplace_back();
+    mesh.positions = {{0,0,0}, {.4f,0,0}, {0,.4f,0}};
+    mesh.indices = {0,1,2};
+    const auto batches = std::span{parts,1};
+    const auto proxy = BuildDdgiMaterials(batches, std::span{&geometry,1}, model, maps, true);
+    const auto guided = BuildDdgiMaterials(batches, std::span{&geometry,1}, model, maps, true, proxy.cache.get(), false, true);
+    Require(proxy.emitterCount == 1 && proxy.materials.front().emission.g == 0 && guided.emitterCount == 1 &&
+        guided.materials.front().emission.g == 3 && guided.reuseTexels, "RTGI and DDGI emitter estimators were mixed");
+    m.alphaMasked = true;
+    const auto holes = BuildDdgiMaterials(batches, std::span{&geometry,1}, model, maps, true, guided.cache.get(), true, true);
+    Require(!holes.emitterCount && holes.materials.front().emission.g == 3, "Cutout lights lost ordinary hit emission");
 }
 
 struct Capture {
@@ -81,6 +98,8 @@ static double MeanDelta(const Capture& a, const Capture& b) {
 namespace engine {
 struct RayQueryTestAccess {
     static RendererStateView& State(RenderSystem& renderer) { return *renderer.mState; }
+    static VmaAllocator Allocator(RenderSystem& renderer) { return renderer.mAllocator.allocator; }
+    static VkPhysicalDevice PhysicalDevice(RenderSystem& renderer) { return renderer.mWindow.physicalDevice; }
     static SceneManager& Scene(RenderSystem& renderer) { return *renderer.mSceneManager; }
     static const EngineMesh& Mesh(RenderSystem& renderer, uint32_t index) { return renderer.mModel.meshes.at(index); }
     static auto Surfaces(RenderSystem& renderer) { return renderer.mRayQueryScene.SurfaceInputs(); }
@@ -103,6 +122,7 @@ struct RayQueryTestAccess {
                 << stats.blockBytes << ',' << stats.allocationBytes << '\n';
         }
     }
+    static glm::vec2 Jitter(RenderSystem& renderer) { return renderer.mTemporalAa.Jitter(); }
     static int FlightCount(RenderSystem& renderer) { return int(renderer.mPassGraphs.size()); }
     static const FrameGraph& SubmittedGraph(RenderSystem& renderer) {
         return renderer.mPassGraphs.at(renderer.mFrameIndex).value();
@@ -349,6 +369,9 @@ static void CheckIndirectMetal(SceneManager& scene, UserState& state, const glm:
     render.environment.diffuseIntensity = 4.f;
     render.bloomExposure = 4.5f;
     render.ssgi.enabled = false;
+    // This fixture drives the DDGI grid and its two lighting gains directly.
+    // Unified scene settings otherwise override even the zero-light control.
+    render.giLighting.mode = GiLightingMode::Legacy;
     gi.enabled = true;
     gi.skyMode = DdgiSkyMode::Ddgi;
     gi.skyContribution = 1.f;
@@ -412,7 +435,7 @@ static void CheckIndirectMetal(SceneManager& scene, UserState& state, const glm:
     check("metal-offscreen-hybrid", ReflectionMode::Hybrid, false);
     check("metal-offscreen-rt", ReflectionMode::RayTraced, false);
     for (auto [technique, name] : {std::pair{ReflectionTechnique::Stable, "stable"},
-            {ReflectionTechnique::Ggx, "ggx"}}) {
+            {ReflectionTechnique::Ggx, "ggx"}, {ReflectionTechnique::StabilizedGgx, "stabilized"}}) {
         rt.technique = technique;
         check(std::string(name)+"-metal-offscreen-hybrid", ReflectionMode::Hybrid, false);
         check(std::string(name)+"-metal-offscreen-rt", ReflectionMode::RayTraced, false);
@@ -427,7 +450,8 @@ static void CheckIndirectMetal(SceneManager& scene, UserState& state, const glm:
         rt.mode = mode;
         const std::string label = mode == ReflectionMode::Hybrid ? "black-hybrid" : "black-rt";
         for (auto [technique, suffix] : {std::pair{ReflectionTechnique::Legacy, ""},
-                {ReflectionTechnique::Stable, "-stable"}, {ReflectionTechnique::Ggx, "-ggx"}}) {
+                {ReflectionTechnique::Stable, "-stable"}, {ReflectionTechnique::Ggx, "-ggx"},
+                {ReflectionTechnique::StabilizedGgx, "-stabilized"}}) {
             rt.technique = technique;
             const auto black = capture(label+suffix);
             rt.maxDistance = 1.f;
@@ -495,7 +519,10 @@ static void CheckScene(RenderSystem& renderer, SceneManager& scene, UserState& s
     // Color Room's animated sky can otherwise stay at midnight indefinitely.
     render.environment.atmosphere.enabled = false;
     render.environment.specularIntensity = .12f;
-    render.ssaoEnabled = render.ssgi.enabled = render.ddgi.enabled = false;
+    // Only this test's reflections and explicitly enabled DDGI may request
+    // the ray scene. Color Room also saves hybrid sun shadows.
+    render.contactShadows.mode = DirectionalShadowMode::Cascades;
+    render.ssaoEnabled = render.ssgi.enabled = render.ddgi.enabled = render.rtgi.enabled = false;
     render.ssrEnabled = true;
     render.reflections = {};
     auto& rt = render.reflections;
@@ -602,6 +629,10 @@ static void CheckScene(RenderSystem& renderer, SceneManager& scene, UserState& s
         rt.debug = ReflectionDebug::Rejection;
         Require(MeanDelta(ssr, capture("no-device-ggx")) < .5 && !stats.filterBytes,
             "GGX fallback allocated history or replaced SSR");
+        rt.technique = ReflectionTechnique::StabilizedGgx;
+        rt.debug = ReflectionDebug::Combined;
+        Require(MeanDelta(ssr, capture("no-device-stabilized")) < .5 && !stats.filterBytes,
+            "Stabilized fallback allocated history or replaced SSR");
         Require(MeanDelta(ssr, hybrid) < .5 && MeanDelta(ssr, half) < .5, "Fallback changed the mirror");
         std::cout << "PASS " << id << " SSR fallback" << std::endl;
         return;
@@ -620,8 +651,9 @@ static void CheckScene(RenderSystem& renderer, SceneManager& scene, UserState& s
         "Stale reflected emission after the blue edit");
     Require(glm::length(half.center - full.center) < 12, "Half resolution changed mirror radiance");
 
-    for (auto technique : {ReflectionTechnique::Stable, ReflectionTechnique::Ggx}) {
-        const std::string name = technique == ReflectionTechnique::Stable ? "stable" : "ggx";
+    for (auto technique : {ReflectionTechnique::Stable, ReflectionTechnique::Ggx, ReflectionTechnique::StabilizedGgx}) {
+        const std::string name = technique == ReflectionTechnique::Stable ? "stable" :
+            technique == ReflectionTechnique::Ggx ? "ggx" : "stabilized";
         rt.technique = technique;
         rt.halfResolution = true;
         rt.mode = ReflectionMode::RayTraced;
@@ -746,14 +778,20 @@ static void CheckScene(RenderSystem& renderer, SceneManager& scene, UserState& s
     std::cout << "PASS " << id << " SSR, hybrid, ray reflections, GI and controls" << std::endl;
 }
 
+// One comparison preset for every scene, including the live game replays.
+static bool guidedRtgi = false;
 #include "ReflectionQualityTests.inl"
 
 int main(int argc, char** argv) try {
     const auto args = apps::CommandLinePaths(argc, argv);
+    guidedRtgi = args.back() == "guided";
     const auto output = fs::absolute(args.at(1));
     const bool hardware = args.at(2) == "hardware";
     CheckHitMaterials();
     apps::UseRepositoryAssets(args.front());
+    if (args.at(2) == "hybrid-chart") return CheckSponzaQuality(output, SponzaSuite::HybridChart);
+    if (args.at(2) == "hybrid-sponza") return CheckSponzaQuality(output, SponzaSuite::HybridStability);
+    if (args.at(2) == "hybrid-fallback") return CheckBikersQuality(output, LiveMode::HybridFallback);
     if (args.at(2) == "skinned-bikers") return CheckBikersQuality(output, LiveMode::Skinned);
     if (args.at(2) == "skinned-fallback") return CheckBikersQuality(output, LiveMode::Fallback);
     if (args.at(2) == "skinned-sponza") return CheckSponzaQuality(output, SponzaSuite::Skinned);
@@ -762,12 +800,27 @@ int main(int argc, char** argv) try {
     if (args.at(2) == "ddgi-sponza") return CheckSponzaQuality(output, SponzaSuite::LocalDdgi);
     if (args.at(2) == "ddgi-level1") return CheckBikersQuality(output, LiveMode::DdgiOne);
     if (args.at(2) == "ddgi-level2") return CheckBikersQuality(output, LiveMode::DdgiTwo);
+    if (args.at(2) == "ddgi-corners") return CheckBikersQuality(output, LiveMode::DdgiCorners);
+    if (args.at(2) == "phase11-sponza") return CheckSponzaQuality(output, SponzaSuite::GiLighting);
+    if (args.at(2) == "phase11-level1") return CheckBikersQuality(output, LiveMode::GiOne);
+    if (args.at(2) == "phase11-level2") return CheckBikersQuality(output, LiveMode::GiTwo);
+    if (args.at(2) == "phase11-fallback") return CheckBikersQuality(output, LiveMode::GiFallback);
+    if (args.at(2) == "phase111-sponza") return CheckSponzaQuality(output, SponzaSuite::Rtgi);
+    if (args.at(2) == "rtgi-stability") return CheckSponzaQuality(output, SponzaSuite::RtgiStability);
+    if (args.at(2) == "phase111-level1") return CheckBikersQuality(output, LiveMode::RtgiOne);
+    if (args.at(2) == "phase111-level2") return CheckBikersQuality(output, LiveMode::RtgiTwo);
+    if (args.at(2) == "phase111-fallback") return CheckBikersQuality(output, LiveMode::RtgiFallback);
     if (args.at(2) == "ddgi-rigid-level1") return CheckBikersQuality(output, LiveMode::DdgiOne, true);
     if (args.at(2) == "ddgi-rigid-level2") return CheckBikersQuality(output, LiveMode::DdgiTwo, true);
     if (args.at(2) == "ddgi-fallback") return CheckBikersQuality(output, LiveMode::DdgiFallback);
     const bool timings = args.size()<4 || args.at(3)!="quick";
     const int fixedHeight = args.size()<4 ? 0 : args.at(3)=="720p" ? 720 : args.at(3)=="1080p" ? 1080 : 0;
     const CharacterReplaySettings profile{fixedHeight, args.size()>4 && args.at(4)=="continuous"};
+    const bool orbit = args.back() == "orbit";
+    if (args.at(2) == "hybrid-level1") return CheckBikersQuality(output, LiveMode::HybridOne, false, false, true, profile, orbit);
+    if (args.at(2) == "hybrid-court") return CheckBikersQuality(output, LiveMode::HybridCourt, false, false, true, profile, orbit);
+    if (args.at(2) == "hybrid-level2") return CheckBikersQuality(output, LiveMode::HybridTwo, false, false, true, profile, orbit);
+    if (args.at(2) == "rtgi-memory-level2") return CheckBikersQuality(output, LiveMode::RtgiMemory, false, false, true, profile);
     if (args.at(2) == "phase10-sponza") return CheckSponzaQuality(output,SponzaSuite::Characters,timings);
     if (args.at(2) == "phase10-level1") return CheckBikersQuality(output,LiveMode::DdgiOne,false,true,timings,profile);
     if (args.at(2) == "phase10-level2") return CheckBikersQuality(output,LiveMode::DdgiTwo,false,true,timings,profile);

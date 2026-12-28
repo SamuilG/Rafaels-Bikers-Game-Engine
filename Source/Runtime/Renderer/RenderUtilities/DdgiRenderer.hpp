@@ -17,6 +17,7 @@ public:
         VkImageView irradiance, skybox;
         VkSampler environmentSampler;
         AtmosphereData skySnapshot{}; // Published cube, which can lag the live sun.
+        glm::vec3 nearFocus{}; // Stable world anchor for automatic large-scene coverage.
     };
     DdgiRenderer();
     ~DdgiRenderer();

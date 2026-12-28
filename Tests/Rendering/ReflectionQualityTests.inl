@@ -209,7 +209,7 @@ void CompareReflections(RenderSystem& renderer, const fs::path& output, const st
 // Compare identical sequences using a fully offscreen emissive checkerboard.
 // Quantify temporal variation inside the mirror independently of the UI,
 // camera animation, DDGI, bloom and the rest of the scene.
-void CheckGlossyChart(RenderSystem& renderer, SceneManager& scene, const fs::path& output) {
+void CheckGlossyChart(RenderSystem& renderer, SceneManager& scene, const fs::path& output, bool stabilized = false) {
     auto& state = RayQueryTestAccess::State(renderer);
     auto& render = state.render;
     render = {};
@@ -249,7 +249,8 @@ void CheckGlossyChart(RenderSystem& renderer, SceneManager& scene, const fs::pat
     RayQueryTestAccess::EnableCapture(renderer);
     const bool indexed = state.capabilities.reflections.textured;
     const auto crisp = read("stable", 16);
-    rt.technique = ReflectionTechnique::Ggx;
+    const auto glossy = stabilized ? ReflectionTechnique::StabilizedGgx : ReflectionTechnique::Ggx;
+    rt.technique = glossy;
     const auto ggx = read("mirror", 16);
     Require(MeanDelta(crisp, ggx) < .5, "Smooth mirror was blurred by GGX");
     auto patch = [](const Capture& a, const Capture& b) {
@@ -289,15 +290,18 @@ void CheckGlossyChart(RenderSystem& renderer, SceneManager& scene, const fs::pat
     };
     const auto raw = variation("unfiltered", false, false);
     const auto spatial = variation("spatial", true, false);
-    const auto filtered = variation("ggx", true, true);
+    rt.technique = ReflectionTechnique::Ggx;
+    const auto original = variation("ggx", true, true);
+    rt.technique = glossy;
+    const auto filtered = stabilized ? variation("stabilized", true, true) : original;
     std::cout << "Chart detail RGB8=" << detail << " variation raw=" << raw << " spatial=" << spatial
-        << " denoised=" << filtered << std::endl;
+        << " ggx=" << original << " denoised=" << filtered << std::endl;
     if (indexed) Require(raw > 3 && spatial < raw && filtered < .45*raw,
         "Glossy denoising did not reduce temporal variation");
     rt.technique = ReflectionTechnique::Stable;
     const auto stable = read("brushed-control", 16);
     Require(!indexed || patch(stable, read("")) < .1, "Stable mirror flickers when static");
-    rt.technique = ReflectionTechnique::Ggx;
+    rt.technique = glossy;
     read("before-move", 24);
     const auto initial = card.get<WorldTransform>().matrix;
     auto moved = initial;
@@ -350,8 +354,149 @@ void CheckGlossyChart(RenderSystem& renderer, SceneManager& scene, const fs::pat
     resize({923,517}, "chart-odd.png");
     resize({1280,720}, "chart-restored.png");
     std::ofstream results(output / "chart.csv");
-    results << "detail,raw,spatial,denoised,disocclusion,pan\n" << detail << ',' << raw << ',' << spatial << ','
-        << filtered << ',' << ghost << ',' << panError << '\n';
+    results << "detail,raw,spatial,denoised,disocclusion,pan,original\n" << detail << ',' << raw << ',' << spatial << ','
+        << filtered << ',' << ghost << ',' << panError << ',' << original << '\n';
+    if (stabilized && indexed)
+        Require(filtered < .8 * original, "Stabilized GGX did not improve the glossy chart");
+    if (stabilized) {
+        // A moving reflected object can reveal another hit at the same
+        // receiver. Unlike a miss, this has no coverage change to reject.
+        // Keep a second card behind the first and compare the first exposed
+        // frame with the settled blue background and a fully reset history.
+        rt.debug = ReflectionDebug::Off;
+        camera = glm::mat4(1);
+        rough(.26f);
+        // Also compare like-for-like history lengths on the same sequence.
+        std::ofstream history(output / "history.csv");
+        history << "history,original,stabilized\n";
+        for (int cap : {12,32}) {
+            rt.historyFrames = rt.stableHistory = cap;
+            rt.technique = ReflectionTechnique::Ggx;
+            renderer.ResetTemporalHistory();
+            const auto old = variation("original-" + std::to_string(cap), true, true);
+            rt.technique = ReflectionTechnique::StabilizedGgx;
+            renderer.ResetTemporalHistory();
+            const auto current = variation("stabilized-" + std::to_string(cap), true, true);
+            history << cap << ',' << old << ',' << current << '\n';
+            Require(!indexed || current < 1.05 * old, "Regression at equal reflection history limits");
+            std::cout << "History " << cap << " old/new " << old << '/' << current << std::endl;
+        }
+        history.flush();
+        Require(history.good(), "Failed to save equal-history comparisons");
+        rt.historyFrames = ReflectionSettings{}.historyFrames;
+        rt.stableHistory = ReflectionSettings{}.stableHistory;
+        // A GGX lobe just above the mirror threshold can alternate between
+        // objects while its receiver remains still. Check both sides of
+        // the boundary, including the narrow-lobe case from Bikers windows.
+        std::ofstream lobes(output / "roughness.csv");
+        lobes << "roughness,original,stabilized\n";
+        for (float value : {.075f,.095f,.12f,.16f}) {
+            rough(value);
+            rt.technique = ReflectionTechnique::Ggx;
+            renderer.ResetTemporalHistory();
+            const auto old = variation("ggx-rough-" + std::to_string(value), true, true);
+            rt.technique = ReflectionTechnique::StabilizedGgx;
+            renderer.ResetTemporalHistory();
+            const auto current = variation("stabilized-rough-" + std::to_string(value), true, true);
+            lobes << value << ',' << old << ',' << current << '\n';
+            if (value <= rt.mirrorRoughness) Require(current < .1, "Static mirror gained stochastic noise");
+            else Require(!indexed || current < old * 1.1 + .05, "Glossy transition increased flicker");
+        }
+        lobes.flush();
+        Require(lobes.good(), "Failed to save roughness sweep");
+        rough(.26f);
+        auto backdrop = glm::scale(initial, glm::vec3(4.f,4.f,1.f));
+        backdrop[3].z += .5f;
+        auto back = scene.create_dynamic_entity(nullptr, card.get<MeshComponent>().meshIndex,
+            card.get<MaterialComponent>().materialIndex, backdrop);
+        auto tint = [](flecs::entity entity, glm::vec3 color) {
+            auto& m = entity.get_mut<MaterialComponent>().instance.emplace();
+            m.baseColorFactor = glm::vec4(0,0,0,1);
+            m.emissiveFactor = color;
+            m.properties.emissiveStrength = 3.f;
+            entity.modified<MaterialComponent>();
+        };
+        tint(card, {1,0,0});
+        tint(back, {0,0,1});
+        // Move the red card outside ray range, preventing genuine red
+        // observations in the tails of the GGX distribution.
+        auto displaced = moved;
+        displaced[3].x += rt.maxDistance;
+        std::ofstream csv(output / "occlusion.csv");
+        csv << "mode,red_before,red_after,red_settled,blue_after,blue_settled,first_error,reset_error,remote_motion\n";
+        for (bool test : {false,true}) {
+            const std::string prefix = test ? "stabilized-" : "original-";
+            rt.technique = test ? ReflectionTechnique::StabilizedGgx : ReflectionTechnique::Ggx;
+            card.set<LocalTransform>({initial}).set<WorldTransform>({initial});
+            const auto covered = read(prefix + "covered", 56);
+            card.set<LocalTransform>({displaced}).set<WorldTransform>({displaced});
+            const auto clear = read(prefix + "exposed");
+            const auto blue = read(prefix + "blue", 52);
+            renderer.ResetTemporalHistory();
+            const auto fresh = read(prefix + "fresh");
+            // Repeating an identical jitter sequence, motion beyond the
+            // maximum ray range must not change the stationary background.
+            auto remote = displaced;
+            remote[3].x += 2.f;
+            card.set<LocalTransform>({remote}).set<WorldTransform>({remote});
+            read("", 4);
+            renderer.ResetTemporalHistory();
+            const auto control = read("", 48);
+            renderer.ResetTemporalHistory();
+            read("", 47);
+            remote[3].x += 1.f;
+            card.set<LocalTransform>({remote}).set<WorldTransform>({remote});
+            const double unrelated = patch(control, read(""));
+            const double first = patch(clear,blue), baseline = patch(fresh,blue);
+            std::cout << prefix << "replacement red " << covered.center.r << " -> " << clear.center.r
+                << " -> " << blue.center.r << ", first MAE " << first << ", fresh " << baseline
+                << ", remote " << unrelated << std::endl;
+            csv << (test ? "stabilized" : "ggx") << ',' << covered.center.r << ',' << clear.center.r << ','
+                << blue.center.r << ',' << clear.center.b << ',' << blue.center.b << ',' << first << ','
+                << baseline << ',' << unrelated << '\n';
+            Require(covered.center.r > 120 && blue.center.b > 120 && blue.center.r < 8,
+                "Failed to reflect the replacement cards");
+            if (test) Require(clear.center.r < 12 && clear.center.b > 150 && first < baseline + 4.0,
+                "Stabilized GGX left a stale color on newly exposed geometry");
+            Require(unrelated < .05, "Unrelated rigid motion affected stationary reflections");
+        }
+        csv.flush();
+        Require(csv.good(), "Failed to save replacement test results");
+
+        // Test the reverse transition too. A newly arriving highlight
+        // over black or dim red cannot be detected by missing old hues.
+        std::ofstream arrival(output / "arrival.csv");
+        arrival << "background,mode,before_red,first_red,second_red,settled_red,first_error,second_error,reset_error\n";
+        for (auto [label, color] : std::array{
+                std::pair{"blue", glm::vec3(0,0,1)}, std::pair{"black", glm::vec3(0)},
+                std::pair{"dim-red", glm::vec3(.08f,0,0)}}) {
+            tint(back, color);
+            double originalError = 0;
+            for (bool test : {false,true}) {
+                const std::string mode = test ? "stabilized" : "ggx";
+                rt.technique = test ? ReflectionTechnique::StabilizedGgx : ReflectionTechnique::Ggx;
+                card.set<LocalTransform>({displaced}).set<WorldTransform>({displaced});
+                renderer.ResetTemporalHistory();
+                const auto before = read("", 44);
+                card.set<LocalTransform>({initial}).set<WorldTransform>({initial});
+                const auto hit = read(mode + "-arrival-" + label);
+                const auto second = read("");
+                const auto settledCard = read("", 45);
+                renderer.ResetTemporalHistory();
+                const auto fresh = read("");
+                const double error = patch(hit, settledCard), noise = patch(fresh, settledCard);
+                arrival << label << ',' << mode << ',' << before.center.r << ',' << hit.center.r << ','
+                        << second.center.r << ',' << settledCard.center.r << ',' << error << ','
+                        << patch(second, settledCard) << ',' << noise << '\n';
+                if (!test) originalError = error;
+                else if (indexed) Require(settledCard.center.r > before.center.r + 60.0 &&
+                    error < originalError && error < noise + 10.0,
+                    "Stabilized GGX suppressed an incoming reflected light");
+            }
+        }
+        arrival.flush();
+        Require(arrival.good(), "Failed to save arrival test results");
+    }
     std::cout << "PASS controlled material, mask, GGX noise and disocclusion checks" << std::endl;
 }
 
@@ -361,8 +506,14 @@ void CheckGlossyChart(RenderSystem& renderer, SceneManager& scene, const fs::pat
 #include "DdgiCharacterTests.inl"
 #include "DdgiCharacterTiming.inl"
 #include "DdgiCharacterScenes.inl"
+#include "DdgiCornerTests.inl"
+#include "GiLightingTests.inl"
+#include "RtgiTests.inl"
+#include "RtgiMemoryTests.inl"
+#include "RtgiStabilityTests.inl"
+#include "HybridStabilityTests.inl"
 
-enum class SponzaSuite { Reflections, ReflectionChart, Skinned, Contacts, ContactChart, LocalChart, LocalDdgi, CharacterChart, Characters };
+enum class SponzaSuite { Reflections, ReflectionChart, Skinned, Contacts, ContactChart, LocalChart, LocalDdgi, CharacterChart, Characters, GiLighting, Rtgi, RtgiStability, HybridStability, HybridChart };
 
 int CheckSponzaQuality(const fs::path& output, SponzaSuite suite = SponzaSuite::Reflections, bool timings = true) {
     const auto riderFile = fs::absolute("Assets/Models/character.glb").string();
@@ -382,7 +533,7 @@ int CheckSponzaQuality(const fs::path& output, SponzaSuite suite = SponzaSuite::
     renderer.Init();
     ImGui::GetIO().IniFilename = nullptr;
     for (const std::string id : {"main", "pbr-studio", "color-room"}) {
-        if (suite == SponzaSuite::ReflectionChart || suite == SponzaSuite::ContactChart ||
+        if (suite == SponzaSuite::ReflectionChart || suite == SponzaSuite::HybridChart || suite == SponzaSuite::ContactChart ||
             suite == SponzaSuite::LocalChart || suite == SponzaSuite::CharacterChart) break;
         if (id != "main") {
             renderer.ClearSceneTransientResources();
@@ -392,6 +543,10 @@ int CheckSponzaQuality(const fs::path& output, SponzaSuite suite = SponzaSuite::
         }
         const auto document = project.ReadScene(id);
         InstantiateSceneDocument(document, scene, renderer);
+        if (suite == SponzaSuite::RtgiStability) {
+            CheckRtgiStability(renderer,output);
+            break;
+        }
         glm::mat4 camera(1.f);
         bool found = false;
         for (const auto& entity : document.at("entities")) {
@@ -404,7 +559,35 @@ int CheckSponzaQuality(const fs::path& output, SponzaSuite suite = SponzaSuite::
         Require(found, "Missing project camera");
         const bool reflections = state.render.ssrEnabled;
         ConfigureComparison(renderer);
-        if (suite == SponzaSuite::Characters) {
+        if (suite == SponzaSuite::HybridStability) {
+            ConfigureHybridTest(state.render);
+            for (int i = 0; i < 48; ++i) SunTick(renderer, camera);
+            RayQueryTestAccess::EnableCapture(renderer);
+            CheckHybridStability(renderer, output, id, camera);
+            // Keep the authored, perfectly smooth mirror as a control above.
+            // Change only its roughness in memory for a noisy floor.
+            if (id == "color-room") {
+                auto floor = scene.find_entity("Color Room::Floor");
+                Require(IsEntityAlive(floor) && floor.has<MaterialComponent>(), "Missing Color Room floor");
+                auto& material = floor.get_mut<MaterialComponent>().instance;
+                Require(material && material->roughnessFactor == 0.f, "Expected the authored mirror floor");
+                material->roughnessFactor = .24f;
+                floor.modified<MaterialComponent>();
+                for (int i=0; i<12; ++i) SunTick(renderer, camera);
+                CheckHybridStability(renderer, output, "color-floor", camera);
+                floor.get_mut<MaterialComponent>().instance->roughnessFactor = .12f;
+                floor.modified<MaterialComponent>();
+                for (int i=0; i<12; ++i) SunTick(renderer, camera);
+                CheckHybridTransition(renderer, output, camera);
+            }
+        } else if (suite == SponzaSuite::GiLighting || suite == SponzaSuite::Rtgi) {
+            state.render.ssrEnabled = reflections;
+            state.render.rtgi.enabled = false;
+            for (int i = 0; i < 48; ++i) SunTick(renderer, camera);
+            RayQueryTestAccess::EnableCapture(renderer);
+            if (suite == SponzaSuite::Rtgi) CheckRtgi(renderer, output, id);
+            else CheckGiLighting(renderer, output, id);
+        } else if (suite == SponzaSuite::Characters) {
             state.render.ssrEnabled = reflections;
             CheckCharacterSponza(renderer,output,id,camera,riderFile,timings);
         } else if (suite == SponzaSuite::LocalDdgi) {
@@ -433,19 +616,29 @@ int CheckSponzaQuality(const fs::path& output, SponzaSuite suite = SponzaSuite::
     if (suite == SponzaSuite::ContactChart) CheckContactChart(renderer, scene, output);
     if (suite == SponzaSuite::Reflections || suite == SponzaSuite::ReflectionChart)
         CheckGlossyChart(renderer, scene, output);
+    if (suite == SponzaSuite::HybridChart) CheckGlossyChart(renderer, scene, output, true);
     renderer.Shutdown();
     scene.Shutdown();
     return 0;
 }
 
-enum class LiveMode { GgxHybrid, GgxFast, GgxRt, LegacyHybrid, Skinned, Fallback, Contacts, ContactFallback, DdgiOne, DdgiTwo, DdgiFallback };
+enum class LiveMode { GgxHybrid, GgxFast, GgxRt, LegacyHybrid, Skinned, Fallback, Contacts, ContactFallback,
+    DdgiOne, DdgiTwo, DdgiFallback, DdgiCorners, GiOne, GiTwo, GiFallback, RtgiOne, RtgiTwo, RtgiFallback, RtgiMemory,
+    HybridOne, HybridCourt, HybridTwo, HybridFallback };
 
 int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = false,
-                       bool characters = false, bool timings = true, CharacterReplaySettings profile = {}) {
+                       bool characters = false, bool timings = true, CharacterReplaySettings profile = {}, bool orbit = false) {
     const VkExtent2D extent = profile.height==1080 ? VkExtent2D{1920,1080} : VkExtent2D{1280,720};
     const auto project = ProjectDescriptor::Load("Projects/Bikers/Bikers.steerproj");
     const bool ddgi = mode == LiveMode::DdgiOne || mode == LiveMode::DdgiTwo || mode == LiveMode::DdgiFallback;
-    const bool leeds = mode == LiveMode::DdgiTwo;
+    const bool liveRtgi = mode == LiveMode::RtgiOne || mode == LiveMode::RtgiTwo;
+    const bool court = mode == LiveMode::HybridCourt;
+    const bool hybrid = mode == LiveMode::HybridOne || mode == LiveMode::HybridTwo || court;
+    const bool memory = mode == LiveMode::RtgiMemory;
+    const bool rtgi = liveRtgi || mode == LiveMode::RtgiFallback || memory;
+    const bool giLighting = rtgi || mode == LiveMode::GiOne || mode == LiveMode::GiTwo || mode == LiveMode::GiFallback;
+    const bool leeds = mode == LiveMode::DdgiTwo || mode == LiveMode::GiTwo || mode == LiveMode::RtgiTwo ||
+        mode == LiveMode::HybridTwo || memory;
     const std::string level = leeds ? "level2" : "level1";
     auto options = bikers::CreateOptions(project, false, level);
     options.imguiIniPath = (output / "game-layout.ini").string();
@@ -462,8 +655,15 @@ int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = f
     int played = 0, frames = 0, liveSamples = 0;
     const bool contacts = mode == LiveMode::Contacts || mode == LiveMode::ContactFallback;
     RiderReplay replay;
+    RtgiMotion motion;
+    RtgiMemoryTest residency;
     bool complete = false;
     float peakSpeed = 0.f;
+    std::ofstream route;
+    if (orbit) {
+        route.open(output / "orbit.csv");
+        route << "frame,x,y,z,bike_speed,camera_x,camera_y,camera_z,forward_x,forward_y,forward_z\n";
+    }
     std::ofstream live(output / "bikers-live-timings.csv");
     live << "frame,bike_speed,as_ms,ssr_ms,trace_ms,filter_ms,resolve_ms,gi_correction_ms,total_ms,frame_ms,game_frame";
     if (contacts) live << ",contact_ms,lighting_ms,skin_ms";
@@ -477,7 +677,69 @@ int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = f
         if (!frame.runGameplay || !renderer->HasPresentedFrame() || complete) return;
         ++played;
         auto& state = RayQueryTestAccess::State(*renderer);
-        if ((mode == LiveMode::Fallback || mode == LiveMode::ContactFallback || mode == LiveMode::DdgiFallback) && played >= 12) {
+        if (liveRtgi) motion.Record(*renderer, level, played, player);
+        // Record an independent camera sweep on the moving bike. Keep the
+        // normal follow run intact for the slow parallax comparison.
+        if (orbit && played >= 79 && played <= 140) {
+            const float phase = std::min(1.f, (played - 79) / 60.f);
+            state.camera.SetOrbit(player.bikeYaw + glm::radians(-20.f + 44.f * phase), .105f, 4.2f, true);
+            Require(state.camera.RefreshFollowPreview(player), "Hybrid orbit camera unavailable");
+            const auto& c = renderer->GetGameCameraState().camera2world;
+            route << played << ',' << player.position.x << ',' << player.position.y << ',' << player.position.z
+                  << ',' << player.bikeSpeed << ',' << c[3].x << ',' << c[3].y << ',' << c[3].z << ','
+                  << -c[2].x << ',' << -c[2].y << ',' << -c[2].z << '\n';
+        }
+        if ((hybrid || (liveRtgi && guidedRtgi)) && played >= 79 && played < 140) replay.Record(*renderer);
+        if (hybrid && played == 140) {
+            Require(player.isAlive && peakSpeed > 1.f && RayQueryTestAccess::Scene(*renderer).get_entity_count() > 100,
+                "Hybrid test did not run the Bikers game");
+            if (orbit) {
+                route.flush();
+                Require(route.good() && replay.frames.size() == 61, "Incomplete gameplay orbit");
+                const auto a = glm::vec3(replay.frames.front().camera[2]);
+                const auto b = glm::vec3(replay.frames.back().camera[2]);
+                const float angle = glm::degrees(std::acos(std::clamp(glm::dot(a,b),-1.f,1.f)));
+                Require(angle > 25.f, "Bikers orbit did not rotate the gameplay camera");
+                std::cout << "Recorded Hybrid orbit " << angle << " degrees" << std::endl;
+            }
+            const auto camera = renderer->GetGameCameraState().camera2world;
+            CheckHybridStability(*renderer, output, court ? "level1-court" : level, camera, &replay, extent);
+            complete = true;
+            glfwSetWindowShouldClose(renderer->GetGLFWWindow(), GLFW_TRUE);
+            return;
+        }
+        if (memory) residency.Live(*renderer, played, player);
+        if (giLighting && played == 140) {
+            // The same physical bike and follow controller as the reflection replay.
+            // Keep this pose for every solver/lighting combination.
+            Require(player.isAlive && peakSpeed > 1.f && RayQueryTestAccess::Scene(*renderer).get_entity_count() > 100,
+                "Missing live Bikers gameplay");
+            if (liveRtgi) motion.Finish();
+            const auto compare = rtgi ? CheckRtgi : CheckGiLighting;
+            if (memory) residency.Finish(*renderer);
+            else compare(*renderer, output, level, mode == LiveMode::GiFallback || mode == LiveMode::RtgiFallback);
+            if (mode == LiveMode::GiOne || mode == LiveMode::RtgiOne) {
+                const auto wall = glm::inverse(glm::lookAt(glm::vec3(151,4,152), glm::vec3(158.044f,.84f,152), glm::vec3(0,1,0)));
+                state.camera.RequestFree();
+                Require(state.camera.SetFreeTransform(wall), "Missing wall camera");
+                compare(*renderer, output, "corner", false);
+            }
+            if (liveRtgi && guidedRtgi) CheckRtgiReplay(*renderer, output / level, replay);
+            complete = true;
+            glfwSetWindowShouldClose(renderer->GetGLFWWindow(), GLFW_TRUE);
+            return;
+        }
+        if (mode == LiveMode::DdgiCorners) {
+            if (played == 24) {
+                RayQueryTestAccess::EnableCapture(*renderer);
+                CheckDdgiCorners(*renderer, output);
+                complete = true;
+                glfwSetWindowShouldClose(renderer->GetGLFWWindow(), GLFW_TRUE);
+            }
+            return;
+        }
+        if ((mode == LiveMode::Fallback || mode == LiveMode::HybridFallback ||
+             mode == LiveMode::ContactFallback || mode == LiveMode::DdgiFallback) && played >= 12) {
             const auto& rays = state.capabilities.rayQuery;
             const auto& graph = renderer->GetFrameGraph();
             Require(!state.capabilities.rayQueryEnabled && (contacts || state.render.reflections.skinned || characters) &&
@@ -513,10 +775,10 @@ int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = f
             state.camera.SetOrbit(player.bikeYaw + .16f, .085f, 4.2f, true);
             Require(state.camera.RefreshFollowPreview(player), "Missing gameplay follow camera");
         }
-        if (played == 12) {
-            RayQueryTestAccess::EnableCapture(*renderer);
-            // Start rolling the real compound body. The game's own controller,
-            // animation and Jolt simulation drive the following frames.
+        if (played == 12 || (orbit && (played == 76 || played == 98 || played == 120))) {
+            if (played == 12) RayQueryTestAccess::EnableCapture(*renderer);
+            // On the orbit route the initial push can decay before recording.
+            // Keep the same compound body rolling during the camera sweep.
             auto& scene = RayQueryTestAccess::Scene(*renderer);
             auto bike = scene.find_entity("Bike_0");
             Require(IsEntityAlive(bike) && bike.has<CompoundParent>(), "Missing live bike");
@@ -527,7 +789,10 @@ int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = f
         }
         const auto& graph = renderer->GetFrameGraph();
         peakSpeed = std::max(peakSpeed, player.bikeSpeed);
-        if (((played >= 48 && played <= 104) || played >= 128) &&
+        // The optional outdoor route uses the existing course warp once,
+        // well before recording, then retains the gameplay follow controller.
+        if (hybrid && !(court && played == 24)) return;
+        if (!giLighting && ((played >= 48 && played <= 104) || played >= 128) &&
             graph.timingState == FrameGraph::TimingState::Ready) {
             const ReflectionTimings t(graph);
             Require(t.trace > 0 && t.resolve > 0 && (t.ssr > 0) == (mode != LiveMode::GgxRt) &&
@@ -551,7 +816,7 @@ int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = f
             }
             live << '\n';
         }
-        if (played == 24 || played == 60 || played == 104 || played == 140 || played == 188) {
+        if (!giLighting && !hybrid && (played == 24 || played == 60 || played == 104 || played == 140 || played == 188)) {
             Require(state.capabilities.reflections.active && RayQueryTestAccess::Scene(*renderer).get_entity_count() > 100,
                 "Native Bikers did not render its gameplay world");
             RayQueryTestAccess::Read(*renderer, output / ("bikers-live-" + std::to_string(played) + ".png"),extent);
@@ -565,7 +830,7 @@ int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = f
             auto& world = *scene.get_physics_system()->GetJoltSystem();
             auto& bodies = world.GetBodyInterface();
             const JPH::BodyID chassis(scene.find_entity("Bike_0").get<CompoundParent>().bodyID);
-            const auto origin = played == 24 ? JPH::RVec3(218.83f, 91.f, -197.74f)
+            const auto origin = played == 24 && !court ? JPH::RVec3(218.83f, 91.f, -197.74f)
                                              : JPH::RVec3(-63.f, 6.f, -4.f);
             JPH::RRayCast down{origin, JPH::Vec3(0,-12,0)};
             JPH::RayCastResult hit;
@@ -602,7 +867,26 @@ int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = f
     };
     Application game(std::move(options));
     Require(renderer != nullptr, "Bikers renderer was not configured");
+    const bool authoredReflections = RayQueryTestAccess::State(*renderer).render.ssrEnabled;
     ConfigureComparison(*renderer,extent);
+    if (hybrid || mode == LiveMode::HybridFallback) {
+        auto& r = RayQueryTestAccess::State(*renderer).render;
+        ConfigureHybridTest(r);
+        if (!hybrid) r.reflections.skinned = true;
+        game.Run();
+        Require(complete, "Hybrid gameplay capture interrupted");
+        return 0;
+    }
+    if (giLighting) {
+        auto& settings = RayQueryTestAccess::State(*renderer).render;
+        settings.ssrEnabled = authoredReflections;
+        if (liveRtgi) motion.Begin(settings, output / level);
+        else if (memory) residency.Begin(*renderer, output / level, extent);
+        else settings.rtgi.enabled = false;
+        game.Run();
+        Require(complete, "GI lighting gameplay capture was interrupted");
+        return 0;
+    }
     auto& rt = RayQueryTestAccess::State(*renderer).render.reflections;
     rt.mode = mode == LiveMode::GgxRt ? ReflectionMode::RayTraced : ReflectionMode::Hybrid;
     rt.technique = mode == LiveMode::LegacyHybrid ? ReflectionTechnique::Legacy : ReflectionTechnique::Ggx;

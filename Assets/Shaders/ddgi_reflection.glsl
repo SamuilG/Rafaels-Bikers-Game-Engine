@@ -15,12 +15,13 @@ vec3 ddgiReflectionIndirect(vec3 point, vec3 n, vec3 viewDir, vec3 base, vec4 fr
     vec4 sky;
     float coverage;
     vec3 local = gatherIrradiance(point, n, towardEye, true, sky, coverage);
-    vec3 indirect = local * ddgiDiffuse(base, metal, fresnel) * grid.settings.w;
+    vec3 diffuse = ddgiDiffuse(base, metal, fresnel);
+    vec3 indirect = local * diffuse * grid.settings.w;
     if (useSky) {
         float NoV = clamp(dot(n, viewDir), 0.0001, 1.0);
-        vec3 response = base * pbrDiffuseIblWeight(fresnel, metal, roughness, NoV) * ao;
+        vec3 response = base * pbrDiffuseIblWeight(fresnel, metal, roughness, NoV);
         vec3 fallback;
-        indirect += ddgiDiffuseSky(n, sky, coverage, response, 1.0, uDiffuseEnvironment, false, fallback);
+        indirect += ddgiDiffuseSky(n, sky, coverage, diffuse, response, ao, uDiffuseEnvironment, false, fallback);
         indirect += fallback;
     }
     return indirect;

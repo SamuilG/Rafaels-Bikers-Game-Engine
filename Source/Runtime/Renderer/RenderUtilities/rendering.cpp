@@ -2197,7 +2197,7 @@ void record_commands(
 	if (deferred) {
 		aDeferred->Light(aCmdBuff, aSceneUniform, aSceneDescriptors, aOffscreenColor, aBrightColor,
 			aNormalImage, aDepthAttach, aShadowMap.image, colorAtts[0].clearValue.color, aFrameGraph,
-			aGi ? aGi->renderer.RadianceSource() : ImageAndView{});
+			aGi && !aGi->trace ? aGi->renderer.RadianceSource() : ImageAndView{});
 		for (auto& attachment : colorAtts) attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
 		depthAttachmentInfo.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
 		graph.Pass("Forward surfaces (skybox / portals)", "Forward compatibility");
@@ -2246,7 +2246,7 @@ void record_commands(
 	const bool runScreenPass = !aReflections || hybrid;
 	const bool graphSsrDraw = aSceneUniform.renderMode == engine::view_mode::SSR ||
 		(aSceneUniform.renderMode == engine::view_mode::Default && aSsrEnabled && runScreenPass);
-	const bool traceCascades = aGi && aGi->settings.method == engine::ScreenSpaceGiMethod::RadianceCascades;
+	const bool traceCascades = aGi && !aGi->trace && aGi->settings.method == engine::ScreenSpaceGiMethod::RadianceCascades;
 	if ((graphSsrDraw || traceCascades) && aSsrDepthHierarchy) aSsrDepthHierarchy->Record(aCmdBuff, graph);
 	// Trace from the fully lit, non-reflective image. The depth pyramid
 	// remains available to Radiance Cascades before the screen trace.

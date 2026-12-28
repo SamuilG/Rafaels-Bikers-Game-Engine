@@ -1,6 +1,7 @@
 #include "DdgiMaterial.hpp"
 #include "../../Scene/RenderBatch.hpp"
 #include "../../Scene/model_loader/engine_model.hpp"
+#include <glm/gtc/packing.hpp>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -234,7 +235,7 @@ DdgiTexture DownsampleDdgiTexture(const EngineTexture& texture) {
 
 DdgiMaterialData BuildDdgiMaterials(std::span<const RenderBatch* const> batches,
     std::span<const RayQueryGeometry> geometry, const EngineModel& model,
-    std::span<const DdgiTexture> textures, bool sampleEmitters, const DdgiMaterialCache* previous, bool cutouts) {
+    std::span<const DdgiTexture> textures, bool sampleEmitters, const DdgiMaterialCache* previous, bool cutouts, bool guideOnly) {
     DdgiMaterialData out;
     out.materials.reserve(batches.size());
     out.texels = {0, 0}; // Reserved index header. Texture maps always start at a nonzero offset.
@@ -258,7 +259,13 @@ DdgiMaterialData BuildDdgiMaterials(std::span<const RenderBatch* const> batches,
         const auto factors = SurfaceFactors(*batch, source);
         material.baseMetallic = glm::vec4(glm::vec3(factors.baseColorFactor), factors.metallicFactor);
         material.roughness = factors.roughnessFactor;
-        material.emission = glm::vec4(factors.emissiveFactor * factors.properties.emissiveStrength, 0.f);
+        // Pack RGB8 in the unused fourth float. All 24-bit integers are
+        // exact in FP32. This keeps the 48-byte ray record and atlas intact.
+        const auto& p = factors.properties;
+        const float f = (p.ior - 1.f) / (p.ior + 1.f);
+        const auto dielectric = glm::min(p.specularColorFactor * (f * f), glm::vec3(1.f)) * p.specularFactor;
+        material.emission = glm::vec4(factors.emissiveFactor * p.emissiveStrength,
+            float(glm::packUnorm4x8(glm::vec4(dielectric, 0.f))));
         if (batch->meshIndex >= geometry.size()) continue;
         // A disk estimator would illuminate the holes in a cutout. Keep
         // such sources in the ordinary alpha-tested ray-hit estimator.
@@ -305,8 +312,13 @@ DdgiMaterialData BuildDdgiMaterials(std::span<const RenderBatch* const> batches,
         cache->lights = std::move(index);
     }
     const auto& index = *cache->lights;
-    for (std::size_t i = 0; i < slots.size(); ++i)
-        if (index.sampled[i]) out.materials[slots[i]].emission = glm::vec4(0.f);
+    // DDGI substitutes the disk estimator. RTGI only uses disks as direction
+    // proposals and evaluates actual geometry with MIS, including ordinary hits.
+    for (std::size_t i = 0; !guideOnly && i < slots.size(); ++i)
+        if (index.sampled[i]) {
+            auto& e = out.materials[slots[i]].emission;
+            e = glm::vec4(0.f, 0.f, 0.f, e.w);
+        }
 
     out.emitterCount = index.count;
     cache->maps = std::move(out.texels);

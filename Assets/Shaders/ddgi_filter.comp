@@ -32,6 +32,8 @@ void measureDrift(uint lane, vec2 delta) {
 // A wall between two cells must not turn the spatial filter into a light source.
 // Both endpoints must have observed the intervening free space.
 float freeSpace(uint id, vec3 dir, float distance) {
+    if (largeScene() && fineProbe(id) &&
+        any(lessThan(planeMargins(id, dir * distance, levelSpacing(true)), vec3(0)))) return 0.0;
     uvec2 q = uvec2(clamp((octEncode(dir) + 1.0) * 4.0, vec2(0), vec2(7)));
     vec2 m = probes[64u * id + 8u * q.y + q.x].moments;
     float sigma = sqrt(max(0.0, m.y - m.x * m.x));

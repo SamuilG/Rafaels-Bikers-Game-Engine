@@ -9,6 +9,10 @@ namespace engine {
 enum class DdgiSkyMode : std::uint32_t { LegacyIbl, Ddgi };
 enum class DdgiSchedule : std::uint32_t { RoundRobin, LocalPriority };
 
+// Shared selectors for both diffuse backends. These values also select
+// the debug output in the two composite shaders.
+enum class GiDebugView : std::uint32_t { Off, Indirect, Sky, Visibility, Gains };
+
 struct DdgiSettings {
     static constexpr int kMinCount = 2, kMaxCount = 32;
     static constexpr int kMinRays = 32, kMaxRays = 128;
@@ -73,11 +77,15 @@ struct DdgiSettings {
     bool showProbes = false;
     bool showInactive = false;
     bool showLocalUpdates = false;
+    // Set only on the resolved, per-frame copy of the settings.
+    bool unifiedLighting = false;
+    GiDebugView unifiedView = GiDebugView::Off;
 
     bool ShowLocalUpdates() const { return schedule == DdgiSchedule::LocalPriority && showLocalUpdates; }
 
     // Matches the DDGI composite shader's view selector.
     std::uint32_t DebugView() const {
+        if (unifiedLighting) return static_cast<std::uint32_t>(unifiedView);
         if (skyMode == DdgiSkyMode::Ddgi) {
             if (skyOcclusion) return 3u;
             if (skyOnly) return 2u;
@@ -94,6 +102,8 @@ struct DdgiStatus {
     std::uint32_t emitterCount{};
     std::array<float, 3> spacing{}, nearSpacing{};
     std::uint32_t probeCount{}, updated{}, valid{}, rayCount{};
+    // Completed slot, including the last active frames retired during sleep.
+    std::uint32_t retiredRayCount{};
     std::uint32_t nearCount{}, nearValid{}, nearUpdated{}, scrolled{}; // Subset of the totals above.
     // CPU scheduling statistics for this submission. GPU ray counts lag by the frame fence.
     std::uint32_t prioritized{}, localUpdated{}, localPending{}, oldestPending{}, placementChecks{};

@@ -27,6 +27,24 @@ Run it without other GPU work. CSV and analysis output stay under
 `Intermediate/Diagnostics/rendering-performance`. See [Performance](../../Docs/Performance.md)
 for measurement scope and limitations.
 
+## Per-pixel RTGI
+
+Build Release x64 with the shaders, Editor and Demo. Run these suites separately
+on the same GPU. The first compares DDGI, SSGI and classic RTGI. The second
+compares classic and variance-guided RTGI on the same frozen scenes and on
+recorded rider poses from the two playable Bikers levels.
+
+```powershell
+Tests/Rendering/run-ray-reflection-integration-tests.ps1 -Phase111
+Tests/Rendering/run-ray-reflection-integration-tests.ps1 -Phase114
+```
+
+Look under `Intermediate/Diagnostics/rtgi/guided` for `summary-all.csv`,
+`stability-all.csv`, and `ride-all.csv`. The stability report uses 17 adjacent
+pairs from 18 consecutive frames. The last-to-first difference measures drift
+separately. Frame readbacks run outside GPU timing windows. See the
+[RTGI test guide](../../Docs/Rtgi.md) for the high-gain, cold-start and VRAM tests.
+
 `run-deferred-gpu-tests.ps1` compares production Forward and Deferred shader
 outputs in controlled GPU cases, including material and normal packing,
 depth, PBR/IBL/shadows, alpha/dither/clip coverage, HDR and the scene mask.

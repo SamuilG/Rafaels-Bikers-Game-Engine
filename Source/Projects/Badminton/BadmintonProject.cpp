@@ -57,9 +57,10 @@ constexpr Key bindings[] = {
     {"Court.Clear",GLFW_KEY_J}, {"Court.Drop",GLFW_KEY_K}, {"Court.Drive",GLFW_KEY_L},
     {"Court.Smash",GLFW_KEY_SPACE}, {"Court.Assist",GLFW_KEY_H}, {"Court.Restart",GLFW_KEY_ENTER},
     {"Court.Stance",GLFW_KEY_TAB}, {"Court.Trajectory",GLFW_KEY_F8}, {"Court.View",GLFW_KEY_V},
-    {"Court.Level",GLFW_KEY_F2}, {"Racket.Parry",GLFW_KEY_F}, {"Racket.Shove",GLFW_KEY_E},
+    {"Court.Level",GLFW_KEY_F2}, {"Racket.Parry",GLFW_KEY_F}, {"Racket.Cancel",GLFW_KEY_E},
+    {"Racket.Lock",GLFW_KEY_LEFT_CONTROL}, {"Racket.Grip",GLFW_KEY_G}, {"Racket.Finish",GLFW_KEY_X},
     {"Racket.Pause",GLFW_KEY_P}, {"Racket.Up",GLFW_KEY_UP}, {"Racket.Left",GLFW_KEY_LEFT},
-    {"Racket.Right",GLFW_KEY_RIGHT}
+    {"Racket.Right",GLFW_KEY_RIGHT}, {"Racket.Music",GLFW_KEY_M}
 };
 constexpr Key sharedKeys[] = {
     {"MoveForward",GLFW_KEY_UP}, {"StrafeLeft",GLFW_KEY_LEFT}, {"StrafeRight",GLFW_KEY_RIGHT},
@@ -111,6 +112,8 @@ private:
     const bool startOnSecond;
     bool inClash=false;
     racket::Level clash;
+    std::vector<flecs::entity> stands;
+    std::vector<std::pair<flecs::entity,LightComponent>> courtLamps;
     flecs::entity net;
     glm::mat4 netTransform{1.f};
     SceneManager* scene = nullptr;
@@ -152,6 +155,7 @@ private:
     float accumulator = 0;
     float fadeScale = 1;
     CourtCamera camera;
+    hud_detail::ReachMarkers reachMarkers;
     glsl::FocusVolumeParameters volume{};
     float focusFade=0, aimFade=0;
     int shoulderNode=-1, elbowNode=-1;
@@ -173,6 +177,7 @@ private:
 
     void syncActors() {
         guardInput.reset();
+        reachMarkers={};
         solver.reset();
         opponentSolver.reset();
         for (int i=0;i<2;++i) {
@@ -220,13 +225,16 @@ private:
     }
 
     void presentClash(float advance) {
+        input->SetGameplayUsesMiddleMouse(!menu.visible() && !clash.isPaused());
         const auto& m=clash.match();
+        const bool still=advance==0 || (m.stop && m.eventAge>=std::lround(advance*racket::hz));
         for (int i=0;i<2;++i) {
-            const auto& p=m.players[i];
+            const auto& p=m.display(i);
             scene->set_local_transform(roots[i],glm::rotate(glm::translate(glm::mat4(1),p.pos),p.yaw,{0,1,0}));
-            clash.poses[i].present(*actors[i],profiles[i],p,m.players[1-i],advance,advance==0);
+            clash.poses[i].present(*actors[i],profiles[i],p,m.display(1-i),advance,still);
         }
-        game->camera.SetCinematicTransform(clash.camera(advance,viewAspect),CourtCamera::fov);
+        const auto cameraPose=clash.camera(advance,viewAspect);
+        game->camera.SetCinematicTransform(cameraPose,clash.fov());
     }
 
     void presentCourtCamera(float advance,const FocusFrame* frame=nullptr) {
@@ -242,9 +250,48 @@ private:
         syncActors();
     }
 
+    void showStands(bool enabled) {
+        if (enabled && stands.empty()) {
+            // A running singles document can enter the duel without loading
+            // another world. The enclosure never participates in physics.
+            scene->LoadDocumentModel(renderer,"Assets/Models/RacketHall.glb",ModelPhysicsType::Static,-1.f,glm::mat4(1.f));
+            const auto id=scene->ModelImports().back().id;
+            scene->get_world().each([&](flecs::entity e,const ModelPartSource& part) {
+                if (part.instance==id) stands.push_back(e);
+            });
+        }
+        for (auto e:stands) e.set<EntityStatus>({enabled,false});
+        // The venue borrows the singles lights. Keep the authored settings
+        // on entry so even a customized court is restored on the return trip.
+        if (enabled) {
+            scene->get_world().each([&](flecs::entity e,const SceneEntityIdentity& id,LightComponent& lamp) {
+                const auto& n=id.value;
+                if (n!="key" && n!="fill" && n!="rim" && n!="top-Near" && n!="top-Far") return;
+                courtLamps.emplace_back(e,lamp);
+                if (n=="key") {
+                    lamp.intensity=3.25f;
+                    lamp.color={1.f,.91f,.81f};
+                    lamp.shadow.filterRadius=2.55f;
+                } else if (n=="rim") {
+                    lamp.color={.44f,.67f,1.f};
+                    lamp.intensity=1.14f;
+                } else if (n=="fill") lamp.intensity=.29f;
+                else {
+                    lamp.intensity=2.15f;
+                    lamp.color={.83f,.95f,1.f};
+                }
+            });
+        } else {
+            for (auto& [e,lamp]:courtLamps) if (e.is_valid()) e.set<LightComponent>(lamp);
+            courtLamps.clear();
+        }
+    }
+
     void switchLevel() {
         resetVolume();
         inClash=!inClash;
+        showStands(inClash);
+        clash.sound(audio,inClash);
         refreshPad=true;
         pending={};
         accumulator=0;
@@ -261,7 +308,7 @@ private:
             for (int i=0;i<2;++i) {
                 actors[i]->poseModifier=[this,i](SkeletonInstance& rig,const glm::mat4&) {
                     const auto& m=clash.match();
-                    clash.poses[i].modify(rig,m.players[i],m.players[1-i]);
+                    clash.poses[i].modify(rig,m.display(i),m.display(1-i));
                 };
             }
             presentClash(0);
@@ -272,7 +319,28 @@ private:
     }
 
     void UpdatePresentation(float) override {
-        if (!match || inClash) return;
+        if (!match) return;
+        if (inClash) {
+            const auto& m=clash.match();
+            clash.feedback.startFrame(m);
+            for (int i=0;i<2;++i) {
+                const auto& a=*actors[i];
+                const auto& world=roots[i].get<WorldTransform>().matrix;
+                const auto point=[&](const char* name) {
+                    return world*a.globals[a.asset->FindNode(name)];
+                };
+                const auto socket=point("RacketSocket");
+                auto& track=clash.feedback.track[i];
+                track.knee[0]=glm::vec3(point("LeftLowerLeg")[3]);
+                track.knee[1]=glm::vec3(point("RightLowerLeg")[3]);
+                track.foot[0]=glm::vec3(point("LeftFoot")[3]);
+                track.foot[1]=glm::vec3(point("RightFoot")[3]);
+                track.record(m,i,glm::vec3(point("Head")[3]),glm::vec3(point("Chest")[3]),
+                    glm::vec3(socket*glm::vec4(0,.32f,0,1)),glm::vec3(socket*glm::vec4(0,.59f,0,1)));
+            }
+            clash.feedback.finishFrame(m);
+            return;
+        }
         const bool contactFrame=impact[0].visible;
         if (contactFrame && match->hud.gm)
             solver.measure(*actors[0],*match);
@@ -311,6 +379,9 @@ private:
             if (id.value=="Player_B") roots[1]=e;
             if (id.value=="Shuttle") roots[2]=e;
             if (id.value=="Net") net=e;
+        });
+        ecs.each([&](flecs::entity e,const ModelPartSource& part) {
+            if (part.instance=="RacketHall") stands.push_back(e);
         });
         ecs.each([&](const ModelPartSource& source,const AnimatorComponent& animator) {
             if (source.instance=="Player_A") actors[0]=animator.instance;
@@ -374,7 +445,8 @@ private:
                 lens.nearPlane,lens.farPlane)*glm::inverse(lens.camera2world);
             if (inClash) {
                 racket::drawHud(clash.match(),clash.side(),clash.online(),clash.isPaused(),
-                                clash.needsFocus,vp,origin,size);
+                                clash.needsFocus,vp,origin,size,clash.feedback,clash.selected(),
+                                clash.freeView(),clash.showGuide(),clash.gamepad());
                 return;
             }
             hud.viewProjection=vp;
@@ -389,14 +461,14 @@ private:
                 sample.jump=match->contact->jump;
                 sample.pathNext=1;
                 sample.tailCount=0;
-                drawHud(sample,origin,size);
+                drawHud(sample,origin,size,reachMarkers);
             } else if (impact[1].visible) {
                 auto sample=hud;
                 sample.shuttle=offset(1,online->remote().contact->cork,0);
                 sample.pathNext=1;
                 sample.tailCount=0;
-                drawHud(sample,origin,size);
-            } else drawHud(hud,origin,size);
+                drawHud(sample,origin,size,reachMarkers);
+            } else drawHud(hud,origin,size,reachMarkers);
             if (!hud.online && !hud.paused && !hud.focused) racket::drawLevelHint(origin,size);
         },{});
         if (startOnSecond) switchLevel();
@@ -735,11 +807,13 @@ private:
             shuttle*=glm::mat4_cast(glm::rotation(glm::vec3(0,1,0),featherAxis(m,velocity,contact!=nullptr)));
         scene->set_local_transform(roots[2],shuttle);
         cameraAdvance=advance;
+        reachMarkers.advance(m.hud,advance);
         if (!m.hud.focused && !camera.inCloseUp())
             presentCourtCamera(advance);
     }
 
     void Shutdown() override {
+        if (inClash) clash.sound(audio,false);
         if (renderer) resetVolume();
         if (actors[0]) actors[0]->poseModifier={};
         if (actors[1]) actors[1]->poseModifier={};
@@ -770,6 +844,8 @@ private:
         if (game) game->camera.EndCinematic();
         match=nullptr;
         inClash=false;
+        stands.clear();
+        courtLamps.clear();
         clash=racket::Level{};
         online.reset();
         offline.reset();

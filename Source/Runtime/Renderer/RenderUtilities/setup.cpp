@@ -1778,9 +1778,18 @@ bool ShadowLayerHistory::EnsureStorage(VmaAllocator allocator, uint32_t resoluti
 	info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 	VmaAllocationCreateInfo memory{};
 	memory.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+	// A late static shadow cache can be the first allocation that no longer
+	// fits after RT history and skinned data are resident. Try an existing
+	// block, then reserve just this image instead of another entire VMA block.
+	memory.flags = VMA_ALLOCATION_CREATE_NEVER_ALLOCATE_BIT;
 	VkImage image{};
 	VmaAllocation allocation{};
-	if (vmaCreateImage(allocator, &info, &memory, &image, &allocation, nullptr) != VK_SUCCESS) {
+	VkResult result = vmaCreateImage(allocator, &info, &memory, &image, &allocation, nullptr);
+	if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+		memory.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+		result = vmaCreateImage(allocator, &info, &memory, &image, &allocation, nullptr);
+	}
+	if (result != VK_SUCCESS) {
 		// The original single-pass path is always available on low-memory GPUs.
 		allocationFailed = true;
 		return false;

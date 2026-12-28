@@ -294,7 +294,7 @@ struct NearGrid {
         localHeight = heights.bottoms.empty() ? glm::vec2(grid.sceneMin.y, grid.sceneMax.y) : heights.Range();
     }
 
-    void Locate(Parameters& params, const Grid& grid, glm::vec3 eye, float newScale,
+    void Locate(Parameters& params, const Grid& grid, glm::vec3 focus, float newScale,
                   std::uint32_t stride, bool reset, DdgiStatus& status, std::span<const RenderBatch* const> batches) {
         const auto n = params.revision.w;
         const glm::ivec3 dims(grid.counts);
@@ -302,20 +302,23 @@ struct NearGrid {
         status.nearSpacing = {spacing.x, spacing.y, spacing.z};
         const auto halfSpan = (glm::vec3(grid.counts) - 1.f) * 0.5f;
         const auto center = grid.origin + grid.spacing * halfSpan;
-        const glm::vec3 camera(glm::dot(glm::vec2(eye.x, eye.z), grid.axis), eye.y,
-            eye.z * grid.axis.x - eye.x * grid.axis.y);
+        const glm::vec3 anchor(glm::dot(glm::vec2(focus.x, focus.z), grid.axis), focus.y,
+            focus.z * grid.axis.x - focus.x * grid.axis.y);
         const bool rescale = scale != newScale;
         // Avoid repeatedly swapping a slab when hovering near a snap plane.
         const auto snap = [&](float cell, int previous) {
             return !reset && !rescale && std::abs(cell - previous) < 0.6f ? previous : int(std::round(cell));
         };
+        // A city block may span just one coarse cell. Widen the horizontal
+        // crossfade, keeping the central half of a normal grid at full detail.
+        const float blend = grid.large ? std::clamp(0.5f * std::min(halfSpan.x, halfSpan.z), 1.75f, 3.25f) : 1.75f;
         glm::vec3 continuous;
         if (grid.large) {
             // Include the ground and boundary walls in the interior of the
             // blend envelope. A snapped last row must not cut off the floor.
-            const auto inset = glm::max(halfSpan - 1.75f, glm::vec3(0)) * spacing;
+            const auto inset = glm::max(halfSpan - glm::vec3(blend, 1.75f, blend), glm::vec3(0)) * spacing;
             const auto mid = (grid.sceneMin + grid.sceneMax) * 0.5f;
-            const auto target = glm::clamp(camera, glm::min(mid, grid.sceneMin + inset),
+            const auto target = glm::clamp(anchor, glm::min(mid, grid.sceneMin + inset),
                 glm::max(mid, grid.sceneMax - inset));
             continuous = (target - center) / spacing;
             const int x = snap(continuous.x, offset.x), z = snap(continuous.z, offset.z);
@@ -327,7 +330,7 @@ struct NearGrid {
             continuous.y = (height - center.y) / spacing.y;
         } else {
             const auto limit = glm::floor((halfSpan + params.basis.z) * (1.f / newScale - 1.f));
-            continuous = glm::clamp((camera - center) / spacing, -limit, limit);
+            continuous = glm::clamp((anchor - center) / spacing, -limit, limit);
         }
         glm::ivec3 next;
         for (int a = 0; a < 3; ++a) next[a] = snap(continuous[a], offset[a]);
@@ -338,7 +341,7 @@ struct NearGrid {
         params.fine = glm::vec4(center + (glm::vec3(offset) - halfSpan) * spacing, scale);
         params.ring = glm::ivec4(ring, 0);
         params.shift = glm::ivec4(movement, 0);
-        params.blendCenter = glm::vec4(continuous - glm::vec3(offset), 0);
+        params.blendCenter = glm::vec4(continuous - glm::vec3(offset), blend);
 
         if (reset) {
             order.resize(n);
@@ -458,9 +461,12 @@ struct LightingState {
     struct Changes {
         bool source{}, localMotion{}, skyMotion{};
     };
-    Changes Update(const Parameters& params) {
+    Changes Update(const Parameters& params, bool unifiedLighting) {
         auto diffuse = params.environment;
         diffuse.scalesRotation.z = 0.f; // Specular IBL.
+        // Unified sky is wholly probe-traced. Its gain applies at the
+        // receiver, after the radiance cache, even when it is zero.
+        if (unifiedLighting) diffuse.scalesRotation.y = 0.f;
         Changes changed;
         changed.source = count != params.work.w ||
             environment.scalesRotation != diffuse.scalesRotation ||
@@ -575,6 +581,7 @@ struct Convergence {
         if (!next.skinnedOcclusion)
             next.skinnedRadius = next.skinnedResponse = 0.f;
         next.skyOnly = next.skyOcclusion = false;
+        next.unifiedView = GiDebugView::Off;
         next.skyIntensity = 1.f; // Applied only at the receiver.
         next.intensity = 1.f;
         next.viewBias = 0.f;
@@ -769,7 +776,7 @@ struct DdgiRenderer::Impl {
     std::size_t slot{};
     std::uint32_t updateCount{}, resetSequence{};
     bool autoBounds{}, adaptLargeScenes{};
-    bool clear{}, scroll{};
+    bool clear{}, scroll{}, unifiedLighting{};
 };
 
 DdgiRenderer::DdgiRenderer() = default;
@@ -897,13 +904,20 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         // The emitter resolve runs after integration and counter readback.
         // Reuse the ray scratch instead of a separate image and descriptor.
         // Cap the cost of visibility queries on high resolution viewports.
-        const auto step = std::clamp((extent.height + 299u) / 300u, 2u, 6u);
+        // Visibility for small emitters has an independent cost in dense
+        // cities. Scale the receiver lattice with the unified probe budget
+        // (5 / 4 / 3 px at 720p), preserving the fine band at the horizon.
+        const auto rows = settings.unifiedLighting ? std::clamp(budget * 4u / 5u, 144u, 300u) : 300u;
+        const auto step = std::clamp((extent.height + rows - 1u) / rows, 2u, settings.unifiedLighting ? 8u : 6u);
         const auto width = (extent.width + step - 1) / step;
         const auto height = (extent.height + step - 1) / step;
         const VkDeviceSize emitterBytes = status.emitterCount ? VkDeviceSize(width) * height * 16 : 0;
         const VkDeviceSize traceBytes = VkDeviceSize(perProbe) * state.updateCount * 32;
         const auto rayBytes = std::max(traceBytes, emitterBytes);
-        const auto placementBytes = sizeof(Counters) + VkDeviceSize(count) * 16 +
+        // The automatic near grid keeps one uvec2 of plane distances per
+        // cell, between the sky atlas and ray scratch in ddgi_common.glsl.
+        const VkDeviceSize surveyBytes = grid.large ? VkDeviceSize(layerCount) * 8 : 0;
+        const auto placementBytes = sizeof(Counters) + VkDeviceSize(count) * 16 + surveyBytes +
             (skyEnabled ? VkDeviceSize(count) * 64 * 16 + traceBytes / 4 : 0);
         const bool allocate = !state.volume || state.volume->count != count ||
             state.volume->grid.counts != grid.counts || state.volume->rayBytes < rayBytes ||
@@ -942,6 +956,7 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         // Changing modes starts a clean comparison. Dragging either slider must
         // leave the scheduler moving through the entire grid, even at low budgets.
         state.clear = allocate || volume.grid != grid || resetSequence != state.resetSequence ||
+            state.unifiedLighting != settings.unifiedLighting ||
             state.feedback.z != feedback.z || state.feedback.w != feedback.w ||
             (state.feedback.x > 0.f) != (feedback.x > 0.f);
         const bool geometryChange = volume.rigidRevision != rayStats.rigidRevision;
@@ -951,6 +966,7 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
             ++state.statsEpoch;
         }
         state.feedback = feedback;
+        state.unifiedLighting = settings.unifiedLighting;
         state.showLocalUpdates = settings.ShowLocalUpdates();
         state.showProbes = settings.showProbes || state.showLocalUpdates;
         state.showInactive = settings.showInactive;
@@ -996,12 +1012,19 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         params.settings = {std::clamp(settings.hysteresis, 0.f, 0.99f), std::clamp(settings.normalBias, 0.f, 0.5f),
             std::clamp(settings.visibilityPower, 1.f, 6.f), std::clamp(settings.intensity, 0.f, 8.f)};
         params.environment = scene.environment;
+        // A single diffuse gain after sky transport, including the uncovered
+        // fallback. Do not change the camera sky, direct lights or specular IBL.
+        if (settings.unifiedLighting) {
+            params.environment.scalesRotation.y = params.sky.y;
+            params.sky.y = 1.f;
+        }
         params.basis = glm::vec4(grid.axis, settings.autoBounds ? 0.8f : 0.5f, grid.large ? kLocalSpacing : 0.f);
         params.feedback = feedback;
         params.revision = {volume.placementRevision, 0, fixedUpdates, layerCount};
         if (settings.nearField) {
             const auto scale = std::clamp(settings.nearScale, DdgiSettings::kMinNearScale, DdgiSettings::kMaxNearScale);
-            volume.detail.Locate(params, grid, glm::vec3(scene.cameraPos), scale, volume.stride, state.clear, status, rays.batches);
+            const auto focus = grid.large ? inputs.nearFocus : glm::vec3(scene.cameraPos);
+            volume.detail.Locate(params, grid, focus, scale, volume.stride, state.clear, status, rays.batches);
         }
         state.scroll = status.scrolled != 0;
         const auto scheduleStart = std::chrono::steady_clock::now();
@@ -1080,7 +1103,7 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         volume.skySnapshot = inputs.skySnapshot;
         volume.skyClamp = skyClamp;
         volume.skyContribution = skyBlend;
-        const auto lighting = volume.lighting.Update(params);
+        const auto lighting = volume.lighting.Update(params, settings.unifiedLighting);
         const bool skyMotion = lighting.skyMotion || (replaced && !skyCut);
         // A moving headlamp still wakes the scheduler. On a city grid it
         // shouldn't restart global history rejection on every frame.
@@ -1110,6 +1133,7 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
             vmaCopyAllocationToMemory(allocator.allocator, frame.counters.allocation, 0, &result,
                 sizeof(Counters) + frame.measured * sizeof(float)) == VK_SUCCESS) {
             volume.lastStats = result.counters;
+            status.retiredRayCount = result.counters.rays;
             status.statsReady = true;
             if (frame.measured && frame.driftEpoch == convergence.epoch && !convergence.sleeping)
                 convergence.Observe(result, frame.measured, fixedUpdates, frame.walk, layerCount);
@@ -1198,6 +1222,8 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         frame.driftEpoch = convergence.epoch;
         frame.measured = settings.adaptiveUpdates ? state.updateCount : 0;
         params.ring.w = frame.measured ? 1 : 0;
+        // This material model bit is independent of the temporal change flags.
+        if (settings.unifiedLighting) params.revision.y |= 32u;
         Check(vmaCopyMemoryToAllocation(allocator.allocator, &params, frame.parameters.allocation, 0, sizeof(params)),
             "frame upload");
         frame.volume = state.volume;
@@ -1232,17 +1258,12 @@ void DdgiRenderer::RecordProbes(VkCommandBuffer cmd, const glm::mat4& viewProjec
     auto& state = *mImpl;
     const auto& pipes = *state.pipelines;
     const auto& frame = pipes.frames[state.slot];
-    if (state.composite.flags.z) {
-        // At city coordinates, reconstructing a receiver at z ~= 1 can
-        // subtract two terms of several thousand in FP32. A few lost bits
-        // can move the shadow ray behind its own wall as the camera jitters.
-        // Fold the far-plane offset into the inverse before narrowing it.
-        auto inverse = glm::inverse(glm::dmat4(viewProjection));
-        inverse[3] += inverse[2];
-        state.composite.inverseVP = glm::mat4(inverse);
-    } else {
-        state.composite.inverseVP = glm::inverse(viewProjection);
-    }
+    // Reconstruct the same point with or without emitter resolve. At city
+    // coordinates, subtracting two large terms in FP32 can move a receiver
+    // behind its own wall as the camera jitters. Use z - 1 in both shaders.
+    auto inverse = glm::inverse(glm::dmat4(viewProjection));
+    inverse[3] += inverse[2];
+    state.composite.inverseVP = glm::mat4(inverse);
     state.viewProjection = viewProjection;
     if (state.updateCount == 0) return;
     FrameGraphCapture graph(frameGraph);

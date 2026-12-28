@@ -74,12 +74,19 @@ class GamePackaging(unittest.TestCase):
     def test_badminton_includes_direct_play_instructions(self):
         self.descriptor["runtimeModule"] = "badminton"
         self.descriptor["scenes"][1]["id"] = self.args.scene = "main"
+        second_level_assets = ("Models/RacketHall.glb", "Sounds/duel_parry.wav", "Sounds/duel_court.wav")
+        for asset in second_level_assets:
+            path = self.assets / asset
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(b"second level asset")
         export.write_json(self.project, self.descriptor)
         export.package(self.args, self.job)
         folder = Path(self.job.report.call_args.kwargs["exe"]).parent
         self.assertEqual(export.read_json(folder / "Game.json")["runtimeModule"], "badminton")
         instructions = (folder / "README.txt").read_text(encoding="utf-8-sig")
-        for key in ("F10", "IPv4", "TCP 28770", "Enter", "F2", "拍锋", "推拍"):
+        for asset in second_level_assets:
+            self.assertEqual((folder / "Assets" / asset).read_bytes(), b"second level asset")
+        for key in ("F10", "IPv4", "TCP 28770", "Enter", "F2", "拍锋", "推拍", "五局三胜", "右键招架", "抓防"):
             self.assertIn(key, instructions)
 
     def test_no_partial_packages_or_overwrites(self):

@@ -177,6 +177,10 @@ def runtime_assets(selection):
     if selection.runtime_module == "badminton":
         for path in (selection.assets / "Sounds").glob("*.wav"):
             assets["Sounds/" + path.name] = path
+        # A singles-only export can switch to the night court at runtime.
+        hall = selection.assets / "Models/RacketHall.glb"
+        if hall.is_file():
+            assets["Models/RacketHall.glb"] = hall
     if selection.entry["kind"] == "document":
         # The engine also resolves an implicit skybox by scene filename.
         sky = "Skybox/" + Path(selection.entry["path"]).name.removesuffix(".scene.json") + ".png"
@@ -255,10 +259,15 @@ def stage(selection, folder, name):
                  "双方都控制近场橙色球员。房主先发球，J 发长球，K 发短球。\n"
                  "WASD 跑位，J 高远、K 吊球、L 平抽、空格扣杀，H 切换跑位辅助。\n"
                  "\n第二关 · 拍锋\n"
-                 "房主为橙方，加入者为蓝方。每局 75 秒，先赢两局获胜。单机按 P 暂停。\n"
-                 "WASD 移动，鼠标或方向键选左、上、右。对准来袭箭头自动格挡，命中前按 F 招架。\n"
-                 "左键轻击，命中后换向连击。右键重击，E 推拍破防，起手时按 Q 取消重击或推拍。\n"
-                 "Shift 滑步躲推拍。命中得一格，招架得两格，三格后按空格扣杀。扣杀可招架或滑步躲开。\n")
+                 "房主为橙方，加入者为蓝方。每回合 3 分钟，五局三胜。同血量加时，先造成伤害的一方胜。\n"
+                 "H 查看招式和换防示范，单机按 P 暂停，M 开关配乐，V 换肩。\n"
+                 "WASD 移动。Ctrl 或 Tab 切换锁定，解锁后移动鼠标转动视角，按住 Shift 冲刺。\n"
+                 "锁定后用鼠标或方向键选左、上、右，提前对准来招自动格挡。\n"
+                 "左键轻击，右键重击。对准方向，在来招闪白时按右键招架。招架后接轻击反击。\n"
+                 "击中后换向连击。空格加方向闪避，双键齐按横扫，Q 推拍破防，E 取消重击、推击或扣杀。\n"
+                 "中键或 G 抓防，再加方向按同键抛掷。被抓时立刻按同键拆解。\n"
+                 "命中得一格，招架得两格。满三格按 X 扣杀，普通格挡无效。可招架或闪避。\n"
+                 "手柄用左摇杆移动，右摇杆换防，RB 轻击，RT 重击或招架，十字键上查看全部招式。\n")
     (folder / "README.txt").write_text(info, encoding="utf-8-sig")
 
 
