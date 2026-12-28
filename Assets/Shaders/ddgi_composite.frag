@@ -69,17 +69,18 @@ void main() {
         vec4 surface = texelFetch(gMaterial, pixel, 0);
         vec3 diffuse = base.rgb;
         // Layered receivers have already evaluated their diffuse response.
-        vec3 skyResponse = base.rgb;
+        vec3 iblResponse = base.rgb;
+        float ao = surface.r;
         if (surface.r >= 0.0) {
             float metal = texelFetch(emission, pixel, 0).a;
             vec4 fresnel = pbrFresnelTerms(base.rgb, metal, pbrUnpackDielectric(surface.gba));
             diffuse = ddgiDiffuse(base.rgb, metal, fresnel);
             if (traceSky()) {
                 float NoV = clamp(dot(n, normalize(grid.eye.xyz - world)), 0.0001, 1.0);
-                skyResponse *= pbrDiffuseIblWeight(fresnel, metal, normalRoughness.a, NoV) * surface.r;
+                iblResponse *= pbrDiffuseIblWeight(fresnel, metal, normalRoughness.a, NoV);
             }
         } else if (traceSky()) {
-            skyResponse *= normalRoughness.a;
+            ao = normalRoughness.a;
         }
         vec4 sky;
         float coverage;
@@ -94,7 +95,8 @@ void main() {
         indirect = local * diffuse * base.a * grid.settings.w;
         if (traceSky()) {
             vec3 fallback;
-            skyIndirect = ddgiDiffuseSky(n, sky, coverage, skyResponse, base.a, irradianceMap, isolated, fallback);
+            skyIndirect = ddgiDiffuseSky(n, sky, coverage, diffuse, iblResponse, base.a * ao,
+                irradianceMap, isolated, fallback);
             visibility = sky.a * coverage;
             color.rgb += fallback;
         }

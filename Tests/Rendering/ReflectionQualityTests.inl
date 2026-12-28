@@ -361,6 +361,7 @@ void CheckGlossyChart(RenderSystem& renderer, SceneManager& scene, const fs::pat
 #include "DdgiCharacterTests.inl"
 #include "DdgiCharacterTiming.inl"
 #include "DdgiCharacterScenes.inl"
+#include "DdgiCornerTests.inl"
 
 enum class SponzaSuite { Reflections, ReflectionChart, Skinned, Contacts, ContactChart, LocalChart, LocalDdgi, CharacterChart, Characters };
 
@@ -438,7 +439,8 @@ int CheckSponzaQuality(const fs::path& output, SponzaSuite suite = SponzaSuite::
     return 0;
 }
 
-enum class LiveMode { GgxHybrid, GgxFast, GgxRt, LegacyHybrid, Skinned, Fallback, Contacts, ContactFallback, DdgiOne, DdgiTwo, DdgiFallback };
+enum class LiveMode { GgxHybrid, GgxFast, GgxRt, LegacyHybrid, Skinned, Fallback, Contacts, ContactFallback,
+    DdgiOne, DdgiTwo, DdgiFallback, DdgiCorners };
 
 int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = false,
                        bool characters = false, bool timings = true, CharacterReplaySettings profile = {}) {
@@ -477,6 +479,15 @@ int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = f
         if (!frame.runGameplay || !renderer->HasPresentedFrame() || complete) return;
         ++played;
         auto& state = RayQueryTestAccess::State(*renderer);
+        if (mode == LiveMode::DdgiCorners) {
+            if (played == 24) {
+                RayQueryTestAccess::EnableCapture(*renderer);
+                CheckDdgiCorners(*renderer, output);
+                complete = true;
+                glfwSetWindowShouldClose(renderer->GetGLFWWindow(), GLFW_TRUE);
+            }
+            return;
+        }
         if ((mode == LiveMode::Fallback || mode == LiveMode::ContactFallback || mode == LiveMode::DdgiFallback) && played >= 12) {
             const auto& rays = state.capabilities.rayQuery;
             const auto& graph = renderer->GetFrameGraph();

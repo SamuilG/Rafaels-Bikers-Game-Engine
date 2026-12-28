@@ -14,7 +14,7 @@ namespace badminton::racket {
 // resolves both relative to the same host-first pair of fighters.
 class RacketOnline {
 public:
-    using Wire=std::array<std::uint8_t,5>;
+    using Wire=std::array<std::uint8_t,6>;
 
     static Wire encode(const Input& input) {
         Wire out{};
@@ -28,6 +28,7 @@ public:
         pack(0,input.direction.x);
         pack(2,input.direction.y);
         out[4]=std::uint8_t(int(input.action) | (int(input.guard)<<4) | (int(input.rematch)<<6));
+        out[5]=std::uint8_t(int(input.free) | (int(input.sprint)<<1));
         return out;
     }
 
@@ -36,12 +37,14 @@ public:
         const auto guard=Guard((wire[4]>>4)&3);
         const auto action=Move(wire[4]&15);
         // Recoil, stagger and out are simulation results, never player inputs.
-        if (x==65535 || y==65535 || (wire[4]&128) || guard==Guard::Neutral || action>Move::Cancel)
+        if (x==65535 || y==65535 || (wire[4]&128) || wire[5]>3 || guard==Guard::Neutral || action>Move::Cancel)
             return false;
         input.direction={(x-32767)/32767.f,(y-32767)/32767.f};
         input.guard=guard;
         input.action=action;
         input.rematch=(wire[4]&64)!=0;
+        input.free=(wire[5]&1)!=0;
+        input.sprint=(wire[5]&2)!=0;
         return true;
     }
 
@@ -49,7 +52,7 @@ private:
     using Session=engine::net::Lockstep<Wire{}.size()>;
     // Distinct from badminton singles even when sharing its lobby and port.
     // Bump when the wire format or simulation rules change.
-    static constexpr std::uint32_t version=0x52434c01; // RCL v1
+    static constexpr std::uint32_t version=0x52434c02; // RCL v2
     static constexpr float stepTime=1.f/hz;
     const int localSide;
     Match game;

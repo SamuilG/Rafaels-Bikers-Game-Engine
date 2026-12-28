@@ -2168,7 +2168,7 @@ namespace engine {
         if (ImGui::TreeNode(_SL("Advanced DDGI Settings"))) {
             if (ddgi.autoBounds) ImGui::Checkbox(_SL("Adapt to large scenes"), &ddgi.adaptLargeScenes);
             if (automaticNear)
-                ImGui::TextWrapped("%s", _SL("Large scene. A dense near grid follows the camera automatically."));
+                ImGui::TextWrapped("%s", _SL("Large scene. The near grid tracks the player in follow mode and the camera in other views."));
             else
                 ImGui::Checkbox(_SL("Camera-following near grid"), &ddgi.nearField);
             if (automaticNear || ddgi.nearField) {

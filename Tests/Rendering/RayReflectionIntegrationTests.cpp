@@ -762,6 +762,7 @@ int main(int argc, char** argv) try {
     if (args.at(2) == "ddgi-sponza") return CheckSponzaQuality(output, SponzaSuite::LocalDdgi);
     if (args.at(2) == "ddgi-level1") return CheckBikersQuality(output, LiveMode::DdgiOne);
     if (args.at(2) == "ddgi-level2") return CheckBikersQuality(output, LiveMode::DdgiTwo);
+    if (args.at(2) == "ddgi-corners") return CheckBikersQuality(output, LiveMode::DdgiCorners);
     if (args.at(2) == "ddgi-rigid-level1") return CheckBikersQuality(output, LiveMode::DdgiOne, true);
     if (args.at(2) == "ddgi-rigid-level2") return CheckBikersQuality(output, LiveMode::DdgiTwo, true);
     if (args.at(2) == "ddgi-fallback") return CheckBikersQuality(output, LiveMode::DdgiFallback);

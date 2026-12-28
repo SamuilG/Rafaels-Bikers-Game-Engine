@@ -136,6 +136,7 @@ try {
         if ($Scene -in 'all', 'sponza') { $modes += 'phase10-sponza' }
         if ($Scene -in 'all', 'bikers') { $modes += @('phase10-level1', 'phase10-level2', 'phase10-fallback') }
         if ($Scene -in 'level1', 'level2') { $modes += "phase10-$Scene" }
+        if ($FunctionalOnly -and $Scene -in 'all', 'bikers', 'level1') { $modes += 'ddgi-corners' }
     }
     foreach ($mode in $modes) {
         $env:STEER_DISABLE_RAY_QUERY = if ($mode.EndsWith('fallback')) { '1' } else { $null }

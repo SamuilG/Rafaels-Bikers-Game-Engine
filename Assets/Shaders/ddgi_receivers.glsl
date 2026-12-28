@@ -2,10 +2,10 @@
 // refer to pixel centers, so the first pixel is at 0, not 0.5.
 layout(push_constant) uniform Camera { mat4 inverseVP; uvec4 flags; } pc;
 
-// When emitter resolve is active the CPU supplies an inverse for z - 1.
+// The CPU folds the far plane into the inverse for all receivers.
 // Keep the far-plane subtraction exact before doing any interpolation.
 float receiverDepth(float z) {
-    return pc.flags.z != 0u ? z - 1.0 : z;
+    return z - 1.0;
 }
 
 struct ReceiverRows {

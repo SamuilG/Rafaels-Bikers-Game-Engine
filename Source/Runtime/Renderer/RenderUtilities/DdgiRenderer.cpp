@@ -294,7 +294,7 @@ struct NearGrid {
         localHeight = heights.bottoms.empty() ? glm::vec2(grid.sceneMin.y, grid.sceneMax.y) : heights.Range();
     }
 
-    void Locate(Parameters& params, const Grid& grid, glm::vec3 eye, float newScale,
+    void Locate(Parameters& params, const Grid& grid, glm::vec3 focus, float newScale,
                   std::uint32_t stride, bool reset, DdgiStatus& status, std::span<const RenderBatch* const> batches) {
         const auto n = params.revision.w;
         const glm::ivec3 dims(grid.counts);
@@ -302,20 +302,23 @@ struct NearGrid {
         status.nearSpacing = {spacing.x, spacing.y, spacing.z};
         const auto halfSpan = (glm::vec3(grid.counts) - 1.f) * 0.5f;
         const auto center = grid.origin + grid.spacing * halfSpan;
-        const glm::vec3 camera(glm::dot(glm::vec2(eye.x, eye.z), grid.axis), eye.y,
-            eye.z * grid.axis.x - eye.x * grid.axis.y);
+        const glm::vec3 anchor(glm::dot(glm::vec2(focus.x, focus.z), grid.axis), focus.y,
+            focus.z * grid.axis.x - focus.x * grid.axis.y);
         const bool rescale = scale != newScale;
         // Avoid repeatedly swapping a slab when hovering near a snap plane.
         const auto snap = [&](float cell, int previous) {
             return !reset && !rescale && std::abs(cell - previous) < 0.6f ? previous : int(std::round(cell));
         };
+        // A city block may span just one coarse cell. Widen the horizontal
+        // crossfade, keeping the central half of a normal grid at full detail.
+        const float blend = grid.large ? std::clamp(0.5f * std::min(halfSpan.x, halfSpan.z), 1.75f, 3.25f) : 1.75f;
         glm::vec3 continuous;
         if (grid.large) {
             // Include the ground and boundary walls in the interior of the
             // blend envelope. A snapped last row must not cut off the floor.
-            const auto inset = glm::max(halfSpan - 1.75f, glm::vec3(0)) * spacing;
+            const auto inset = glm::max(halfSpan - glm::vec3(blend, 1.75f, blend), glm::vec3(0)) * spacing;
             const auto mid = (grid.sceneMin + grid.sceneMax) * 0.5f;
-            const auto target = glm::clamp(camera, glm::min(mid, grid.sceneMin + inset),
+            const auto target = glm::clamp(anchor, glm::min(mid, grid.sceneMin + inset),
                 glm::max(mid, grid.sceneMax - inset));
             continuous = (target - center) / spacing;
             const int x = snap(continuous.x, offset.x), z = snap(continuous.z, offset.z);
@@ -327,7 +330,7 @@ struct NearGrid {
             continuous.y = (height - center.y) / spacing.y;
         } else {
             const auto limit = glm::floor((halfSpan + params.basis.z) * (1.f / newScale - 1.f));
-            continuous = glm::clamp((camera - center) / spacing, -limit, limit);
+            continuous = glm::clamp((anchor - center) / spacing, -limit, limit);
         }
         glm::ivec3 next;
         for (int a = 0; a < 3; ++a) next[a] = snap(continuous[a], offset[a]);
@@ -338,7 +341,7 @@ struct NearGrid {
         params.fine = glm::vec4(center + (glm::vec3(offset) - halfSpan) * spacing, scale);
         params.ring = glm::ivec4(ring, 0);
         params.shift = glm::ivec4(movement, 0);
-        params.blendCenter = glm::vec4(continuous - glm::vec3(offset), 0);
+        params.blendCenter = glm::vec4(continuous - glm::vec3(offset), blend);
 
         if (reset) {
             order.resize(n);
@@ -903,7 +906,10 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         const VkDeviceSize emitterBytes = status.emitterCount ? VkDeviceSize(width) * height * 16 : 0;
         const VkDeviceSize traceBytes = VkDeviceSize(perProbe) * state.updateCount * 32;
         const auto rayBytes = std::max(traceBytes, emitterBytes);
-        const auto placementBytes = sizeof(Counters) + VkDeviceSize(count) * 16 +
+        // The automatic near grid keeps one uvec2 of plane distances per
+        // cell, between the sky atlas and ray scratch in ddgi_common.glsl.
+        const VkDeviceSize surveyBytes = grid.large ? VkDeviceSize(layerCount) * 8 : 0;
+        const auto placementBytes = sizeof(Counters) + VkDeviceSize(count) * 16 + surveyBytes +
             (skyEnabled ? VkDeviceSize(count) * 64 * 16 + traceBytes / 4 : 0);
         const bool allocate = !state.volume || state.volume->count != count ||
             state.volume->grid.counts != grid.counts || state.volume->rayBytes < rayBytes ||
@@ -1001,7 +1007,8 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         params.revision = {volume.placementRevision, 0, fixedUpdates, layerCount};
         if (settings.nearField) {
             const auto scale = std::clamp(settings.nearScale, DdgiSettings::kMinNearScale, DdgiSettings::kMaxNearScale);
-            volume.detail.Locate(params, grid, glm::vec3(scene.cameraPos), scale, volume.stride, state.clear, status, rays.batches);
+            const auto focus = grid.large ? inputs.nearFocus : glm::vec3(scene.cameraPos);
+            volume.detail.Locate(params, grid, focus, scale, volume.stride, state.clear, status, rays.batches);
         }
         state.scroll = status.scrolled != 0;
         const auto scheduleStart = std::chrono::steady_clock::now();
@@ -1232,17 +1239,12 @@ void DdgiRenderer::RecordProbes(VkCommandBuffer cmd, const glm::mat4& viewProjec
     auto& state = *mImpl;
     const auto& pipes = *state.pipelines;
     const auto& frame = pipes.frames[state.slot];
-    if (state.composite.flags.z) {
-        // At city coordinates, reconstructing a receiver at z ~= 1 can
-        // subtract two terms of several thousand in FP32. A few lost bits
-        // can move the shadow ray behind its own wall as the camera jitters.
-        // Fold the far-plane offset into the inverse before narrowing it.
-        auto inverse = glm::inverse(glm::dmat4(viewProjection));
-        inverse[3] += inverse[2];
-        state.composite.inverseVP = glm::mat4(inverse);
-    } else {
-        state.composite.inverseVP = glm::inverse(viewProjection);
-    }
+    // Reconstruct the same point with or without emitter resolve. At city
+    // coordinates, subtracting two large terms in FP32 can move a receiver
+    // behind its own wall as the camera jitters. Use z - 1 in both shaders.
+    auto inverse = glm::inverse(glm::dmat4(viewProjection));
+    inverse[3] += inverse[2];
+    state.composite.inverseVP = glm::mat4(inverse);
     state.viewProjection = viewProjection;
     if (state.updateCount == 0) return;
     FrameGraphCapture graph(frameGraph);

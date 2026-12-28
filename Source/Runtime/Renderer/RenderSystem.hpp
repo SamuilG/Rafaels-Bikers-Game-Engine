@@ -2144,7 +2144,13 @@ namespace engine {
                         {mBrightImage.image, mBrightImage.view}, mDeferred.Albedo(), mDeferred.EmissiveMetallic(),
                         {mOffscreenImage.image, mOffscreenImage.view},
                         {mSsaoRawImage.image, mSsaoRawImage.view}, mDeferred.Material(),
-                        skyViews.irradiance, skyViews.cube, skyViews.sampler, skyViews.skySnapshot};
+                        skyViews.irradiance, skyViews.cube, skyViews.sampler, skyViews.skySnapshot,
+                        glm::vec3(lightingUniforms.cameraPos)};
+                    // A rider can orbit the camera without moving the bike. Do not
+                    // scroll the light field or move its transition across the track.
+                    if (renderingGameCamera && gameSession && renderCamera.mode == CameraMode::Follow &&
+                        !renderCamera.portalCameraActive)
+                        ddgiInputs.nearFocus = mState->player.State().position;
                 }
                 ddgiActive = mDdgi.Prepare(mWindow, mAllocator, mFrameIndex, mCmdBuffers.size(),
                     requestDdgi && rayQueryActive ? &mRayQueryScene : nullptr, mState->capabilities.rayQuery,

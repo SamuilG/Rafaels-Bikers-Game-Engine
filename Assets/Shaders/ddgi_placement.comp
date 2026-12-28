@@ -37,6 +37,43 @@ float signedDistance(vec3 pos, vec3 dir, vec3 stepSize) {
     return rayQueryGetIntersectionFrontFaceEXT(q, true) ? t : -t;
 }
 
+// A single depth moment blends foreground and background near a wall.
+// Use the existing 26 placement rays to recognize a nearby planar blocker.
+// The axial ray and at least one diagonal in each tangent direction have
+// to agree in signed distance. One stray hit on a prop is not a wall.
+float surveyDistance(int k) {
+    // Invert directionFor's omission of the center of the 3x3x3 stencil.
+    return distances[k < 13 ? k : k - 1];
+}
+
+bool supportsPlane(int k, int stride, float t) {
+    vec2 diagonal = vec2(surveyDistance(k - stride), surveyDistance(k + stride)) * 0.70710678;
+    float tolerance = max(0.002, 0.015 * abs(t));
+    return (diagonal.x * t > 0.0 && abs(diagonal.x - t) <= tolerance) ||
+           (diagonal.y * t > 0.0 && abs(diagonal.y - t) <= tolerance);
+}
+
+uint planeDistance(int k, int a, int b, float stepSize) {
+    float t = surveyDistance(k);
+    if (t == 0.0 || abs(t) > 1.5 * stepSize ||
+        !supportsPlane(k, a, t) || !supportsPlane(k, b, t)) return 0u;
+    // Respect the side of a thin, one-sided floor at a wall joint.
+    // Keep rays that end on a front face, reject the back before the
+    // edge. Account for quantization at both ends of the blend.
+    float allowance = t > 0.0 ? kPlaneFade + 3.0 / kPlaneScale : -1.0 / kPlaneScale;
+    return uint(max(1.0, round((abs(t) / stepSize + allowance) * kPlaneScale)));
+}
+
+uint surveyPlanes(int signStep, vec3 stepSize) {
+    return planeDistance(13 + signStep, 3, 9, stepSize.x) |
+        (planeDistance(13 + 3 * signStep, 1, 9, stepSize.y) << 10u) |
+        (planeDistance(13 + 9 * signStep, 1, 3, stepSize.z) << 20u);
+}
+
+uvec2 surveyPlanes(vec3 stepSize) {
+    return uvec2(surveyPlanes(-1, stepSize), surveyPlanes(1, stepSize));
+}
+
 struct Survey {
     int hits;
     bool inside;
@@ -97,6 +134,8 @@ void main() {
     float spacing = min(stepSize.x, min(stepSize.y, stepSize.z));
     float clearance = spacing * grid.feedback.y;
     bool blocked = false;
+    bool survey = largeScene() && fineProbe(id);
+    uvec2 planes = uvec2(0);
     if (relocate || classify) {
         if (lane < 26u) distances[lane] = signedDistance(anchor, directionFor(lane), stepSize);
         barrier();
@@ -104,6 +143,7 @@ void main() {
             atomicAdd(stats.w, 26u);
             Survey s = inspectCell();
             blocked = s.inside || s.hits == 0;
+            if (survey) planes = surveyPlanes(stepSize);
             if (relocate && (s.inside || s.nearest < clearance)) {
                 // From inside, cross the nearest backface. From outside, move
                 // away from the closest surface. Never leave the owning cell.
@@ -124,8 +164,10 @@ void main() {
             if (lane == 0u) {
                 atomicAdd(stats.w, 26u);
                 Survey s = inspectCell();
-                if (!s.inside && s.hits > 0 && s.nearest >= 0.5 * clearance) blocked = false;
-                else offset = vec3(0);
+                if (!s.inside && s.hits > 0 && s.nearest >= 0.5 * clearance) {
+                    blocked = false;
+                    if (survey) planes = surveyPlanes(stepSize);
+                } else offset = vec3(0);
             }
         }
     }
@@ -141,6 +183,7 @@ void main() {
         if ((fineProbe(id) && old.generation == 0) || dormant != wasDormant || moved(finalOffset - old.offset))
             resetCell = 1u;
         placeProbe(id, finalOffset, dormant ? -revision : revision);
+        if (survey) words[planeIndex(id)] = planes;
     }
     barrier();
     // Moved or reactivated probes cannot feed back radiance from the old location.
