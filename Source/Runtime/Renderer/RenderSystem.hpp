@@ -2678,6 +2678,8 @@ namespace engine {
                 configuration.Add(reflectionState.temporal); configuration.Add(reflectionState.spatial);
                 configuration.Add(reflectionState.historyFrames); configuration.Add(reflectionState.hybridSteps);
                 configuration.Add(reflectionState.mirrorRoughness); configuration.Add(reflectionState.spatialStrength);
+                configuration.Add(reflectionState.stableHistory); configuration.Add(reflectionState.historySigma);
+                configuration.Add(reflectionState.motionResponse); configuration.Add(reflectionState.screenStability);
                 configuration.Add(reflectionState.skinned);
                 configuration.Add(settings.rayAlphaTest);
                 if (reflectionState.skinned || (contactStatus.active && contacts.skinned) ||

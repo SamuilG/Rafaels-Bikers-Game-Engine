@@ -122,6 +122,7 @@ struct RayQueryTestAccess {
                 << stats.blockBytes << ',' << stats.allocationBytes << '\n';
         }
     }
+    static glm::vec2 Jitter(RenderSystem& renderer) { return renderer.mTemporalAa.Jitter(); }
     static int FlightCount(RenderSystem& renderer) { return int(renderer.mPassGraphs.size()); }
     static const FrameGraph& SubmittedGraph(RenderSystem& renderer) {
         return renderer.mPassGraphs.at(renderer.mFrameIndex).value();
@@ -434,7 +435,7 @@ static void CheckIndirectMetal(SceneManager& scene, UserState& state, const glm:
     check("metal-offscreen-hybrid", ReflectionMode::Hybrid, false);
     check("metal-offscreen-rt", ReflectionMode::RayTraced, false);
     for (auto [technique, name] : {std::pair{ReflectionTechnique::Stable, "stable"},
-            {ReflectionTechnique::Ggx, "ggx"}}) {
+            {ReflectionTechnique::Ggx, "ggx"}, {ReflectionTechnique::StabilizedGgx, "stabilized"}}) {
         rt.technique = technique;
         check(std::string(name)+"-metal-offscreen-hybrid", ReflectionMode::Hybrid, false);
         check(std::string(name)+"-metal-offscreen-rt", ReflectionMode::RayTraced, false);
@@ -449,7 +450,8 @@ static void CheckIndirectMetal(SceneManager& scene, UserState& state, const glm:
         rt.mode = mode;
         const std::string label = mode == ReflectionMode::Hybrid ? "black-hybrid" : "black-rt";
         for (auto [technique, suffix] : {std::pair{ReflectionTechnique::Legacy, ""},
-                {ReflectionTechnique::Stable, "-stable"}, {ReflectionTechnique::Ggx, "-ggx"}}) {
+                {ReflectionTechnique::Stable, "-stable"}, {ReflectionTechnique::Ggx, "-ggx"},
+                {ReflectionTechnique::StabilizedGgx, "-stabilized"}}) {
             rt.technique = technique;
             const auto black = capture(label+suffix);
             rt.maxDistance = 1.f;
@@ -627,6 +629,10 @@ static void CheckScene(RenderSystem& renderer, SceneManager& scene, UserState& s
         rt.debug = ReflectionDebug::Rejection;
         Require(MeanDelta(ssr, capture("no-device-ggx")) < .5 && !stats.filterBytes,
             "GGX fallback allocated history or replaced SSR");
+        rt.technique = ReflectionTechnique::StabilizedGgx;
+        rt.debug = ReflectionDebug::Combined;
+        Require(MeanDelta(ssr, capture("no-device-stabilized")) < .5 && !stats.filterBytes,
+            "Stabilized fallback allocated history or replaced SSR");
         Require(MeanDelta(ssr, hybrid) < .5 && MeanDelta(ssr, half) < .5, "Fallback changed the mirror");
         std::cout << "PASS " << id << " SSR fallback" << std::endl;
         return;
@@ -645,8 +651,9 @@ static void CheckScene(RenderSystem& renderer, SceneManager& scene, UserState& s
         "Stale reflected emission after the blue edit");
     Require(glm::length(half.center - full.center) < 12, "Half resolution changed mirror radiance");
 
-    for (auto technique : {ReflectionTechnique::Stable, ReflectionTechnique::Ggx}) {
-        const std::string name = technique == ReflectionTechnique::Stable ? "stable" : "ggx";
+    for (auto technique : {ReflectionTechnique::Stable, ReflectionTechnique::Ggx, ReflectionTechnique::StabilizedGgx}) {
+        const std::string name = technique == ReflectionTechnique::Stable ? "stable" :
+            technique == ReflectionTechnique::Ggx ? "ggx" : "stabilized";
         rt.technique = technique;
         rt.halfResolution = true;
         rt.mode = ReflectionMode::RayTraced;
@@ -782,6 +789,9 @@ int main(int argc, char** argv) try {
     const bool hardware = args.at(2) == "hardware";
     CheckHitMaterials();
     apps::UseRepositoryAssets(args.front());
+    if (args.at(2) == "hybrid-chart") return CheckSponzaQuality(output, SponzaSuite::HybridChart);
+    if (args.at(2) == "hybrid-sponza") return CheckSponzaQuality(output, SponzaSuite::HybridStability);
+    if (args.at(2) == "hybrid-fallback") return CheckBikersQuality(output, LiveMode::HybridFallback);
     if (args.at(2) == "skinned-bikers") return CheckBikersQuality(output, LiveMode::Skinned);
     if (args.at(2) == "skinned-fallback") return CheckBikersQuality(output, LiveMode::Fallback);
     if (args.at(2) == "skinned-sponza") return CheckSponzaQuality(output, SponzaSuite::Skinned);
@@ -806,6 +816,10 @@ int main(int argc, char** argv) try {
     const bool timings = args.size()<4 || args.at(3)!="quick";
     const int fixedHeight = args.size()<4 ? 0 : args.at(3)=="720p" ? 720 : args.at(3)=="1080p" ? 1080 : 0;
     const CharacterReplaySettings profile{fixedHeight, args.size()>4 && args.at(4)=="continuous"};
+    const bool orbit = args.back() == "orbit";
+    if (args.at(2) == "hybrid-level1") return CheckBikersQuality(output, LiveMode::HybridOne, false, false, true, profile, orbit);
+    if (args.at(2) == "hybrid-court") return CheckBikersQuality(output, LiveMode::HybridCourt, false, false, true, profile, orbit);
+    if (args.at(2) == "hybrid-level2") return CheckBikersQuality(output, LiveMode::HybridTwo, false, false, true, profile, orbit);
     if (args.at(2) == "rtgi-memory-level2") return CheckBikersQuality(output, LiveMode::RtgiMemory, false, false, true, profile);
     if (args.at(2) == "phase10-sponza") return CheckSponzaQuality(output,SponzaSuite::Characters,timings);
     if (args.at(2) == "phase10-level1") return CheckBikersQuality(output,LiveMode::DdgiOne,false,true,timings,profile);

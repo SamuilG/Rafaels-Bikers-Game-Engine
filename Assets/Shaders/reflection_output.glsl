@@ -5,7 +5,7 @@ void main() {
     if (pc.trace.z <= 0.0 && pc.mode.y == 0u) return;
     if (!readReceiver(pixel, r)) return;
 #ifdef REFLECTION_QUALITY
-    if (pc.mode.y >= 3u) {
+    if (pc.mode.y >= 3u && pc.mode.y != 7u) {
         correction = diagnostic(pixel);
         return;
     }
@@ -13,10 +13,28 @@ void main() {
     vec3 offset = receiverOffset(pixel, r.depth);
     vec4 screen = screenHit(pixel);
     Estimate ray = Estimate(vec3(0), 0.0, 0.0);
-    if (screen.a < 0.999) ray = gatherRay(pixel, r, offset);
     float screenWeight = screen.a;
+#ifdef REFLECTION_QUALITY
+    float screenMix = 0.0;
+    if (screen.a < 0.999) ray = gatherRay(pixel, r, offset, screen.a, screenMix);
+    if (screenMix > 0.0) {
+        // The filter already includes h * screen + (1-h) * ray. Solve
+        // for the remaining live contribution so SSR is never added twice.
+        // A thin receiver can have no matching half-resolution taps.
+        // Never deduct a share the gathered history could not supply.
+        float h = min(min(ray.coverage, screenWeight), screenMix);
+        screenWeight = (screenWeight - h) / (1.0 - h);
+    }
+#else
+    if (screen.a < 0.999) ray = gatherRay(pixel, r, offset);
+#endif
     float rayWeight = (1.0 - screenWeight) * ray.coverage;
     float coverage = screenWeight + rayWeight;
+    vec3 incoming = screen.rgb * screenWeight + ray.radiance * rayWeight;
+    if (pc.mode.y == 7u) {
+        correction = vec4(incoming, 1.0);
+        return;
+    }
     if (pc.mode.y == 1u) {
         vec3 source = vec3(0.0,0.75,1.0)*screenWeight + vec3(1.0,0.32,0.015)*rayWeight;
         if (uScene.iblEnabled != 0u) source += vec3(0.02,0.08,0.8) * (1.0 - coverage);
@@ -45,7 +63,6 @@ void main() {
     }
     // Both paths replace exactly one copy of the receiver's environment term.
     // A miss leaves the original GGX IBL untouched, even at strength > 1.
-    vec3 incoming = screen.rgb * screenWeight + ray.radiance * rayWeight;
     vec3 environment = vec3(0);
     if (uScene.iblEnabled != 0u)
         environment = pbrSampleSpecularEnvironment(reflect(-V,r.normal), r.roughness)

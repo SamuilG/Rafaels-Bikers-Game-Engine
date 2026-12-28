@@ -150,7 +150,7 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
         reflections->Number("maxRoughness", r.maxRoughness, R::kMinRoughness, R::kMaxRoughness);
         reflections->Number("maxDistance", r.maxDistance, R::kMinDistance, R::kMaxDistance);
         reflections->Number("strength", r.strength, 0.f, R::kMaxStrength);
-        reflections->Choice("technique", r.technique, ReflectionTechnique::Ggx);
+        reflections->Choice("technique", r.technique, ReflectionTechnique::StabilizedGgx);
         reflections->Choice("material", r.material, ReflectionMaterial::Native);
         reflections->Boolean("normalMaps", r.normalMaps);
         reflections->Boolean("alphaTest", r.alphaTest);
@@ -160,6 +160,10 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
         reflections->Number("hybridSteps", r.hybridSteps, R::kMinSteps, R::kMaxSteps);
         reflections->Number("mirrorRoughness", r.mirrorRoughness, 0.f, R::kMaxMirror);
         reflections->Number("spatialStrength", r.spatialStrength, 0.f, 1.f);
+        reflections->Number("stableHistory", r.stableHistory, R::kMinHistory, R::kMaxStableHistory);
+        reflections->Number("historySigma", r.historySigma, R::kMinSigma, R::kMaxSigma);
+        reflections->Number("motionResponse", r.motionResponse, 0.f, 1.f);
+        reflections->Number("screenStability", r.screenStability, 0.f, 1.f);
         reflections->Boolean("skinned", r.skinned);
         reflections->Number("skinnedBudget", r.skinnedBudget, R::kMinSkinTriangles, R::kMaxSkinTriangles);
         reflections->Boolean("refitTlas", r.refitTlas);
@@ -491,6 +495,10 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
         if (reflections.hybridSteps != defaults.hybridSteps) json["hybridSteps"] = reflections.hybridSteps;
         if (reflections.mirrorRoughness != defaults.mirrorRoughness) json["mirrorRoughness"] = reflections.mirrorRoughness;
         if (reflections.spatialStrength != defaults.spatialStrength) json["spatialStrength"] = reflections.spatialStrength;
+        if (reflections.stableHistory != defaults.stableHistory) json["stableHistory"] = reflections.stableHistory;
+        if (reflections.historySigma != defaults.historySigma) json["historySigma"] = reflections.historySigma;
+        if (reflections.motionResponse != defaults.motionResponse) json["motionResponse"] = reflections.motionResponse;
+        if (reflections.screenStability != defaults.screenStability) json["screenStability"] = reflections.screenStability;
         if (reflections.skinned != defaults.skinned) json["skinned"] = reflections.skinned;
         if (reflections.skinnedBudget != defaults.skinnedBudget) json["skinnedBudget"] = reflections.skinnedBudget;
         if (reflections.refitTlas != defaults.refitTlas) json["refitTlas"] = reflections.refitTlas;

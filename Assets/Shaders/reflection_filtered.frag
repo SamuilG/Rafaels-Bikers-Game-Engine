@@ -24,7 +24,7 @@ vec4 diagnostic(ivec2 pixel) {
     if (pc.mode.y == 3u) return vec4(texelFetch(rawHits, cell, 0).rgb, 1.0);
     if (pc.mode.y == 4u) return vec4(resolvedColor(cell).rgb, 1.0);
     if (pc.mode.y == 5u) return vec4(vec3(float(s.age) / pc.filterParams.z), 1.0);
-    if (pc.mode.y == 7u) {
+    if (pc.mode.y == 8u) {
         if (!skinHit(s)) return vec4(0,0,0,1);
         uint speed = skinSpeed(s);
         return vec4(speed == 0u ? vec3(0,1,0) : speed == 1u ? vec3(1,1,0) :
@@ -33,10 +33,12 @@ vec4 diagnostic(ivec2 pixel) {
     return s.age > 1u ? vec4(.02, .65, .06, 1) : vec4(1, .025, .005, 1);
 }
 
-Estimate gatherRay(ivec2 pixel, Receiver r, vec3 offset) {
+Estimate gatherRay(ivec2 pixel, Receiver r, vec3 offset, float screenWeight, out float screenMix) {
+    screenMix = 0.0;
     if (pc.trace.w == 1.0) {
         vec4 value = resolvedColor(pixel);
         float d = hitFraction((texelFetch(geometry, pixel, 0).y >> 2u) & 511u);
+        screenMix = screenWeight * screenHistoryShare(float(guideRoughnessCode(r.roughness)) / 63.0);
         return Estimate(value.rgb / max(value.a, 1e-5), d, value.a);
     }
     // A joint bilateral reconstruction reads metadata once per tap. The
@@ -58,10 +60,17 @@ Estimate gatherRay(ivec2 pixel, Receiver r, vec3 offset) {
         w *= 1.0 - smoothstep(0.045, 0.16, abs(r.roughness - s.rough));
         w *= 1.0 - smoothstep(sigma, 3.0 * sigma, abs(dot(r.normal, sampleOffset(cell, s) - offset)));
         vec4 value = resolvedColor(cell);
+        // A 2x2 cell may trace a different corner than the pixel being
+        // reconstructed. Only debit SSR contributed by the accepted taps.
+        if (screenWeight > 0.0 && (pc.mode.z & 0xff00u) != 0u) {
+            float share = screenHistoryShare(s.rough);
+            if (share > 0.0) screenMix += w * share * screenHit(receiverPixel(cell, int(s.corner))).a;
+        }
         total += w;
         sum += w * value;
         distanceSum += w * value.a * hitFraction(s.range);
     }
+    screenMix /= max(total, 0.05);
     return Estimate(sum.rgb / max(sum.a, 1e-5), distanceSum / max(sum.a, 1e-5), sum.a / max(total, 0.05));
 }
 

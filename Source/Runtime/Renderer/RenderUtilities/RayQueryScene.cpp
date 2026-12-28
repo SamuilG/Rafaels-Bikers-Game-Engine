@@ -332,6 +332,7 @@ struct RayQueryScene::Impl {
     bool layoutChanged{}, materialsChanged{}, maskChanged{}, rigidRefitFailed{};
     std::size_t slot{};
     std::vector<const RenderBatch*> batches, moved;
+    glm::uvec4 movedRigidHits{};
     std::vector<RenderBatch> selected;
     std::vector<glm::mat4> lastBones;
     std::vector<const RenderBatch*> reflected;
@@ -422,6 +423,7 @@ void RayQueryScene::Impl::UpdateInstances(std::span<const RayQueryGeometry> geom
     sequence = changes.sequence;
     geometryRevision = revision;
     moved.clear();
+    movedRigidHits = glm::uvec4(0);
     if (!layoutChanged) {
         for (const auto slot : changes.moved) {
             const auto& batch = candidates[slot];
@@ -436,6 +438,7 @@ void RayQueryScene::Impl::UpdateInstances(std::span<const RayQueryGeometry> geom
             if (std::memcmp(&instances[index].transform, &transform, sizeof(transform))) {
                 instances[index].transform = transform;
                 instanceUpdates.Mark(index, sequence);
+                movedRigidHits[(index >> 5u) & 3u] |= 1u << (index & 31u);
             }
             moved.push_back(&batch);
         }
@@ -816,6 +819,7 @@ RayQueryScene::Inputs RayQueryScene::LightingInputs() const {
         mImpl->moved, mImpl->layoutChanged, mImpl->materialsChanged};
     inputs.cutouts = mImpl->params.cutouts;
     inputs.rigidCutoutsChanged = mImpl->rigidCutoutsChanged;
+    inputs.movedRigidHits = mImpl->movedRigidHits;
     return inputs;
 }
 

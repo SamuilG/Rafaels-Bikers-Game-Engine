@@ -468,6 +468,8 @@ workspace (player and playerName or "EngineWorkspace")
             buildinputs { "Assets/Shaders/reflection_ggx.glsl", "Assets/Shaders/reflection_surface.glsl" }
         filter (advanced_reflections .. " or files:Assets/Shaders/reflection_filter*.frag or files:Assets/Shaders/reflection_spatial.frag")
             buildinputs { "Assets/Shaders/reflection_sample.glsl" }
+        filter "files:Assets/Shaders/reflection_filter.frag or files:Assets/Shaders/reflection_filter_stable.frag"
+            buildinputs { "Assets/Shaders/reflection_reprojection.glsl" }
         filter "files:Assets/Shaders/reflection_resolve.frag or files:Assets/Shaders/reflection_filtered.frag"
             buildinputs { "Assets/Shaders/reflection_output.glsl" }
         filter "files:Assets/Shaders/reflection*ddgi.frag"

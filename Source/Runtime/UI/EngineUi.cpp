@@ -2416,8 +2416,8 @@ namespace engine {
             ImGui::TextWrapped("%s", _SL("Ray-traced reflections active"));
 
         ImGui::PushID("ReflectionSettings");
-        const char* techniques[] = {_SL("Legacy"), _SL("Stable mirror"), _SL("GGX glossy")};
-        static_assert(IM_ARRAYSIZE(techniques) == static_cast<int>(ReflectionTechnique::Ggx) + 1);
+        const char* techniques[] = {_SL("Legacy"), _SL("Stable mirror"), _SL("GGX glossy"), _SL("Stabilized GGX")};
+        static_assert(IM_ARRAYSIZE(techniques) == static_cast<int>(ReflectionTechnique::StabilizedGgx) + 1);
         int technique = static_cast<int>(settings.technique);
         ImGui::TextUnformatted(_SL("RT technique"));
         ImGui::SetNextItemWidth(-FLT_MIN);
@@ -2425,7 +2425,7 @@ namespace engine {
             settings.technique = static_cast<ReflectionTechnique>(technique);
             settings.debug = ReflectionDebug::Off;
         }
-        ImGui::SetItemTooltip("%s", _SL("Stable filters mirror rays over time. GGX also scatters rays on rough surfaces."));
+        ImGui::SetItemTooltip("%s", _SL("Stabilized GGX accumulates noisy reflections over time and reacts to motion."));
         ImGui::Checkbox(_SL("Skinned reflections"), &settings.skinned);
         ImGui::SetItemTooltip("%s", _SL("Trace animated meshes off screen. Adjust the shared triangle budget in Ray Query."));
         ImGui::Checkbox(_SL("Half-resolution RT"), &settings.halfResolution);
@@ -2442,7 +2442,7 @@ namespace engine {
         if (advanced) {
             if (settings.mode == ReflectionMode::Hybrid)
                 numeric_edit::SliderInt(_SL("Hybrid SSR steps"), &settings.hybridSteps, R::kMinSteps, R::kMaxSteps, "%d", clamp);
-            if (settings.technique == ReflectionTechnique::Ggx) {
+            if (settings.Glossy()) {
                 numeric_edit::SliderFloat(_SL("Mirror roughness"), &settings.mirrorRoughness, 0.f, R::kMaxMirror, "%.2f", clamp);
                 ImGui::SetItemTooltip("%s", _SL("Below this roughness the ray follows the exact mirror direction."));
             }
@@ -2470,15 +2470,37 @@ namespace engine {
                 if (settings.spatial)
                     numeric_edit::SliderFloat(_SL("RT filter strength"), &settings.spatialStrength, 0.f, 1.f, "%.2f", clamp);
                 ImGui::Checkbox(_SL("RT temporal filter"), &settings.temporal);
-                if (settings.temporal)
+                if (settings.temporal && !settings.Stabilized())
                     numeric_edit::SliderInt(_SL("RT history frames"), &settings.historyFrames, R::kMinHistory, R::kMaxHistory, "%d", clamp);
+                if (settings.Stabilized()) {
+                    ImGui::BeginDisabled(!settings.temporal);
+                    numeric_edit::SliderInt(_SL("Stable history limit"), &settings.stableHistory, R::kMinHistory, R::kMaxStableHistory, "%d", clamp);
+                    ImGui::SetItemTooltip("%s", _SL("Longer histories smooth stationary glossy reflections. Moving surfaces use shorter histories."));
+                    numeric_edit::SliderFloat(_SL("History clip sigma"), &settings.historySigma, R::kMinSigma, R::kMaxSigma, "%.2f", clamp);
+                    ImGui::SetItemTooltip("%s", _SL("Lower values reject past highlights faster. Higher values reduce flicker."));
+                    numeric_edit::SliderFloat(_SL("RT motion response"), &settings.motionResponse, 0.f, 1.f, "%.2f", clamp);
+                    ImGui::SetItemTooltip("%s", _SL("Increase to shorten trails during motion, at the cost of more noise."));
+                    if (settings.mode == ReflectionMode::Hybrid) {
+                        numeric_edit::SliderFloat(_SL("SSR transition"), &settings.screenStability, 0.f, 1.f, "%.2f", clamp);
+                        ImGui::SetItemTooltip("%s", _SL("Accumulate partial screen hits with ray hits on glossy surfaces. Zero keeps live SSR."));
+                    }
+                    ImGui::EndDisabled();
+                    if (ImGui::Button(_SL("Reset stabilization"))) {
+                        const R defaults;
+                        settings.stableHistory = defaults.stableHistory;
+                        settings.historySigma = defaults.historySigma;
+                        settings.motionResponse = defaults.motionResponse;
+                        settings.screenStability = defaults.screenStability;
+                    }
+                }
                 if (status.active && status.filterBytes)
                     ImGui::TextWrapped(_SL("RT filter %.1f MiB, %u textures"), double(status.filterBytes) / 1048576., status.textureCount);
             }
         }
         ImGui::PopItemWidth();
         const char* views[] = {_SL("Off"), _SL("Reflection source"), _SL("RT hit distance"),
-            _SL("Raw RT"), _SL("Filtered RT"), _SL("RT history length"), _SL("RT history rejection"), _SL("Skinned RT hits")};
+            _SL("Raw RT"), _SL("Filtered RT"), _SL("RT history length"), _SL("RT history rejection"),
+            _SL("Combined hit radiance"), _SL("Skinned RT hits")};
         static_assert(IM_ARRAYSIZE(views) == static_cast<int>(ReflectionDebug::Skinned) + 1);
         const int viewCount = !advanced ? static_cast<int>(ReflectionDebug::Raw)
             : settings.skinned ? IM_ARRAYSIZE(views) : static_cast<int>(ReflectionDebug::Skinned);
@@ -2494,6 +2516,8 @@ namespace engine {
         ImGui::EndDisabled();
         if (status.active && settings.debug == ReflectionDebug::Source)
             ImGui::TextWrapped("%s", _SL("Cyan shows SSR, orange shows RT, blue shows IBL and black marks excluded pixels."));
+        if (status.active && settings.debug == ReflectionDebug::Combined)
+            ImGui::TextWrapped("%s", _SL("Screen and ray hits before material response. Environment misses are black."));
         if (status.active && settings.debug == ReflectionDebug::Skinned)
             ImGui::TextWrapped("%s", _SL("Green shows stationary skinned hits, yellow and red show increasing motion. SSR hits are excluded."));
         if (status.active && settings.debug == ReflectionDebug::HitDistance)

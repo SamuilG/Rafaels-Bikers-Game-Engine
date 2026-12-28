@@ -49,6 +49,7 @@ void CheckPanel(Language language) {
     ImGuiWindow* panel = nullptr;
     ImGuiWindow* body = nullptr;
     float rowHeight = 0.f;
+    bool inReflections = false;
     auto frame = [&](const char* label = nullptr) {
         ImGui::NewFrame();
         rowHeight = ImGui::GetTextLineHeightWithSpacing();
@@ -56,7 +57,8 @@ void CheckPanel(Language language) {
         ImGui::SetNextWindowSize(io.DisplaySize);
         if (label) {
             auto& g = *ImGui::GetCurrentContext();
-            g.NavId = body->GetID(_SL(label));
+            g.NavId = inReflections ? ImHashStr(_SL(label), 0, body->GetID("ReflectionSettings"))
+                                    : body->GetID(_SL(label));
             g.NavWindow = body;
             g.NavLayer = ImGuiNavLayer_Main;
             body->NavRectRel[0] = ImRect(-1, -1, -1, -1);
@@ -231,18 +233,50 @@ void CheckPanel(Language language) {
         r.giLighting.mode == GiLightingMode::Legacy && ResolveGiLighting(r).ddgi == authored.ddgi,
         "RTGI changed Legacy DDGI settings");
 
+    openPage("Lighting");
+    r.path = RenderPath::Deferred;
+    r.ssrEnabled = caps.reflections.active = true;
+    r.reflections = {};
+    inReflections = true;
+    edit("##Technique", 3);
+    auto& reflections = r.reflections;
+    Require(reflections.Stabilized() && reflections.hybridSteps == 64, "Cannot select stabilized Hybrid");
+    edit("Reflection filters");
+    edit("Stable history limit");
+    edit("History clip sigma");
+    edit("RT motion response");
+    edit("SSR transition");
+    Require(reflections.HistoryLimit() < 12 && reflections.historySigma < 1.f &&
+        reflections.motionResponse < .25f && reflections.screenStability < .25f, "Stabilization controls did not respond");
+    const auto tuned = reflections;
+    edit("RT temporal filter");
+    Require(!reflections.temporal, "Temporal switch failed");
+    edit("RT temporal filter");
+    edit("Reflection debug", 7);
+    Require(reflections.debug == ReflectionDebug::Combined, "Missing combined reflection view");
+    edit("##Technique", 2);
+    Require(reflections.technique == ReflectionTechnique::Ggx && reflections.HistoryLimit() == 12 &&
+        reflections.debug == ReflectionDebug::Off, "Original GGX settings or diagnostics changed");
+    edit("##Technique", 3);
+    Require(reflections == tuned, "Lost stabilized options across technique switch");
+    edit("Reset stabilization");
+    auto stabilized = ReflectionSettings{};
+    stabilized.technique = ReflectionTechnique::StabilizedGgx;
+    Require(reflections == stabilized, "Stabilization reset changed unrelated settings");
+    inReflections = caps.reflections.active = false;
+
     // Check a narrow dock with a scrollbar and the extra scene scanner controls.
     io.DisplaySize = {304, 780};
     editor.showEngineUi = editor.isSceneViewportVisible = true;
     r.path = RenderPath::Deferred;
     r.volumetricLighting.enabled = r.ssaoEnabled = r.ssrEnabled = true;
-    r.reflections.mode = ReflectionMode::Ssr;
     for (const auto* page : {"Output", "Lighting", "Post", "Rays", "Gi", "Geometry"}) {
         openPage(page);
         frame();
         frame();
         Require(body->ContentSize.x <= body->InnerRect.GetWidth() + 1.f, page);
     }
+    r.reflections.mode = ReflectionMode::Ssr;
 
     const auto toggle = [&](const char* key) { activate(body->GetID(_SL(key))); };
     r.frustumCullingEnabled = false;

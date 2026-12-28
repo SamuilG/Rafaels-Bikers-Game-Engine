@@ -50,6 +50,9 @@ public:
         std::span<const glm::mat4> bones;
         VkDeviceAddress cutouts{};
         bool rigidCutoutsChanged{};
+        // The low seven instance bits index a conservative motion hint.
+        // Hash collisions can only cause additional history rejection.
+        glm::uvec4 movedRigidHits{};
     };
     Inputs LightingInputs() const;
     Inputs SurfaceInputs() const; // Rigid prefix followed by the admitted animated draws.

@@ -1,5 +1,7 @@
 param(
     [switch] $Quality,
+    [switch] $HybridStability,
+    [switch] $HybridOrbit,
     [switch] $Skinned,
     [switch] $Contacts,
     [switch] $LocalDdgi,
@@ -17,14 +19,19 @@ param(
     [ValidateRange(1, 24)][int] $ColdStarts = 1
 )
 $ErrorActionPreference = 'Stop'
+if ($HybridOrbit) {
+    $HybridStability = $true
+    if ($Scene -eq 'all') { $Scene = 'bikers' }
+    if ($Scene -notin 'bikers','level1','level2') { throw 'Use -HybridOrbit with bikers, level1 or level2.' }
+}
 if ($Phase114) {
     if ($Phase111) { throw 'Choose either -Phase111 or -Phase114.' }
     if (-not $RtgiMemory -and -not $RtgiStability) { $Phase111 = $true }
 }
 if ($FunctionalOnly -and -not $Phase10) { throw 'Use -FunctionalOnly with -Phase10.' }
 if ($Continuous -and -not $FixedResolution) { throw 'Use -Continuous with -FixedResolution.' }
-if ($FixedResolution -and -not $RtgiMemory -and (-not $Phase10 -or $FunctionalOnly -or $Scene -notin 'level1','level2')) {
-    throw 'Use -FixedResolution with -RtgiMemory or with -Phase10 -Scene level1 or level2.'
+if ($FixedResolution -and -not $RtgiMemory -and ((-not $Phase10 -and -not $HybridStability) -or $FunctionalOnly -or $Scene -notin 'level1','level2')) {
+    throw 'Use -FixedResolution with -RtgiMemory or choose level1 or level2 with -Phase10 or -HybridStability.'
 }
 if ($RigidOnly -and (-not $LocalDdgi -or $Scene -notin 'level1','level2')) {
     throw 'Use -RigidOnly with -LocalDdgi -Scene level1 or level2.'
@@ -33,8 +40,8 @@ if ($ColdStarts -gt 1 -and -not $RtgiMemory) { throw 'Use -ColdStarts with -Rtgi
 if ($RtgiMemory -and ($Continuous -or $Quality -or $Skinned -or $Contacts -or $LocalDdgi -or $Phase10 -or $Phase11 -or $Phase111 -or $Scene -notin 'all','level2')) {
     throw 'Use -RtgiMemory independently with -Scene level2.'
 }
-if (-not $Phase10 -and -not $Phase11 -and -not $Phase111 -and -not $RtgiMemory -and -not $LocalDdgi -and $Scene -in 'level1','level2') { throw 'Single Bikers levels require -LocalDdgi, -Phase10, -Phase11, -Phase111 or -RtgiMemory.' }
-if ($Scene -eq 'fallback' -and -not $Phase111) { throw 'Use -Scene fallback with -Phase111.' }
+if (-not $HybridStability -and -not $Phase10 -and -not $Phase11 -and -not $Phase111 -and -not $RtgiMemory -and -not $LocalDdgi -and $Scene -in 'level1','level2') { throw 'Single Bikers levels require -HybridStability, -LocalDdgi, -Phase10, -Phase11, -Phase111 or -RtgiMemory.' }
+if ($Scene -eq 'fallback' -and -not ($Phase111 -or $HybridStability)) { throw 'Use -Scene fallback with -Phase111 or -HybridStability.' }
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/ray-reflection-integration'
 if ($Quality) { $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/reflection-quality' }
@@ -81,6 +88,14 @@ if ($RtgiStability) {
     $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/rtgi-stability'
 }
 if ($Phase114) { $outputDirectory = Join-Path $outputDirectory 'guided' }
+if ($HybridStability) {
+    if ($Quality -or $Skinned -or $Contacts -or $LocalDdgi -or $Phase10 -or $Phase11 -or $Phase111 -or $RtgiMemory -or $RtgiStability -or $Continuous) {
+        throw 'Use -HybridStability independently.'
+    }
+    $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/hybrid-reflections'
+    if ($HybridOrbit) { $outputDirectory = Join-Path $outputDirectory 'orbit' }
+    if ($FixedResolution) { $outputDirectory = Join-Path $outputDirectory $FixedResolution }
+}
 $projectFile = Join-Path $repoRoot 'Intermediate/Projects/Editor.vcxproj'
 if (-not (Test-Path -LiteralPath $projectFile)) { throw 'Generate the Visual Studio projects first.' }
 New-Item -ItemType Directory -Force -Path $outputDirectory | Out-Null
@@ -143,6 +158,15 @@ if ($LASTEXITCODE -ne 0) {
 $previousDisable = $env:STEER_DISABLE_RAY_QUERY
 try {
     $modes = @('hardware', 'fallback')
+    if ($HybridStability) {
+        $modes = @()
+        if ($Scene -in 'all','chart') { $modes += 'hybrid-chart' }
+        if ($Scene -in 'all','sponza') { $modes += 'hybrid-sponza' }
+        if ($Scene -in 'all','bikers') { $modes += @('hybrid-level1','hybrid-level2','hybrid-fallback') }
+        if ($Scene -in 'level1','level2','fallback') { $modes += "hybrid-$Scene" }
+        if ($Scene -in 'all','bikers','level1') { $modes += 'hybrid-court' }
+        if ($HybridOrbit) { $modes = @($modes | Where-Object { $_ -ne 'hybrid-fallback' }) }
+    }
     if ($RtgiStability) { $modes = @('rtgi-stability') }
     if ($Quality) {
         $modes = @()
@@ -201,6 +225,7 @@ try {
         $testArguments = '"' + $output + '" ' + $mode
         if ($FunctionalOnly) { $testArguments += ' quick' }
         if ($FixedResolution) { $testArguments += " $FixedResolution" }
+        if ($HybridOrbit) { $testArguments += ' orbit' }
         if ($Continuous) { $testArguments += ' continuous' }
         if ($Phase114) { $testArguments += ' guided' }
         $process = Start-Process -FilePath $executable -ArgumentList $testArguments `
@@ -209,7 +234,7 @@ try {
         # The seven-lane city replay warms each 30-frame block and can
         # take much longer than a single chart on memory-limited devices.
         $timeoutMs = if ($Phase10 -and -not $FunctionalOnly) { 3600000 }
-                     elseif ($mode -in 'phase11-level2','phase111-level2','rtgi-memory-level2') { 1800000 }
+                     elseif ($HybridStability -or $mode -in 'phase11-level2','phase111-level2','rtgi-memory-level2') { 1800000 }
                      else { 600000 }
         if (-not $process.WaitForExit($timeoutMs)) {
             Stop-Process -InputObject $process -ErrorAction SilentlyContinue
@@ -226,6 +251,76 @@ finally {
 }
 
 # Compare frame totals, never a sum of percentiles for independent passes.
+if ($HybridStability) {
+    # ABBA + BAAB, with 120 frames per technique in each of the four pairs.
+    $hybridRounds = 4
+    $framesPerStage = $hybridRounds * 120
+    # Include only lanes from this invocation. A chart-only run must not read stale captures.
+    $profiles = @{}
+    $summary = foreach ($mode in $modes) {
+        if ($mode -in 'hybrid-chart','hybrid-fallback') { continue }
+        $ids = switch ($mode) {
+            'hybrid-sponza' { 'main','pbr-studio','color-room','color-floor' }
+            'hybrid-court' { 'level1-court' }
+            default { $mode.Substring(7) }
+        }
+        foreach ($id in $ids) {
+            $folder = Join-Path $outputDirectory "$mode/$id"
+            $samples = Import-Csv -LiteralPath (Join-Path $folder 'timings.csv')
+            $static = Import-Csv -LiteralPath (Join-Path $folder 'static.csv')
+            $motion = Import-Csv -LiteralPath (Join-Path $folder 'motion.csv')
+            $settings = Import-Csv -LiteralPath (Join-Path $folder 'settings.csv')
+            $memory = Import-Csv -LiteralPath (Join-Path $folder 'memory.csv')
+            if ($memory.Count -ne 4*$hybridRounds -or $samples.Count -ne 4*$framesPerStage -or
+                $static.Count -ne 5 -or $motion.Count -ne 60 -or $settings.Count -ne 2) {
+                throw "Incomplete Hybrid comparison for $id"
+            }
+            foreach ($technique in 'ggx','stabilized') {
+                $profile = $settings | Where-Object mode -eq $technique | ConvertTo-Json -Compress
+                if (-not $profile -or ($profiles.ContainsKey($technique) -and $profiles[$technique] -ne $profile)) {
+                    throw "Inconsistent $technique profile in $id"
+                }
+                $profiles[$technique] = $profile
+                foreach ($stage in 'static','motion') {
+                    $rows = @($samples | Where-Object { $_.mode -eq $technique -and $_.stage -eq $stage })
+                    if ($rows.Count -ne $framesPerStage) { throw "Incorrect $stage sample count for $id/$technique" }
+                    $result = [ordered]@{ scene=$id; mode=$technique; stage=$stage; frames=$rows.Count }
+                    $heaps = @($memory | Where-Object { $_.mode -eq $technique -and $_.stage -eq $stage })
+                    if ($heaps.Count -ne $hybridRounds) { throw "Missing $stage memory data for $id/$technique" }
+                    foreach ($field in 'filter_bytes','local_allocated','local_reserved') {
+                        $result["max_$field"] = ($heaps | Measure-Object -Property $field -Maximum).Maximum
+                    }
+                    foreach ($field in 'reflection_ms','frame_ms','filter_ms','trace_ms','ssr_ms','as_ms') {
+                        [double[]] $values = $rows | ForEach-Object { [double]$_.$field }
+                        [array]::Sort($values)
+                        $n = $values.Count
+                        $result["median_$field"] = [math]::Round(($values[$n/2-1]+$values[$n/2])/2,5)
+                        $result["p95_$field"] = $values[[math]::Ceiling(.95*$n)-1]
+                    }
+                    foreach ($view in 'lit','combined') {
+                        $data = if ($stage -eq 'static') { $static } else { $motion }
+                        $metric = if ($stage -eq 'static') { 'adjacent_mae' } else { 'mae_rgb8' }
+                        $subset = @($data | Where-Object { $_.mode -eq $technique -and $_.view -eq $view })
+                        if ($subset.Count -ne $(if ($stage -eq 'static') { 1 } else { 15 })) {
+                            throw "Incomplete $stage $view image comparison for $id/$technique"
+                        }
+                        $result["${view}_mae"] = ($subset | Measure-Object -Property $metric -Average).Average
+                        foreach ($threshold in 64,128) {
+                            $field = "flashes${threshold}_per_frame"
+                            $result["${view}_$field"] = if ($stage -eq 'static') { $subset[0].$field } else { $null }
+                        }
+                    }
+                    [pscustomobject]$result
+                }
+            }
+        }
+    }
+    if ($summary) {
+        $summary | Export-Csv -LiteralPath (Join-Path $outputDirectory "hybrid-$Scene-summary.csv") -NoTypeInformation -Encoding utf8
+        $summary | Format-Table scene,mode,stage,median_reflection_ms,p95_reflection_ms,median_frame_ms,lit_mae,combined_mae -AutoSize
+    }
+    return
+}
 if ($RtgiMemory) {
     $heapSummary = foreach ($launch in $launches) {
         $heaps = Import-Csv -LiteralPath (Join-Path $launch 'level2/heaps.csv') | Group-Object heap

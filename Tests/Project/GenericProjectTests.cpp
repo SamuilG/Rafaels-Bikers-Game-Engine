@@ -110,7 +110,11 @@ static void ValidateDocuments() {
     bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["maxDistance"] = 501; }, "accepted high reflection distance");
     bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["strength"] = -0.01; }, "accepted negative reflection strength");
     bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["strength"] = 2.01; }, "accepted excessive reflection strength");
-    bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["technique"] = 3; }, "accepted unknown RT technique");
+    bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["technique"] = 4; }, "accepted unknown RT technique");
+    bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["stableHistory"] = 49; }, "accepted excessive stabilized history");
+    bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["historySigma"] = .49; }, "accepted invalid RT history sigma");
+    bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["motionResponse"] = 1.01; }, "accepted excessive RT motion response");
+    bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["screenStability"] = -.01; }, "accepted negative SSR transition");
     bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["material"] = -1; }, "accepted unknown RT texture quality");
     bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["temporal"] = 1; }, "accepted numeric RT temporal flag");
     bad([](Json& j) { j[kSceneRenderSettings]["reflections"]["historyFrames"] = 33; }, "accepted excessive RT history");
@@ -262,7 +266,7 @@ static void ValidateDocuments() {
     const auto screen = DeserializeRenderSettings({{"reflections", {{"mode", 0}}}});
     Require(screen.reflections.mode == ReflectionMode::Ssr && DeserializeRenderSettings(SerializeRenderSettings(screen)) == screen,
         "Explicit SSR selection was lost");
-    for (int technique : {0, 1, 2}) {
+    for (int technique : {0, 1, 2, 3}) {
         const auto quality = DeserializeRenderSettings({{"reflections", {{"mode", 1}, {"technique", technique},
             {"material", 3}, {"normalMaps", false}, {"alphaTest", true}, {"temporal", false}, {"spatial", false},
             {"historyFrames", 32}, {"hybridSteps", 16}, {"mirrorRoughness", .25f}, {"spatialStrength", .2f}}}});
@@ -282,6 +286,15 @@ static void ValidateDocuments() {
         DeserializeRenderSettings(SerializeRenderSettings(hybrid)) == hybrid,
         "partial reflection settings lost the master switch or restored a transient view");
     for (bool upper : {false, true}) {
+        const auto stable = DeserializeRenderSettings({{"reflections", {{"technique", 3},
+            {"stableHistory", upper ? 48 : 2}, {"historySigma", upper ? 4.0 : 0.5},
+            {"motionResponse", upper ? 1 : 0}, {"screenStability", upper ? 1 : 0}}}});
+        auto inspected = stable;
+        inspected.reflections.debug = ReflectionDebug::Combined;
+        Require(stable.reflections.Stabilized() && stable.reflections.HistoryLimit() == (upper ? 48 : 2) &&
+            stable.reflections.historySigma == (upper ? 4.f : .5f) && stable.reflections.motionResponse == float(upper) &&
+            stable.reflections.screenStability == float(upper) && DeserializeRenderSettings(SerializeRenderSettings(inspected)) == stable,
+            "Stabilized reflection parameters or transient combined view failed round trip");
         const auto rt = DeserializeRenderSettings({{"reflections", {{"mode", 2},
             {"maxRoughness", upper ? 0.8 : 0.05}, {"maxDistance", upper ? 500 : 1}, {"strength", upper ? 2 : 0}}}});
         Require(rt.ssrEnabled && rt.reflections.mode == ReflectionMode::RayTraced &&

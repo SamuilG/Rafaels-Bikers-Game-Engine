@@ -11,6 +11,16 @@ uint reflectionHash(uint v) {
 vec2 reflectionSample(ivec2 cell) {
     uint seed = reflectionHash(uint(cell.x) + 65537u * uint(cell.y));
     vec2 rotation = (vec2(seed & 65535u, seed >> 16u) + 0.5) / 65536.0;
+    if (stabilizedGgx()) {
+        // Scrambled 4x4 strata keep adjacent cells from all sampling the
+        // same side of the lobe. Independent rotations break up tile edges.
+        uvec2 p = uvec2(cell);
+        uvec2 tile = p >> 2u;
+        uint h = reflectionHash((tile.x + 65537u * tile.y) ^ 0x68bc21ebu);
+        vec2 shift = vec2(h & 65535u, h >> 16u) / 65536.0;
+        uvec2 stratum = (p + 2u * p.yx) & 3u;
+        rotation = shift + (vec2(stratum) + rotation) * 0.25;
+    }
     return fract(rotation + float(pc.mode.w & 4095u) * vec2(0.754877666, 0.569840296));
 }
 

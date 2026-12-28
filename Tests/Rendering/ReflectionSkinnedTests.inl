@@ -100,7 +100,8 @@ void CheckSkinnedScene(RenderSystem& renderer, const fs::path& output, const std
         stats.rigidRevision == revision, "Stale reflection or rigid invalidation after bone-only motion");
     setBone(0);
     rt.mode = ReflectionMode::RayTraced;
-    for (auto technique : {ReflectionTechnique::Legacy, ReflectionTechnique::Stable, ReflectionTechnique::Ggx}) {
+    for (auto technique : {ReflectionTechnique::Legacy, ReflectionTechnique::Stable,
+                           ReflectionTechnique::StabilizedGgx, ReflectionTechnique::Ggx}) {
         rt.technique = technique;
         auto result = capture("card-rt-" + std::to_string(int(technique)), 10);
         Require(result.center.r > off.center.r + 60, "RT technique missed the skinned emitter");
@@ -132,6 +133,14 @@ void CheckSkinnedScene(RenderSystem& renderer, const fs::path& output, const std
         << ", stationary neighbor " << int(settled.rgb[side]) << " -> " << int(changed.rgb[side]) << std::endl;
     Require(settled.center.r > 185 && changed.center.r < 110 && changed.rgb[side] > 185,
         "A moving hit reused stale history or reset the whole mirror");
+    rt.technique = ReflectionTechnique::StabilizedGgx;
+    setBone(.1f);
+    const auto stable = capture("stabilized-history-still", rt.HistoryLimit()+4);
+    setBone(0.f);
+    const auto reset = capture("stabilized-history-motion");
+    Require(stable.center.r > 185 && reset.center.r < 110 && reset.rgb[side] > 185,
+        "Stabilized GGX carried a moving limb or reset the whole mirror");
+    rt.technique = ReflectionTechnique::Ggx;
     rt.debug = ReflectionDebug::Off;
     rt.halfResolution = false;
     Require(capture("card-full", 6).center.r > off.center.r + 60, "Full resolution ray missed card");
@@ -214,6 +223,21 @@ void CheckSkinnedScene(RenderSystem& renderer, const fs::path& output, const std
         Require(stats.skinnedInstances == 1 && !stats.skippedSkins, "Removing extra actors left stale draws");
     }
     std::cout << "PASS " << id << " root motion, per-actor history and ray diagnostics" << std::endl;
+    // A level may already request animated contact shadows (Color Room).
+    // SSR drops its own rays but must not evict another TLAS consumer.
+    if (id == "color-room") {
+        render.contactShadows.mode = DirectionalShadowMode::Hybrid;
+        render.contactShadows.skinned = true;
+        rt.mode = ReflectionMode::Ssr;
+        warm(6);
+        Require(state.capabilities.contactShadows.active && stats.skinnedInstances == 1 &&
+            stats.skinnedBytes && !HasPass(graph, "RT reflections trace") && HasPass(graph, "SSR"),
+            "Switching to SSR disrupted shared contact-shadow geometry");
+        std::cout << "PASS SSR retained the independent contact-shadow BLAS" << std::endl;
+    }
+    render.contactShadows = {};
+    render.ddgi.skinnedOcclusion = false;
+    render.rtgi.skinnedOcclusion = false;
     rt.mode = ReflectionMode::Ssr;
     warm(6);
     Require(!stats.skinnedBytes && !stats.skinnedInstances && !HasPass(graph,"Ray Query skinning") &&
