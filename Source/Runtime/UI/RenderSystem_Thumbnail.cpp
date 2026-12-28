@@ -352,7 +352,7 @@ namespace engine {
         for (auto& tex : previewModel.textures) {
             const VkFormat fmt = tex.space == ETextureSpace::srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
             const auto pixels = std::move(tex.pixels);
-            previewTextures.push_back(upload.UploadImageRgba8(pixels.data(),
+            previewTextures.push_back(upload.UploadImage8(pixels.data(),
                 static_cast<std::uint32_t>(tex.width), static_cast<std::uint32_t>(tex.height), fmt));
             previewTextureViews.emplace_back(lut::create_image_view_texture2d(mWindow, previewTextures.back().image, fmt));
         }

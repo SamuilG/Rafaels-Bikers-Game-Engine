@@ -153,6 +153,8 @@ struct World {
     std::shared_ptr<const MeshTable> table;
     std::unique_ptr<Animated> animated;
     Acceleration top;
+    std::uint64_t rigidSequence{};
+    bool rigidRefit{};
     VkBuffer MeshBuffer() const { return animated ? animated->meshes.buffer : table->meshes.buffer; }
 };
 
@@ -195,7 +197,7 @@ BuildJob TriangleJob(const RayQueryGeometry& input, VkDeviceAddress positions) {
     return job;
 }
 
-// Build inputs and scratch live only until the submitting frame's fence signals.
+// Build inputs and scratch are owned by the slot until its fence signals.
 struct Build {
     static constexpr std::size_t kBatchSize = 256;
     static constexpr VkDeviceSize kScratchBudget = 16 * 1024 * 1024;
@@ -327,7 +329,7 @@ struct RayQueryScene::Impl {
     const RenderBatch* source{};
     std::uint64_t sequence{}, geometryRevision{};
     std::span<const EngineMaterial> materials;
-    bool layoutChanged{}, materialsChanged{}, maskChanged{};
+    bool layoutChanged{}, materialsChanged{}, maskChanged{}, rigidRefitFailed{};
     std::size_t slot{};
     std::vector<const RenderBatch*> batches, moved;
     std::vector<RenderBatch> selected;
@@ -554,8 +556,8 @@ void Build::Top(VkDevice device, const lut::Allocator& allocator, World& world,
     data = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR};
     data.data.deviceAddress = base + offset;
     top.range.primitiveCount = static_cast<std::uint32_t>(rigid.size() + actors.size());
-    top.dynamic = world.animated != nullptr;
-    top.allowUpdate = top.dynamic && world.animated->refit;
+    top.dynamic = world.animated != nullptr || world.rigidRefit;
+    top.allowUpdate = world.animated ? world.animated->refit : world.rigidRefit;
     Add(device, allocator, world.top, top);
     if (scratchBytes < maxScratch + alignment || scratchBytes > 4 * (maxScratch + alignment)) {
         scratchBytes = maxScratch + alignment;
@@ -601,6 +603,7 @@ void RayQueryScene::Invalidate() {
         mImpl->maskFailure.clear();
         mImpl->failure.clear();
         mImpl->skinFailure.clear();
+        mImpl->rigidRefitFailed = false;
         mImpl->selected.clear();
         mImpl->lastBones.clear();
     }
@@ -660,7 +663,20 @@ bool RayQueryScene::Prepare(const lut::VulkanWindow& window, const lut::Allocato
         const bool hadSkins = impl.current && impl.current->animated;
         if (skins.draws.empty()) impl.skinFailure.clear();
         const bool trySkin = !skins.draws.empty() && impl.skinFailure.empty();
-        if (!trySkin || !frame.world || !frame.world->animated) frame.build.reset();
+        if (impl.layoutChanged || !skins.refitTlas) impl.rigidRefitFailed = false;
+        const bool refitRigid = skins.refitTlas && !impl.rigidRefitFailed && impl.batches.size() >= kLargeSceneInstances;
+        // Release old upload and scratch allocations as each slot retires
+        // after a scene change, including switches between animated scenes.
+        const bool sameTable = !impl.layoutChanged && frame.build && frame.world && frame.world->table == impl.current->table;
+        const bool reuseAnimated = trySkin && sameTable && frame.world->animated;
+        // Idle frames can share the latest TLAS. Only write in place when
+        // no other flight slot is still traversing this slot's world.
+        const bool reuseRigid = !trySkin && refitRigid && sameTable && frame.world->rigidRefit &&
+            (rigidDirty || impl.maskChanged) &&
+            std::none_of(impl.frames.begin(), impl.frames.end(), [&](const Frame& other) {
+                return &other != &frame && other.world == frame.world;
+            });
+        if (!reuseRigid && !reuseAnimated) frame.build.reset();
         impl.changedPoses = impl.skinCasters = impl.maskedSkinCasters = 0;
         impl.skinChanged = false;
         impl.skinMaterialsChanged = false;
@@ -689,9 +705,31 @@ bool RayQueryScene::Prepare(const lut::VulkanWindow& window, const lut::Allocato
                 impl.selected.clear();
                 impl.lastBones.clear();
                 if (!impl.batches.empty() && (rigidDirty || impl.maskChanged || hadSkins)) {
-                    auto next = std::make_shared<World>();
+                    auto next = reuseRigid ? frame.world : std::make_shared<World>();
                     next->table = table;
-                    build.Top(window.device, allocator, *next, impl.instances);
+                    next->rigidRefit = refitRigid;
+                    // Include edits made during every intervening submission.
+                    const auto pages = impl.instanceUpdates.Since(next->rigidSequence);
+                    const auto rigidJobs = build.jobs.size();
+                    const auto rigidScratch = build.maxScratch;
+                    try {
+                        if (!reuseRigid || pages.size)
+                            build.Top(window.device, allocator, *next, impl.instances, reuseRigid ? &pages : nullptr);
+                    } catch (const std::exception&) {
+                        if (!refitRigid) throw;
+                        // ALLOW_UPDATE can need a larger allocation. Keep pending
+                        // BLAS jobs and retry with the original build-only path.
+                        impl.rigidRefitFailed = true;
+                        build.jobs.resize(rigidJobs);
+                        build.maxScratch = rigidScratch;
+                        build.scratchBytes = build.instanceBytes = build.uploaded = 0;
+                        build.scratch = {};
+                        build.instances = {};
+                        next = std::make_shared<World>();
+                        next->table = table;
+                        build.Top(window.device, allocator, *next, impl.instances);
+                    }
+                    next->rigidSequence = impl.sequence;
                     impl.current = std::move(next);
                 } else frame.build.reset();
             }

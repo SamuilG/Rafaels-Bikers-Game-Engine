@@ -77,11 +77,22 @@ page runs cause a full upload. Both transforms and caster flags participate.
 **TLAS upload** shows the bytes written this frame alongside the full
 instance table size. The counter excludes vertex skinning and AS storage.
 
-At 16,384 instances or more, the [animated TLAS](../Source/Runtime/Renderer/RenderUtilities/RayQueryScene.cpp)
-gets a dedicated device-preferred allocation per active frame slot. This
-separates the storage repeatedly accessed by refits from other scene data.
-The instance inputs still use mapped memory. Rigid-only TLAS allocations
-keep their original policy.
+At 16,384 rigid instances or more, **Refit TLAS** also enables page tracking
+and in-place updates for [rigid-only worlds](../Source/Runtime/Renderer/RenderUtilities/RayQueryScene.cpp).
+A slot must have completed its fence, own its TLAS exclusively and retain
+the same mesh table. A change in instance layout (e.g. collecting an item)
+requires a new build in each active slot. Static frames can share the last
+world without uploading or submitting a job. Disabling refit or failing to
+allocate the updatable TLAS falls back to a full build for moving objects.
+Smaller rigid-only worlds keep the previous policy.
+
+Large animated TLAS and large updatable rigid TLAS get dedicated
+device-preferred storage. The instance inputs still use mapped memory.
+The material uploader also [packs redundant channels](../Source/Runtime/Rhi/TexturePacking.hpp)
+into R8 or RG8 when sampling, filtering and mip generation are supported.
+It checks every source pixel, preserves dimensions and color space, and
+reconstructs repeated or zero/one channels with an image-view swizzle.
+CPU alpha and probe maps are captured before packing.
 
 When the rigid list reaches 16,384 instances, newly built rigid BLAS use
 the [Vulkan low-memory build hint](https://docs.vulkan.org/refpages/latest/refpages/source/VkBuildAccelerationStructureFlagBitsKHR.html)

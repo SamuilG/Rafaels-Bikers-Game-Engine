@@ -10,18 +10,24 @@ param(
     [switch] $Continuous,
     [ValidateSet('720p','1080p')][string] $FixedResolution,
     [switch] $RigidOnly,
-    [ValidateSet('all', 'sponza', 'bikers', 'chart', 'level1', 'level2', 'fallback')][string] $Scene = 'all'
+    [ValidateSet('all', 'sponza', 'bikers', 'chart', 'level1', 'level2', 'fallback')][string] $Scene = 'all',
+    [switch] $RtgiMemory,
+    [ValidateRange(1, 24)][int] $ColdStarts = 1
 )
 $ErrorActionPreference = 'Stop'
 if ($FunctionalOnly -and -not $Phase10) { throw 'Use -FunctionalOnly with -Phase10.' }
 if ($Continuous -and -not $FixedResolution) { throw 'Use -Continuous with -FixedResolution.' }
-if ($FixedResolution -and (-not $Phase10 -or $FunctionalOnly -or $Scene -notin 'level1','level2')) {
-    throw 'Use -FixedResolution with -Phase10 -Scene level1 or level2 for a separate timing run.'
+if ($FixedResolution -and -not $RtgiMemory -and (-not $Phase10 -or $FunctionalOnly -or $Scene -notin 'level1','level2')) {
+    throw 'Use -FixedResolution with -RtgiMemory or with -Phase10 -Scene level1 or level2.'
 }
 if ($RigidOnly -and (-not $LocalDdgi -or $Scene -notin 'level1','level2')) {
     throw 'Use -RigidOnly with -LocalDdgi -Scene level1 or level2.'
 }
-if (-not $Phase10 -and -not $Phase11 -and -not $Phase111 -and -not $LocalDdgi -and $Scene -in 'level1','level2') { throw 'Single Bikers levels require -LocalDdgi, -Phase10, -Phase11 or -Phase111.' }
+if ($ColdStarts -gt 1 -and -not $RtgiMemory) { throw 'Use -ColdStarts with -RtgiMemory.' }
+if ($RtgiMemory -and ($Continuous -or $Quality -or $Skinned -or $Contacts -or $LocalDdgi -or $Phase10 -or $Phase11 -or $Phase111 -or $Scene -notin 'all','level2')) {
+    throw 'Use -RtgiMemory independently with -Scene level2.'
+}
+if (-not $Phase10 -and -not $Phase11 -and -not $Phase111 -and -not $RtgiMemory -and -not $LocalDdgi -and $Scene -in 'level1','level2') { throw 'Single Bikers levels require -LocalDdgi, -Phase10, -Phase11, -Phase111 or -RtgiMemory.' }
 if ($Scene -eq 'fallback' -and -not $Phase111) { throw 'Use -Scene fallback with -Phase111.' }
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/ray-reflection-integration'
@@ -57,6 +63,10 @@ if ($Phase111) {
         throw 'Use -Phase111 independently with all, sponza, bikers, level1, level2 or fallback.'
     }
     $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/rtgi'
+}
+if ($RtgiMemory) {
+    $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/rtgi-memory'
+    if ($FixedResolution) { $outputDirectory = Join-Path $outputDirectory $FixedResolution }
 }
 $projectFile = Join-Path $repoRoot 'Intermediate/Projects/Editor.vcxproj'
 if (-not (Test-Path -LiteralPath $projectFile)) { throw 'Generate the Visual Studio projects first.' }
@@ -160,9 +170,17 @@ try {
         if ($Scene -in 'all','bikers') { $modes += @("$prefix-level1","$prefix-level2","$prefix-fallback") }
         if ($Scene -in 'level1','level2','fallback') { $modes += "$prefix-$Scene" }
     }
+    if ($RtgiMemory) {
+        $modes = @('rtgi-memory-level2') * $ColdStarts
+        $launches = @()
+    }
     foreach ($mode in $modes) {
         $env:STEER_DISABLE_RAY_QUERY = if ($mode.EndsWith('fallback')) { '1' } else { $null }
         $output = Join-Path $outputDirectory $mode
+        if ($RtgiMemory) {
+            $output = Join-Path $outputDirectory ('run-{0:D2}' -f ($launches.Count + 1))
+            $launches += $output
+        }
         New-Item -ItemType Directory -Force -Path $output | Out-Null
         $stdout = Join-Path $output 'results.txt'
         $stderr = Join-Path $output 'errors.txt'
@@ -176,7 +194,7 @@ try {
         # The seven-lane city replay warms each 30-frame block and can
         # take much longer than a single chart on memory-limited devices.
         $timeoutMs = if ($Phase10 -and -not $FunctionalOnly) { 3600000 }
-                     elseif ($mode -in 'phase11-level2','phase111-level2') { 1800000 }
+                     elseif ($mode -in 'phase11-level2','phase111-level2','rtgi-memory-level2') { 1800000 }
                      else { 600000 }
         if (-not $process.WaitForExit($timeoutMs)) {
             Stop-Process -InputObject $process -ErrorAction SilentlyContinue
@@ -193,6 +211,62 @@ finally {
 }
 
 # Compare frame totals, never a sum of percentiles for independent passes.
+if ($RtgiMemory) {
+    $heapSummary = foreach ($launch in $launches) {
+        $heaps = Import-Csv -LiteralPath (Join-Path $launch 'level2/heaps.csv') | Group-Object heap
+        foreach ($heap in $heaps) {
+            $rows = $heap.Group
+            $stats = [ordered]@{ launch = Split-Path -Leaf $launch; heap = $heap.Name; device_local = $rows[0].device_local }
+            foreach ($key in 'block_bytes','allocation_bytes','allocation_count') {
+                $stats["peak_$key"] = ($rows | Measure-Object -Property $key -Maximum).Maximum
+            }
+            if ($rows[0].driver_budget_bytes) {
+                $stats['peak_driver_usage_bytes'] = ($rows | Measure-Object -Property driver_usage_bytes -Maximum).Maximum
+                $headroom = $rows | ForEach-Object { [long]$_.driver_budget_bytes - [long]$_.driver_usage_bytes }
+                $stats['min_headroom_bytes'] = ($headroom | Measure-Object -Minimum).Minimum
+                if ($stats.min_headroom_bytes -lt 0) { Write-Warning "$launch heap $($heap.Name) exceeded its driver budget." }
+            }
+            [pscustomobject] $stats
+        }
+    }
+    $heapSummary | Export-Csv -LiteralPath (Join-Path $outputDirectory 'heaps-summary.csv') -NoTypeInformation -Encoding utf8
+    $summary = foreach ($launch in $launches) {
+        $folder = Join-Path $launch 'level2'
+        $motion = @(Import-Csv -LiteralPath (Join-Path $folder 'motion.csv'))
+        $still = @(Import-Csv -LiteralPath (Join-Path $folder 'frames.csv'))
+        if ($motion.Count -ne 100 -or $still.Count -ne 80) { throw "Incomplete RTGI timings in $folder" }
+        # Preserve the Phase 11.1 window and report the later motion independently.
+        foreach ($window in 'live40-99','live110-139','still') {
+            $samples = switch ($window) {
+                'live40-99' { $motion[0..59] }
+                'live110-139' { $motion[70..99] }
+                'still' { $still }
+            }
+            $stats = [ordered]@{ launch = Split-Path -Leaf $launch; window = $window; frames = $samples.Count }
+            foreach ($key in 'frame_ms','rtgi_ms','as_ms','tlas_ms','blas_ms','skin_blas_ms','skinning_ms','tlas_upload_bytes') {
+                [double[]] $values = $samples.$key
+                [Array]::Sort($values)
+                $mid = $values.Length / 2
+                $stats[$key] = ($values[$mid-1] + $values[$mid]) / 2
+                $stats["p95_$key"] = $values[[math]::Ceiling($values.Length * 0.95) - 1]
+                $stats["max_$key"] = $values[-1]
+            }
+            # Build counters are cumulative across submissions. Compare endpoints.
+            foreach ($key in 'tlas_builds','tlas_updates','blas_builds','blas_updates','as_bytes') {
+                $stats["delta_$key"] = [long]$samples[-1].$key - [long]$samples[0].$key
+            }
+            if ($window -eq 'still' -and ($stats.max_tlas_ms -or $stats.max_tlas_upload_bytes)) {
+                throw "Unexpected TLAS activity with a stationary scene in $folder"
+            }
+            if ($window -ne 'still' -and $stats.delta_tlas_builds -gt $stats.delta_tlas_updates) {
+                Write-Warning "Frequent TLAS rebuilds in $folder ($window). Inspect instance layout changes and refit support."
+            }
+            [pscustomobject] $stats
+        }
+    }
+    $summary | Export-Csv -LiteralPath (Join-Path $outputDirectory 'summary.csv') -NoTypeInformation -Encoding utf8
+    $summary | Format-Table launch,window,frame_ms,p95_frame_ms,tlas_ms,p95_tlas_ms,max_tlas_ms,delta_tlas_builds
+}
 if ($Phase11 -or $Phase111) {
     $cases = @{
         "$prefix-sponza" = @('main', 'pbr-studio', 'color-room')

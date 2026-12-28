@@ -980,7 +980,16 @@ void TestRenderSettingsPanel() {
     frame(); frame();
     auto* panel = ImGui::FindWindowByName("Render Settings###RenderSettings");
     Require(panel && panel->Active, "Render Settings did not open");
-    const auto control = [&](const char* name) { activate(panel->GetID(name)); };
+    ImGuiWindow* body = nullptr;
+    const auto openPage = [&](const std::string& name) {
+        activate(panel->GetID(("###Render" + name).c_str()));
+        const auto id = panel->GetID(("##Render" + name + "Body").c_str());
+        body = nullptr;
+        for (auto* child : panel->DC.ChildWindows)
+            if (child->ChildId == id && child->Active && !child->SkipItems) body = child;
+        Require(body != nullptr, "Render Settings could not open page " + name);
+    };
+    const auto control = [&](const char* name) { activate(body->GetID(name)); };
     const auto method = [&](const char* name) {
         control("##GiMethod");
         const auto& popups = context->OpenPopupStack;
@@ -988,14 +997,17 @@ void TestRenderSettingsPanel() {
         activate(popups.back().Window->GetID(name));
     };
 
+    openPage("Gi");
     control("Enable GI");
     Require(!render.giEnabled && render.ssgi.enabled && render.ddgi.enabled && !UsesScreenSpaceGi(render),
         "Disabling GI lost its DDGI and SSGI fallback settings or left screen-space GI running");
     control("Environment / IBL");
     control("Image-based Lighting (IBL)");
     Require(!render.iblEnabled && !render.giEnabled, "IBL must remain editable when GI is disabled");
+    openPage("Output");
+    openPage("Gi");
     control("Enable GI");
-    Require(render.giEnabled && render.ddgi.enabled && render.ssgi.enabled,
+    Require(render.giEnabled && render.ddgi.enabled && render.ssgi.enabled && !render.iblEnabled,
         "Re-enabling GI did not resume the saved DDGI and SSGI fallback settings");
 
     const auto screenMethod = [&](const char* label, ScreenSpaceGiMethod expected) {
@@ -1025,23 +1037,27 @@ void TestRenderSettingsPanel() {
     const auto originalShadows = render.contactShadows;
     control("Skinned indirect occlusion");
     control("Character bounce and sky");
+    openPage("Rays");
     control("Shared RT alpha test");
     Require(render.ddgi.skinnedOcclusion && render.ddgi.skinnedBounce && render.rayAlphaTest &&
         render.reflections == originalRays && render.contactShadows == originalShadows,
         "DDGI skin or shared cutout checkbox changed another ray path");
     render.ddgi.skinnedRadius = 3.f;
     render.ddgi.skinnedResponse = .25f;
+    openPage("Gi");
     control("Reset pose tuning");
     Require(render.ddgi.skinnedRadius == DdgiSettings{}.skinnedRadius &&
         render.ddgi.skinnedResponse == DdgiSettings{}.skinnedResponse && render.ddgi.skinnedBounce,
         "Pose reset lost the mode or did not restore the defaults");
     control("Skinned indirect occlusion");
+    openPage("Rays");
     control("Shared RT alpha test");
     Require(!render.ddgi.skinnedOcclusion && render.ddgi.skinnedBounce && !render.rayAlphaTest,
         "Disabling dynamic GI lost the bounce preference");
     std::cout << "[PASS] Independent skinned DDGI and shared RT cutout settings\n";
     render.ddgi.localRadius = 2.f;
     render.ddgi.localBudget = .5f;
+    openPage("Gi");
     control("Show local updates");
     Require(render.ddgi.ShowLocalUpdates() && !render.ddgi.showProbes, "Local DDGI preview failed to activate");
     control("Reset local scheduling");
@@ -1053,8 +1069,9 @@ void TestRenderSettingsPanel() {
         render.ssgi.enabled && render.ddgi.enabled, "Switching back to cyclic scheduling changed GI");
     std::cout << "[PASS] DDGI scheduling selector, local preview and parameter reset\n";
 
+    openPage("Lighting");
     const auto sunControl = [&](const char* label) {
-        activate(ImHashStr(label,0,panel->GetID("SunContact")));
+        activate(ImHashStr(label,0,body->GetID("SunContact")));
     };
     const auto chooseShadow = [&](int index, const char* name) {
         sunControl("##SunShadowMode");

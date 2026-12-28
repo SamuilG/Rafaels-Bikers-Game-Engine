@@ -77,7 +77,32 @@ public:
         Guard direction;
         float time, opacity;
     };
-    struct Style { float span, opacity, white; };
+    // Measure travel along the mesh in subdivision steps. A branch starts
+    // when the wave reaches its junction on a central meridian.
+    static constexpr int half=8, spacing=3;
+    static constexpr float stepTime=.0115f, blueDelay=.044f, duration=.26f;
+    struct Style {
+        float span, opacity, pale, age;
+        struct Stroke { float whiteTip, blueTip, settled; };
+
+        Stroke stroke(int distance) const {
+            const float local=age-distance*stepTime;
+            return {std::clamp(local/stepTime,0.f,1.f),
+                    std::clamp((local-blueDelay)/stepTime,0.f,1.f),
+                    glm::smoothstep(.012f,.065f,local-blueDelay)};
+        }
+
+        float fill(int x,int y) const {
+            if (age>=duration) return 1.f;
+            // The blue film spreads from the closest grid edge into each
+            // cell. It never runs ahead of the blue line at that position.
+            x=std::abs(x);
+            y=std::abs(y);
+            const int gap=std::min({x,y,std::abs(x-spacing),std::abs(y-spacing)});
+            const float arrival=blueDelay+.020f+(x+y+1.5f*gap)*stepTime;
+            return glm::smoothstep(0.f,.032f,age-arrival);
+        }
+    };
     std::vector<Patch> patches;
 
     void advance(const HudView& h,float dt) {
@@ -106,7 +131,7 @@ public:
             const float target=i==int(first)?0.f:1.f;
             const float step=elapsed/.09f;
             t.secondary=t.visible?t.secondary+std::clamp(target-t.secondary,-step,step):target;
-            t.age=t.visible?std::min(.16f,t.age+elapsed):0.f;
+            t.age=t.visible?std::min(duration,t.age+elapsed):0.f;
             t.visible=true;
         }
         elapsed=0;
@@ -114,10 +139,9 @@ public:
 
     Style style(Guard direction) const {
         const auto& t=tracks[int(direction)];
-        const float reveal=glm::smoothstep(0.f,.065f,t.age);
-        const float white=1.f-glm::smoothstep(.035f,.16f,t.age);
+        const float reveal=glm::smoothstep(0.f,.020f,t.age);
         return {glm::mix(.72f,.50f,t.secondary),reveal*glm::mix(1.f,.72f,t.secondary),
-                glm::mix(white,1.f,.035f*t.secondary)};
+                .035f*t.secondary,t.age};
     }
 };
 

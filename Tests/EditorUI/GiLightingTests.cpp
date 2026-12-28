@@ -1,5 +1,7 @@
+#include "Runtime/Renderer/RenderUtilities/ViewMode.hpp"
 #include "Runtime/UI/EditorTheme.hpp"
 #include "Runtime/UI/EngineUi.hpp"
+#include "Runtime/UI/NumericFields.hpp"
 #include "Runtime/UI/SwitchLanguage.hpp"
 #include "Runtime/UserState/EditorState.hpp"
 #include "Runtime/UserState/RenderSettings.hpp"
@@ -7,6 +9,7 @@
 #include <cfloat>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 
 namespace {
 using namespace engine;
@@ -20,6 +23,7 @@ void Require(bool condition, const char* message) {
 void CheckPanel(Language language) {
     Translator::SetLanguage(language);
     ImGui::CreateContext();
+    numeric_edit::ResetAll();
     editor_theme::Apply();
     auto& io = ImGui::GetIO();
     io.IniFilename = nullptr;
@@ -43,6 +47,7 @@ void CheckPanel(Language language) {
     r.environment.diffuseIntensity = 0.25f;
     const auto authored = r;
     ImGuiWindow* panel = nullptr;
+    ImGuiWindow* body = nullptr;
     float rowHeight = 0.f;
     auto frame = [&](const char* label = nullptr) {
         ImGui::NewFrame();
@@ -51,15 +56,26 @@ void CheckPanel(Language language) {
         ImGui::SetNextWindowSize(io.DisplaySize);
         if (label) {
             auto& g = *ImGui::GetCurrentContext();
-            g.NavId = panel->GetID(_SL(label));
-            g.NavWindow = panel;
+            g.NavId = body->GetID(_SL(label));
+            g.NavWindow = body;
             g.NavLayer = ImGuiNavLayer_Main;
-            panel->NavRectRel[0] = ImRect(-1, -1, -1, -1);
+            body->NavRectRel[0] = ImRect(-1, -1, -1, -1);
         }
-        EngineUi::DrawRenderSettings(r, RenderOverrides{}, editor, caps, EyeAdaptationStatus{}, false);
+        EngineUi::DrawRenderSettings(r, RenderOverrides{}, editor, caps, EyeAdaptationStatus{}, true);
         panel = ImGui::FindWindowByName("###RenderSettings");
-        Require(panel != nullptr, "Missing Render Settings panel");
+        Require(panel && panel->DC.ChildWindows.Size == 1, "Expected a single active Render Settings page");
+        body = panel->DC.ChildWindows[0];
         ImGui::Render();
+        Require(ImGui::GetCurrentContext()->ErrorCountCurrentFrame == 0, "Render Settings ImGui stack mismatch");
+    };
+    auto activate = [&](ImGuiID id) {
+        ImGui::ActivateItemByID(id);
+        frame();
+        frame();
+    };
+    auto openPage = [&](const std::string& name) {
+        activate(panel->GetID(("###Render" + name).c_str()));
+        Require(body->ChildId == panel->GetID(("##Render" + name + "Body").c_str()), name.c_str());
     };
     auto click = [&](float x, float y) {
         io.AddMousePosEvent(x, y);
@@ -73,8 +89,8 @@ void CheckPanel(Language language) {
     };
     auto edit = [&](const char* label, int choice = -1, float offset = 10.f) {
         frame(label);
-        const auto rect = ImGui::WindowRectRelToAbs(panel, panel->NavRectRel[0]);
-        Require(rect.GetHeight() > 0 && panel->InnerRect.Contains(rect.GetCenter()), label);
+        const auto rect = ImGui::WindowRectRelToAbs(body, body->NavRectRel[0]);
+        Require(rect.GetHeight() > 0 && body->InnerRect.Contains(rect.GetCenter()), label);
         click(rect.Min.x + offset, rect.GetCenter().y);
         if (choice < 0) return;
         const auto& popups = ImGui::GetCurrentContext()->OpenPopupStack;
@@ -85,6 +101,17 @@ void CheckPanel(Language language) {
 
     frame();
     frame();
+    Require(body->ChildId == panel->GetID("##RenderOutputBody"), "Expected Output as the initial page");
+    for (const auto* page : {"Geometry", "Lighting", "Post", "Rays", "Output", "Gi"}) openPage(page);
+    Translator::SetLanguage(language == Language::English ? Language::Chinese : Language::English);
+    frame();
+    Require(body->ChildId == panel->GetID("##RenderGiBody"), "Language change switched render page");
+    Translator::SetLanguage(language);
+    r.path = RenderPath::Forward;
+    activate(body->GetID(_SL("Enable GI")));
+    Require(r.giEnabled && r.ddgi == authored.ddgi, "Forward modified unavailable GI settings");
+    r.path = RenderPath::Deferred;
+    frame();
     edit("GI calibration", 1);
     Require(r.giLighting.mode == GiLightingMode::Unified, "Cannot select Unified");
     edit("GI quality", 2);
@@ -92,6 +119,15 @@ void CheckPanel(Language language) {
     edit("Bounce gain");
     edit("Sky diffuse");
     Require(r.giLighting.intensity < 1 && r.giLighting.skyIntensity < 1, "Gains did not change");
+    const float savedGain = r.giLighting.intensity;
+    numeric_edit::Checkpoint(numeric_edit::Domain::Scene);
+    edit("Bounce gain", -1, 75.f);
+    Require(r.giLighting.intensity != savedGain, "Bounce gain did not change after saving");
+    openPage("Lighting");
+    openPage("Gi");
+    const auto gainId = body->GetID(_SL("Bounce gain"));
+    activate(ImHashStr("##RestoreSaved", 0, body->GetID(static_cast<int>(gainId))));
+    Require(r.giLighting.intensity == savedGain, "Switching pages lost the saved numeric value");
     edit("Multiple diffuse bounces");
     Require(!r.giLighting.multiBounce, "Bounce switch inactive");
     edit("GI debug", 4);
@@ -163,6 +199,47 @@ void CheckPanel(Language language) {
     Require(!r.rtgi.enabled && UsesDdgi(r) && r.ddgi == authored.ddgi && !r.ssgi.enabled &&
         r.giLighting.mode == GiLightingMode::Legacy && ResolveGiLighting(r).ddgi == authored.ddgi,
         "RTGI changed Legacy DDGI settings");
+
+    // Check a narrow dock with a scrollbar and the extra scene scanner controls.
+    io.DisplaySize = {304, 780};
+    editor.showEngineUi = editor.isSceneViewportVisible = true;
+    r.path = RenderPath::Deferred;
+    r.volumetricLighting.enabled = r.ssaoEnabled = r.ssrEnabled = true;
+    r.reflections.mode = ReflectionMode::Ssr;
+    for (const auto* page : {"Output", "Lighting", "Post", "Rays", "Gi", "Geometry"}) {
+        openPage(page);
+        frame();
+        frame();
+        Require(body->ContentSize.x <= body->InnerRect.GetWidth() + 1.f, page);
+    }
+
+    const auto toggle = [&](const char* key) { activate(body->GetID(_SL(key))); };
+    r.frustumCullingEnabled = false;
+    r.gpuInstancingEnabled = r.gpuDrivenEnabled = true;
+    toggle("GPU static culling + Hi-Z");
+    Require(r.gpuDrivenEnabled, "Disabled GPU culling changed a saved preference");
+    toggle("Frustum Culling");
+    toggle("GPU static culling + Hi-Z");
+    Require(r.frustumCullingEnabled && !r.gpuDrivenEnabled, "GPU culling did not unlock");
+
+    openPage("Post");
+    r.bloomEnabled = true;
+    editor.renderMode = view_mode::Depth;
+    toggle("Enable Bloom");
+    Require(r.bloomEnabled, "Depth view enabled post processing edits");
+    activate(panel->GetID(_SL("Return to Default shading")));
+    Require(editor.renderMode == view_mode::Default, "Cannot exit scene diagnostics");
+    r.reflections.mode = ReflectionMode::Hybrid;
+    r.reflections.debug = ReflectionDebug::Source;
+    caps.reflections.active = true;
+    toggle("Enable Bloom");
+    Require(r.bloomEnabled, "Active reflection diagnostics enabled bloom edits");
+    caps.reflections.active = false;
+    toggle("Enable Bloom");
+    Require(!r.bloomEnabled, "Inactive RT reflections blocked bloom on fallback");
+    editor.rayQueryView = RayQueryView::Distance;
+    activate(panel->GetID(_SL("Turn off ray view")));
+    Require(editor.rayQueryView == RayQueryView::Off, "Cannot exit ray diagnostics");
     ImGui::DestroyContext();
 }
 }
@@ -170,7 +247,7 @@ void CheckPanel(Language language) {
 int main() try {
     CheckPanel(engine::Language::English);
     CheckPanel(engine::Language::Chinese);
-    std::cout << "PASS English and Chinese GI calibration, RTGI tracing, diagnostics, fallback and reset\n";
+    std::cout << "PASS English and Chinese render pages, narrow dock, GI, RTGI, diagnostics, fallback and reset\n";
     return 0;
 } catch (const std::exception& ex) {
     std::cerr << "FAIL " << ex.what() << '\n';

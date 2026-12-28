@@ -43,3 +43,18 @@ RTGI 使用 Vulkan Ray Query，工作于延迟渲染主视图。启用 **Enable 
 测试输出在 `Intermediate/Diagnostics/rtgi`。五关固定统一增益与 RTGI 预算，保留各关原有灯光、环境和手动曝光。三个 Sponza 关卡与两个 Bikers 实机关卡分别比较 DDGI、SSGI 和 RTGI，第一关另测墙角。每组预热 80 帧，记录 80 帧 GPU 时间。Bikers 在第 140 帧固定世界和相机进行三种方法对照，另将运动中的 60 帧写到 `motion.csv`。强制关闭光追的独立进程验证回退及禁用回退。
 
 `gi_ms` 为当帧对应方法的 Frame Graph 分组耗时。RTGI 包含追踪、时域、两次空间滤波与 HDR 合成。共享加速结构构建、运动矢量和反射等开销应结合 `frame_ms` 查看。主射线预算是理论上限，实际发射数会因无效表面跳过而更低。
+
+### Bikers 第二关显存和 TLAS 复测
+
+先构建 Release x64。退出其他渲染实例后执行下列命令。每轮都用独立进程加载第二关，保留磁盘和驱动缓存。
+
+```powershell
+.\Tests\Rendering\run-ray-reflection-integration-tests.ps1 -RtgiMemory -ColdStarts 3
+.\Tests\Rendering\run-ray-reflection-integration-tests.ps1 -RtgiMemory -FixedResolution 1080p -ColdStarts 2
+```
+
+默认测试为 720p 延迟渲染、统一光照 Balanced、半分辨率 RTGI。输出位于 `Intermediate/Diagnostics/rtgi-memory`，显式指定分辨率时另建同名子目录。
+
+- `summary.csv` 分开统计骑行第 40–99 帧、第 110–139 帧及静止预热后的 80 帧。优先比较第一个窗口，避免同步截图干扰。TLAS 时间包含完整构建和原地更新，计数差取窗口末帧减首帧。拾取物等引起的实例布局变化可能让各在途帧槽分别完整构建一次。
+- `heaps-summary.csv` 按显存堆列出 VMA 的实际分配量、保留块大小和驱动用量。支持 `VK_EXT_memory_budget` 时，最小余量按同一帧的预算减用量计算。负值提示驻留压力，单凭该值无法确认驱动换页。不同统计口径有重叠，请勿相加。
+- 每轮的 `level2` 目录保留逐帧计时、显存和截图。用 `fixed-lit.png` 与 `fixed-indirect.png` 对比街道。拾取物会旋转，骑行速度会改变相机和动态物体的位置，实际骑行截图不适合直接逐像素比较。

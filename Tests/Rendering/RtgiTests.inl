@@ -18,7 +18,8 @@ void ConfigureRtgiComparison(RenderSettings& r, RtgiPath requested) {
     r.rtgi.fallback = true;
 }
 
-void CheckRtgiPath(RenderSystem& renderer, const std::string& id, RtgiPath path, bool fallback = false) {
+void CheckRtgiPath(RenderSystem& renderer, const std::string& id, RtgiPath path, bool fallback = false,
+                   VkExtent2D extent = {1280,720}) {
     const auto& state = RayQueryTestAccess::State(renderer);
     const auto& r = state.render;
     const auto& g = RayQueryTestAccess::SubmittedGraph(renderer);
@@ -37,7 +38,7 @@ void CheckRtgiPath(RenderSystem& renderer, const std::string& id, RtgiPath path,
     }
     if (traced) {
         const unsigned divisor = r.rtgi.halfResolution ? 2 : 1;
-        Require(c.rayQueryEnabled && c.rayQuery.active && rt.width == 1280 / divisor && rt.height == 720 / divisor &&
+        Require(c.rayQueryEnabled && c.rayQuery.active && rt.width == extent.width / divisor && rt.height == extent.height / divisor &&
             rt.rayBudget == uint64_t(rt.width) * rt.height * r.rtgi.samples, "RTGI primary budget mismatch");
     }
     if (fallback) Require(!c.rayQueryEnabled && !c.rayQuery.bytes && !c.rayQuery.active &&

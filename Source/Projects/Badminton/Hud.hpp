@@ -758,12 +758,14 @@ struct Canvas {
         opacity*=style.opacity;
         if (opacity<=0) return;
         const auto tint=[&](ImU32 blue) {
-            auto c=ImGui::ColorConvertU32ToFloat4(blue);
-            c.x=glm::mix(c.x,1.f,style.white);
-            c.y=glm::mix(c.y,1.f,style.white);
-            return ImGui::ColorConvertFloat4ToU32(c);
+            const auto c=ImGui::ColorConvertU32ToFloat4(blue);
+            return glm::mix(glm::vec3(c.x,c.y,c.z),glm::vec3(1),style.pale);
         };
-        const auto fill=tint(reachBlue), wire=tint(ice);
+        const auto color=[](glm::vec3 c) {
+            return ImGui::ColorConvertFloat4ToU32({c.x,c.y,c.z,1.f});
+        };
+        const auto blue=tint(reachBlue), wire=tint(ice);
+        const auto fill=color(blue), line=color(wire);
         const auto n=glm::normalize((hit-zone.center)/zone.radii);
         const auto up=std::abs(n.y)<.98f?glm::vec3(0,1,0):glm::vec3(0,0,1);
         const auto u=glm::normalize(glm::cross(up,n)),v=glm::cross(n,u);
@@ -772,7 +774,7 @@ struct Canvas {
         const auto localEye=rotate(glm::vec3(eye)/eye.w-h.player,-h.playerTurn);
         const auto view=(localEye-zone.center)/zone.radii;
 
-        constexpr int half=8, side=2*half+1;
+        constexpr int half=ReachMarkers::half, spacing=ReachMarkers::spacing, side=2*half+1;
         struct Vertex { ImVec2 point; float glow; bool visible; };
         Vertex grid[side][side]{};
         const auto uv=ImGui::GetFontTexUvWhitePixel();
@@ -789,7 +791,8 @@ struct Canvas {
             const auto ray=view-q;
             const float cosine=std::abs(glm::dot(q,ray))/std::max(.0001f,glm::length(ray));
             const float grazing=1-glm::smoothstep(0.f,.52f,cosine);
-            draw->PrimWriteVtx(p.point,uv,fade(fill,p.glow*(.21f+.13f*grazing)));
+            const float film=style.fill(x-half,y-half);
+            draw->PrimWriteVtx(p.point,uv,fade(fill,p.glow*(.21f+.13f*grazing)*film));
             if (!x || !y) continue;
             if (!p.visible || !grid[y-1][x].visible || !grid[y][x-1].visible || !grid[y-1][x-1].visible) {
                 skipped+=6;
@@ -800,15 +803,34 @@ struct Canvas {
         }
         if (skipped) draw->PrimUnreserve(skipped,0);
 
-        // Short meridians make the curvature legible even without F6.
-        const auto arc=[&](const Vertex& a,const Vertex& b) {
+        // Clip both moving tips inside the segment so even a short stroke
+        // grows continuously between grid vertices. The head stays white
+        // while the blue trail settles to the normal thin ice-blue wire.
+        const auto arc=[&](const Vertex& a,const Vertex& b,int distance) {
             if (!a.visible || !b.visible) return;
-            const ImVec2 points[]{a.point,b.point};
-            draw->AddPolyline(points,2,fade(wire,.21f*(a.glow+b.glow)),0,1.1f*scale);
+            const float glow=.5f*(a.glow+b.glow);
+            if (glow<=0) return;
+            const auto wave=style.stroke(distance);
+            const auto point=[&](float t) {
+                return ImVec2(glm::mix(a.point.x,b.point.x,t),glm::mix(a.point.y,b.point.y,t));
+            };
+            if (wave.blueTip>0) {
+                const float s=wave.settled;
+                const ImVec2 segment[]{a.point,point(wave.blueTip)};
+                const auto c=s>=1?line:color(glm::mix(blue,wire,s));
+                draw->AddPolyline(segment,2,fade(c,glow*glm::mix(.94f,.42f,s)),0,
+                                  glm::mix(1.55f,1.1f,s)*scale);
+            }
+            if (wave.whiteTip>wave.blueTip) {
+                const ImVec2 segment[]{point(wave.blueTip),point(wave.whiteTip)};
+                draw->AddPolyline(segment,2,fade(IM_COL32_WHITE,.90f*glow),0,1.35f*scale);
+            }
         };
-        for (int i:{half-3,half,half+3}) for (int j=1;j<side;++j) {
-            arc(grid[i][j-1],grid[i][j]);
-            arc(grid[j-1][i],grid[j][i]);
+        for (int offset:{-spacing,0,spacing}) for (int sign:{-1,1}) for (int j=0;j<half;++j) {
+            const int i=half+offset, from=half+sign*j, to=from+sign;
+            const int distance=std::abs(offset)+j;
+            arc(grid[i][from],grid[i][to],distance);
+            arc(grid[from][i],grid[to][i],distance);
         }
     }
 

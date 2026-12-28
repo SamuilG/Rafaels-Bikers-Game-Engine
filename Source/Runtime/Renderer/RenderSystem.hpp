@@ -72,6 +72,7 @@ using namespace labut2::literals;
 #include "../Rhi/vkimage.hpp"
 #include "../Rhi/commands.hpp"
 #include "../Rhi/textures.hpp"
+#include "../Rhi/TexturePacking.hpp"
 #include "../Rhi/vkbuffer.hpp"
 #include "../Rhi/vkobject.hpp"
 #include "../Rhi/to_string.hpp"

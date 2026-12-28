@@ -316,15 +316,18 @@ private:
                 }
             }
             lut::UploadBatch uploads(mWindow, mCmdPool.handle, mAllocator);
+            const auto formats = lut::MaterialTextureFormats::Query(mWindow.physicalDevice);
             for (std::size_t i = 0; i < textures; ++i) {
                 auto& texture = asset->model.textures[i];
                 const auto slot = asset->firstTexture + i;
-                const auto format = texture.space == ETextureSpace::srgb
-                    ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
-                mModelTextures[slot] = uploads.UploadImageRgba8(texture.pixels.data(),
-                    texture.width, texture.height, format);
+                if (uint64_t(texture.width) * texture.height != texture.pixels.size() / 4 || texture.pixels.size() % 4)
+                    throw lut::Error("Invalid RGBA8 model texture {}", i);
+                const auto layout = lut::PackMaterialTexture(texture.pixels, texture.space == ETextureSpace::srgb, formats);
+                mModelTextures[slot] = uploads.UploadImage8(texture.pixels.data(),
+                    texture.width, texture.height, layout.format);
                 asset->gpuBytes += ModelAllocationBytes(mModelTextures[slot].allocation);
-                mModelTextureViews[slot] = lut::create_image_view_texture2d(mWindow, mModelTextures[slot].image, format);
+                mModelTextureViews[slot] = lut::create_image_view_texture2d(mWindow,
+                    mModelTextures[slot].image, layout.format, layout.components);
                 std::vector<uint8_t>().swap(texture.pixels);
                 glfwPollEvents();
             }

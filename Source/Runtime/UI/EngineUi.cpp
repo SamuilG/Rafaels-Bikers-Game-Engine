@@ -1765,9 +1765,19 @@ namespace engine {
             s_Console.Draw(PanelTitle("Console", "OutputConsole").c_str(), &editor.showConsole);
     }
 
+    static float RenderSettingWidth(const char* label) {
+        return std::max(80.f, ImGui::GetContentRegionAvail().x -
+            ImGui::CalcTextSize(label).x - ImGui::GetStyle().ItemInnerSpacing.x);
+    }
+
+    // Numeric fields reserve part of this width for their restore button.
+    static void PushRenderFieldWidth(const char* longestLabel) {
+        ImGui::PushItemWidth(std::min(0.52f * ImGui::GetContentRegionAvail().x, RenderSettingWidth(longestLabel)));
+    }
+
     static void DrawRadianceCascadeSettings(RadianceCascadeSettings& rc) {
         using RC = RadianceCascadeSettings;
-        ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
+        PushRenderFieldWidth(_SL("RC base directions"));
         numeric_edit::SliderInt(_SL("RC cascades"), &rc.cascadeCount, RC::kMinCascadeCount, RC::kMaxCascadeCount,
             "%d", ImGuiSliderFlags_AlwaysClamp);
         if (ImGui::IsItemHovered())
@@ -1983,7 +1993,7 @@ namespace engine {
         constexpr bool screenSpace = std::is_same_v<Gi, ScreenSpaceGiSettings>;
         // The fallback keeps its own sky settings.
         ImGui::PushID(screenSpace ? "ssgiSky" : "ddgiSky");
-        ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.48f);
+        PushRenderFieldWidth(_SL("Sky Radiance Clamp"));
         const char* modes[] = {_SL("Legacy IBL"), screenSpace ? _SL("SSGI") : _SL("DDGI")};
         int mode = static_cast<int>(gi.skyMode);
         if (ImGui::Combo(_SL("Sky Lighting Mode"), &mode, modes, IM_ARRAYSIZE(modes))) {
@@ -2027,7 +2037,6 @@ namespace engine {
         ImGui::PopID();
     }
 
-    static void DrawAnimatedRayBudget(ReflectionSettings&, const RenderCapabilities&, bool active);
 
     static void DrawDdgiCharacterSwitches(DdgiSettings& ddgi) {
         ImGui::Checkbox(_SL("Skinned indirect occlusion"), &ddgi.skinnedOcclusion);
@@ -2043,20 +2052,21 @@ namespace engine {
         using D = DdgiSettings;
         auto& ddgi = render.ddgi;
         const auto& status = capabilities.ddgi;
-        ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.52f);
+        PushRenderFieldWidth(_SL("Local budget share"));
         constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
         ImGui::Checkbox(_SL("Fit grid to scene"), &ddgi.autoBounds);
+        ImGui::SetItemTooltip("%s", _SL("Probe spacing and volume size are computed from scene bounds in auto-fit mode."));
         numeric_edit::DragInt3(_SL("Probes (XYZ)"), ddgi.counts.data(), 0.1f, D::kMinCount, D::kMaxCount, "%d", clamp);
         if (ddgi.autoBounds) {
-            if (status.active) {
+            if (status.active && ImGui::TreeNode(_SL("Grid dimensions"))) {
                 ImGui::TextWrapped(_SL("Probe Spacing (XYZ)  %.2f / %.2f / %.2f"),
                     status.spacing[0], status.spacing[1], status.spacing[2]);
                 // Auto-fit leaves a 0.8-cell margin at either end of each axis.
                 ImGui::TextWrapped(_SL("Volume Size (XYZ)  %.2f / %.2f / %.2f"),
                     status.spacing[0] * (ddgi.counts[0] + 0.6f), status.spacing[1] * (ddgi.counts[1] + 0.6f),
                     status.spacing[2] * (ddgi.counts[2] + 0.6f));
+                ImGui::TreePop();
             }
-            ImGui::TextWrapped("%s", _SL("Probe spacing and volume size are computed from scene bounds in auto-fit mode."));
         } else {
             // Manual grids leave half a cell outside the first and last probe.
             std::array<float, 3> spacing{};
@@ -2079,6 +2089,7 @@ namespace engine {
             numeric_edit::DragFloat3(_SL("Volume Size"), ddgi.size.data(), 0.1f, D::kMinSize, D::kMaxSize, "%.2f", clamp);
             numeric_edit::DragFloat3(_SL("Grid center"), ddgi.center.data(), 0.1f, 0.0f, 0.0f, "%.2f");
         }
+        ImGui::Separator();
         numeric_edit::SliderInt(_SL("Rays per probe"), &ddgi.raysPerProbe, D::kMinRays, D::kMaxRays, "%d", clamp);
         numeric_edit::SliderInt(_SL("Update Budget"), &ddgi.probesPerFrame, D::kMinBudget, D::kMaxBudget, "%d", clamp);
         const bool automaticNear = ddgi.autoBounds && ddgi.adaptLargeScenes && status.largeScene;
@@ -2103,6 +2114,7 @@ namespace engine {
             ddgi.schedule = static_cast<DdgiSchedule>(schedule);
             ddgi.showLocalUpdates = false;
         }
+        ImGui::SetItemTooltip("%s", _SL("Select Local priority to update probes near a moving pose first."));
         if (ddgi.schedule == DdgiSchedule::LocalPriority) {
             numeric_edit::SliderFloat(_SL("Local budget share"), &ddgi.localBudget, D::kMinLocalBudget, D::kMaxLocalBudget, "%.2f", clamp);
             ImGui::SetItemTooltip("%s", _SL("Fraction of each grid's budget for moving rigid objects and characters. Unused updates return to the normal sweep."));
@@ -2128,26 +2140,15 @@ namespace engine {
                 ImGui::BeginDisabled(!ddgi.fastResponse);
                 numeric_edit::SliderFloat(_SL("Pose response"), &ddgi.skinnedResponse, 0.f, 1.f, "%.2f", clamp);
                 ImGui::EndDisabled();
-                if (!ddgi.fastResponse) ImGui::TextDisabled("%s", _SL("Enable fast response to adjust pose response."));
+                if (!ddgi.fastResponse) ImGui::TextWrapped("%s", _SL("Enable fast response to adjust pose response."));
                 else ImGui::SetItemTooltip("%s", _SL("Reject old lighting faster when a moving character changes visibility."));
                 if (ImGui::Button(_SL("Reset pose tuning"))) {
                     ddgi.skinnedRadius = D{}.skinnedRadius;
                     ddgi.skinnedResponse = D{}.skinnedResponse;
                 }
             }
-            if (!priority) ImGui::TextWrapped("%s", _SL("Select Local priority to update probes near a moving pose first."));
-            if (status.active) {
-                ImGui::TextWrapped(_SL("DDGI skinned draws %u"), status.skinnedDraws);
-                ImGui::TextWrapped(_SL("Pose updates %u"), status.skinnedUpdated);
-                if (status.skinnedFallback)
-                    ImGui::TextWrapped("%s", _SL("Remaining pose updates will use the regular sweep."));
-            }
-            if (ImGui::TreeNode(_SL("Shared RT geometry budget"))) {
-                ImGui::TextWrapped("%s", _SL("DDGI, reflections and contact shadows share one triangle budget and TLAS."));
-                DrawAnimatedRayBudget(render.reflections, capabilities, status.active);
-                ImGui::TreePop();
-            }
         }
+        ImGui::Separator();
         numeric_edit::SliderFloat(_SL("History Weight"), &ddgi.hysteresis, 0.0f, D::kMaxHysteresis, "%.2f", clamp);
         ImGui::SetItemTooltip("%s", _SL("Higher weights smooth noise and delay the response to lighting changes."));
         numeric_edit::SliderFloat(_SL("Normal bias"), &ddgi.normalBias, 0.0f, D::kMaxNormalBias, "%.3f", clamp);
@@ -2159,12 +2160,13 @@ namespace engine {
         if (ImGui::Checkbox(_SL("Probe Visualization"), &ddgi.showProbes) && ddgi.showProbes)
             ddgi.showLocalUpdates = false;
         if (ddgi.showProbes) {
-            ImGui::Checkbox(_SL("Include inactive and pending probes"), &ddgi.showInactive);
+            ImGui::Checkbox(_SL("Show inactive and pending"), &ddgi.showInactive);
             ImGui::TextWrapped("%s", _SL("Cyan = active, orange = relocated, red = inactive, gray = pending."));
             if (status.nearCount) ImGui::TextWrapped("%s", _SL("White rings mark near-grid probes."));
         }
 
         if (ImGui::TreeNode(_SL("Advanced DDGI Settings"))) {
+            PushRenderFieldWidth(_SL("Surface clearance"));
             if (ddgi.autoBounds) ImGui::Checkbox(_SL("Adapt to large scenes"), &ddgi.adaptLargeScenes);
             if (automaticNear)
                 ImGui::TextWrapped("%s", _SL("Large scene. The near grid tracks the player in follow mode and the camera in other views."));
@@ -2203,7 +2205,7 @@ namespace engine {
                 const auto* saved = scene_numeric_baseline::Render();
                 const float savedPercent = saved ? 100.0f * saved->ddgi.convergenceThreshold : 0.0f;
                 const numeric_edit::BaselineScope baseline(percent, saved ? &savedPercent : nullptr);
-                if (numeric_edit::SliderFloat(_SL("Convergence threshold"), &percent, 100.0f * D::kMinConvergence,
+                if (numeric_edit::SliderFloat(_SL("Convergence (%)"), &percent, 100.0f * D::kMinConvergence,
                         100.0f * D::kMaxConvergence, "%.2f%%", clamp))
                     ddgi.convergenceThreshold = numeric_edit::WasRestored() && saved ? saved->ddgi.convergenceThreshold : percent / 100.0f;
                 ImGui::SetItemTooltip("%s", _SL("Lower thresholds require smaller relative changes before tracing pauses."));
@@ -2215,6 +2217,7 @@ namespace engine {
             if (ImGui::Checkbox(_SL("Show DDGI only"), &ddgi.indirectOnly) && ddgi.indirectOnly)
                 ddgi.skyOnly = ddgi.skyOcclusion = false;
             if (ImGui::Button(_SL("Clear DDGI history"))) ++editor.ddgiResetSequence;
+            ImGui::PopItemWidth();
             ImGui::TreePop();
         }
         ImGui::PopItemWidth();
@@ -2225,6 +2228,12 @@ namespace engine {
             ImGui::TextWrapped("%s", status.sleeping
                 ? _SL("Probes converged. Tracing is paused. Compositing continues with cached lighting.")
                 : status.responding ? _SL("Updating lighting") : _SL("Updating probes"));
+            if (ddgi.skinnedOcclusion) {
+                ImGui::TextWrapped(_SL("DDGI skinned draws %u"), status.skinnedDraws);
+                ImGui::TextWrapped(_SL("Pose updates %u"), status.skinnedUpdated);
+                if (status.skinnedFallback)
+                    ImGui::TextWrapped("%s", _SL("Remaining pose updates will use the regular sweep."));
+            }
             if (status.driftReady)
                 ImGui::TextWrapped(_SL("Mean relative probe change %.2f%%"), 100.0 * status.drift);
             else if (ddgi.adaptiveUpdates)
@@ -2261,41 +2270,55 @@ namespace engine {
         }
     }
 
-    static void DrawRayQuerySettings(EditorState& editor, const RenderCapabilities& capabilities) {
-        if (!ImGui::CollapsingHeader(_SL("Ray Query diagnostics"))) return;
-
+    static void DrawSharedRaySettings(RenderSettings& render, EditorState& editor,
+        const RenderCapabilities& capabilities) {
         const auto& stats = capabilities.rayQuery;
+        auto& settings = render.reflections;
+        if (!capabilities.rayQueryEnabled)
+            ImGui::TextWrapped("%s", _SL("Vulkan Ray Query is unavailable on the current device."));
+
+        ImGui::SeparatorText(_SL("Shared RT geometry budget"));
+        ImGui::Checkbox(_SL("Shared RT alpha test"), &render.rayAlphaTest);
+        ImGui::SetItemTooltip("%s", _SL("Use one mask for DDGI, RTGI, RT reflections, contact shadows and ray diagnostics."));
+        if (render.rayAlphaTest && !stats.cutoutMessage.empty())
+            ImGui::TextWrapped("%s", _SL(stats.cutoutMessage.c_str()));
+        ImGui::Checkbox(_SL("Refit TLAS"), &settings.refitTlas);
+        ImGui::SetItemTooltip("%s", _SL("Update the top level when its layout is stable. Disable to compare against a full build."));
+        const char* budgetLabel = _SL("Skin triangle budget");
+        ImGui::SetNextItemWidth(RenderSettingWidth(budgetLabel));
+        numeric_edit::SliderInt(budgetLabel, &settings.skinnedBudget, ReflectionSettings::kMinSkinTriangles,
+            ReflectionSettings::kMaxSkinTriangles, "%d", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip("%s", _SL("DDGI, reflections and contact shadows share one triangle budget and TLAS."));
+        if (!stats.skinMessage.empty()) ImGui::TextWrapped("%s", _SL(stats.skinMessage.c_str()));
+
+        ImGui::SeparatorText(_SL("Ray Query diagnostics"));
         const char* views[] = {_SL("Off"), _SL("Hit distance"), _SL("Geometric normals"),
             _SL("Instance IDs"), _SL("Panorama")};
         static_assert(IM_ARRAYSIZE(views) == static_cast<int>(RayQueryView::Panorama) + 1);
         int view = static_cast<int>(editor.rayQueryView);
         ImGui::BeginDisabled(!capabilities.rayQueryEnabled);
-        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.65f);
+        ImGui::SetNextItemWidth(RenderSettingWidth(_SL("Ray view")));
         if (ImGui::Combo(_SL("Ray view"), &view, views, IM_ARRAYSIZE(views)))
             editor.rayQueryView = static_cast<RayQueryView>(view);
         ImGui::EndDisabled();
 
-        if (!capabilities.rayQueryEnabled) {
-            ImGui::TextWrapped("%s", _SL("Vulkan Ray Query is unavailable on the current device."));
-            return;
-        }
+        if (!capabilities.rayQueryEnabled) return;
+        ImGui::SetItemTooltip("%s", _SL("This view uses shared RT alpha testing and the character geometry requested by DDGI or reflections."));
         ImGui::TextWrapped("%s", _SL("Requires Default shading. The ray view is not saved with the scene."));
-        if (view <= 0 || view >= IM_ARRAYSIZE(views)) return;
-        static constexpr const char* hints[] = {"", "Hits fade from yellow to blue as distance increases.",
-            "World-space triangle normals map X/Y/Z to R/G/B.",
-            "Colors are assigned by entity ID.",
-            "Panorama shows normals from the camera position along fixed world directions."};
-        static_assert(IM_ARRAYSIZE(hints) == IM_ARRAYSIZE(views));
-        ImGui::TextWrapped("%s", _SL(hints[view]));
-        ImGui::TextWrapped("%s", _SL("This view uses shared RT alpha testing and the character geometry requested by DDGI or reflections."));
-        if (stats.active)
-            ImGui::TextWrapped(_SL("Skinned draws %u, triangles %u, skipped %u"),
-                stats.skinnedInstances, stats.skinnedTriangles, stats.skippedSkins);
+        if (view > 0 && view < IM_ARRAYSIZE(views)) {
+            static constexpr const char* hints[] = {"", "Hits fade from yellow to blue as distance increases.",
+                "World-space triangle normals map X/Y/Z to R/G/B.",
+                "Colors are assigned by entity ID.",
+                "Panorama shows normals from the camera position along fixed world directions."};
+            static_assert(IM_ARRAYSIZE(hints) == IM_ARRAYSIZE(views));
+            ImGui::TextWrapped("%s", _SL("Ray view pauses ray-traced lighting. Select Off to resume."));
+            ImGui::TextWrapped("%s", _SL(hints[view]));
+        }
         if (!stats.message.empty())
             ImGui::TextWrapped("%s", _SL(stats.message.c_str()));
         else
             ImGui::TextUnformatted(stats.active ? _SL("Ray Query active") : _SL("Ray Query inactive"));
-        if (!stats.active) return;
+        if (!stats.active || !ImGui::CollapsingHeader(_SL("Acceleration structures"))) return;
 
         ImGui::TextWrapped(_SL("BLAS %u   TLAS instances %u   Skipped %u"),
             stats.blasCount, stats.instanceCount, stats.skippedCount + stats.skippedSkins);
@@ -2303,26 +2326,16 @@ namespace engine {
             static_cast<unsigned long long>(stats.triangleCount), static_cast<double>(stats.bytes) / (1024.0 * 1024.0));
         ImGui::TextWrapped(_SL("Builds   BLAS %llu   TLAS %llu"),
             static_cast<unsigned long long>(stats.blasBuilds), static_cast<unsigned long long>(stats.tlasBuilds));
-    }
-
-    static void DrawAnimatedRayBudget(ReflectionSettings& settings, const RenderCapabilities& capabilities, bool active) {
-        using R = ReflectionSettings;
-        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.47f);
-        numeric_edit::SliderInt(_SL("Skin triangle budget"), &settings.skinnedBudget,
-            R::kMinSkinTriangles, R::kMaxSkinTriangles, "%d", ImGuiSliderFlags_AlwaysClamp);
-        ImGui::Checkbox(_SL("Refit TLAS"), &settings.refitTlas);
-        ImGui::SetItemTooltip("%s", _SL("Update the top level when its layout is stable. Disable to compare against a full build."));
-        const auto& rays = capabilities.rayQuery;
-        if (active) {
-            ImGui::TextWrapped(_SL("Skinned draws %u, triangles %u, skipped %u"),
-                rays.skinnedInstances, rays.skinnedTriangles, rays.skippedSkins);
-            ImGui::TextWrapped(_SL("Dynamic RT %.2f MiB, BLAS/TLAS updates %llu/%llu"),
-                double(rays.skinnedBytes) / 1048576., static_cast<unsigned long long>(rays.blasUpdates),
-                static_cast<unsigned long long>(rays.tlasUpdates));
-            ImGui::TextWrapped(_SL("TLAS upload %.2f KiB of %.2f KiB"),
-                double(rays.tlasUploadBytes) / 1024., double(rays.instanceCount) * sizeof(VkAccelerationStructureInstanceKHR) / 1024.);
-        }
-        if (!rays.skinMessage.empty()) ImGui::TextWrapped("%s", rays.skinMessage.c_str());
+        ImGui::TextWrapped(_SL("TLAS upload %.2f KiB of %.2f KiB"),
+            double(stats.tlasUploadBytes) / 1024., double(stats.instanceCount) * sizeof(VkAccelerationStructureInstanceKHR) / 1024.);
+        ImGui::TextWrapped(_SL("Skinned draws %u, triangles %u, skipped %u"),
+            stats.skinnedInstances, stats.skinnedTriangles, stats.skippedSkins);
+        ImGui::TextWrapped(_SL("Dynamic RT %.2f MiB, BLAS/TLAS updates %llu/%llu"),
+            double(stats.skinnedBytes) / 1048576., static_cast<unsigned long long>(stats.blasUpdates),
+            static_cast<unsigned long long>(stats.tlasUpdates));
+        if (render.rayAlphaTest)
+            ImGui::TextWrapped(_SL("Masked draws %u, maps %u, %.2f MiB"),
+                stats.cutoutInstances, stats.cutoutMaps, double(stats.cutoutBytes) / 1048576.);
     }
 
     static void DrawContactShadowSettings(RenderSettings& render, const EditorState& editor,
@@ -2345,13 +2358,13 @@ namespace engine {
             else if (editor.rayQueryView != RayQueryView::Off)
                 ImGui::TextWrapped("%s", _SL("Set Ray view to Off to see contact shadows."));
             else if (!status.message.empty())
-                ImGui::TextWrapped("%s", status.message.c_str());
+                ImGui::TextWrapped("%s", _SL(status.message.c_str()));
             else if (!status.active)
                 ImGui::TextWrapped("%s", _SL("Inactive. Check the main sun, shadow strength and Default shading."));
             else
                 ImGui::TextWrapped(_SL("Sun contact rays up to %u x %u"), status.width, status.height);
             constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
-            ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.45f);
+            ImGui::PushItemWidth(RenderSettingWidth(_SL("Contact ray length")));
             numeric_edit::SliderFloat(_SL("Contact strength"), &s.strength, 0.f, 1.f, "%.2f", clamp);
             numeric_edit::SliderFloat(_SL("Contact ray length"), &s.rayLength, C::kMinLength, C::kMaxLength, "%.3f", clamp);
             ImGui::SetItemTooltip("%s", _SL("Maximum blocker distance towards the sun, in scene units."));
@@ -2362,11 +2375,7 @@ namespace engine {
             ImGui::PopItemWidth();
             ImGui::Checkbox(_SL("Half-resolution contacts"), &s.halfResolution);
             ImGui::Checkbox(_SL("Skinned contact casters"), &s.skinned);
-            if (s.skinned && ImGui::TreeNode(_SL("Shared RT geometry budget"))) {
-                ImGui::TextWrapped("%s", _SL("DDGI, reflections and contact shadows share one triangle budget and TLAS."));
-                DrawAnimatedRayBudget(render.reflections, capabilities, status.active);
-                ImGui::TreePop();
-            }
+            ImGui::SetItemTooltip("%s", _SL("DDGI, reflections and contact shadows share one triangle budget and TLAS."));
             ImGui::Checkbox(_SL("Show contact mask"), &s.showMask);
             ImGui::SetItemTooltip("%s", _SL("White marks short-ray occlusion before combining with CSM."));
             if (ImGui::Button(_SL("Reset contacts"))) s = C{.mode = DirectionalShadowMode::Hybrid};
@@ -2378,7 +2387,7 @@ namespace engine {
         const RenderCapabilities& capabilities) {
         using R = ReflectionSettings;
         auto& settings = render.reflections;
-        ImGui::Checkbox(_SL("Reflections"), &render.ssrEnabled);
+        ImGui::Checkbox(_SL("Enable reflections"), &render.ssrEnabled);
         if (!render.ssrEnabled) {
             settings.debug = ReflectionDebug::Off;
             return;
@@ -2404,10 +2413,10 @@ namespace engine {
         else if (!status.message.empty())
             ImGui::TextWrapped("%s", _SL(status.message.c_str()));
         else if (status.active)
-            ImGui::TextDisabled("%s", _SL("Ray-traced reflections active"));
+            ImGui::TextWrapped("%s", _SL("Ray-traced reflections active"));
 
         ImGui::PushID("ReflectionSettings");
-        const char* techniques[] = {_SL("Legacy (7.1)"), _SL("Stable (7.2)"), _SL("GGX glossy (7.3)")};
+        const char* techniques[] = {_SL("Legacy"), _SL("Stable mirror"), _SL("GGX glossy")};
         static_assert(IM_ARRAYSIZE(techniques) == static_cast<int>(ReflectionTechnique::Ggx) + 1);
         int technique = static_cast<int>(settings.technique);
         ImGui::TextUnformatted(_SL("RT technique"));
@@ -2417,12 +2426,12 @@ namespace engine {
             settings.debug = ReflectionDebug::Off;
         }
         ImGui::SetItemTooltip("%s", _SL("Stable filters mirror rays over time. GGX also scatters rays on rough surfaces."));
-        ImGui::Checkbox(_SL("Skinned reflections (7.4)"), &settings.skinned);
-        ImGui::SetItemTooltip("%s", _SL("Trace animated meshes even off screen. The budget admits whole skeletons, prioritizing the rider."));
-        if (settings.skinned) DrawAnimatedRayBudget(settings, capabilities, status.active);
+        ImGui::Checkbox(_SL("Skinned reflections"), &settings.skinned);
+        ImGui::SetItemTooltip("%s", _SL("Trace animated meshes off screen. Adjust the shared triangle budget in Ray Query."));
         ImGui::Checkbox(_SL("Half-resolution RT"), &settings.halfResolution);
         ImGui::SetItemTooltip("%s", _SL("Trace at half width and height. SSR keeps its original resolution."));
-        ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.47f);
+        ImGui::PushItemWidth(std::min(RenderSettingWidth(_SL("Reflection strength")),
+            RenderSettingWidth(_SL("Hybrid SSR steps"))));
         constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
         numeric_edit::SliderFloat(_SL("Max roughness"), &settings.maxRoughness, R::kMinRoughness, R::kMaxRoughness, "%.2f", clamp);
         ImGui::SetItemTooltip("%s", _SL("Skip reflection rays on surfaces rougher than this value."));
@@ -2431,37 +2440,43 @@ namespace engine {
         numeric_edit::SliderFloat(_SL("Reflection strength"), &settings.strength, 0.f, R::kMaxStrength, "%.2f", clamp);
         const bool advanced = settings.technique != ReflectionTechnique::Legacy;
         if (advanced) {
-            const char* quality[] = {_SL("Proxy (16)"), _SL("Balanced (128)"), _SL("High (512)"), _SL("Native mips")};
-            static_assert(IM_ARRAYSIZE(quality) == static_cast<int>(ReflectionMaterial::Native) + 1);
-            int material = static_cast<int>(settings.material);
-            if (ImGui::Combo(_SL("Hit material"), &material, quality, IM_ARRAYSIZE(quality)))
-                settings.material = static_cast<ReflectionMaterial>(material);
-            if (settings.material != ReflectionMaterial::Proxy) {
-                ImGui::Checkbox(_SL("Hit normal maps"), &settings.normalMaps);
-                ImGui::BeginDisabled(render.rayAlphaTest);
-                ImGui::Checkbox(_SL("RT alpha test"), &settings.alphaTest);
-                ImGui::EndDisabled();
-                if (render.rayAlphaTest) ImGui::TextWrapped("%s", _SL("Shared RT alpha test takes priority."));
-                else ImGui::SetItemTooltip("%s", _SL("Test masked cutouts on reflected rays. Can increase traversal time."));
-            }
             if (settings.mode == ReflectionMode::Hybrid)
                 numeric_edit::SliderInt(_SL("Hybrid SSR steps"), &settings.hybridSteps, R::kMinSteps, R::kMaxSteps, "%d", clamp);
             if (settings.technique == ReflectionTechnique::Ggx) {
                 numeric_edit::SliderFloat(_SL("Mirror roughness"), &settings.mirrorRoughness, 0.f, R::kMaxMirror, "%.2f", clamp);
                 ImGui::SetItemTooltip("%s", _SL("Below this roughness the ray follows the exact mirror direction."));
             }
-            ImGui::Checkbox(_SL("RT spatial filter"), &settings.spatial);
-            if (settings.spatial)
-                numeric_edit::SliderFloat(_SL("RT filter strength"), &settings.spatialStrength, 0.f, 1.f, "%.2f", clamp);
-            ImGui::Checkbox(_SL("RT temporal filter"), &settings.temporal);
-            if (settings.temporal)
-                numeric_edit::SliderInt(_SL("RT history frames"), &settings.historyFrames, R::kMinHistory, R::kMaxHistory, "%d", clamp);
-            if (status.active && status.filterBytes) {
-                ImGui::TextDisabled(_SL("RT filter %.1f MiB, %u textures"), double(status.filterBytes) / 1048576., status.textureCount);
-                if (!status.textured && settings.material != ReflectionMaterial::Proxy)
-                    ImGui::TextWrapped("%s", _SL("Texture indexing unavailable or over budget. Using proxy maps."));
+            constexpr auto sectionFlags = ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanAvailWidth;
+            if (ImGui::TreeNodeEx(_SL("Hit shading"), sectionFlags)) {
+                const char* quality[] = {_SL("Proxy (16)"), _SL("Balanced (128)"), _SL("High (512)"), _SL("Native mips")};
+                static_assert(IM_ARRAYSIZE(quality) == static_cast<int>(ReflectionMaterial::Native) + 1);
+                int material = static_cast<int>(settings.material);
+                ImGui::SetNextItemWidth(RenderSettingWidth(_SL("Hit material")));
+                if (ImGui::Combo(_SL("Hit material"), &material, quality, IM_ARRAYSIZE(quality)))
+                    settings.material = static_cast<ReflectionMaterial>(material);
+                if (settings.material != ReflectionMaterial::Proxy) {
+                    ImGui::Checkbox(_SL("Hit normal maps"), &settings.normalMaps);
+                    ImGui::BeginDisabled(render.rayAlphaTest);
+                    ImGui::Checkbox(_SL("RT alpha test"), &settings.alphaTest);
+                    ImGui::EndDisabled();
+                    if (render.rayAlphaTest) ImGui::TextWrapped("%s", _SL("Shared RT alpha test takes priority."));
+                    else ImGui::SetItemTooltip("%s", _SL("Test masked cutouts on reflected rays. Can increase traversal time."));
+                }
+            }
+            if (status.active && !status.textured && settings.material != ReflectionMaterial::Proxy)
+                ImGui::TextWrapped("%s", _SL("Texture indexing unavailable or over budget. Using proxy maps."));
+            if (ImGui::TreeNodeEx(_SL("Reflection filters"), sectionFlags)) {
+                ImGui::Checkbox(_SL("RT spatial filter"), &settings.spatial);
+                if (settings.spatial)
+                    numeric_edit::SliderFloat(_SL("RT filter strength"), &settings.spatialStrength, 0.f, 1.f, "%.2f", clamp);
+                ImGui::Checkbox(_SL("RT temporal filter"), &settings.temporal);
+                if (settings.temporal)
+                    numeric_edit::SliderInt(_SL("RT history frames"), &settings.historyFrames, R::kMinHistory, R::kMaxHistory, "%d", clamp);
+                if (status.active && status.filterBytes)
+                    ImGui::TextWrapped(_SL("RT filter %.1f MiB, %u textures"), double(status.filterBytes) / 1048576., status.textureCount);
             }
         }
+        ImGui::PopItemWidth();
         const char* views[] = {_SL("Off"), _SL("Reflection source"), _SL("RT hit distance"),
             _SL("Raw RT"), _SL("Filtered RT"), _SL("RT history length"), _SL("RT history rejection"), _SL("Skinned RT hits")};
         static_assert(IM_ARRAYSIZE(views) == static_cast<int>(ReflectionDebug::Skinned) + 1);
@@ -2472,11 +2487,11 @@ namespace engine {
             settings.debug = ReflectionDebug::Off;
             view = static_cast<int>(settings.debug);
         }
-        ImGui::BeginDisabled(!status.active);
+        ImGui::BeginDisabled(!status.active && settings.debug == ReflectionDebug::Off);
+        ImGui::SetNextItemWidth(RenderSettingWidth(_SL("Reflection debug")));
         if (ImGui::Combo(_SL("Reflection debug"), &view, views, viewCount))
             settings.debug = static_cast<ReflectionDebug>(view);
         ImGui::EndDisabled();
-        ImGui::PopItemWidth();
         if (status.active && settings.debug == ReflectionDebug::Source)
             ImGui::TextWrapped("%s", _SL("Cyan shows SSR, orange shows RT, blue shows IBL and black marks excluded pixels."));
         if (status.active && settings.debug == ReflectionDebug::Skinned)
@@ -2494,7 +2509,7 @@ namespace engine {
         using S = ScreenSpaceGiSettings;
         auto& gi = render.ssgi;
         constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
-        ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
+        PushRenderFieldWidth(_SL("SSGI steps per side"));
         numeric_edit::SliderFloat(_SL("GI Intensity"), &gi.intensity, 0.0f, S::kMaxIntensity, "%.2f", clamp);
         numeric_edit::SliderFloat(_SL("SSGI radius"), &gi.radius, 0.5f, S::kMaxRadius, "%.1f", clamp);
         if (gi.method == ScreenSpaceGiMethod::VisibilitySlices) {
@@ -2516,38 +2531,74 @@ namespace engine {
             gi.skyOnly = gi.skyOcclusion = false;
     }
 
-    static void DrawGiQuality(GiLightingSettings& lighting, bool fallback) {
+    static void DrawGiQuality(RenderSettings& render) {
+        auto& lighting = render.giLighting;
+        const bool fallback = render.rtgi.enabled;
         const char* qualities[]{_SL("Low"), _SL("Balanced"), _SL("High")};
         static_assert(IM_ARRAYSIZE(qualities) == static_cast<int>(GiQuality::High) + 1);
         int quality = static_cast<int>(lighting.quality);
         if (ImGui::Combo(fallback ? _SL("Fallback quality") : _SL("GI quality"), &quality, qualities, IM_ARRAYSIZE(qualities)))
             lighting.quality = static_cast<GiQuality>(quality);
-        ImGui::SetItemTooltip("%s", fallback
+        if (!ImGui::BeginItemTooltip()) return;
+        ImGui::TextUnformatted(fallback
             ? _SL("Uses the shared GI quality for SSGI fallback. RTGI has its own sampling controls.")
             : _SL("Changes the sampling budget for both DDGI and SSGI. Gains stay the same."));
+        const auto resolved = ResolveGiLighting(render);
+        const auto& probes = resolved.ddgi;
+        const auto& screen = resolved.ssgi;
+        if (probes.enabled)
+            ImGui::Text(_SL("DDGI budget   %d probes x %d rays per frame"), probes.probesPerFrame, probes.raysPerProbe);
+        if (screen.enabled) {
+            if (screen.method == ScreenSpaceGiMethod::VisibilitySlices)
+                ImGui::Text(_SL("SSGI   %d slices, %d steps per side"), screen.sliceCount, screen.sliceSteps);
+            else if (screen.method == ScreenSpaceGiMethod::RayMarch)
+                ImGui::Text(_SL("SSGI   %d rays per sample"), screen.rayCount);
+            else
+                ImGui::Text(_SL("RC   %d cascades, %d base directions, %d steps"),
+                    screen.rc.cascadeCount, screen.rc.baseDirections, screen.rc.steps);
+        }
+        ImGui::EndTooltip();
     }
 
-    static void DrawRtgiSettings(RenderSettings& render, const EditorState& editor,
-        const RenderCapabilities& capabilities, const char* const* screenMethods, int screenMethodCount) {
+    static void DrawRayGiStatus(const RenderSettings& render, const EditorState& editor,
+        const RenderCapabilities& capabilities) {
+        const bool rt = render.rtgi.enabled;
+        if (editor.rayQueryView != RayQueryView::Off) {
+            ImGui::TextWrapped("%s", rt ? _SL("Turn off Ray view to see RTGI.")
+                                        : _SL("Ray Query diagnostics take priority. Set Ray view to Off to see DDGI."));
+            return;
+        }
+        if (!capabilities.rayQueryEnabled) {
+            ImGui::TextWrapped("%s", rt ? _SL("RTGI requires Deferred rendering and Vulkan Ray Query.")
+                                        : _SL("DDGI requires Deferred rendering and Vulkan Ray Query."));
+        } else if (rt ? capabilities.rtgi.active : capabilities.ddgi.active) {
+            if (rt) {
+                const auto& status = capabilities.rtgi;
+                ImGui::TextWrapped(_SL("RTGI  %u x %u   Up to %llu GI rays per frame"),
+                    status.width, status.height, static_cast<unsigned long long>(status.rayBudget));
+            } else {
+                ImGui::TextDisabled("%s", _SL("DDGI active"));
+            }
+            return;
+        } else {
+            const auto& message = rt ? capabilities.rtgi.message : capabilities.ddgi.message;
+            if (!message.empty()) ImGui::TextWrapped("%s", _SL(message.c_str()));
+        }
+        // The renderer reports ray activity, but no separate SSGI execution flag.
+        if (rt)
+            ImGui::TextWrapped("%s", render.rtgi.fallback ? _SL("RTGI inactive. SSGI fallback is enabled.")
+                                                         : _SL("RTGI inactive. SSGI fallback is off."));
+        else
+            ImGui::TextWrapped("%s", render.ssgi.enabled ? _SL("DDGI inactive. SSGI fallback is enabled.")
+                                                        : _SL("DDGI inactive. SSGI fallback is off."));
+    }
+
+    static void DrawRtgiSettings(RenderSettings& render, const char* const* screenMethods, int screenMethodCount) {
         using R = RtgiSettings;
         auto& rt = render.rtgi;
-        const auto& status = capabilities.rtgi;
         ImGui::SeparatorText(_SL("RTGI settings"));
-        if (status.active)
-            ImGui::TextWrapped(_SL("RTGI  %u x %u   Up to %llu GI rays per frame"),
-                status.width, status.height, static_cast<unsigned long long>(status.rayBudget));
-        else if (editor.rayQueryView != RayQueryView::Off)
-            ImGui::TextWrapped("%s", _SL("Turn off Ray view to see RTGI."));
-        else {
-            if (render.path != RenderPath::Deferred || !capabilities.rayQueryEnabled)
-                ImGui::TextWrapped("%s", _SL("RTGI requires Deferred rendering and Vulkan Ray Query."));
-            ImGui::TextWrapped("%s", rt.fallback ? _SL("RTGI inactive. SSGI fallback is enabled.")
-                                                : _SL("RTGI inactive. SSGI fallback is off."));
-        }
-        if (!status.message.empty()) ImGui::TextWrapped("%s", _SL(status.message.c_str()));
-
         constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
-        ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.50f);
+        PushRenderFieldWidth(_SL("Samples per pixel"));
         ImGui::Checkbox(_SL("Half-resolution RTGI"), &rt.halfResolution);
         ImGui::SetItemTooltip("%s", _SL("Trace at half width and height. Full resolution can use four times as many rays."));
         ImGui::Checkbox(_SL("Sun shadows at hits"), &rt.sunShadows);
@@ -2572,24 +2623,31 @@ namespace engine {
             int method = static_cast<int>(render.ssgi.method);
             if (ImGui::Combo(_SL("SSGI method"), &method, screenMethods, screenMethodCount))
                 render.ssgi.method = static_cast<ScreenSpaceGiMethod>(method);
-            DrawGiQuality(render.giLighting, true);
+            DrawGiQuality(render);
         }
         ImGui::PopItemWidth();
     }
 
-    static void DrawUnifiedGiSettings(RenderSettings& render, const RenderOverrides& overrides,
-        const RenderCapabilities& capabilities) {
+    static void DrawUnifiedGiSettings(RenderSettings& render, const RenderOverrides& overrides) {
         auto& lighting = render.giLighting;
         const bool ibl = overrides.IblEnabled(render);
         ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.52f);
-        if (!render.rtgi.enabled) DrawGiQuality(lighting, false);
+        if (!render.rtgi.enabled) DrawGiQuality(render);
         constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
         numeric_edit::SliderFloat(_SL("Bounce gain"), &lighting.intensity, 0.f, GiLightingSettings::kMaxIntensity, "%.2f", clamp);
-        ImGui::SetItemTooltip("%s", _SL("Scales local indirect light without changing direct light or exposure."));
+        if (ImGui::BeginItemTooltip()) {
+            const auto& screen = ResolveGiLighting(render).ssgi;
+            ImGui::TextUnformatted(_SL("Scales local indirect light without changing direct light or exposure."));
+            ImGui::Text(_SL("Gains before exposure   Bounce %.2f   Sky %.2f"),
+                screen.intensity, ibl ? render.environment.intensity * screen.skyIntensity : 0.f);
+            ImGui::EndTooltip();
+        }
         ImGui::BeginDisabled(!ibl);
         numeric_edit::SliderFloat(_SL("Sky diffuse"), &lighting.skyIntensity, 0.f, GiLightingSettings::kMaxIntensity, "%.2f", clamp);
-        ImGui::SetItemTooltip("%s", _SL("Multiplies total IBL intensity once. Specular reflections keep their own strength."));
+        ImGui::SetItemTooltip("%s\n%s", _SL("Sky diffuse replaces Diffuse strength in Environment / IBL."),
+            _SL("Multiplies total IBL intensity once. Specular reflections keep their own strength."));
         ImGui::EndDisabled();
+        if (!ibl) ImGui::TextWrapped("%s", _SL("IBL is off. Check Environment / IBL and the scene override."));
         if (render.ddgi.enabled && !render.rtgi.enabled) ImGui::Checkbox(_SL("Multiple diffuse bounces"), &lighting.multiBounce);
         const char* views[]{_SL("Off"), _SL("Indirect only"), _SL("Sky only"), _SL("Sky visibility"), _SL("Effective gains")};
         static_assert(IM_ARRAYSIZE(views) == static_cast<int>(GiDebugView::Gains) + 1);
@@ -2611,37 +2669,10 @@ namespace engine {
             lighting = GiLightingSettings{};
             lighting.mode = GiLightingMode::Unified;
         }
-
-        const auto active = ResolveGiLighting(render);
-        const auto& screen = active.ssgi;
-        const auto& probes = active.ddgi;
-        if (!ibl)
-            ImGui::TextWrapped("%s", _SL("IBL is off. Check Environment / IBL and the scene override."));
-        else
-            ImGui::TextWrapped("%s", _SL("Sky diffuse replaces Diffuse strength in Environment / IBL."));
-        ImGui::TextWrapped(_SL("Gains before exposure   Bounce %.2f   Sky %.2f"),
-            screen.intensity, ibl ? render.environment.intensity * screen.skyIntensity : 0.f);
-        if (probes.enabled) {
-            ImGui::TextWrapped(_SL("DDGI budget   %d probes x %d rays per frame"), probes.probesPerFrame, probes.raysPerProbe);
-            if (!capabilities.ddgi.active)
-                ImGui::TextWrapped("%s", screen.enabled ? _SL("DDGI inactive. Using the SSGI fallback.")
-                                                        : _SL("DDGI inactive. SSGI fallback is off."));
-        }
-        if (screen.enabled && !(probes.enabled && capabilities.ddgi.active) &&
-            !(render.rtgi.enabled && capabilities.rtgi.active)) {
-            if (screen.method == ScreenSpaceGiMethod::VisibilitySlices)
-                ImGui::TextWrapped(_SL("SSGI   %d slices, %d steps per side"), screen.sliceCount, screen.sliceSteps);
-            else if (screen.method == ScreenSpaceGiMethod::RayMarch)
-                ImGui::TextWrapped(_SL("SSGI   %d rays per sample"), screen.rayCount);
-            else
-                ImGui::TextWrapped(_SL("RC   %d cascades, %d base directions, %d steps"),
-                    screen.rc.cascadeCount, screen.rc.baseDirections, screen.rc.steps);
-        }
     }
 
     static void DrawGlobalIllumination(RenderSettings& render, const RenderOverrides& overrides, EditorState& editor,
         const RenderCapabilities& capabilities, bool diagnosticsActive) {
-        ImGui::SeparatorText(_SL("Global Illumination"));
         const bool available = render.path == RenderPath::Deferred && !diagnosticsActive;
         if (!available)
             ImGui::TextWrapped("%s", _SL("GI runs in the Deferred Default view."));
@@ -2686,36 +2717,32 @@ namespace engine {
         const char* modes[]{_SL("Legacy"), _SL("Unified")};
         int mode = static_cast<int>(rt.enabled ? GiLightingMode::Unified : lighting.mode);
         ImGui::BeginDisabled(rt.enabled);
-        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.52f);
+        ImGui::SetNextItemWidth(RenderSettingWidth(_SL("GI calibration")));
         if (ImGui::Combo(_SL("GI calibration"), &mode, modes, IM_ARRAYSIZE(modes))) {
             lighting.mode = static_cast<GiLightingMode>(mode);
             lighting.debugView = GiDebugView::Off;
         }
         ImGui::EndDisabled();
-        if (rt.enabled)
-            ImGui::TextWrapped("%s", _SL("RTGI uses Unified for one diffuse bounce. Other methods keep your calibration."));
-        else
-            ImGui::SetItemTooltip("%s", _SL("Unified shares gains and quality across methods. Legacy restores the original per-method settings."));
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", rt.enabled
+                ? _SL("RTGI uses Unified for one diffuse bounce. Other methods keep your calibration.")
+                : _SL("Unified shares gains and quality across methods. Legacy restores the original per-method settings."));
         const bool unified = rt.enabled || lighting.mode == GiLightingMode::Unified;
         if (enabled) {
-            if (unified) DrawUnifiedGiSettings(render, overrides, capabilities);
+            if (available && (rt.enabled || probes.enabled)) DrawRayGiStatus(render, editor, capabilities);
+            if (unified) DrawUnifiedGiSettings(render, overrides);
             if (rt.enabled) {
-                DrawRtgiSettings(render, editor, capabilities, methods, ddgiMethod);
+                DrawRtgiSettings(render, methods, ddgiMethod);
             } else if (probes.enabled) {
                 ImGui::SeparatorText(_SL("DDGI Settings"));
-                if (render.path != RenderPath::Deferred || !capabilities.rayQueryEnabled)
-                    ImGui::TextWrapped("%s", _SL("DDGI requires Deferred rendering and Vulkan Ray Query."));
-                if (editor.rayQueryView != RayQueryView::Off)
-                    ImGui::TextWrapped("%s", _SL("Ray Query diagnostics take priority. Set Ray view to Off to see DDGI."));
-                if (!capabilities.ddgi.message.empty()) ImGui::TextWrapped("%s", _SL(capabilities.ddgi.message.c_str()));
                 if (unified) {
                     DrawDdgiCharacterSwitches(probes);
                     if (ImGui::Button(_SL("Clear DDGI history"))) ++editor.ddgiResetSequence;
-                    DrawDdgiStatus(ResolveGiLighting(render).ddgi, capabilities.ddgi);
                 } else {
                     DrawDdgiSettings(render, overrides, editor, capabilities);
-                    DrawDdgiStatus(probes, capabilities.ddgi);
                 }
+                if (available && capabilities.rayQueryEnabled && editor.rayQueryView == RayQueryView::Off)
+                    DrawDdgiStatus(ResolveGiLighting(render).ddgi, capabilities.ddgi);
                 if (ImGui::TreeNode(_SL("Screen-space fallback"))) {
                     ImGui::Checkbox(_SL("Enable SSGI fallback"), &screen.enabled);
                     ImGui::SetItemTooltip("%s", _SL("Uses the selected screen-space method when DDGI cannot run."));
@@ -2763,17 +2790,14 @@ namespace engine {
         if (ImGui::Button(_SL("Reset sun disk and flare"))) sun = SunSettings{};
     }
 
-    static void DrawEnvironmentLightingSettings(RenderSettings& render, const RenderOverrides& overrides, EditorState& editor,
-        const SkyboxStatus& status, bool unifiedGiActive) {
-        if (!ImGui::CollapsingHeader(_SL("Environment / IBL"))) return;
-        DrawSkyboxSettings(render.environment, editor, status);
-        DrawSunSettings(render.environment.sun);
+    static void DrawEnvironmentLightingSettings(RenderSettings& render, const RenderOverrides& overrides,
+        bool unifiedGiActive) {
         ImGui::Checkbox(_SL("Image-based Lighting (IBL)"), &render.iblEnabled);
         if (overrides.iblEnabled.has_value()) {
             ImGui::TextDisabled(_SL("Scene IBL override: %s"), *overrides.iblEnabled ? _SL("IBL On") : _SL("IBL Off"));
             ImGui::Checkbox(_SL("Ignore scene override (debug)"), &render.environment.ignoreSceneOverride);
         }
-        ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
+        PushRenderFieldWidth(_SL("Specular strength"));
         numeric_edit::SliderFloat(_SL("Total intensity"), &render.environment.intensity, 0.0f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
         ImGui::SetItemTooltip("%s", _SL("Global intensity, tint and saturation affect both the sky and environment lighting."));
         numeric_edit::ColorEdit3(_SL("Environment tint"), render.environment.tint.data(), ImGuiColorEditFlags_Float);
@@ -2794,12 +2818,12 @@ namespace engine {
             render.environment = EnvironmentLightingSettings{};
             render.iblEnabled = true;
         }
+        ImGui::SetItemTooltip("%s", _SL("Resets IBL, sky, atmosphere and sun settings."));
     }
 
     static std::optional<GameResolution> s_CustomGameSize;
 
     static void DrawGameWindowSettings(RenderSystem& renderer, EditorState& editor) {
-        ImGui::SeparatorText(_SL("Game window"));
         const bool embedded = renderer.UsesEmbeddedGameWindow();
         const auto applied = renderer.GetDisplaySettings();
         const bool automatic = embedded && editor.gameResolution.IsAutomatic();
@@ -2818,6 +2842,9 @@ namespace engine {
         const std::string current = automatic ? _SL("Auto (fit Game panel)")
             : std::format("{} x {}", applied.width, applied.height);
         ImGui::TextUnformatted(_SL("Game resolution"));
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", _SL("Session only"));
+        if (embedded) ImGui::SetItemTooltip("%s", _SL("Fixed resolution keeps its aspect ratio inside Game. Auto follows the panel size."));
         ImGui::SetNextItemWidth(-1.0f);
         if (ImGui::BeginCombo("###GameResolution", current.c_str())) {
             if (embedded) {
@@ -2838,12 +2865,13 @@ namespace engine {
         const numeric_edit::DomainScope domain(numeric_edit::Domain::Workspace);
         ImGui::TextUnformatted(_SL("Custom game size"));
         const float fieldWidth = std::max(1.0f, (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f);
+        const float secondColumn = ImGui::GetCursorPosX() + fieldWidth + ImGui::GetStyle().ItemSpacing.x;
         ImGui::BeginGroup();
         ImGui::TextUnformatted(_SL("Width (px)"));
         ImGui::SetNextItemWidth(fieldWidth);
         numeric_edit::InputInt("###GameResolutionWidth", &custom.width, 0);
         ImGui::EndGroup();
-        ImGui::SameLine();
+        ImGui::SameLine(secondColumn);
         ImGui::BeginGroup();
         ImGui::TextUnformatted(_SL("Height (px)"));
         ImGui::SetNextItemWidth(fieldWidth);
@@ -2855,9 +2883,466 @@ namespace engine {
         if (ImGui::Button(applyLabel.c_str())) applySize(custom);
         ImGui::EndDisabled();
         if (!valid)
-            ImGui::TextDisabled("%s", _SL("Supported size: 640-7680 x 360-4320"));
-        if (embedded)
-            ImGui::TextWrapped("%s", _SL("Fixed resolution keeps its aspect ratio inside Game. Auto follows the panel size."));
+            ImGui::TextWrapped("%s", _SL("Supported size: 640-7680 x 360-4320"));
+    }
+
+    enum class RenderPage { Output, Geometry, Lighting, Gi, Post, Rays };
+
+    struct RenderPageInfo {
+        RenderPage kind;
+        const char* title;
+        const char* id;
+        const char* hint;
+    };
+
+    static const RenderPageInfo& DrawRenderNavigation(RenderSettings& render, EditorState& editor) {
+        ImGui::SetNextItemWidth(RenderSettingWidth(_SL("Renderer")));
+        if (ImGui::BeginCombo(_SL("Renderer"), RenderPathLabel(render.path))) {
+            for (const auto path : {RenderPath::Forward, RenderPath::Deferred}) {
+                if (ImGui::Selectable(RenderPathLabel(path), render.path == path)) SelectRenderPath(render, editor, path);
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SetItemTooltip("%s", _SL("Render settings are included when saving the scene. Stop Play before saving."));
+
+        static constexpr RenderPageInfo pages[] = {
+            {RenderPage::Output, "Output", "RenderOutput", "Resolution, VSync, upscaling and anti-aliasing"},
+            {RenderPage::Geometry, "Geometry", "RenderGeometry", "Culling, instancing, LOD and particles"},
+            {RenderPage::Lighting, "Lighting", "RenderLighting", "Shadows, reflections, occlusion and volumetric lighting"},
+            {RenderPage::Gi, "GI & Sky", "RenderGi", "Global illumination, IBL, atmosphere and sun"},
+            {RenderPage::Post, "Post FX", "RenderPost", "Exposure, tone mapping, bloom and mosaic"},
+            {RenderPage::Rays, "Ray Query", "RenderRays", "Shared ray tracing resources and diagnostics"},
+        };
+        const auto key = ImGui::GetID("##RenderPage");
+        auto* storage = ImGui::GetStateStorage();
+        int selected = std::clamp(storage->GetInt(key), 0, IM_ARRAYSIZE(pages) - 1);
+        const float gap = ImGui::GetStyle().ItemSpacing.x;
+        const float width = ImGui::GetContentRegionAvail().x;
+        float minWidth = 0.f;
+        for (const auto& page : pages)
+            minWidth = std::max(minWidth, ImGui::CalcTextSize(_SL(page.title)).x + 2.f * ImGui::GetStyle().FramePadding.x);
+        const int columns = width >= 6 * minWidth + 5 * gap ? 6 : width >= 3 * minWidth + 2 * gap ? 3 : 2;
+        const float cell = std::max(1.f, std::floor((width - (columns - 1) * gap) / columns));
+        for (int i = 0; i < IM_ARRAYSIZE(pages); ++i) {
+            const auto& page = pages[i];
+            if (i % columns) ImGui::SameLine();
+            const bool active = selected == i;
+            if (active) {
+                ImGui::PushStyleColor(ImGuiCol_Button, editor_theme::Color(editor_theme::kAccent));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, editor_theme::Color(editor_theme::kAccent));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, editor_theme::Color(editor_theme::kBorder));
+                ImGui::PushStyleColor(ImGuiCol_Text, editor_theme::Color(editor_theme::kPaper));
+            }
+            if (ImGui::Button(PanelTitle(page.title, page.id).c_str(), {cell, 0.f})) {
+                selected = i;
+                storage->SetInt(key, selected);
+            }
+            if (active) ImGui::PopStyleColor(4);
+            ImGui::SetItemTooltip("%s", _SL(page.hint));
+        }
+        return pages[selected];
+    }
+
+    // Each page scrolls independently. Use untranslated storage keys for the section states.
+    static bool RenderSection(const char* label, bool open = true) {
+        ImGui::SetNextItemStorageID(ImGui::GetID(label));
+        return ImGui::CollapsingHeader(_SL(label), open ? ImGuiTreeNodeFlags_DefaultOpen : ImGuiTreeNodeFlags_None);
+    }
+
+    struct RenderViewState {
+        int mode;
+        bool reflectionDebug = false;
+        bool unifiedGi = false;
+        bool indirectOnly = false;
+        bool unitlessGi = false;
+    };
+
+    static RenderViewState GetRenderViewState(const RenderSettings& render, const EditorState& editor,
+        const RenderCapabilities& capabilities) {
+        const int mode = editor_viewport::ActiveRenderMode(editor, editor_viewport::RenderGameViewport(editor));
+        if (mode != view_mode::Default) return {mode};
+
+        // A selected ray backend can still fall back to screen space. Use its last reported status.
+        const bool rayLighting = editor.rayQueryView == RayQueryView::Off;
+        const bool ddgi = rayLighting && UsesDdgi(render) && capabilities.ddgi.active;
+        const bool rtgi = rayLighting && UsesRtgi(render) && capabilities.rtgi.active;
+        const bool screen = !ddgi && !rtgi && (!UsesRtgi(render) || rayLighting) && UsesScreenSpaceGi(render);
+        const bool reflectionDebug = rayLighting && render.path == RenderPath::Deferred && render.ssrEnabled &&
+            render.reflections.mode != ReflectionMode::Ssr && capabilities.reflections.active &&
+            render.reflections.debug != ReflectionDebug::Off;
+        const auto gi = ResolveGiLighting(render);
+        const auto giView = ddgi ? gi.ddgi.DebugView() : (rtgi || screen) ? gi.ssgi.DebugView() : 0u;
+        const bool indirectOnly = reflectionDebug || (ddgi ? giView != 0 : (rtgi || screen) && gi.ssgi.DebugOnly());
+        return {mode, reflectionDebug, (ddgi || rtgi || screen) && gi.ssgi.unifiedLighting, indirectOnly, giView >= 3u};
+    }
+
+    static void DrawOutputSettings(RenderSettings& render, EditorState& editor, RenderSystem* renderSys,
+        const RenderCapabilities& capabilities, const RenderViewState& view) {
+        if (renderSys && RenderSection("Game window")) DrawGameWindowSettings(*renderSys, editor);
+
+        if (RenderSection("Presentation")) {
+            ImGui::Checkbox(_SL("VSync"), &render.vsyncEnabled);
+            ImGui::SetItemTooltip("%s", _SL("The driver may limit frame rate even with VSync off. See Diagnostics for the actual mode."));
+        }
+        if (!RenderSection("Anti-aliasing")) return;
+        ImGui::BeginDisabled(view.mode != view_mode::Default);
+        ImGui::TextUnformatted(_SL("Super Resolution"));
+        ImGui::SetNextItemWidth(-1.0f);
+        if (ImGui::BeginCombo("##SuperResolution", _SL(SuperResolutionLabel(render.superResolution)))) {
+            for (const auto mode : {SuperResolution::Off, SuperResolution::DlssQuality, SuperResolution::Dlaa}) {
+                ImGui::BeginDisabled(mode != SuperResolution::Off && !capabilities.dlssAvailable);
+                if (ImGui::Selectable(_SL(SuperResolutionLabel(mode)), render.superResolution == mode))
+                    render.superResolution = mode;
+                ImGui::EndDisabled();
+            }
+            ImGui::EndCombo();
+        }
+        if (!capabilities.dlssAvailable || render.superResolution != SuperResolution::Off) {
+            if (capabilities.dlssAvailable && (render.path != RenderPath::Deferred || !editor.lastRenderedGameViewport))
+                ImGui::TextWrapped(_SL("%s applies to the Deferred Game Viewport."), _SL(SuperResolutionLabel(render.superResolution)));
+            else ImGui::TextWrapped("%s", _SL(capabilities.dlssStatus));
+        }
+        if (render.path == RenderPath::Forward) {
+            const std::string msaaLabel = render.msaaSamples > 1 ? std::to_string(render.msaaSamples) + "x" : _SL("Off");
+            if (ImGui::BeginCombo("MSAA", msaaLabel.c_str())) {
+                for (uint32_t count : {1u, 2u, 4u, 8u}) {
+                    const bool supported = (capabilities.msaaSampleCounts & count) != 0;
+                    ImGui::BeginDisabled(!supported);
+                    const std::string label = count == 1 ? _SL("Off") : std::to_string(count) + "x";
+                    if (ImGui::Selectable(label.c_str(), render.msaaSamples == count)) render.msaaSamples = count;
+                    ImGui::EndDisabled();
+                }
+                ImGui::EndCombo();
+            }
+            if ((capabilities.msaaSampleCounts & render.msaaSamples) == 0)
+                ImGui::TextWrapped(_SL("Requested MSAA unavailable. Using %ux."), capabilities.activeMsaaSamples);
+        } else {
+            ImGui::TextDisabled("%s", _SL("MSAA 1x in Deferred"));
+            ImGui::SetItemTooltip("%s", _SL("Forward MSAA preference is retained when switching paths."));
+        }
+        ImGui::BeginDisabled(capabilities.dlssActive || view.reflectionDebug);
+        ImGui::Checkbox(_SL("Temporal Anti-aliasing (TAA)"), &render.taaEnabled);
+        ImGui::BeginDisabled(!render.taaEnabled);
+        ImGui::SetNextItemWidth(RenderSettingWidth(_SL("TAA history weight")));
+        numeric_edit::SliderFloat(_SL("TAA history weight"), &render.taaHistoryWeight, 0.05f, 0.98f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip("%s", _SL("Higher values smooth more but respond more slowly to changes. MSAA and TAA can be combined."));
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
+        if (capabilities.dlssActive) ImGui::TextWrapped("%s", _SL("Super Resolution replaces TAA."));
+        else if (view.reflectionDebug) ImGui::TextWrapped("%s", _SL("Reflection diagnostics pause TAA."));
+        ImGui::EndDisabled();
+    }
+
+    static void DrawGeometrySettings(RenderSettings& render, bool sceneScannerAvailable, const RenderViewState& view) {
+        PushRenderFieldWidth(_SL("Meshlet pixel error"));
+        if (RenderSection("Visibility & instancing")) {
+            ImGui::Checkbox(_SL("Frustum Culling"), &render.frustumCullingEnabled);
+            ImGui::BeginDisabled(!render.frustumCullingEnabled);
+            numeric_edit::SliderFloat(_SL("Frustum Padding"), &render.frustumCullingPadding, 0.0f, 10.0f, "%.2f",
+                ImGuiSliderFlags_AlwaysClamp);
+            ImGui::EndDisabled();
+            ImGui::Checkbox(_SL("GPU Instancing + Indirect Draw"), &render.gpuInstancingEnabled);
+            ImGui::SetItemTooltip("%s", _SL("Groups rigid meshes by material. Disable to preserve the original draw order for overlapping surfaces."));
+        }
+        if (RenderSection("GPU culling & meshlets")) {
+            const bool canCull = render.path == RenderPath::Deferred && view.mode == view_mode::Default &&
+                render.frustumCullingEnabled && render.gpuInstancingEnabled;
+            if (!canCull)
+                ImGui::TextWrapped("%s", _SL("Requires Deferred, Default shading, frustum culling and GPU instancing."));
+            ImGui::BeginDisabled(!canCull);
+            ImGui::Checkbox(_SL("GPU static culling + Hi-Z"), &render.gpuDrivenEnabled);
+            ImGui::SetItemTooltip("%s", _SL("Uses current-frame depth to cull large static scenes."));
+            ImGui::BeginDisabled(!render.gpuDrivenEnabled);
+            ImGui::Checkbox(_SL("Hierarchical meshlet LOD"), &render.clusterLodEnabled);
+            ImGui::BeginDisabled(!render.clusterLodEnabled);
+            numeric_edit::SliderFloat(_SL("Meshlet pixel error"), &render.clusterLodPixelError, 0.25f, 4.0f, "%.2f px", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::EndDisabled();
+            ImGui::Checkbox(_SL("Stream meshlet LOD pages"), &render.clusterStreamingEnabled);
+            ImGui::SetItemTooltip("%s", _SL("Loads visible LOD index pages on demand. Missing pages draw finer geometry. Changes rebuild static buffers."));
+            ImGui::BeginDisabled(!render.clusterStreamingEnabled);
+            static constexpr uint32_t budgets[] = {1, 4, 8, 16, 24, 32, 40, 48, 64, 96};
+            const std::string budget = std::to_string(render.clusterStreamBudgetMiB) + " MiB";
+            if (ImGui::BeginCombo(_SL("LOD page pool"), budget.c_str())) {
+                for (uint32_t value : budgets)
+                    if (ImGui::Selectable((std::to_string(value) + " MiB").c_str(), value == render.clusterStreamBudgetMiB))
+                        render.clusterStreamBudgetMiB = value;
+                ImGui::EndCombo();
+            }
+            ImGui::EndDisabled();
+            ImGui::EndDisabled();
+            ImGui::EndDisabled();
+        }
+        if (RenderSection("Spatial HLOD")) {
+            ImGui::Checkbox(_SL("Enable HLOD"), &render.hlodEnabled);
+            ImGui::SetItemTooltip("%s", _SL("Substitute distant cells of large static models. Disable to draw the original geometry."));
+            ImGui::BeginDisabled(!render.hlodEnabled);
+            numeric_edit::SliderFloat(_SL("HLOD pixel error"), &render.hlodPixelError, 0.5f, 6.0f, "%.1f px", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SetItemTooltip("%s", _SL("Estimated screen-space error. Higher values use simplified geometry closer to the camera."));
+            ImGui::EndDisabled();
+        }
+        ImGui::PopItemWidth();
+        ImGui::Separator();
+        ImGui::Checkbox(_SL("Particle System"), &render.particlesEnabled);
+        if (sceneScannerAvailable && RenderSection("Scene Scanner")) {
+            const auto* saved = scene_numeric_baseline::Render();
+            auto& scanner = render.sceneScanner;
+            ImGui::PushItemWidth(std::min(RenderSettingWidth(_SL("Right-click samples")), RenderSettingWidth(_SL("Min. point radius"))));
+            int sampleCount = scanner.gaussianSampleCount;
+            const numeric_edit::BaselineScope sampleBaseline(sampleCount, saved ? &saved->sceneScanner.gaussianSampleCount : nullptr);
+            if (numeric_edit::InputInt(_SL("Right-click samples"), &sampleCount, 0))
+                scanner.gaussianSampleCount = std::clamp(sampleCount, SceneScannerSettings::MinGaussianSampleCount,
+                    SceneScannerSettings::MaxGaussianSampleCount);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip(_SL("Samples per right-click scan (%d–%d). Only hits produce points."),
+                    SceneScannerSettings::MinGaussianSampleCount, SceneScannerSettings::MaxGaussianSampleCount);
+            const char* scanTemplates[]{_SL("Horizontal rows"), _SL("Vertical columns"), _SL("Staggered"), _SL("Spiral")};
+            static_assert(IM_ARRAYSIZE(scanTemplates) == static_cast<int>(GaussianScanTemplate::Spiral) + 1);
+            int scanTemplate = static_cast<int>(scanner.gaussianScanTemplate);
+            ImGui::TextUnformatted(_SL("Gaussian scan template"));
+            ImGui::SetNextItemWidth(-1.f);
+            if (ImGui::Combo("##GaussianScanTemplate", &scanTemplate, scanTemplates, IM_ARRAYSIZE(scanTemplates)))
+                scanner.gaussianScanTemplate = static_cast<GaussianScanTemplate>(scanTemplate);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", _SL("Applies to the next right-click scan."));
+            numeric_edit::SliderFloat(_SL("Center density"), &scanner.gaussianCenterDensity,
+                SceneScannerSettings::MinGaussianCenterDensity, SceneScannerSettings::MaxGaussianCenterDensity,
+                "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", _SL("0 gives uniform density. Higher values concentrate samples at the center.\n"
+                    "Applies to the next right-click scan with any template."));
+            numeric_edit::SliderFloat(_SL("Min. point radius"), &scanner.restrictedMinRadiusPixels,
+                SceneScannerSettings::MinRestrictedMinRadiusPixels, SceneScannerSettings::MaxRestrictedMinRadiusPixels,
+                "%.2f px", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", _SL("Sets the minimum screen radius of existing points, including the short axis of surface splats."));
+            ImGui::PopItemWidth();
+            if (ImGui::Button(_SL("Reset scanner settings"))) scanner = SceneScannerSettings{};
+        }
+    }
+
+    static void DrawAmbientOcclusionSettings(RenderSettings& render, int mode) {
+        ImGui::BeginDisabled(mode != view_mode::Default);
+        ImGui::Checkbox(_SL("Ambient Occlusion (AO)"), &render.ssaoEnabled);
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(mode != view_mode::SSAO && (mode != view_mode::Default || !render.ssaoEnabled));
+        int aoMode = static_cast<int>(render.ambientOcclusionMode);
+        const char* aoModes[] = {"SSAO", "GTAO"};
+        static_assert(IM_ARRAYSIZE(aoModes) == static_cast<int>(AmbientOcclusionMode::Gtao) + 1);
+        if (ImGui::Combo(_SL("AO method"), &aoMode, aoModes, IM_ARRAYSIZE(aoModes)))
+            render.ambientOcclusionMode = static_cast<AmbientOcclusionMode>(aoMode);
+        ImGui::Checkbox(_SL("Half-resolution AO"), &render.ssaoHalfResolution);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", _SL("Computes occlusion at half width and height, then uses scene depth and normals to preserve edges."));
+        const auto drawAoSliders = [](auto& settings) {
+            numeric_edit::SliderFloat(_SL("AO radius"), &settings.radius, RenderSettings::kMinAoRadius,
+                RenderSettings::kMaxAoRadius, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", _SL("Search radius in scene units."));
+            numeric_edit::SliderFloat(_SL("AO strength"), &settings.strength, 0.0f,
+                RenderSettings::kMaxAoStrength, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", _SL("0 gives no occlusion. 1 uses the computed result. Higher values deepen occlusion."));
+            numeric_edit::SliderFloat(_SL("AO bias"), &settings.bias, 0.0f,
+                RenderSettings::kMaxAoBias, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", _SL("Offset in scene units. Higher values reduce self-occlusion and can soften fine contact shadows."));
+        };
+        if (render.ambientOcclusionMode == AmbientOcclusionMode::Gtao) {
+            drawAoSliders(render.gtao);
+            numeric_edit::SliderFloat(_SL("GTAO thickness"), &render.gtao.thickness, 0.0f,
+                GtaoSettings::kMaxThickness, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", _SL("Fraction of the scene-space radius where depth falloff begins. Higher values retain more occlusion across depth gaps."));
+            numeric_edit::SliderFloat(_SL("Max. radius (px)"), &render.gtao.maxRadiusPixels, GtaoSettings::kMinRadiusPixels,
+                GtaoSettings::kMaxRadiusPixels, "%.0f px", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", _SL("Maximum projected search radius in scene render pixels, including in half-resolution AO mode."));
+            if (ImGui::Button(_SL("Reset GTAO"))) render.gtao = GtaoSettings{};
+        } else {
+            drawAoSliders(render.ssao);
+            numeric_edit::SliderFloat(_SL("SSAO power"), &render.ssao.power, SsaoSettings::kMinPower,
+                SsaoSettings::kMaxPower, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", _SL("Higher exponents darken the same amount of sampled occlusion."));
+            if (ImGui::Button(_SL("Reset SSAO"))) render.ssao = SsaoSettings{};
+        }
+        ImGui::EndDisabled();
+    }
+
+    static void DrawVolumetricSettings(RenderSettings& render, const RenderViewState& view) {
+        auto& fog = render.volumetricLighting;
+        const bool fogAvailable = view.mode == view_mode::Default && render.path == RenderPath::Deferred && !view.indirectOnly;
+        if (!fogAvailable)
+            ImGui::TextWrapped("%s", _SL("Requires Deferred and Default shading with GI and reflection diagnostics off."));
+        ImGui::BeginDisabled(!fogAvailable);
+        ImGui::Checkbox(_SL("Volumetric Lighting"), &fog.enabled);
+        ImGui::SetItemTooltip("%s", _SL("Scatters the primary directional light and spotlights through fog in the main view."));
+        if (fog.enabled) {
+            PushRenderFieldWidth(_SL("Fog anisotropy (g)"));
+            numeric_edit::SliderFloat(_SL("Fog density"), &fog.density, 0.0f,
+                VolumetricLightingSettings::kMaxDensity, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Extinction per scene unit. Higher values produce denser fog."));
+            numeric_edit::SliderFloat(_SL("Fog scattering"), &fog.scatteringStrength, 0.0f,
+                VolumetricLightingSettings::kMaxScatteringStrength, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Scales the light scattered by the fog."));
+            numeric_edit::SliderFloat(_SL("Fog anisotropy (g)"), &fog.anisotropy,
+                VolumetricLightingSettings::kMinAnisotropy, VolumetricLightingSettings::kMaxAnisotropy,
+                "%+.2f", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Positive values strengthen the glow when looking toward the light. Zero scatters uniformly."));
+            numeric_edit::SliderFloat(_SL("Fog distance"), &fog.maxDistance,
+                VolumetricLightingSettings::kMinDistance, VolumetricLightingSettings::kMaxDistance,
+                "%.1f", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Maximum sampling distance from the camera in scene units."));
+            numeric_edit::SliderInt(_SL("Fog ray steps"), &fog.stepCount, VolumetricLightingSettings::kMinSteps,
+                VolumetricLightingSettings::kMaxSteps, "%d", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Higher step counts improve beam detail and increase GPU cost."));
+            ImGui::PopItemWidth();
+            if (ImGui::Button(_SL("Reset Volumetric Lighting"))) fog = VolumetricLightingSettings{};
+        }
+        ImGui::EndDisabled();
+    }
+
+    static void DrawLightingSettings(RenderSettings& render, EditorState& editor,
+        const RenderCapabilities& capabilities, const RenderViewState& view) {
+        if (RenderSection("Shadows")) {
+            DrawShadowMapResolution(render.shadowMapResolution);
+            DrawContactShadowSettings(render, editor, capabilities);
+        }
+        if (RenderSection("Reflections")) {
+            ImGui::BeginDisabled(view.mode != view_mode::Default);
+            DrawReflectionSettings(render, editor, capabilities);
+            ImGui::EndDisabled();
+        }
+        if (RenderSection("Ambient occlusion")) DrawAmbientOcclusionSettings(render, view.mode);
+        if (RenderSection("Volumetrics")) DrawVolumetricSettings(render, view);
+    }
+
+    static void DrawGiAndSkySettings(RenderSettings& render, const RenderOverrides& overrides, EditorState& editor,
+        const RenderCapabilities& capabilities, const RenderViewState& view) {
+        if (RenderSection("Global Illumination"))
+            DrawGlobalIllumination(render, overrides, editor, capabilities, view.mode != view_mode::Default);
+        if (RenderSection("Environment / IBL", false))
+            DrawEnvironmentLightingSettings(render, overrides, view.unifiedGi);
+        if (RenderSection("Sky & atmosphere", false))
+            DrawSkyboxSettings(render.environment, editor, capabilities.skybox);
+        if (RenderSection("Sun disk & lens flare", false))
+            DrawSunSettings(render.environment.sun);
+    }
+
+    static void DrawBloomSettings(RenderSettings& render) {
+        ImGui::Checkbox(_SL("Enable Bloom"), &render.bloomEnabled);
+        ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
+        ImGui::BeginDisabled(!render.bloomEnabled);
+        numeric_edit::SliderFloat(_SL("Bloom Strength"), &render.bloomStrength, 0.0f, 5.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Controls how much of the blurred glow is added to the scene."));
+        numeric_edit::SliderFloat(_SL("Bloom Threshold"), &render.bloom.threshold, 0.0f, 8.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Raise the scene-linear threshold to reserve glow for brighter highlights."));
+        numeric_edit::SliderFloat(_SL("Bloom Soft Knee"), &render.bloom.softKnee, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Higher values make the glow fade in more gradually around the threshold."));
+        numeric_edit::SliderFloat(_SL("Bloom Spread"), &render.bloom.spread, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Higher values give more weight to wider halos."));
+        numeric_edit::SliderFloat(_SL("Bloom HDR Clamp"), &render.bloom.clamp, 0.1f, 32.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Caps bloom radiance before blur to reduce flashes from tiny highlights."));
+        ImGui::EndDisabled();
+        ImGui::PopItemWidth();
+        if (ImGui::Button(_SL("Reset Bloom"))) {
+            const RenderSettings defaults;
+            render.bloom = defaults.bloom;
+            render.bloomEnabled = defaults.bloomEnabled;
+            render.bloomStrength = defaults.bloomStrength;
+        }
+    }
+
+    static void DrawToneMappingSettings(RenderSettings& render) {
+        ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
+        numeric_edit::SliderFloat(_SL("Exposure"), &render.bloomExposure, 0.01f, 8.0f, "%.2f", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Sets manual exposure and the fallback before a valid reading. Automatic exposure limits are relative to this value."));
+        ImGui::Checkbox(_SL("Enable ACES"), &render.toneMapping.acesEnabled);
+        if (!render.toneMapping.acesEnabled)
+            ImGui::TextWrapped("%s", _SL("Without tone mapping, HDR values above display white are clipped."));
+        ImGui::BeginDisabled(!render.toneMapping.acesEnabled);
+        if (ImGui::TreeNode(_SL("ACES curve coefficients"))) {
+            ImGui::TextWrapped("%s", _SL("Curve: x*(A*x+B)/(x*(C*x+D)+E)"));
+            auto& curve = render.toneMapping.acesCurve;
+            numeric_edit::SliderFloat("A", &curve[0], 0.0f, 5.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+            numeric_edit::SliderFloat("B", &curve[1], 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+            numeric_edit::SliderFloat("C", &curve[2], 0.0f, 5.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+            numeric_edit::SliderFloat("D", &curve[3], 0.0f, 2.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+            numeric_edit::SliderFloat("E", &curve[4], 0.001f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::TreePop();
+        }
+        ImGui::EndDisabled();
+        ImGui::PopItemWidth();
+        if (ImGui::Button(_SL("Reset tone mapping"))) {
+            render.toneMapping = ToneMappingSettings{};
+            render.bloomExposure = RenderSettings{}.bloomExposure;
+        }
+    }
+
+    static void DrawEyeAdaptationSettings(RenderSettings& render, const EyeAdaptationStatus& eyeStatus) {
+        auto& eye = render.eyeAdaptation;
+        ImGui::Checkbox(_SL("Enable Eye Adaptation"), &eye.enabled);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Automatic exposure targets middle gray at 0.18 before tone mapping."));
+        if (eye.enabled) {
+            if (eyeStatus.hasMeasurement) {
+                ImGui::TextWrapped(_SL("Gain %.3gx  Target %.3gx  Metered luminance %.4g"),
+                    eyeStatus.exposure, eyeStatus.targetExposure, eyeStatus.sceneLuminance);
+            } else {
+                ImGui::TextDisabled("%s", _SL("Awaiting scene measurement"));
+            }
+        }
+        if (ImGui::TreeNode(_SL("Eye Adaptation settings"))) {
+            PushRenderFieldWidth(_SL("Brightening rate"));
+            ImGui::BeginDisabled(!eye.enabled);
+            if (numeric_edit::SliderFloat(_SL("Min. change (EV)"), &eye.minEv, -12.0f, 12.0f, "%+.2f", ImGuiSliderFlags_AlwaysClamp))
+                eye.maxEv = std::max(eye.minEv, eye.maxEv);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Lower limit on exposure adjustment relative to the reference exposure."));
+            if (numeric_edit::SliderFloat(_SL("Max. change (EV)"), &eye.maxEv, -12.0f, 12.0f, "%+.2f", ImGuiSliderFlags_AlwaysClamp))
+                eye.minEv = std::min(eye.minEv, eye.maxEv);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Upper limit on exposure adjustment relative to the reference exposure."));
+            numeric_edit::SliderFloat(_SL("EV compensation"), &eye.compensation, -6.0f, 6.0f, "%+.2f", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Positive values bias automatic exposure brighter by the selected number of stops."));
+            numeric_edit::SliderFloat(_SL("Darkening rate"), &eye.speedUp, 0.1f, 10.0f, "%.2f EV/s", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Darkens at this rate until the last stop, then eases exponentially toward the target."));
+            numeric_edit::SliderFloat(_SL("Brightening rate"), &eye.speedDown, 0.1f, 10.0f, "%.2f EV/s", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Brightens at this rate until the last stop, then eases exponentially toward the target."));
+            if (numeric_edit::SliderFloat(_SL("Low percentile"), &eye.lowPercent, 0.0f, 99.0f, "%.1f%%", ImGuiSliderFlags_AlwaysClamp))
+                eye.highPercent = std::max(eye.lowPercent + 1.0f, eye.highPercent);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Excludes the darkest portion of the brightness distribution from metering."));
+            if (numeric_edit::SliderFloat(_SL("High percentile"), &eye.highPercent, 1.0f, 100.0f, "%.1f%%", ImGuiSliderFlags_AlwaysClamp))
+                eye.lowPercent = std::min(eye.lowPercent, eye.highPercent - 1.0f);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Excludes pixels above this brightness percentile from metering."));
+            ImGui::EndDisabled();
+            ImGui::PopItemWidth();
+            if (ImGui::Button(_SL("Reset Eye Adaptation"))) eye = EyeAdaptationSettings{};
+            ImGui::TreePop();
+        }
+    }
+
+    static void DrawPostSettings(RenderSettings& render, const EyeAdaptationStatus& eyeStatus, const RenderViewState& view) {
+        if (view.indirectOnly)
+            ImGui::TextWrapped("%s", _SL("GI and reflection diagnostics pause bloom and automatic exposure."));
+        if (view.unitlessGi)
+            ImGui::TextWrapped("%s", _SL("This GI view also bypasses manual exposure and tone mapping."));
+        ImGui::BeginDisabled(view.mode != view_mode::Default);
+        if (RenderSection("Tone Mapping / ACES")) {
+            ImGui::BeginDisabled(view.unitlessGi);
+            DrawToneMappingSettings(render);
+            ImGui::EndDisabled();
+        }
+        if (RenderSection("Automatic exposure")) {
+            ImGui::BeginDisabled(view.indirectOnly);
+            DrawEyeAdaptationSettings(render, eyeStatus);
+            ImGui::EndDisabled();
+        }
+        if (RenderSection("Bloom")) {
+            ImGui::BeginDisabled(view.indirectOnly);
+            DrawBloomSettings(render);
+            ImGui::EndDisabled();
+        }
+        ImGui::Separator();
+        ImGui::Checkbox(_SL("Enable Mosaic Post-Process"), &render.mosaicEnabled);
+        ImGui::EndDisabled();
     }
 
     void EngineUi::DrawRenderSettings(RenderSettings& render, const RenderOverrides& overrides, EditorState& editor,
@@ -2868,327 +3353,29 @@ namespace engine {
         const auto* saved = scene_numeric_baseline::Render();
         const numeric_edit::BaselineScope baseline(render, saved);
         if (ImGui::Begin(PanelTitle("Render Settings", "RenderSettings").c_str(), &editor.showRenderSettings)) {
-            ImGui::TextWrapped("%s", _SL("Render settings are included when saving the scene. Stop Play before saving."));
-            if (renderSys) DrawGameWindowSettings(*renderSys, editor);
-            if (sceneScannerAvailable) {
-                ImGui::SeparatorText(_SL("Scene Scanner"));
-                auto& scanner = render.sceneScanner;
-                ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
-                int sampleCount = scanner.gaussianSampleCount;
-                const numeric_edit::BaselineScope sampleBaseline(sampleCount, saved ? &saved->sceneScanner.gaussianSampleCount : nullptr);
-                if (numeric_edit::InputInt(_SL("Right-click samples"), &sampleCount, 0))
-                    scanner.gaussianSampleCount = std::clamp(sampleCount, SceneScannerSettings::MinGaussianSampleCount,
-                        SceneScannerSettings::MaxGaussianSampleCount);
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip(_SL("Samples per right-click scan (%d–%d). Only hits produce points."),
-                        SceneScannerSettings::MinGaussianSampleCount, SceneScannerSettings::MaxGaussianSampleCount);
-                const char* scanTemplates[]{_SL("Horizontal rows"), _SL("Vertical columns"), _SL("Staggered"), _SL("Spiral")};
-                static_assert(IM_ARRAYSIZE(scanTemplates) == static_cast<int>(GaussianScanTemplate::Spiral) + 1);
-                int scanTemplate = static_cast<int>(scanner.gaussianScanTemplate);
-                if (ImGui::Combo(_SL("Gaussian scan template"), &scanTemplate, scanTemplates, IM_ARRAYSIZE(scanTemplates)))
-                    scanner.gaussianScanTemplate = static_cast<GaussianScanTemplate>(scanTemplate);
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("%s", _SL("Applies to the next right-click scan."));
-                numeric_edit::SliderFloat(_SL("Gaussian center density"), &scanner.gaussianCenterDensity,
-                    SceneScannerSettings::MinGaussianCenterDensity, SceneScannerSettings::MaxGaussianCenterDensity,
-                    "%.2f", ImGuiSliderFlags_AlwaysClamp);
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("%s", _SL("0 gives uniform density. Higher values concentrate samples at the center.\n"
-                        "Applies to the next right-click scan with any template."));
-                numeric_edit::SliderFloat(_SL("Restricted point radius"), &scanner.restrictedMinRadiusPixels,
-                    SceneScannerSettings::MinRestrictedMinRadiusPixels, SceneScannerSettings::MaxRestrictedMinRadiusPixels,
-                    "%.2f px", ImGuiSliderFlags_AlwaysClamp);
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("%s", _SL("Sets the minimum screen radius of existing points, including the short axis of surface splats."));
+            const auto& page = DrawRenderNavigation(render, editor);
+            const auto view = GetRenderViewState(render, editor, capabilities);
+            if (view.mode != view_mode::Default) {
+                if (ImGui::Button(_SL("Return to Default shading"))) editor.renderMode = view_mode::Default;
+                ImGui::SetItemTooltip("%s", _SL("Diagnostic views display their rendering data directly. Return to Default to adjust lighting and post-processing."));
+            } else if (editor.rayQueryView != RayQueryView::Off) {
+                if (ImGui::Button(_SL("Turn off ray view"))) editor.rayQueryView = RayQueryView::Off;
+                ImGui::SetItemTooltip("%s", _SL("Ray view pauses ray-traced lighting. Select Off to resume."));
+            }
+            ImGui::Separator();
+            if (ImGui::BeginChild(std::format("##{}Body", page.id).c_str())) {
+                ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.48f);
+                switch (page.kind) {
+                case RenderPage::Output: DrawOutputSettings(render, editor, renderSys, capabilities, view); break;
+                case RenderPage::Geometry: DrawGeometrySettings(render, sceneScannerAvailable, view); break;
+                case RenderPage::Lighting: DrawLightingSettings(render, editor, capabilities, view); break;
+                case RenderPage::Gi: DrawGiAndSkySettings(render, overrides, editor, capabilities, view); break;
+                case RenderPage::Post: DrawPostSettings(render, eyeStatus, view); break;
+                case RenderPage::Rays: DrawSharedRaySettings(render, editor, capabilities); break;
+                }
                 ImGui::PopItemWidth();
-                if (ImGui::Button(_SL("Reset scanner settings"))) scanner = SceneScannerSettings{};
             }
-            ImGui::SeparatorText(_SL("Rendering path"));
-            if (ImGui::BeginCombo(_SL("Renderer"), RenderPathLabel(render.path))) {
-                for (const auto path : {RenderPath::Forward, RenderPath::Deferred}) {
-                    if (ImGui::Selectable(RenderPathLabel(path), render.path == path)) SelectRenderPath(render, editor, path);
-                }
-                ImGui::EndCombo();
-            }
-            if (render.path == RenderPath::Deferred)
-                ImGui::TextWrapped("Deferred uses 1x sampling. Enable TAA to smooth the main view and visible portal views.");
-            DrawShadowMapResolution(render.shadowMapResolution);
-            ImGui::Checkbox(_SL("Shared RT alpha test"), &render.rayAlphaTest);
-            ImGui::SetItemTooltip("%s", _SL("Use one mask for DDGI, RT reflections, contact shadows and ray diagnostics."));
-            if (render.rayAlphaTest) {
-                const auto& rays = capabilities.rayQuery;
-                if (rays.active) ImGui::TextWrapped(_SL("Masked draws %u, maps %u, %.2f MiB"),
-                    rays.cutoutInstances, rays.cutoutMaps, double(rays.cutoutBytes) / 1048576.);
-                if (!rays.cutoutMessage.empty()) ImGui::TextWrapped("%s", rays.cutoutMessage.c_str());
-            }
-            DrawContactShadowSettings(render, editor, capabilities);
-            DrawRayQuerySettings(editor, capabilities);
-            ImGui::SeparatorText("Presentation");
-            ImGui::Checkbox("VSync", &render.vsyncEnabled);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("On: synchronize with the display. Off: request unlimited presentation.\nThe driver may still limit the frame rate.");
-            if (!render.vsyncEnabled)
-                ImGui::TextWrapped("Unlimited requested. Tearing may occur. See Diagnostics for the actual mode.");
-            const int activeRenderMode = editor_viewport::ActiveRenderMode(editor, editor_viewport::RenderGameViewport(editor));
-            const bool diagnosticsActive = activeRenderMode != view_mode::Default;
-            if (diagnosticsActive) ImGui::TextWrapped("%s", _SL("Diagnostic views display their rendering data directly. Return to Default to adjust lighting and post-processing."));
-            ImGui::BeginDisabled(diagnosticsActive);
-            ImGui::SeparatorText("Anti-aliasing");
-            ImGui::TextUnformatted("Super Resolution");
-            ImGui::SameLine();
-            ImGui::SetNextItemWidth(-1.0f);
-            if (ImGui::BeginCombo("##SuperResolution", SuperResolutionLabel(render.superResolution))) {
-                for (const auto mode : {SuperResolution::Off, SuperResolution::DlssQuality, SuperResolution::Dlaa}) {
-                    ImGui::BeginDisabled(mode != SuperResolution::Off && !capabilities.dlssAvailable);
-                    if (ImGui::Selectable(SuperResolutionLabel(mode), render.superResolution == mode))
-                        render.superResolution = mode;
-                    ImGui::EndDisabled();
-                }
-                ImGui::EndCombo();
-            }
-            if (!capabilities.dlssAvailable) ImGui::TextDisabled("%s", capabilities.dlssStatus);
-            else if (render.superResolution != SuperResolution::Off) {
-                if (render.path != RenderPath::Deferred || !editor.lastRenderedGameViewport)
-                    ImGui::TextDisabled("%s applies to the Deferred Game Viewport.", SuperResolutionLabel(render.superResolution));
-                else ImGui::TextDisabled("%s", capabilities.dlssStatus);
-            }
-            ImGui::BeginDisabled(render.path == RenderPath::Deferred);
-            const std::string msaaLabel = render.path == RenderPath::Deferred ? "Off (Deferred 1x)" : render.msaaSamples > 1 ? std::to_string(render.msaaSamples) + "x" : "Off";
-            if (ImGui::BeginCombo("MSAA", msaaLabel.c_str())) {
-                for (uint32_t count : {1u, 2u, 4u, 8u}) {
-                    const bool supported = (capabilities.msaaSampleCounts & count) != 0;
-                    ImGui::BeginDisabled(!supported);
-                    const std::string label = count == 1 ? "Off" : std::to_string(count) + "x";
-                    if (ImGui::Selectable(label.c_str(), render.msaaSamples == count)) render.msaaSamples = count;
-                    ImGui::EndDisabled();
-                }
-                ImGui::EndCombo();
-            }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Smooths geometry edges. Higher sample counts use more GPU memory and time. Unsupported levels are disabled.");
-            ImGui::EndDisabled();
-            if (render.path == RenderPath::Deferred)
-                ImGui::TextDisabled("Forward MSAA preference is retained when switching paths.");
-            else if ((capabilities.msaaSampleCounts & render.msaaSamples) == 0)
-                ImGui::TextDisabled("Requested MSAA unavailable. Using %ux.", capabilities.activeMsaaSamples);
-            ImGui::BeginDisabled(capabilities.dlssActive);
-            ImGui::Checkbox("Temporal Anti-aliasing (TAA)", &render.taaEnabled);
-            ImGui::BeginDisabled(!render.taaEnabled);
-            numeric_edit::SliderFloat("TAA history weight", &render.taaHistoryWeight, 0.05f, 0.98f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Higher values smooth more but respond more slowly to changes. MSAA and TAA can be combined.");
-            ImGui::EndDisabled();
-            ImGui::EndDisabled();
-            ImGui::SeparatorText("Rendering");
-            DrawReflectionSettings(render, editor, capabilities);
-            ImGui::Checkbox(_SL("Ambient Occlusion (AO)"), &render.ssaoEnabled);
-            ImGui::EndDisabled();
-            ImGui::BeginDisabled(diagnosticsActive && activeRenderMode != view_mode::SSAO);
-            int aoMode = static_cast<int>(render.ambientOcclusionMode);
-            const char* aoModes[] = {"SSAO", "GTAO"};
-            static_assert(IM_ARRAYSIZE(aoModes) == static_cast<int>(AmbientOcclusionMode::Gtao) + 1);
-            if (ImGui::Combo(_SL("AO method"), &aoMode, aoModes, IM_ARRAYSIZE(aoModes)))
-                render.ambientOcclusionMode = static_cast<AmbientOcclusionMode>(aoMode);
-            ImGui::Checkbox(_SL("Half-resolution AO"), &render.ssaoHalfResolution);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", _SL("Computes occlusion at half width and height, then uses scene depth and normals to preserve edges."));
-            const auto drawAoSliders = [](auto& settings) {
-                numeric_edit::SliderFloat(_SL("AO radius"), &settings.radius, RenderSettings::kMinAoRadius,
-                    RenderSettings::kMaxAoRadius, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("%s", _SL("Search radius in scene units."));
-                numeric_edit::SliderFloat(_SL("AO strength"), &settings.strength, 0.0f,
-                    RenderSettings::kMaxAoStrength, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("%s", _SL("0 gives no occlusion. 1 uses the computed result. Higher values deepen occlusion."));
-                numeric_edit::SliderFloat(_SL("AO bias"), &settings.bias, 0.0f,
-                    RenderSettings::kMaxAoBias, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("%s", _SL("Offset in scene units. Higher values reduce self-occlusion and can soften fine contact shadows."));
-            };
-            if (render.ambientOcclusionMode == AmbientOcclusionMode::Gtao) {
-                drawAoSliders(render.gtao);
-                numeric_edit::SliderFloat(_SL("GTAO thickness"), &render.gtao.thickness, 0.0f,
-                    GtaoSettings::kMaxThickness, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("%s", _SL("Fraction of the scene-space radius where depth falloff begins. Higher values retain more occlusion across depth gaps."));
-                numeric_edit::SliderFloat(_SL("GTAO screen radius cap"), &render.gtao.maxRadiusPixels, GtaoSettings::kMinRadiusPixels,
-                    GtaoSettings::kMaxRadiusPixels, "%.0f px", ImGuiSliderFlags_AlwaysClamp);
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("%s", _SL("Maximum projected search radius in scene render pixels, including in half-resolution AO mode."));
-                if (ImGui::Button(_SL("Reset GTAO"))) render.gtao = GtaoSettings{};
-            } else {
-                drawAoSliders(render.ssao);
-                numeric_edit::SliderFloat(_SL("SSAO power"), &render.ssao.power, SsaoSettings::kMinPower,
-                    SsaoSettings::kMaxPower, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("%s", _SL("Higher exponents darken the same amount of sampled occlusion."));
-                if (ImGui::Button(_SL("Reset SSAO"))) render.ssao = SsaoSettings{};
-            }
-            ImGui::EndDisabled();
-            DrawGlobalIllumination(render, overrides, editor, capabilities, diagnosticsActive);
-            const bool ddgiActive = UsesDdgi(render) && capabilities.ddgi.active;
-            const bool rtgiActive = UsesRtgi(render) && capabilities.rtgi.active;
-            const bool giActive = ddgiActive || rtgiActive || UsesScreenSpaceGi(render);
-            const bool unifiedGiActive = giActive && (render.rtgi.enabled || render.giLighting.mode == GiLightingMode::Unified);
-            DrawEnvironmentLightingSettings(render, overrides, editor, capabilities.skybox, unifiedGiActive);
-            ImGui::Spacing();
-            ImGui::Checkbox(_SL("Particle System"), &render.particlesEnabled);
-            auto& fog = render.volumetricLighting;
-            const bool indirectOnly = giActive && (unifiedGiActive ? render.giLighting.debugView != GiDebugView::Off :
-                ddgiActive ? render.ddgi.DebugView() != 0 : render.ssgi.DebugOnly());
-            const bool fogAvailable = !diagnosticsActive && render.path == RenderPath::Deferred && !indirectOnly;
-            ImGui::BeginDisabled(!fogAvailable);
-            ImGui::Checkbox(_SL("Volumetric Lighting"), &fog.enabled);
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                ImGui::SetTooltip("%s", fogAvailable ? _SL("Scatters the primary directional light and spotlights through fog in the main view.")
-                    : _SL("Available in the Deferred Default view with GI diagnostics turned off."));
-            }
-            if (fog.enabled) {
-                ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
-                numeric_edit::SliderFloat(_SL("Fog density"), &fog.density, 0.0f,
-                    VolumetricLightingSettings::kMaxDensity, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Extinction per scene unit. Higher values produce denser fog."));
-                numeric_edit::SliderFloat(_SL("Fog scattering strength"), &fog.scatteringStrength, 0.0f,
-                    VolumetricLightingSettings::kMaxScatteringStrength, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Scales the light scattered by the fog."));
-                numeric_edit::SliderFloat(_SL("Fog anisotropy (g)"), &fog.anisotropy,
-                    VolumetricLightingSettings::kMinAnisotropy, VolumetricLightingSettings::kMaxAnisotropy,
-                    "%+.2f", ImGuiSliderFlags_AlwaysClamp);
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Positive values strengthen the glow when looking toward the light. Zero scatters uniformly."));
-                numeric_edit::SliderFloat(_SL("Fog distance"), &fog.maxDistance,
-                    VolumetricLightingSettings::kMinDistance, VolumetricLightingSettings::kMaxDistance,
-                    "%.1f", ImGuiSliderFlags_AlwaysClamp);
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Maximum sampling distance from the camera in scene units."));
-                numeric_edit::SliderInt(_SL("Fog ray steps"), &fog.stepCount, VolumetricLightingSettings::kMinSteps,
-                    VolumetricLightingSettings::kMaxSteps, "%d", ImGuiSliderFlags_AlwaysClamp);
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Higher step counts improve beam detail and increase GPU cost."));
-                ImGui::PopItemWidth();
-                if (ImGui::Button(_SL("Reset Volumetric Lighting"))) fog = VolumetricLightingSettings{};
-            }
-            ImGui::EndDisabled();
-            ImGui::SeparatorText("Post-processing");
-            ImGui::BeginDisabled(diagnosticsActive);
-            ImGui::Checkbox(_SL("Enable Bloom"), &render.bloomEnabled);
-            ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
-            ImGui::BeginDisabled(!render.bloomEnabled);
-            numeric_edit::SliderFloat(_SL("Bloom Strength"), &render.bloomStrength, 0.0f, 5.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Controls how much of the blurred glow is added to the scene."));
-            numeric_edit::SliderFloat(_SL("Bloom Threshold"), &render.bloom.threshold, 0.0f, 8.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Raise the scene-linear threshold to reserve glow for brighter highlights."));
-            numeric_edit::SliderFloat(_SL("Bloom Soft Knee"), &render.bloom.softKnee, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Higher values make the glow fade in more gradually around the threshold."));
-            numeric_edit::SliderFloat(_SL("Bloom Spread"), &render.bloom.spread, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Higher values give more weight to wider halos."));
-            numeric_edit::SliderFloat(_SL("Bloom HDR Clamp"), &render.bloom.clamp, 0.1f, 32.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Caps bloom radiance before blur to reduce flashes from tiny highlights."));
-            ImGui::EndDisabled();
-            ImGui::PopItemWidth();
-            if (ImGui::Button(_SL("Reset Bloom"))) {
-                const RenderSettings defaults;
-                render.bloom = defaults.bloom;
-                render.bloomEnabled = defaults.bloomEnabled;
-                render.bloomStrength = defaults.bloomStrength;
-            }
-            ImGui::SeparatorText(_SL("Tone Mapping / ACES"));
-            ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
-            numeric_edit::SliderFloat(_SL("Exposure"), &render.bloomExposure, 0.01f, 8.0f, "%.2f", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Sets manual exposure and the fallback before a valid reading. Automatic exposure limits are relative to this value."));
-            ImGui::Checkbox(_SL("Enable ACES"), &render.toneMapping.acesEnabled);
-            if (!render.toneMapping.acesEnabled)
-                ImGui::TextWrapped("%s", _SL("Without tone mapping, HDR values above display white are clipped."));
-            ImGui::BeginDisabled(!render.toneMapping.acesEnabled);
-            if (ImGui::CollapsingHeader(_SL("ACES curve coefficients"))) {
-                ImGui::TextWrapped("%s", _SL("Curve: x*(A*x+B)/(x*(C*x+D)+E)"));
-                auto& curve = render.toneMapping.acesCurve;
-                numeric_edit::SliderFloat("A", &curve[0], 0.0f, 5.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-                numeric_edit::SliderFloat("B", &curve[1], 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-                numeric_edit::SliderFloat("C", &curve[2], 0.0f, 5.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-                numeric_edit::SliderFloat("D", &curve[3], 0.0f, 2.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-                numeric_edit::SliderFloat("E", &curve[4], 0.001f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-            }
-            ImGui::EndDisabled();
-            ImGui::PopItemWidth();
-            if (ImGui::Button(_SL("Reset tone mapping"))) {
-                render.toneMapping = ToneMappingSettings{};
-                render.bloomExposure = RenderSettings{}.bloomExposure;
-            }
-            auto& eye = render.eyeAdaptation;
-            ImGui::Checkbox(_SL("Enable Eye Adaptation"), &eye.enabled);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Automatic exposure targets middle gray at 0.18 before tone mapping."));
-            if (eye.enabled) {
-                if (eyeStatus.hasMeasurement) {
-                    ImGui::TextWrapped(_SL("Gain %.3gx  Target %.3gx  Metered luminance %.4g"),
-                        eyeStatus.exposure, eyeStatus.targetExposure, eyeStatus.sceneLuminance);
-                } else {
-                    ImGui::TextDisabled("%s", _SL("Awaiting scene measurement"));
-                }
-            }
-            if (ImGui::CollapsingHeader(_SL("Eye Adaptation settings"))) {
-                ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
-                ImGui::BeginDisabled(!eye.enabled);
-                if (numeric_edit::SliderFloat(_SL("Minimum adjustment (EV)"), &eye.minEv, -12.0f, 12.0f, "%+.2f", ImGuiSliderFlags_AlwaysClamp))
-                    eye.maxEv = std::max(eye.minEv, eye.maxEv);
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Lower limit on exposure adjustment relative to the reference exposure."));
-                if (numeric_edit::SliderFloat(_SL("Maximum adjustment (EV)"), &eye.maxEv, -12.0f, 12.0f, "%+.2f", ImGuiSliderFlags_AlwaysClamp))
-                    eye.minEv = std::min(eye.minEv, eye.maxEv);
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Upper limit on exposure adjustment relative to the reference exposure."));
-                numeric_edit::SliderFloat(_SL("Exposure compensation (EV)"), &eye.compensation, -6.0f, 6.0f, "%+.2f", ImGuiSliderFlags_AlwaysClamp);
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Positive values bias automatic exposure brighter by the selected number of stops."));
-                numeric_edit::SliderFloat(_SL("Adapt to brighter scenes"), &eye.speedUp, 0.1f, 10.0f, "%.2f EV/s", ImGuiSliderFlags_AlwaysClamp);
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Darkens at this rate until the last stop, then eases exponentially toward the target."));
-                numeric_edit::SliderFloat(_SL("Adapt to darker scenes"), &eye.speedDown, 0.1f, 10.0f, "%.2f EV/s", ImGuiSliderFlags_AlwaysClamp);
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Brightens at this rate until the last stop, then eases exponentially toward the target."));
-                if (numeric_edit::SliderFloat(_SL("Low metering percentile"), &eye.lowPercent, 0.0f, 99.0f, "%.1f%%", ImGuiSliderFlags_AlwaysClamp))
-                    eye.highPercent = std::max(eye.lowPercent + 1.0f, eye.highPercent);
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Excludes the darkest portion of the brightness distribution from metering."));
-                if (numeric_edit::SliderFloat(_SL("High metering percentile"), &eye.highPercent, 1.0f, 100.0f, "%.1f%%", ImGuiSliderFlags_AlwaysClamp))
-                    eye.lowPercent = std::min(eye.lowPercent, eye.highPercent - 1.0f);
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _SL("Excludes pixels above this brightness percentile from metering."));
-                ImGui::EndDisabled();
-                ImGui::PopItemWidth();
-                if (ImGui::Button(_SL("Reset Eye Adaptation"))) eye = EyeAdaptationSettings{};
-            }
-            ImGui::Checkbox(_SL("Enable Mosaic Post-Process"), &render.mosaicEnabled);
-            ImGui::EndDisabled();
-            ImGui::SeparatorText("Visibility & detail");
-            ImGui::Checkbox("GPU Instancing + Indirect Draw", &render.gpuInstancingEnabled);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Groups rigid meshes by material. Disable to preserve the original draw order for overlapping surfaces.");
-            ImGui::Checkbox("GPU static culling + Hi-Z (Deferred)", &render.gpuDrivenEnabled);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Uses current-frame depth for large static scenes. Requires Deferred, frustum culling and GPU instancing.");
-            ImGui::Checkbox("Hierarchical meshlet LOD", &render.clusterLodEnabled);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Selects simplified geometry on the GPU. Requires GPU static culling.");
-            ImGui::BeginDisabled(!render.clusterLodEnabled);
-            numeric_edit::SliderFloat("Meshlet pixel error", &render.clusterLodPixelError, 0.25f, 4.0f, "%.2f px", ImGuiSliderFlags_AlwaysClamp);
-            ImGui::EndDisabled();
-            ImGui::Checkbox("Stream meshlet LOD pages", &render.clusterStreamingEnabled);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Loads visible LOD index pages on demand. Missing pages draw finer geometry. Changes rebuild static buffers.");
-            ImGui::BeginDisabled(!render.clusterStreamingEnabled);
-            static constexpr uint32_t budgets[] = {1, 4, 8, 16, 24, 32, 40, 48, 64, 96};
-            const std::string budget = std::to_string(render.clusterStreamBudgetMiB) + " MiB";
-            if (ImGui::BeginCombo("LOD page pool", budget.c_str())) {
-                for (uint32_t value : budgets)
-                    if (ImGui::Selectable((std::to_string(value) + " MiB").c_str(), value == render.clusterStreamBudgetMiB))
-                        render.clusterStreamBudgetMiB = value;
-                ImGui::EndCombo();
-            }
-            ImGui::EndDisabled();
-            ImGui::Checkbox("Spatial HLOD", &render.hlodEnabled);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Substitute distant cells of large static models. Disable to draw the original geometry.");
-            ImGui::BeginDisabled(!render.hlodEnabled);
-            numeric_edit::SliderFloat("HLOD pixel error", &render.hlodPixelError, 0.5f, 6.0f, "%.1f px", ImGuiSliderFlags_AlwaysClamp);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Estimated screen-space error. Higher values use simplified geometry closer to the camera.");
-            ImGui::EndDisabled();
-            ImGui::Checkbox("Frustum Culling", &render.frustumCullingEnabled);
-            ImGui::BeginDisabled(!render.frustumCullingEnabled);
-            numeric_edit::SliderFloat("Frustum Padding", &render.frustumCullingPadding, 0.0f, 10.0f, "%.2f",
-                ImGuiSliderFlags_AlwaysClamp);
-            ImGui::EndDisabled();
-
+            ImGui::EndChild();
         }
         ImGui::End();
     }

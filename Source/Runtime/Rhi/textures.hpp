@@ -10,7 +10,7 @@
 
 namespace labut2
 {
-	ImageView create_image_view_texture2d( VulkanContext const&, VkImage, VkFormat );
+	ImageView create_image_view_texture2d( VulkanContext const&, VkImage, VkFormat, VkComponentMapping = {} );
 	Sampler create_default_sampler( VulkanContext const& );
 }
 

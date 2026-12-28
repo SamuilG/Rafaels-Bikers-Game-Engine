@@ -24,6 +24,8 @@ void Require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
 
+#include "TexturePackingTests.inl"
+
 void Check(VkResult value, const char* operation) {
     if (value != VK_SUCCESS) throw std::runtime_error(std::string(operation) + ": " + std::to_string(value));
 }
@@ -1557,6 +1559,7 @@ int main(int argc, char** argv) try {
     const auto args = apps::CommandLinePaths(argc, argv);
     const auto output = fs::absolute(args.at(1));
     const bool hardware = args.at(2) == "hardware";
+    CheckTexturePacking();
     CheckEmitterMaterials();
     apps::UseRepositoryAssets(args.front());
     const auto project = ProjectDescriptor::Load("Projects/Sponza/Sponza.steerproj");

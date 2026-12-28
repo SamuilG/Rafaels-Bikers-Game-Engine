@@ -8,7 +8,7 @@
 namespace labut2
 {
 
-	ImageView create_image_view_texture2d( VulkanContext const& aContext, VkImage aImage, VkFormat aFormat )
+	ImageView create_image_view_texture2d( VulkanContext const& aContext, VkImage aImage, VkFormat aFormat, VkComponentMapping components )
 	{   // create 2d image view
 
 		VkImageViewCreateInfo viewInfo{};
@@ -16,7 +16,7 @@ namespace labut2
 		viewInfo.image = aImage;
 		viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
 		viewInfo.format = aFormat;
-		viewInfo.components = VkComponentMapping{};
+		viewInfo.components = components;
 		viewInfo.subresourceRange = VkImageSubresourceRange{
 			VK_IMAGE_ASPECT_COLOR_BIT,
 			0, VK_REMAINING_MIP_LEVELS,

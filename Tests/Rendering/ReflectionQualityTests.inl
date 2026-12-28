@@ -364,6 +364,7 @@ void CheckGlossyChart(RenderSystem& renderer, SceneManager& scene, const fs::pat
 #include "DdgiCornerTests.inl"
 #include "GiLightingTests.inl"
 #include "RtgiTests.inl"
+#include "RtgiMemoryTests.inl"
 
 enum class SponzaSuite { Reflections, ReflectionChart, Skinned, Contacts, ContactChart, LocalChart, LocalDdgi, CharacterChart, Characters, GiLighting, Rtgi };
 
@@ -449,7 +450,7 @@ int CheckSponzaQuality(const fs::path& output, SponzaSuite suite = SponzaSuite::
 }
 
 enum class LiveMode { GgxHybrid, GgxFast, GgxRt, LegacyHybrid, Skinned, Fallback, Contacts, ContactFallback,
-    DdgiOne, DdgiTwo, DdgiFallback, DdgiCorners, GiOne, GiTwo, GiFallback, RtgiOne, RtgiTwo, RtgiFallback };
+    DdgiOne, DdgiTwo, DdgiFallback, DdgiCorners, GiOne, GiTwo, GiFallback, RtgiOne, RtgiTwo, RtgiFallback, RtgiMemory };
 
 int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = false,
                        bool characters = false, bool timings = true, CharacterReplaySettings profile = {}) {
@@ -457,9 +458,10 @@ int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = f
     const auto project = ProjectDescriptor::Load("Projects/Bikers/Bikers.steerproj");
     const bool ddgi = mode == LiveMode::DdgiOne || mode == LiveMode::DdgiTwo || mode == LiveMode::DdgiFallback;
     const bool liveRtgi = mode == LiveMode::RtgiOne || mode == LiveMode::RtgiTwo;
-    const bool rtgi = liveRtgi || mode == LiveMode::RtgiFallback;
+    const bool memory = mode == LiveMode::RtgiMemory;
+    const bool rtgi = liveRtgi || mode == LiveMode::RtgiFallback || memory;
     const bool giLighting = rtgi || mode == LiveMode::GiOne || mode == LiveMode::GiTwo || mode == LiveMode::GiFallback;
-    const bool leeds = mode == LiveMode::DdgiTwo || mode == LiveMode::GiTwo || mode == LiveMode::RtgiTwo;
+    const bool leeds = mode == LiveMode::DdgiTwo || mode == LiveMode::GiTwo || mode == LiveMode::RtgiTwo || memory;
     const std::string level = leeds ? "level2" : "level1";
     auto options = bikers::CreateOptions(project, false, level);
     options.imguiIniPath = (output / "game-layout.ini").string();
@@ -477,6 +479,7 @@ int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = f
     const bool contacts = mode == LiveMode::Contacts || mode == LiveMode::ContactFallback;
     RiderReplay replay;
     RtgiMotion motion;
+    RtgiMemoryTest residency;
     bool complete = false;
     float peakSpeed = 0.f;
     std::ofstream live(output / "bikers-live-timings.csv");
@@ -493,6 +496,7 @@ int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = f
         ++played;
         auto& state = RayQueryTestAccess::State(*renderer);
         if (liveRtgi) motion.Record(*renderer, level, played, player);
+        if (memory) residency.Live(*renderer, played, player);
         if (giLighting && played == 140) {
             // The same physical bike and follow controller as the reflection replay.
             // Keep this pose for every solver/lighting combination.
@@ -500,7 +504,8 @@ int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = f
                 "Missing live Bikers gameplay");
             if (liveRtgi) motion.Finish();
             const auto compare = rtgi ? CheckRtgi : CheckGiLighting;
-            compare(*renderer, output, level, mode == LiveMode::GiFallback || mode == LiveMode::RtgiFallback);
+            if (memory) residency.Finish(*renderer);
+            else compare(*renderer, output, level, mode == LiveMode::GiFallback || mode == LiveMode::RtgiFallback);
             if (mode == LiveMode::GiOne || mode == LiveMode::RtgiOne) {
                 const auto wall = glm::inverse(glm::lookAt(glm::vec3(151,4,152), glm::vec3(158.044f,.84f,152), glm::vec3(0,1,0)));
                 state.camera.RequestFree();
@@ -651,6 +656,7 @@ int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = f
         auto& settings = RayQueryTestAccess::State(*renderer).render;
         settings.ssrEnabled = authoredReflections;
         if (liveRtgi) motion.Begin(settings, output / level);
+        else if (memory) residency.Begin(*renderer, output / level, extent);
         else settings.rtgi.enabled = false;
         game.Run();
         Require(complete, "GI lighting gameplay capture was interrupted");

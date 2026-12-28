@@ -81,6 +81,8 @@ static double MeanDelta(const Capture& a, const Capture& b) {
 namespace engine {
 struct RayQueryTestAccess {
     static RendererStateView& State(RenderSystem& renderer) { return *renderer.mState; }
+    static VmaAllocator Allocator(RenderSystem& renderer) { return renderer.mAllocator.allocator; }
+    static VkPhysicalDevice PhysicalDevice(RenderSystem& renderer) { return renderer.mWindow.physicalDevice; }
     static SceneManager& Scene(RenderSystem& renderer) { return *renderer.mSceneManager; }
     static const EngineMesh& Mesh(RenderSystem& renderer, uint32_t index) { return renderer.mModel.meshes.at(index); }
     static auto Surfaces(RenderSystem& renderer) { return renderer.mRayQueryScene.SurfaceInputs(); }
@@ -349,6 +351,9 @@ static void CheckIndirectMetal(SceneManager& scene, UserState& state, const glm:
     render.environment.diffuseIntensity = 4.f;
     render.bloomExposure = 4.5f;
     render.ssgi.enabled = false;
+    // This fixture drives the DDGI grid and its two lighting gains directly.
+    // Unified scene settings otherwise override even the zero-light control.
+    render.giLighting.mode = GiLightingMode::Legacy;
     gi.enabled = true;
     gi.skyMode = DdgiSkyMode::Ddgi;
     gi.skyContribution = 1.f;
@@ -495,7 +500,10 @@ static void CheckScene(RenderSystem& renderer, SceneManager& scene, UserState& s
     // Color Room's animated sky can otherwise stay at midnight indefinitely.
     render.environment.atmosphere.enabled = false;
     render.environment.specularIntensity = .12f;
-    render.ssaoEnabled = render.ssgi.enabled = render.ddgi.enabled = false;
+    // Only this test's reflections and explicitly enabled DDGI may request
+    // the ray scene. Color Room also saves hybrid sun shadows.
+    render.contactShadows.mode = DirectionalShadowMode::Cascades;
+    render.ssaoEnabled = render.ssgi.enabled = render.ddgi.enabled = render.rtgi.enabled = false;
     render.ssrEnabled = true;
     render.reflections = {};
     auto& rt = render.reflections;
@@ -777,6 +785,7 @@ int main(int argc, char** argv) try {
     const bool timings = args.size()<4 || args.at(3)!="quick";
     const int fixedHeight = args.size()<4 ? 0 : args.at(3)=="720p" ? 720 : args.at(3)=="1080p" ? 1080 : 0;
     const CharacterReplaySettings profile{fixedHeight, args.size()>4 && args.at(4)=="continuous"};
+    if (args.at(2) == "rtgi-memory-level2") return CheckBikersQuality(output, LiveMode::RtgiMemory, false, false, true, profile);
     if (args.at(2) == "phase10-sponza") return CheckSponzaQuality(output,SponzaSuite::Characters,timings);
     if (args.at(2) == "phase10-level1") return CheckBikersQuality(output,LiveMode::DdgiOne,false,true,timings,profile);
     if (args.at(2) == "phase10-level2") return CheckBikersQuality(output,LiveMode::DdgiTwo,false,true,timings,profile);
