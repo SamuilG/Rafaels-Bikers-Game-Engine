@@ -46,6 +46,6 @@ bool MovedDdgiEmitter(std::span<const RenderBatch* const> moved, const EngineMod
 DdgiMaterialData BuildDdgiMaterials(std::span<const RenderBatch* const> batches,
     std::span<const RayQueryGeometry> geometry, const EngineModel& model,
     std::span<const DdgiTexture> textures, bool sampleEmitters = false,
-    const DdgiMaterialCache* previous = nullptr, bool cutouts = false);
+    const DdgiMaterialCache* previous = nullptr, bool cutouts = false, bool guideOnly = false);
 
 } // namespace engine

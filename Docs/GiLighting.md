@@ -1,6 +1,6 @@
 # 统一 GI 标定 · Phase 11.0
 
-Phase 11.1 新增的[逐像素 RTGI](Rtgi.md) 始终使用统一增益。它有单独的射线预算，原有质量预设在选择 RTGI 时仅控制 SSGI 回退。
+[逐像素 RTGI](Rtgi.md) 的经典版和方差引导版都使用统一增益。两者的射线预算由 RTGI 面板控制，原有质量预设在选择 RTGI 时仅控制 SSGI 回退。切换 **RTGI 算法** 可以在同一机位比较两种实现。
 
 在延迟渲染的默认视图中，打开 **Render Settings → Global Illumination**，勾选 **Enable GI**。**GI calibration** 控制光照参数的来源，**GI Method** 控制求解方法。两项可以独立切换。
 

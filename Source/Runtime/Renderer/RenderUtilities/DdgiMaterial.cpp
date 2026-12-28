@@ -235,7 +235,7 @@ DdgiTexture DownsampleDdgiTexture(const EngineTexture& texture) {
 
 DdgiMaterialData BuildDdgiMaterials(std::span<const RenderBatch* const> batches,
     std::span<const RayQueryGeometry> geometry, const EngineModel& model,
-    std::span<const DdgiTexture> textures, bool sampleEmitters, const DdgiMaterialCache* previous, bool cutouts) {
+    std::span<const DdgiTexture> textures, bool sampleEmitters, const DdgiMaterialCache* previous, bool cutouts, bool guideOnly) {
     DdgiMaterialData out;
     out.materials.reserve(batches.size());
     out.texels = {0, 0}; // Reserved index header. Texture maps always start at a nonzero offset.
@@ -312,7 +312,9 @@ DdgiMaterialData BuildDdgiMaterials(std::span<const RenderBatch* const> batches,
         cache->lights = std::move(index);
     }
     const auto& index = *cache->lights;
-    for (std::size_t i = 0; i < slots.size(); ++i)
+    // DDGI substitutes the disk estimator. RTGI only uses disks as direction
+    // proposals and evaluates actual geometry with MIS, including ordinary hits.
+    for (std::size_t i = 0; !guideOnly && i < slots.size(); ++i)
         if (index.sampled[i]) {
             auto& e = out.materials[slots[i]].emission;
             e = glm::vec4(0.f, 0.f, 0.f, e.w);

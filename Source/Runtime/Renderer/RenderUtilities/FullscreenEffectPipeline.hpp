@@ -32,7 +32,8 @@ inline lut::Pipeline CreateFullscreenEffectPipeline(const lut::VulkanContext& co
     VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO}; viewport.viewportCount = viewport.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO}; raster.polygonMode = VK_POLYGON_MODE_FILL; raster.lineWidth = 1;
     VkPipelineMultisampleStateCreateInfo samples{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO}; samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-    std::array<VkPipelineColorBlendAttachmentState, 2> attachments{};
+    std::array<VkPipelineColorBlendAttachmentState, 3> attachments{};
+    if (targetCount > attachments.size()) throw lut::Error("Invalid fullscreen color target count");
     for (auto& attachment : attachments) {
         if (blendOverride) attachment = *blendOverride;
         attachment.colorWriteMask = writeMask;
@@ -42,7 +43,7 @@ inline lut::Pipeline CreateFullscreenEffectPipeline(const lut::VulkanContext& co
     blend.pAttachments = attachments.data();
     const VkDynamicState states[]{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
     VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO}; dynamic.dynamicStateCount = 2; dynamic.pDynamicStates = states;
-    const VkFormat formats[]{format, secondFormat == VK_FORMAT_UNDEFINED ? format : secondFormat};
+    const VkFormat formats[]{format, secondFormat == VK_FORMAT_UNDEFINED ? format : secondFormat, format};
     VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
     rendering.colorAttachmentCount = targetCount;
     rendering.pColorAttachmentFormats = formats;

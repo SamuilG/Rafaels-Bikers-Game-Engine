@@ -16,9 +16,11 @@ public:
         ImageAndView depth, normal, bright, albedo, emissiveMetallic, motion, color, ssao, material;
         const SsrDepthHierarchy* hierarchy{};
         VkDescriptorSetLayout sceneLayout{};
-        bool traced{}, fullResolution{};
+        bool traced{}, fullResolution{}, guided{};
     };
 
+    // The guided trace reads the same immutable previous-frame set as resolve.
+    static labut2::DescriptorSetLayout CreateFilterLayout(VkDevice);
     bool NeedsConfigure(VkExtent2D, const Inputs&, const ScreenSpaceGiSettings&) const;
     void Configure(const labut2::VulkanWindow&, const labut2::Allocator&, const Inputs&,
         const ScreenSpaceGiSettings&, VkExtent2D extent);
@@ -30,7 +32,7 @@ public:
 
 private:
     struct History {
-        labut2::ImageWithView signal, guide;
+        labut2::ImageWithView signal, guide, moments;
         VkDescriptorSet trace{}, temporal{}, spatial{}, composite{};
     };
     struct Cascade {
@@ -39,7 +41,8 @@ private:
         VkDescriptorSet trace{}, resolve{};
     };
     void Draw(VkCommandBuffer, VkPipeline, VkDescriptorSet, VkExtent2D, std::span<const ImageAndView>,
-        const void* parameters, VkDescriptorSet sceneSet = VK_NULL_HANDLE, VkPipelineLayout traceLayout = VK_NULL_HANDLE) const;
+        const void* parameters, VkDescriptorSet sceneSet = VK_NULL_HANDLE, VkPipelineLayout traceLayout = VK_NULL_HANDLE,
+        VkDescriptorSet feedback = VK_NULL_HANDLE) const;
 
     Inputs mInputs{};
     VkExtent2D mExtent{}, mTraceExtent{};
@@ -50,7 +53,7 @@ private:
     int mCascadeCount{}, mProbeSpacing{}, mBaseDirections{};
     labut2::DescriptorSetLayout mSetLayout, mCompositeSetLayout;
     labut2::PipelineLayout mLayout, mCompositeLayout;
-    labut2::Pipeline mTrace, mTemporal, mSpatial, mComposite;
+    labut2::Pipeline mTrace, mTemporal, mGuidedTemporal, mSpatial, mComposite;
     labut2::Pipeline mRcTrace, mRcResolve;
     labut2::Sampler mSampler;
     labut2::DescriptorPool mPool;

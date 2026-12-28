@@ -183,10 +183,41 @@ void CheckPanel(Language language) {
     edit("GI debug", 4);
     Require(r.giLighting.debugView == GiDebugView::Gains && r.giLighting.intensity < 1 &&
         r.giLighting.skyIntensity < 1, "Missing RTGI gain controls");
+    Require(!r.rtgi.Guided(), "An existing RTGI scene selected guidance by default");
+    edit("RTGI technique", 1);
+    edit("RTGI debug", 6);
+    edit("Variance filter");
+    edit("Emitter budget", 2);
+    edit("Light candidates");
+    edit("Motion response");
+    edit("Stable pixel rate", 0);
+    Require(r.rtgi.stableRate == 1, "Stable pixel rate");
+    // The preceding combo's first row overlaps this slider. Click well
+    // away from its selection to avoid opening numeric text input.
+    edit("Noise threshold", -1, 106.f);
+    const auto& rt = r.rtgi;
+    Require(rt.Guided() && rt.debug == RtgiDebug::Sampling && rt.UnitlessView(), "Guided work view unavailable");
+    Require(rt.varianceStrength < 1.f, "Variance filter slider");
+    Require(rt.emitterRate == 3 && rt.emitterCandidates < 4, "Emitter budget and candidates");
+    Require(rt.poseResponse < .75f, "Motion response slider");
+    Require(rt.noiseThreshold > .18f, "Noise threshold");
+    Require(r.giLighting.debugView == GiDebugView::Gains, "Guided view changed the shared GI debug view");
+    edit("Sample small emitters");
+    edit("RTGI character bounce");
+    edit("RTGI character occlusion");
+    edit("Adaptive RTGI");
+    Require(!rt.sampleEmitters && !rt.skinnedBounce && !rt.UsesSkins() && !rt.adaptive,
+        "Guided RTGI switches did not update");
+    const auto modified = rt;
+    edit("RTGI technique", 0);
+    Require(!rt.Guided() && !rt.Inspecting() && !rt.UsesSkins(), "Classic path retained guided work");
+    edit("RTGI technique", 1);
+    Require(rt == modified, "Technique switch overwrote RTGI options");
     edit("Reset RTGI tracing");
     auto reset = RtgiSettings{};
     reset.enabled = true;
     reset.fallback = false;
+    reset.technique = RtgiTechnique::VarianceGuided;
     Require(r.rtgi == reset && r.giLighting.intensity < 1, "Tracing reset overwrote other settings");
     edit("Reset GI gains");
     Require(r.giLighting.intensity == 1 && r.giLighting.skyIntensity == 1 &&

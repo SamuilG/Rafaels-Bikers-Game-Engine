@@ -23,11 +23,25 @@ const uint ssgiAdaptiveSteps = 16u;
 const uint ssgiRadianceCascades = 32u;
 bool usesRc() { return (ssgi.flags & ssgiRadianceCascades) != 0u; }
 bool usesRtgi() { return (ssgi.flags & 0x40000000u) != 0u; }
+bool screenSky() { return (ssgi.flags & 0x80000000u) != 0u; }
+// RTGI-only: 17 guided, 18 skins, 19 skin surfaces, 20 importance
+// sampling, 21..23 diagnosis. SSGI reuses the same bits for step count.
+bool rtgiGuided() { return (ssgi.flags & 0x40020000u) == 0x40020000u; }
+uint rtgiDebug() { return rtgiGuided() ? ((ssgi.flags >> 21u) & 7u) : 0u; }
+float rtgiLuma(vec3 value) { return dot(value, vec3(0.2126, 0.7152, 0.0722)); }
+float rtgiVariance(vec2 moments) { return max(0.0, moments.y - moments.x * moments.x); }
+// Relative standard error of the gathered signal. A small floor avoids
+// spending the entire budget on near-black samples. Alpha is Bernoulli
+// visibility and needs its own variance, even on a black surface.
+float rtgiError(vec3 moments, float visibility) {
+    float lum = rtgiVariance(moments.xy) / pow(0.03 + moments.x, 2.0);
+    float sky = screenSky() ? 4.0 * visibility * (1.0 - visibility) : 0.0;
+    return sqrt(max(lum, sky) / (max(moments.z, 1.0) * 5.0));
+}
 bool rtgiNative() { return (ssgi.flags & 0x60000000u) == 0x60000000u; }
 bool usesSlices() { return (ssgi.flags & ssgiVisibilitySlices) != 0u; }
 int sampleCount() { return int((ssgi.flags >> 8u) & 0xffu); }
 bool adaptiveSampling() { return (ssgi.flags & ssgiAdaptiveSteps) != 0u; }
-bool screenSky() { return (ssgi.flags & 0x80000000u) != 0u; }
 int rcDebugView() { return usesRc() ? int((ssgi.flags >> 24) & 127u) : 0; }
 int rcSpacing(int level) { return ((ssgi.flags & 64u) != 0u ? 8 : 4) << level; }
 

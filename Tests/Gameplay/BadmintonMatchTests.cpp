@@ -1961,27 +1961,52 @@ static void testReachMarkers() {
     const auto start=frame(tick);
     assert(markers.patches.size()==4 && start.opacity==0 && start.stroke(0).whiteTip==0);
     // The centre cross grows continuously before the outer wires start.
-    const auto early=frame(.025f);
+    const auto early=frame(.105f);
     assert(early.stroke(0).whiteTip==1 && early.stroke(0).blueTip==0);
     assert(early.stroke(2).whiteTip>0 && early.stroke(2).whiteTip<1);
     assert(early.stroke(3).whiteTip==0 && early.fill(0,0)==0);
     const auto paused=frame(0);
     assert(paused.stroke(2).whiteTip==early.stroke(2).whiteTip);
-    const auto branch=frame(.025f);
+    const auto branch=frame(.073f);
     assert(branch.stroke(3).whiteTip==1 && branch.stroke(3).blueTip==0);
-    assert(branch.stroke(0).blueTip>0 && branch.stroke(0).blueTip<1);
+    assert(branch.stroke(1).blueTip>0 && branch.stroke(1).blueTip<1);
     assert(branch.fill(0,0)==0);
-    const auto mid=frame(.04f);
+    const auto mid=frame(.116f);
     assert(mid.stroke(3).blueTip==1 && mid.fill(0,0)>0 && mid.fill(1,1)==0);
-    const auto film=frame(.035f);
+    const auto film=frame(.050f);
     assert(film.fill(3,0)>film.fill(2,1) && film.fill(2,1)>0);
     assert(film.fill(-2,1)==film.fill(1,-2));
-    const auto primary=frame(.14f), secondary=markers.style(Guard::Left);
+    const auto primary=frame(.50f), secondary=markers.style(Guard::Left);
     assert(primary.span==.72f && primary.opacity==1 && primary.pale==0);
     assert(primary.stroke(10).settled==1 && primary.fill(5,6)==1);
     assert(secondary.span<primary.span && secondary.opacity<primary.opacity);
     assert(secondary.pale>primary.pale && secondary.pale<.1f);
-    assert(primary.age==secondary.age);
+    assert(primary.whiteFront==secondary.whiteFront && primary.filmFront==secondary.filmFront);
+
+    // A single eased path through all the branches. The first part
+    // accelerates gently, then the last quarter glides to a stop.
+    using Markers=hud_detail::ReachMarkers;
+    const auto sweep=Markers::sweep;
+    assert(sweep(0)==0 && sweep(1)==1 && sweep(.25f)>0);
+    assert(sweep(.5f)-sweep(.25f)>sweep(.25f));
+    assert(sweep(.75f)-sweep(.5f)>1.f-sweep(.75f));
+    assert(1.f-sweep(.99f)<.001f);
+    for (int fps:{30,60,120}) {
+        markers={};
+        auto previous=frame(0);
+        for (int i=1;i<=fps;++i) {
+            const auto current=frame(1.f/fps);
+            assert(current.whiteFront>=previous.whiteFront && current.blueFront>=previous.blueFront);
+            assert(current.whiteFront>=current.blueFront && current.filmFront>=previous.filmFront);
+            if (i==fps/2) assert(std::abs(current.blueFront-11.f*sweep(.38f/.48f))<.0001f);
+            for (int j=0;j<Markers::half;++j) {
+                assert(current.fill(j,0)>=previous.fill(j,0));
+                if (current.blueFront<j) assert(current.fill(j,0)==0);
+            }
+            previous=current;
+        }
+        assert(previous.stroke(10).settled==1 && previous.fill(5,6)==1);
+    }
 
     // Reprojecting a moving player, changing path length, and locking a
     // single guard do not restart the reveal on an existing volume.
@@ -1993,7 +2018,7 @@ static void testReachMarkers() {
     assert(markers.patches.size()==2 && markers.style(Guard::Left).opacity==1);
     h.focused=false;
     assert(frame(tick).opacity==0 && markers.style(Guard::Left).opacity>0);
-    assert(frame(.17f).stroke(0).settled==1);
+    assert(frame(.45f).stroke(0).settled==1);
     h.showTrajectory=false;
     frame(tick);
     h.showTrajectory=true;

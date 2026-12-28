@@ -365,8 +365,9 @@ void CheckGlossyChart(RenderSystem& renderer, SceneManager& scene, const fs::pat
 #include "GiLightingTests.inl"
 #include "RtgiTests.inl"
 #include "RtgiMemoryTests.inl"
+#include "RtgiStabilityTests.inl"
 
-enum class SponzaSuite { Reflections, ReflectionChart, Skinned, Contacts, ContactChart, LocalChart, LocalDdgi, CharacterChart, Characters, GiLighting, Rtgi };
+enum class SponzaSuite { Reflections, ReflectionChart, Skinned, Contacts, ContactChart, LocalChart, LocalDdgi, CharacterChart, Characters, GiLighting, Rtgi, RtgiStability };
 
 int CheckSponzaQuality(const fs::path& output, SponzaSuite suite = SponzaSuite::Reflections, bool timings = true) {
     const auto riderFile = fs::absolute("Assets/Models/character.glb").string();
@@ -396,6 +397,10 @@ int CheckSponzaQuality(const fs::path& output, SponzaSuite suite = SponzaSuite::
         }
         const auto document = project.ReadScene(id);
         InstantiateSceneDocument(document, scene, renderer);
+        if (suite == SponzaSuite::RtgiStability) {
+            CheckRtgiStability(renderer,output);
+            break;
+        }
         glm::mat4 camera(1.f);
         bool found = false;
         for (const auto& entity : document.at("entities")) {
@@ -496,6 +501,7 @@ int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = f
         ++played;
         auto& state = RayQueryTestAccess::State(*renderer);
         if (liveRtgi) motion.Record(*renderer, level, played, player);
+        if (liveRtgi && guidedRtgi && played >= 79 && played < 140) replay.Record(*renderer);
         if (memory) residency.Live(*renderer, played, player);
         if (giLighting && played == 140) {
             // The same physical bike and follow controller as the reflection replay.
@@ -512,6 +518,7 @@ int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = f
                 Require(state.camera.SetFreeTransform(wall), "Missing wall camera");
                 compare(*renderer, output, "corner", false);
             }
+            if (liveRtgi && guidedRtgi) CheckRtgiReplay(*renderer, output / level, replay);
             complete = true;
             glfwSetWindowShouldClose(renderer->GetGLFWWindow(), GLFW_TRUE);
             return;

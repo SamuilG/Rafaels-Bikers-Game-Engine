@@ -29,11 +29,14 @@ public:
         VkDescriptorSet set;
         VkDeviceAddress cutouts;
         RtgiSettings settings;
+        uint32_t rigidCount{}, skinnedCount{}, emitterCount{};
+        uint64_t changedPoses{};
     };
     Dispatch Current() const;
 private:
     struct Impl;
     std::unique_ptr<Impl> mImpl;
     std::string mFailure;
+    RtgiSettings mFailedSettings{};
 };
 }

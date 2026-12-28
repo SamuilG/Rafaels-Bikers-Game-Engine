@@ -6,15 +6,21 @@ param(
     [switch] $Phase10,
     [switch] $Phase11,
     [switch] $Phase111,
+    [switch] $Phase114,
     [switch] $FunctionalOnly,
     [switch] $Continuous,
     [ValidateSet('720p','1080p')][string] $FixedResolution,
     [switch] $RigidOnly,
     [ValidateSet('all', 'sponza', 'bikers', 'chart', 'level1', 'level2', 'fallback')][string] $Scene = 'all',
     [switch] $RtgiMemory,
+    [switch] $RtgiStability,
     [ValidateRange(1, 24)][int] $ColdStarts = 1
 )
 $ErrorActionPreference = 'Stop'
+if ($Phase114) {
+    if ($Phase111) { throw 'Choose either -Phase111 or -Phase114.' }
+    if (-not $RtgiMemory -and -not $RtgiStability) { $Phase111 = $true }
+}
 if ($FunctionalOnly -and -not $Phase10) { throw 'Use -FunctionalOnly with -Phase10.' }
 if ($Continuous -and -not $FixedResolution) { throw 'Use -Continuous with -FixedResolution.' }
 if ($FixedResolution -and -not $RtgiMemory -and (-not $Phase10 -or $FunctionalOnly -or $Scene -notin 'level1','level2')) {
@@ -68,6 +74,13 @@ if ($RtgiMemory) {
     $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/rtgi-memory'
     if ($FixedResolution) { $outputDirectory = Join-Path $outputDirectory $FixedResolution }
 }
+if ($RtgiStability) {
+    if ($Quality -or $Skinned -or $Contacts -or $LocalDdgi -or $Phase10 -or $Phase11 -or $Phase111 -or $RtgiMemory -or $Scene -notin 'all','sponza') {
+        throw 'Use -RtgiStability independently for Sponza.'
+    }
+    $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/rtgi-stability'
+}
+if ($Phase114) { $outputDirectory = Join-Path $outputDirectory 'guided' }
 $projectFile = Join-Path $repoRoot 'Intermediate/Projects/Editor.vcxproj'
 if (-not (Test-Path -LiteralPath $projectFile)) { throw 'Generate the Visual Studio projects first.' }
 New-Item -ItemType Directory -Force -Path $outputDirectory | Out-Null
@@ -130,6 +143,7 @@ if ($LASTEXITCODE -ne 0) {
 $previousDisable = $env:STEER_DISABLE_RAY_QUERY
 try {
     $modes = @('hardware', 'fallback')
+    if ($RtgiStability) { $modes = @('rtgi-stability') }
     if ($Quality) {
         $modes = @()
         if ($Scene -in 'all', 'sponza') { $modes += 'sponza' }
@@ -188,6 +202,7 @@ try {
         if ($FunctionalOnly) { $testArguments += ' quick' }
         if ($FixedResolution) { $testArguments += " $FixedResolution" }
         if ($Continuous) { $testArguments += ' continuous' }
+        if ($Phase114) { $testArguments += ' guided' }
         $process = Start-Process -FilePath $executable -ArgumentList $testArguments `
             -WorkingDirectory $repoRoot -WindowStyle Hidden -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
         $null = $process.Handle
@@ -281,7 +296,7 @@ if ($Phase11 -or $Phase111) {
             $folder = Join-Path $outputDirectory "$run/$id"
             $rows = Import-Csv -LiteralPath (Join-Path $folder 'frames.csv')
             $poses = @(Import-Csv -LiteralPath (Join-Path $folder 'poses.csv'))
-            $expected = if ($run -eq 'phase111-fallback') { 1 } elseif ($Phase111) { 3 }
+            $expected = if ($run -eq 'phase111-fallback') { 1 } elseif ($Phase114) { 2 } elseif ($Phase111) { 3 }
                         elseif ($run -eq 'phase11-fallback') { 2 } else { 4 }
             if ($poses.Count -ne $expected) { throw "Incomplete GI comparison in $folder" }
             foreach ($pose in $poses) {
@@ -305,6 +320,85 @@ if ($Phase11 -or $Phase111) {
         }
     }
     $summary | Export-Csv -LiteralPath (Join-Path $outputDirectory "summary-$Scene.csv") -NoTypeInformation -Encoding utf8
+    if ($Phase114 -and $Scene -ne 'fallback') {
+        # Compare the GI controls, leaving authored lights, exposure and camera per scene.
+        $shared = @('gi_strength','sky_strength','trace_width','trace_height','samples','ray_budget',
+                    'sun_shadows','max_distance','bias','clamp','history_weight','variance_strength',
+                    'sample_emitters','emitter_candidates','emitter_rate','skin_occlusion','skin_bounce',
+                    'pose_response','adaptive','stable_rate','noise_threshold')
+        $reference = $null
+        $stability = foreach ($run in $modes) {
+            if ($run.EndsWith('fallback')) { continue }
+            foreach ($id in $cases[$run]) {
+                $folder = Join-Path $outputDirectory "$run/$id"
+                $poses = @(Import-Csv -LiteralPath (Join-Path $folder 'poses.csv'))
+                if (-not $reference) { $reference = $poses[0] }
+                foreach ($key in $shared) {
+                    if (-not $reference.$key -or $poses[0].$key -ne $reference.$key -or $poses[1].$key -ne $reference.$key) {
+                        throw "Inconsistent RTGI control $key in $folder"
+                    }
+                }
+                $pair = @(Import-Csv -LiteralPath (Join-Path $folder 'comparison.csv'))
+                $work = @(Import-Csv -LiteralPath (Join-Path $folder 'work.csv'))
+                $views = @('lit','indirect')
+                if ($id -eq 'level1' -and $pair.view -contains 'no-reflections') { $views += 'no-reflections' }
+                if ($pair.Count -ne (2 * $views.Count) -or $work.Count -ne 4) { throw "Missing guided RTGI data in $folder" }
+                $timings = @($summary | Where-Object { $_.scene -eq "$run/$id" })
+                $delta = $timings[1].gi_ms - $timings[0].gi_ms
+                if ($delta -gt .5) { Write-Warning "$id guided RTGI exceeded the +0.50 ms median target" }
+                foreach ($view in $views) {
+                    $a,$b = @($pair | Where-Object { $_.view -eq $view })
+                    if ($a.mode -ne 'unified-rtgi' -or $b.mode -ne 'guided-rtgi' -or
+                        $a.frames -ne 18 -or $b.frames -ne 18) { throw "Invalid RTGI frame pair for $id $view" }
+                    $reduction = if ([double]$a.mae_rgb8 -gt 0) {
+                        100 * (1 - [double]$b.mae_rgb8 / [double]$a.mae_rgb8)
+                    }
+                    if ($view -eq 'indirect' -and $null -ne $reduction -and $reduction -lt 25) {
+                        Write-Warning "$id indirect frame difference dropped by less than the 25% target"
+                    }
+                    [pscustomobject]@{
+                        scene = $id; view = $view; before_mae = $a.mae_rgb8; after_mae = $b.mae_rgb8
+                        reduction_percent = $reduction
+                        before_mean = $a.mean_rgb8; after_mean = $b.mean_rgb8; delta_gi_ms = $delta
+                        before_drift = $a.drift17_rgb8; after_drift = $b.drift17_rgb8
+                        reused = ($work | Measure-Object -Property reused -Average).Average
+                        primary = ($work | Measure-Object -Property primary -Average).Average
+                        extra = ($work | Measure-Object -Property emitter -Average).Average
+                        skinned_draws = $b.skins; emitters = $b.emitters
+                    }
+                }
+            }
+        }
+        $stability | Export-Csv -LiteralPath (Join-Path $outputDirectory "stability-$Scene.csv") -NoTypeInformation -Encoding utf8
+        $stability | Format-Table scene, view, before_mae, after_mae, reduction_percent, delta_gi_ms
+        $ride = foreach ($level in 'level1','level2') {
+            if ($modes -notcontains "phase111-$level") { continue }
+            $folder = Join-Path $outputDirectory "phase111-$level/$level"
+            $samples = Import-Csv -LiteralPath (Join-Path $folder 'ride.csv')
+            $pairs = Import-Csv -LiteralPath (Join-Path $folder 'ride-delta.csv')
+            foreach ($mode in 'unified-rtgi','guided-rtgi') {
+                $run = @($samples | Where-Object { $_.mode -eq $mode })
+                $poses = @($pairs | Where-Object { $_.mode -eq $mode })
+                if ($run.Count -ne 240 -or $poses.Count -ne 15) { throw "Incomplete RTGI ride in $folder" }
+                $stats = [ordered]@{ scene = $level; mode = $mode; frames = $run.Count
+                    matched_mae = ($poses | Measure-Object -Property mae_rgb8 -Average).Average }
+                foreach ($key in 'frame_ms','rtgi_ms','trace_ms','temporal_ms','spatial_ms','composite_ms',
+                                 'as_ms','skinning_ms','reflections_ms','tlas_ms','skin_blas_ms') {
+                    [double[]] $values = $run.$key
+                    [Array]::Sort($values)
+                    $stats[$key] = ($values[119] + $values[120]) / 2
+                    $stats["p95_$key"] = $values[227]
+                }
+                if ($mode -eq 'unified-rtgi') { $classic = $stats.rtgi_ms }
+                elseif ($stats.rtgi_ms - $classic -gt .5) { Write-Warning "$level riding exceeded the +0.50 ms median target" }
+                [pscustomobject] $stats
+            }
+        }
+        if ($ride) {
+            $ride | Export-Csv -LiteralPath (Join-Path $outputDirectory "ride-$Scene.csv") -NoTypeInformation -Encoding utf8
+            $ride | Format-Table scene, mode, matched_mae, rtgi_ms, p95_rtgi_ms, frame_ms, p95_frame_ms
+        }
+    }
     if ($Phase111) {
         $summary | Format-Table scene, mode, gi_ms, p95_gi_ms, frame_ms, p95_frame_ms, rtgi_primary_budget
     } else {

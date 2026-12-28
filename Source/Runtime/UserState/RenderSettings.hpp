@@ -106,6 +106,8 @@ enum class SsgiSkyMode : uint32_t { LegacyIbl, Ssgi };
 
 enum class GiLightingMode : uint32_t { Legacy, Unified };
 enum class GiQuality : uint32_t { Low, Balanced, High };
+enum class RtgiTechnique : uint32_t { Classic, VarianceGuided };
+enum class RtgiDebug : uint32_t { Off, Sun, LocalLights, Emission, Variance, History, Sampling, Characters };
 
 // One diffuse bounce. Sampling density and temporal reuse are independent
 // of the unified quality preset used by the optional screen-space fallback.
@@ -118,13 +120,34 @@ struct RtgiSettings {
     bool enabled = false, fallback = true, halfResolution = true, sunShadows = true;
     int samples = 1;
     float maxDistance = 80.f, normalBias = .025f, radianceClamp = 8.f, historyWeight = .94f;
+    // Existing scenes keep their trace, filter and memory footprint. The
+    // guided preset can be toggled without rewriting any of these controls.
+    RtgiTechnique technique = RtgiTechnique::Classic;
+    float varianceStrength = 1.f;
+    bool sampleEmitters = true;
+    int emitterCandidates = 4, emitterRate = 2; // 1..4 quarters of the trace grid
+    bool skinnedOcclusion = true, skinnedBounce = true;
+    float poseResponse = .75f;
+    bool adaptive = true;
+    int stableRate = 2; // 1..4 updates per four frames on converged surfaces
+    float noiseThreshold = .18f;
+    RtgiDebug debug = RtgiDebug::Off; // Viewport only, never serialized.
+    static constexpr int kMaxCandidates = 8;
+    static constexpr float kMinNoise = .01f, kMaxNoise = .5f;
+    bool Guided() const { return technique == RtgiTechnique::VarianceGuided; }
+    bool UsesSkins() const { return Guided() && skinnedOcclusion; }
+    bool Inspecting() const { return Guided() && debug != RtgiDebug::Off; }
+    bool UnitlessView() const { return Guided() && debug >= RtgiDebug::Variance; }
     bool operator==(const RtgiSettings&) const = default;
 };
 
 struct RtgiStatus {
     bool active{};
     uint32_t width{}, height{};
-    uint64_t rayBudget{}; // Primary samples only. At most one shadow query per hit.
+    uint64_t rayBudget{}; // Primary ceiling. At most one sun query per hit.
+    uint64_t emitterRayBudget{}; // Separate ceiling for guided emission.
+    uint32_t emitterCount{}, skinnedCount{};
+    bool emitterFallback{};
     std::string message;
 };
 

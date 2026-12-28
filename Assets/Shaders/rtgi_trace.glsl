@@ -1,0 +1,188 @@
+#define SSGI_SET 1
+#include "ssgi_common.glsl"
+#include "ray_cutout.glsl"
+#include "pbr_scene.glsl"
+#include "reflection_view.glsl"
+
+layout(set = 1, binding = 6) uniform accelerationStructureEXT world;
+struct Mesh { uvec2 positions, indices, entity; uint material, skinVertices; };
+layout(std430, set = 1, binding = 3) readonly buffer MeshData { Mesh meshes[]; };
+layout(std430, set = 1, binding = 5) readonly buffer DdgiTexels { uvec2 ddgiTexels[]; };
+#define DDGI_MATERIAL_SET 1
+#include "ddgi_material.glsl"
+layout(location = 0) out vec4 indirect;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Positions { float v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Indices { uint v[]; };
+
+vec3 positionAt(Positions positions, uint vertex) {
+    uint i = vertex * 3u;
+    return vec3(positions.v[i], positions.v[i+1u], positions.v[i+2u]);
+}
+
+uvec2 cutouts() { return floatBitsToUint(ssgi.viewAxes[0].xy); }
+#ifdef RTGI_GUIDED
+#include "rtgi_sampling.glsl"
+#else
+// The classic pipeline only ever sees the rigid prefix.
+uint surfaceMask() { return 1u; }
+#endif
+
+bool sunBlocked(vec3 origin, vec3 dir) {
+    rayQueryEXT shadow;
+    // Only solid shadow casters and alpha-tested casters with a mask table.
+    uint casters = 4u | (hasCutouts(cutouts()) ? 16u : 0u);
+#ifdef RTGI_GUIDED
+    if (surfaceMask() == 3u) casters |= 8u | (hasCutouts(cutouts()) ? 32u : 0u);
+#endif
+    rayQueryInitializeEXT(shadow, world, cutoutFlags(cutouts()) | gl_RayFlagsTerminateOnFirstHitEXT,
+        casters, origin, 0.001, dir, 5000.0);
+    traverseMasked(shadow, cutouts());
+    bool blocked = rayQueryGetIntersectionTypeEXT(shadow, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+#ifdef RTGI_GUIDED
+    if (blocked) characterHit(rayQueryGetIntersectionInstanceCustomIndexEXT(shadow, true));
+#endif
+    return blocked;
+}
+
+// One diffuse bounce. Only the primary sun casts a secondary shadow so the
+// worst case is two queries per sample even with all local lights enabled.
+vec3 outgoing(vec3 point, vec3 n, vec3 diffuse, vec3 emission) {
+    vec3 radiance = emission;
+    if (!any(greaterThan(diffuse, vec3(0.0)))) return radiance;
+    for (uint i = 0u; i < uScene.lightCount; ++i) {
+        GpuLight light = uScene.lights[i];
+        bool sun = light.position.w == 0.0;
+#ifdef RTGI_GUIDED
+        if ((rtgiDebug() == 1u && !sun) || (rtgiDebug() == 2u && sun)) continue;
+#endif
+        vec3 l = light.position.xyz - (sun ? vec3(0.0) : point);
+        float d = length(l);
+        if (d < 0.002 || (!sun && d >= light.direction.w)) continue;
+        l /= d;
+        float falloff = sun ? 1.0 : max(1.0 - d / light.direction.w, 0.0);
+        float factor = dot(n, l) * falloff * falloff * light.color.w;
+        if (factor <= 0.0) continue;
+        if (light.position.w == 2.0) {
+            float angle = dot(-l, normalize(light.direction.xyz));
+            factor *= clamp((angle - light.params.y) / max(0.00001, light.params.x - light.params.y), 0.0, 1.0);
+        }
+        if (sun && i == 0u) {
+            if ((ssgi.flags & 0x10000u) != 0u && sunBlocked(point + n * 0.002, l)) continue;
+            factor *= cloudSunVisibility(uScene.atmosphere, point);
+        }
+        radiance += light.color.rgb * diffuse * (factor * 0.318309886);
+    }
+    return radiance;
+}
+
+vec4 traceBounce(vec3 origin, vec3 dir, float emissionWeight) {
+    rayQueryEXT ray;
+    rayQueryInitializeEXT(ray, world, cutoutFlags(cutouts()), surfaceMask(),
+        origin, 0.0005, dir, ssgi.radius);
+    traverseMasked(ray, cutouts());
+    // A miss contributes sky visibility in the HDR pass. Never sample or
+    // re-inject the camera image at a hit, including for off-screen objects.
+    if (rayQueryGetIntersectionTypeEXT(ray, true) == gl_RayQueryCommittedIntersectionNoneEXT)
+        return vec4(0.0);
+    uint id = rayQueryGetIntersectionInstanceCustomIndexEXT(ray, true);
+#ifdef RTGI_GUIDED
+    if (characterHit(id) && !skinSurfaces()) return vec4(0,0,0,1);
+#endif
+    if (ssgi.strength <= 0.0) return vec4(0,0,0,1);
+    Mesh mesh = meshes[id];
+    uint index = 3u * rayQueryGetIntersectionPrimitiveIndexEXT(ray, true);
+    Positions positions = Positions(mesh.positions);
+    Indices indices = Indices(mesh.indices);
+    uvec3 tri = uvec3(indices.v[index], indices.v[index + 1u], indices.v[index + 2u]);
+    vec3 a = positionAt(positions, tri.x);
+    mat4x3 transform = rayQueryGetIntersectionObjectToWorldEXT(ray, true);
+    vec3 ab = transform * vec4(positionAt(positions, tri.y) - a, 0.0);
+    vec3 ac = transform * vec4(positionAt(positions, tri.z) - a, 0.0);
+    vec3 n = normalize(cross(ab, ac));
+    if (dot(n, dir) > 0.0) n = -n;
+    vec2 uv = rayQueryGetIntersectionBarycentricsEXT(ray, true);
+    vec3 diffuse, emission;
+    ddgiMaterial(id, tri, vec3(1.0 - uv.x - uv.y, uv), true, diffuse, emission);
+    vec3 point = origin + dir * rayQueryGetIntersectionTEXT(ray, true);
+#ifdef RTGI_GUIDED
+    // Keep emission and the reflected term separate: only emission has a
+    // second estimator. The emitter sample never changes visibility or sky.
+    vec3 glow = (rtgiDebug() == 1u || rtgiDebug() == 2u) ? vec3(0) : limited(emission);
+    vec3 bounce = rtgiDebug() == 3u ? vec3(0) : outgoing(point, n, diffuse, vec3(0));
+    return vec4(glow * emissionWeight + min(limited(bounce), max(vec3(0), ssgi.viewAxes[2].w - glow)), 1);
+#else
+    vec3 value = outgoing(point, n, diffuse, emission);
+    float peak = max(value.r, max(value.g, value.b));
+    float limit = ssgi.viewAxes[2].w;
+    return vec4(value * (limit / max(limit, peak)), 1.0);
+#endif
+}
+
+// Scramble an additive low-discrepancy sequence on the actual trace grid.
+uint hashPixel(uint seed) {
+    uint x = seed * 747796405u + 2891336453u;
+    uint h = ((x >> ((x >> 28u) + 4u)) ^ x) * 277803737u;
+    return (h >> 22u) ^ h;
+}
+
+vec2 sampleStart(uvec2 p) {
+    // A bijection modulo 8 distributes each tile over all 64 strata. The
+    // independent tile rotation and subcell jitter break up repeating edges.
+    uvec2 tile = p >> 3u;
+    uint rotation = hashPixel(tile.x + 65536u * tile.y);
+    uint jitter = hashPixel(p.x + 65536u * p.y + 0x9e3779b9u);
+    vec2 shift = vec2(rotation & 65535u, rotation >> 16u) / 65536.0;
+    vec2 offset = vec2(jitter & 65535u, jitter >> 16u) / 65536.0;
+    uvec2 cell = (3u * p + 2u * p.yx) & 7u;
+    return fract(shift + (vec2(cell) + offset) * 0.125);
+}
+
+void main() {
+    ivec2 pixel = ssgiFullPixel(ivec2(gl_FragCoord.xy));
+    vec4 guide = surfaceGuide(pixel);
+    vec3 v = reflectionViewPosition(ssgiUv(pixel), texelFetch(ssgiDepth, pixel, 0).r);
+    mat3 toWorld = transpose(mat3(uScene.camera));
+    vec3 geom = toWorld * cross(dFdx(v), dFdy(v));
+    indirect = vec4(0);
+    if (guide.w <= 0.0) return;
+    vec3 n = guide.xyz;
+    geom = dot(geom, geom) > 1e-20 ? normalize(geom) : n;
+    if (dot(geom, n) < 0.0) geom = -geom;
+    if (dot(geom, n) < 0.75) geom = n;
+    vec3 origin = uScene.cameraPos.xyz + toWorld * v + geom * ssgi.viewAxes[0].w;
+    uint sampleFrame = ssgi.frame;
+#ifdef RTGI_GUIDED
+    if (reuseSurface(pixel, guide, sampleFrame)) {
+        indirect.a = -1.0;
+        return;
+    }
+    uint seed = hashPixel(pixelId() + ssgi.frame * 0x85ebca6bu);
+    vec4 proposal = ssgi.strength > 0.0 ? chooseEmitter(origin, n, seed) : vec4(0);
+#endif
+    // Keep the basis well conditioned on axis-aligned walls and floors.
+    const vec3 diagonal = vec3(0.57735027);
+    vec3 axis = abs(dot(n, diagonal)) < 0.94 ? diagonal : vec3(1,0,0);
+    vec3 tangent = normalize(cross(axis, n));
+    vec3 bitangent = cross(n, tangent);
+    vec2 start = sampleStart(uvec2(gl_FragCoord.xy));
+    int count = sampleCount();
+    for (int i = 0; i < count; ++i) {
+        uint index = sampleFrame * uint(count) + uint(i);
+        vec2 xi = fract(start + float(index & 4095u) * vec2(0.754877666, 0.569840296));
+        float phi = xi.y * 6.28318530718;
+        // Cosine-weighted pdf cancels the receiver's Lambert factor.
+        vec3 dir = sqrt(xi.x) * (cos(phi)*tangent + sin(phi)*bitangent) + sqrt(1.0-xi.x)*n;
+        float emissionWeight = 1.0;
+#ifdef RTGI_GUIDED
+        emissionWeight = cosineWeight(max(dot(n, dir), 0.0), count, proposal, dir);
+#endif
+        indirect += traceBounce(origin, dir, emissionWeight);
+    }
+    indirect /= float(count);
+#ifdef RTGI_GUIDED
+    indirect.rgb += sampleEmission(origin, n, proposal, count, seed);
+    // Flags only travel across the raw pass. History stores unencoded sky.
+    indirect.a += (animatedHit ? 2.0 : 0.0) + (emitterRay ? 4.0 : 0.0);
+#endif
+}

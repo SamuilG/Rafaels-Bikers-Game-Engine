@@ -23,8 +23,8 @@ vec4 upsample(ivec2 pixel, vec4 center) {
     vec2 grid = ssgiHalfGrid(vec2(pixel));
     ivec2 origin = ivec2(floor(grid));
     vec2 fraction = fract(grid);
-    vec4 sum = vec4(0.0);
-    float total = 0.0;
+    vec4 sum = vec4(0.0), backup = vec4(0.0);
+    float total = 0.0, support = 0.0;
     for (int y = 0; y <= 1; ++y) for (int x = 0; x <= 1; ++x) {
         ivec2 tap = clamp(origin + ivec2(x, y), ivec2(0), size - 1);
         vec2 bilinear = mix(1.0 - fraction, fraction, vec2(x, y));
@@ -38,11 +38,21 @@ vec4 upsample(ivec2 pixel, vec4 center) {
                 smoothstep(-0.2, 0.6, dot(guide.xyz, center.xyz));
         }
         float weight = bilinear.x * bilinear.y * match;
-        sum += texelFetch(filteredIndirect, tap, 0) * weight;
+        vec4 signal = texelFetch(filteredIndirect, tap, 0);
+        if (usesRtgi()) {
+            // Preserve valid bilinear samples. A thin surface aligned exactly
+            // with a grid line may only have support on the opposite row.
+            backup += signal * match;
+            support += match;
+        }
+        sum += signal * weight;
         total += weight;
     }
     // Missing support on a thin occluded silhouette must not inject open sky.
-    if (usesRtgi()) return total > 0.0001 ? sum / total : vec4(0,0,0,1);
+    if (usesRtgi()) {
+        if (total > 0.0001) return sum / total;
+        return support > 0.0001 ? backup / support : vec4(0, 0, 0, rtgiGuided() ? 0 : 1);
+    }
     return sum / max(total, 0.05);
 }
 
@@ -54,8 +64,8 @@ void main() {
         if (indirectOnly) color.rgb = vec3(0.0);
         return;
     }
-    if (rcDebugView() != 0) {
-        color.rgb = texelFetch(filteredIndirect, pixel / 2, 0).rgb;
+    if (rcDebugView() != 0 || rtgiDebug() >= 4u) {
+        color.rgb = texelFetch(filteredIndirect, rtgiNative() ? pixel : pixel / 2, 0).rgb;
         return;
     }
     vec3 bounced = vec3(0.0), sky = vec3(0.0);
@@ -95,9 +105,9 @@ void main() {
         vec4 incoming = upsample(pixel, center);
         bounced = diffuseResponse * incoming.rgb * ssgi.strength * material.a;
         if (screenSky()) {
-            // Alpha is the fraction of the cosine-weighted hemisphere blocked
-            // by visible geometry. Unsupported taps leave the sky open.
-            visibility = 1.0 - clamp(incoming.a, 0.0, 1.0);
+            // Guided histories store open sky directly. Classic RTGI and
+            // screen-space methods store the complementary blocked fraction.
+            visibility = clamp(rtgiGuided() ? incoming.a : 1.0 - incoming.a, 0.0, 1.0);
             vec3 direction = environmentDirection(center.xyz, uScene.iblParams.w);
             vec3 irradiance = environmentColor(textureLod(uDiffuseEnvironment, direction, 0.0).rgb, uScene.environmentTint);
             // Unified diffuse sky replaces the old per-scene diffuse
@@ -110,6 +120,7 @@ void main() {
     }
     if (indirectOnly) {
         vec3 debug = ssgi.frame == 3u ? vec3(visibility) : ssgi.frame == 2u ? sky : bounced + sky;
+        if (rtgiDebug() != 0u) debug = bounced;
         color.rgb = clamp(debug, vec3(0.0), vec3(65504.0));
         return;
     }

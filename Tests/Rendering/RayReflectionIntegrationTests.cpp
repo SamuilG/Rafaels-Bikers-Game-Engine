@@ -64,6 +64,23 @@ static void CheckHitMaterials() {
     Require(table.materials[0].roughness == .6f && table.materials[1].roughness == .35f &&
         table.materials[0].emission.g == 3 && table.materials[1].emission.g == 2,
         "Hit records lost material instance overrides");
+    // Emitter proxies are only a proposal distribution for RTGI. DDGI
+    // substitutes its disk estimator and must still suppress ordinary hits.
+    a.isStatic = true;
+    a.transform = glm::mat4(1.f);
+    geometry.generation = 1;
+    m.emissiveTexture = -1;
+    auto& mesh = model.meshes.emplace_back();
+    mesh.positions = {{0,0,0}, {.4f,0,0}, {0,.4f,0}};
+    mesh.indices = {0,1,2};
+    const auto batches = std::span{parts,1};
+    const auto proxy = BuildDdgiMaterials(batches, std::span{&geometry,1}, model, maps, true);
+    const auto guided = BuildDdgiMaterials(batches, std::span{&geometry,1}, model, maps, true, proxy.cache.get(), false, true);
+    Require(proxy.emitterCount == 1 && proxy.materials.front().emission.g == 0 && guided.emitterCount == 1 &&
+        guided.materials.front().emission.g == 3 && guided.reuseTexels, "RTGI and DDGI emitter estimators were mixed");
+    m.alphaMasked = true;
+    const auto holes = BuildDdgiMaterials(batches, std::span{&geometry,1}, model, maps, true, guided.cache.get(), true, true);
+    Require(!holes.emitterCount && holes.materials.front().emission.g == 3, "Cutout lights lost ordinary hit emission");
 }
 
 struct Capture {
@@ -754,10 +771,13 @@ static void CheckScene(RenderSystem& renderer, SceneManager& scene, UserState& s
     std::cout << "PASS " << id << " SSR, hybrid, ray reflections, GI and controls" << std::endl;
 }
 
+// One comparison preset for every scene, including the live game replays.
+static bool guidedRtgi = false;
 #include "ReflectionQualityTests.inl"
 
 int main(int argc, char** argv) try {
     const auto args = apps::CommandLinePaths(argc, argv);
+    guidedRtgi = args.back() == "guided";
     const auto output = fs::absolute(args.at(1));
     const bool hardware = args.at(2) == "hardware";
     CheckHitMaterials();
@@ -776,6 +796,7 @@ int main(int argc, char** argv) try {
     if (args.at(2) == "phase11-level2") return CheckBikersQuality(output, LiveMode::GiTwo);
     if (args.at(2) == "phase11-fallback") return CheckBikersQuality(output, LiveMode::GiFallback);
     if (args.at(2) == "phase111-sponza") return CheckSponzaQuality(output, SponzaSuite::Rtgi);
+    if (args.at(2) == "rtgi-stability") return CheckSponzaQuality(output, SponzaSuite::RtgiStability);
     if (args.at(2) == "phase111-level1") return CheckBikersQuality(output, LiveMode::RtgiOne);
     if (args.at(2) == "phase111-level2") return CheckBikersQuality(output, LiveMode::RtgiTwo);
     if (args.at(2) == "phase111-fallback") return CheckBikersQuality(output, LiveMode::RtgiFallback);

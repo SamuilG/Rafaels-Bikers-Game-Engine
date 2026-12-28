@@ -822,8 +822,19 @@ static void RtgiDocuments() {
         settings.rtgi = {.enabled = true, .fallback = !upper, .halfResolution = false, .sunShadows = false,
             .samples = upper ? 4 : 1, .maxDistance = upper ? 500.f : 1.f, .normalBias = upper ? 0.2f : 0.001f,
             .radianceClamp = upper ? 50.f : 0.1f, .historyWeight = upper ? 0.98f : 0.f};
+        auto& rt = settings.rtgi;
+        rt.technique = upper ? RtgiTechnique::VarianceGuided : RtgiTechnique::Classic;
+        rt.varianceStrength = rt.poseResponse = upper ? 1.f : 0.f;
+        rt.sampleEmitters = rt.skinnedOcclusion = rt.skinnedBounce = rt.adaptive = upper;
+        rt.emitterCandidates = upper ? RtgiSettings::kMaxCandidates : 1;
+        rt.emitterRate = rt.stableRate = upper ? 4 : 1;
+        rt.noiseThreshold = upper ? RtgiSettings::kMaxNoise : RtgiSettings::kMinNoise;
         auto scene = Document();
         scene[kSceneRenderSettings] = SerializeRenderSettings(settings);
+        rt.debug = RtgiDebug::Sampling;
+        Require(scene.at(kSceneRenderSettings) == SerializeRenderSettings(settings),
+            "Viewport-only RTGI diagnosis leaked into the saved scene");
+        rt.debug = RtgiDebug::Off;
         ValidateSceneDocument(scene);
         ValidateSceneSnapshot(scene);
         auto restored = ReadSceneRenderSettings(scene).value();
@@ -845,6 +856,10 @@ static void RtgiDocuments() {
          Json{{"samples", 0}}, Json{{"samples", 5}}, Json{{"maxDistance", 0.99}}, Json{{"maxDistance", 501}},
          Json{{"normalBias", 0.0009}}, Json{{"normalBias", 0.201}}, Json{{"radianceClamp", 0.09}},
          Json{{"radianceClamp", 50.1}}, Json{{"historyWeight", -0.01}}, Json{{"historyWeight", 0.99}},
+         Json{{"technique", 2}}, Json{{"sampleEmitters", 1}}, Json{{"emitterCandidates", 9}},
+         Json{{"emitterRate", 0}}, Json{{"emitterRate", 5}}, Json{{"varianceStrength", 1.1}},
+         Json{{"skinnedOcclusion", 1}}, Json{{"skinnedBounce", 0}}, Json{{"poseResponse", -0.1}},
+         Json{{"adaptive", 1}}, Json{{"stableRate", 5}}, Json{{"noiseThreshold", .009}},
          Json{{"historyWeight", std::numeric_limits<double>::quiet_NaN()}}}) {
         auto scene = Document();
         scene[kSceneRenderSettings]["rtgi"] = invalid;

@@ -2288,7 +2288,7 @@ namespace engine {
         ImGui::SetNextItemWidth(RenderSettingWidth(budgetLabel));
         numeric_edit::SliderInt(budgetLabel, &settings.skinnedBudget, ReflectionSettings::kMinSkinTriangles,
             ReflectionSettings::kMaxSkinTriangles, "%d", ImGuiSliderFlags_AlwaysClamp);
-        ImGui::SetItemTooltip("%s", _SL("DDGI, reflections and contact shadows share one triangle budget and TLAS."));
+        ImGui::SetItemTooltip("%s", _SL("DDGI, RTGI, reflections and contact shadows share one triangle budget and TLAS."));
         if (!stats.skinMessage.empty()) ImGui::TextWrapped("%s", _SL(stats.skinMessage.c_str()));
 
         ImGui::SeparatorText(_SL("Ray Query diagnostics"));
@@ -2576,6 +2576,12 @@ namespace engine {
                 const auto& status = capabilities.rtgi;
                 ImGui::TextWrapped(_SL("RTGI  %u x %u   Up to %llu GI rays per frame"),
                     status.width, status.height, static_cast<unsigned long long>(status.rayBudget));
+                if (render.rtgi.Guided()) {
+                    ImGui::TextWrapped(_SL("Skinned draws %u   Emitter proxies %u   Up to %llu extra rays"),
+                        status.skinnedCount, status.emitterCount, static_cast<unsigned long long>(status.emitterRayBudget));
+                    if (status.emitterFallback)
+                        ImGui::TextWrapped("%s", _SL("Light index unavailable. Using ordinary ray hits."));
+                }
             } else {
                 ImGui::TextDisabled("%s", _SL("DDGI active"));
             }
@@ -2593,12 +2599,61 @@ namespace engine {
                                                         : _SL("DDGI inactive. SSGI fallback is off."));
     }
 
+    static void DrawRtgiGuidance(RtgiSettings& rt) {
+        constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
+        const char* views[]{_SL("Off"), _SL("Sun bounce"), _SL("Local light bounce"), _SL("Emissive bounce"),
+            _SL("Luminance variance"), _SL("History length"), _SL("Ray distribution"), _SL("Character hits")};
+        static_assert(IM_ARRAYSIZE(views) == static_cast<int>(RtgiDebug::Characters) + 1);
+        int debug = int(rt.debug);
+        if (ImGui::Combo(_SL("RTGI debug"), &debug, views, IM_ARRAYSIZE(views))) rt.debug = RtgiDebug(debug);
+        ImGui::SetItemTooltip("%s", _SL("Overrides GI debug for the active RTGI view only. Not saved."));
+        if (rt.debug == RtgiDebug::Sampling)
+            ImGui::TextWrapped("%s", _SL("Green traces GI. Blue reuses history. Cyan includes an emitter ray."));
+        else if (rt.debug == RtgiDebug::Characters)
+            ImGui::TextWrapped("%s", _SL("Orange marks a character hit. Gray shows recently affected receivers."));
+        else if (rt.debug == RtgiDebug::Variance)
+            ImGui::TextWrapped("%s", _SL("Brighter pixels have more variation in the incoming light."));
+        numeric_edit::SliderFloat(_SL("Variance filter"), &rt.varianceStrength, 0.f, 1.f, "%.2f", clamp);
+        ImGui::SetItemTooltip("%s", _SL("Widen the spatial filter in noisy areas and keep more history on stable surfaces."));
+        ImGui::Checkbox(_SL("Sample small emitters"), &rt.sampleEmitters);
+        ImGui::SetItemTooltip("%s", _SL("Guide one extra ray toward nearby static emitters. Ordinary hits still contribute."));
+        const char* rates[]{"25%", "50%", "75%", "100%"};
+        auto rate = [&](const char* label, int& quarters) {
+            int i = quarters - 1;
+            if (ImGui::Combo(label, &i, rates, IM_ARRAYSIZE(rates))) quarters = i + 1;
+        };
+        ImGui::BeginDisabled(!rt.sampleEmitters);
+        rate(_SL("Emitter budget"), rt.emitterRate);
+        numeric_edit::SliderInt(_SL("Light candidates"), &rt.emitterCandidates, 1, RtgiSettings::kMaxCandidates, "%d", clamp);
+        ImGui::EndDisabled();
+        ImGui::Checkbox(_SL("RTGI character occlusion"), &rt.skinnedOcclusion);
+        ImGui::SetItemTooltip("%s", _SL("Include animated surfaces in sky and sun visibility. Uses the shared skin budget under Rays."));
+        ImGui::BeginDisabled(!rt.skinnedOcclusion);
+        ImGui::Checkbox(_SL("RTGI character bounce"), &rt.skinnedBounce);
+        numeric_edit::SliderFloat(_SL("Motion response"), &rt.poseResponse, 0.f, 1.f, "%.2f", clamp);
+        ImGui::SetItemTooltip("%s", _SL("Higher values shorten history near moving characters."));
+        ImGui::EndDisabled();
+        ImGui::Checkbox(_SL("Adaptive RTGI"), &rt.adaptive);
+        ImGui::BeginDisabled(!rt.adaptive);
+        rate(_SL("Stable pixel rate"), rt.stableRate);
+        ImGui::SetItemTooltip("%s", _SL("Reduce samples on stable surfaces. New and noisy regions keep the full budget."));
+        numeric_edit::SliderFloat(_SL("Noise threshold"), &rt.noiseThreshold,
+            RtgiSettings::kMinNoise, RtgiSettings::kMaxNoise, "%.3f", clamp);
+        ImGui::SetItemTooltip("%s", _SL("Higher thresholds allow more pixels to reuse history."));
+        ImGui::EndDisabled();
+    }
+
     static void DrawRtgiSettings(RenderSettings& render, const char* const* screenMethods, int screenMethodCount) {
         using R = RtgiSettings;
         auto& rt = render.rtgi;
         ImGui::SeparatorText(_SL("RTGI settings"));
         constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
         PushRenderFieldWidth(_SL("Samples per pixel"));
+        const char* techniques[]{_SL("Classic (11.1)"), _SL("Variance guided (11.4)")};
+        int technique = int(rt.technique);
+        if (ImGui::Combo(_SL("RTGI technique"), &technique, techniques, IM_ARRAYSIZE(techniques)))
+            rt.technique = RtgiTechnique(technique);
+        if (rt.Guided()) DrawRtgiGuidance(rt);
         ImGui::Checkbox(_SL("Half-resolution RTGI"), &rt.halfResolution);
         ImGui::SetItemTooltip("%s", _SL("Trace at half width and height. Full resolution can use four times as many rays."));
         ImGui::Checkbox(_SL("Sun shadows at hits"), &rt.sunShadows);
@@ -2610,12 +2665,16 @@ namespace engine {
         numeric_edit::SliderFloat(_SL("Radiance limit"), &rt.radianceClamp, R::kMinClamp, R::kMaxClamp, "%.2f", clamp);
         ImGui::SetItemTooltip("%s", _SL("Lower limits suppress isolated bright samples and can dim small lights."));
         numeric_edit::SliderFloat(_SL("RTGI history"), &rt.historyWeight, 0.f, R::kMaxHistoryWeight, "%.2f", clamp);
-        ImGui::SetItemTooltip("%s", _SL("Higher weights smooth noise and delay the response to lighting changes."));
+        ImGui::SetItemTooltip("%s", rt.Guided()
+            ? _SL("Base weight. Stable surfaces can use up to 0.036 more. Zero disables history and adaptive reuse.")
+            : _SL("Higher weights smooth noise and delay the response to lighting changes."));
         if (ImGui::Button(_SL("Reset RTGI tracing"))) {
             const bool fallback = rt.fallback;
+            const auto technique = rt.technique;
             rt = R{};
             rt.enabled = true;
             rt.fallback = fallback;
+            rt.technique = technique;
         }
         ImGui::Checkbox(_SL("Enable SSGI fallback"), &rt.fallback);
         ImGui::SetItemTooltip("%s", _SL("Use SSGI when RTGI is unavailable. DDGI keeps its own fallback switch."));
@@ -2971,6 +3030,8 @@ namespace engine {
             render.reflections.mode != ReflectionMode::Ssr && capabilities.reflections.active &&
             render.reflections.debug != ReflectionDebug::Off;
         const auto gi = ResolveGiLighting(render);
+        if (rtgi && render.rtgi.Inspecting())
+            return {mode, reflectionDebug, true, true, render.rtgi.UnitlessView()};
         const auto giView = ddgi ? gi.ddgi.DebugView() : (rtgi || screen) ? gi.ssgi.DebugView() : 0u;
         const bool indirectOnly = reflectionDebug || (ddgi ? giView != 0 : (rtgi || screen) && gi.ssgi.DebugOnly());
         return {mode, reflectionDebug, (ddgi || rtgi || screen) && gi.ssgi.unifiedLighting, indirectOnly, giView >= 3u};

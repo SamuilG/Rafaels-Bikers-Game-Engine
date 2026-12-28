@@ -80,27 +80,33 @@ public:
     // Measure travel along the mesh in subdivision steps. A branch starts
     // when the wave reaches its junction on a central meridian.
     static constexpr int half=8, spacing=3;
-    static constexpr float stepTime=.0115f, blueDelay=.044f, duration=.26f;
+    static constexpr float travel=.48f, blueDelay=.12f, fillDelay=blueDelay+.06f, duration=.82f;
+    // Hermite profile with a responsive start, a gentle acceleration and
+    // zero terminal speed. Ease the entire path, never individual segments.
+    static float sweep(float progress) {
+        const float u=std::clamp(progress,0.f,1.f);
+        return 1.f-(1.f-u)*(1.f-u)*(1.f+1.22f*u);
+    }
     struct Style {
-        float span, opacity, pale, age;
+        float span, opacity, pale;
+        float whiteFront, blueFront, filmFront;
         struct Stroke { float whiteTip, blueTip, settled; };
 
         Stroke stroke(int distance) const {
-            const float local=age-distance*stepTime;
-            return {std::clamp(local/stepTime,0.f,1.f),
-                    std::clamp((local-blueDelay)/stepTime,0.f,1.f),
-                    glm::smoothstep(.012f,.065f,local-blueDelay)};
+            const float blue=std::clamp(blueFront-distance,0.f,1.f);
+            return {std::clamp(whiteFront-distance,0.f,1.f),blue,
+                    glm::smoothstep(0.f,4.5f,filmFront-distance)*glm::smoothstep(0.f,1.f,blue)};
         }
 
         float fill(int x,int y) const {
-            if (age>=duration) return 1.f;
+            if (filmFront>=17.5f) return 1.f;
             // The blue film spreads from the closest grid edge into each
             // cell. It never runs ahead of the blue line at that position.
             x=std::abs(x);
             y=std::abs(y);
             const int gap=std::min({x,y,std::abs(x-spacing),std::abs(y-spacing)});
-            const float arrival=blueDelay+.020f+(x+y+1.5f*gap)*stepTime;
-            return glm::smoothstep(0.f,.032f,age-arrival);
+            const float depth=filmFront-(x+y+1.5f*gap);
+            return glm::smoothstep(0.f,3.5f,depth)*glm::smoothstep(-1.f,0.f,blueFront-(x+y));
         }
     };
     std::vector<Patch> patches;
@@ -139,9 +145,14 @@ public:
 
     Style style(Guard direction) const {
         const auto& t=tracks[int(direction)];
-        const float reveal=glm::smoothstep(0.f,.020f,t.age);
+        const float reveal=glm::smoothstep(0.f,.068f,t.age);
+        // Sample the three fronts once per patch. The longest visible
+        // wire has 11 steps; the film needs 14 plus its feathered edge.
         return {glm::mix(.72f,.50f,t.secondary),reveal*glm::mix(1.f,.72f,t.secondary),
-                .035f*t.secondary,t.age};
+                .035f*t.secondary,
+                (half+spacing)*sweep(t.age/travel),
+                (half+spacing)*sweep((t.age-blueDelay)/travel),
+                17.5f*sweep((t.age-fillDelay)/(duration-fillDelay))};
     }
 };
 

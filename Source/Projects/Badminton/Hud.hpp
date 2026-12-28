@@ -817,13 +817,15 @@ struct Canvas {
             if (wave.blueTip>0) {
                 const float s=wave.settled;
                 const ImVec2 segment[]{a.point,point(wave.blueTip)};
-                const auto c=s>=1?line:color(glm::mix(blue,wire,s));
-                draw->AddPolyline(segment,2,fade(c,glow*glm::mix(.94f,.42f,s)),0,
-                                  glm::mix(1.55f,1.1f,s)*scale);
+                // Let the blue pick up the white tip before it cools to ice.
+                const float mix=glm::smoothstep(0.f,1.f,wave.blueTip);
+                const auto c=s>=1?line:color(glm::mix(glm::mix(glm::vec3(1),blue,mix),wire,s));
+                draw->AddPolyline(segment,2,fade(c,glow*glm::mix(.86f,.42f,s)),0,
+                                  glm::mix(1.4f,1.1f,s)*scale);
             }
             if (wave.whiteTip>wave.blueTip) {
                 const ImVec2 segment[]{point(wave.blueTip),point(wave.whiteTip)};
-                draw->AddPolyline(segment,2,fade(IM_COL32_WHITE,.90f*glow),0,1.35f*scale);
+                draw->AddPolyline(segment,2,fade(IM_COL32_WHITE,.80f*glow),0,1.3f*scale);
             }
         };
         for (int offset:{-spacing,0,spacing}) for (int sign:{-1,1}) for (int j=0;j<half;++j) {

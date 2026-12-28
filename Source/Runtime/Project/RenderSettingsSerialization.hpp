@@ -335,6 +335,17 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
         block->Number("normalBias", rtgi.normalBias, R::kMinBias, R::kMaxBias);
         block->Number("radianceClamp", rtgi.radianceClamp, R::kMinClamp, R::kMaxClamp);
         block->Number("historyWeight", rtgi.historyWeight, 0.f, R::kMaxHistoryWeight);
+        block->Choice("technique", rtgi.technique, RtgiTechnique::VarianceGuided);
+        block->Number("varianceStrength", rtgi.varianceStrength, 0.f, 1.f);
+        block->Boolean("sampleEmitters", rtgi.sampleEmitters);
+        block->Number("emitterCandidates", rtgi.emitterCandidates, 1, R::kMaxCandidates);
+        block->Number("emitterRate", rtgi.emitterRate, 1, 4);
+        block->Boolean("skinnedOcclusion", rtgi.skinnedOcclusion);
+        block->Boolean("skinnedBounce", rtgi.skinnedBounce);
+        block->Number("poseResponse", rtgi.poseResponse, 0.f, 1.f);
+        block->Boolean("adaptive", rtgi.adaptive);
+        block->Number("stableRate", rtgi.stableRate, 1, 4);
+        block->Number("noiseThreshold", rtgi.noiseThreshold, R::kMinNoise, R::kMaxNoise);
     }
     if (const auto volumetricLighting = root.Object("volumetricLighting")) {
         auto& fog = settings.volumetricLighting;
@@ -493,12 +504,27 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
         value["ddgi"]["schedule"] = static_cast<std::uint32_t>(ddgi.schedule);
     if (ddgi.localBudget != DdgiSettings{}.localBudget) value["ddgi"]["localBudget"] = ddgi.localBudget;
     if (ddgi.localRadius != DdgiSettings{}.localRadius) value["ddgi"]["localRadius"] = ddgi.localRadius;
-    if (const auto& r = settings.rtgi; r != RtgiSettings{}) {
+    auto savedRtgi = settings.rtgi;
+    savedRtgi.debug = RtgiDebug::Off;
+    if (const auto& r = savedRtgi; r != RtgiSettings{}) {
         value["rtgi"] = {
             {"enabled", r.enabled}, {"fallback", r.fallback}, {"halfResolution", r.halfResolution},
             {"sunShadows", r.sunShadows}, {"samples", r.samples}, {"maxDistance", r.maxDistance},
             {"normalBias", r.normalBias}, {"radianceClamp", r.radianceClamp}, {"historyWeight", r.historyWeight}
         };
+        auto& block = value["rtgi"];
+        const RtgiSettings defaults;
+        if (r.technique != defaults.technique) block["technique"] = static_cast<std::uint32_t>(r.technique);
+        if (r.varianceStrength != defaults.varianceStrength) block["varianceStrength"] = r.varianceStrength;
+        if (r.sampleEmitters != defaults.sampleEmitters) block["sampleEmitters"] = r.sampleEmitters;
+        if (r.emitterCandidates != defaults.emitterCandidates) block["emitterCandidates"] = r.emitterCandidates;
+        if (r.emitterRate != defaults.emitterRate) block["emitterRate"] = r.emitterRate;
+        if (r.skinnedOcclusion != defaults.skinnedOcclusion) block["skinnedOcclusion"] = r.skinnedOcclusion;
+        if (r.skinnedBounce != defaults.skinnedBounce) block["skinnedBounce"] = r.skinnedBounce;
+        if (r.poseResponse != defaults.poseResponse) block["poseResponse"] = r.poseResponse;
+        if (r.adaptive != defaults.adaptive) block["adaptive"] = r.adaptive;
+        if (r.stableRate != defaults.stableRate) block["stableRate"] = r.stableRate;
+        if (r.noiseThreshold != defaults.noiseThreshold) block["noiseThreshold"] = r.noiseThreshold;
     }
     // Leave the original document shape unchanged for legacy environments.
     if (env.backgroundEv != 0.0f) value["environment"]["backgroundEv"] = env.backgroundEv;

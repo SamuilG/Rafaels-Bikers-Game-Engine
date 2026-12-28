@@ -1584,7 +1584,7 @@ namespace engine {
             // the main composite and the frame graph. Leave the scene intact.
             const auto resolvedGi = ResolveGiLighting(mState->render);
             const auto& probes = resolvedGi.ddgi;
-            const auto& screenGi = resolvedGi.ssgi;
+            auto screenGi = resolvedGi.ssgi;
             const bool resetGiTargets = mSceneTargetsDirty;
             const bool rtgiSelected = UsesRtgi(mState->render);
             mSceneTargetsDirty = false;
@@ -1958,6 +1958,7 @@ namespace engine {
             // selected character geometry for inspection.
             const bool useRaySkins = (requestContacts && contacts.skinned) ||
                 (deferredRays && ddgiSelected && probes.skinnedOcclusion) ||
+                (deferredRays && rtgiSelected && mState->render.rtgi.UsesSkins()) ||
                 (deferredRays && reflections.skinned && mState->render.ssrEnabled && reflections.mode != ReflectionMode::Ssr);
             std::vector<RenderBatch> skinnedBatches, raySkins;
             std::vector<glm::mat4> temporalBones;
@@ -2371,6 +2372,10 @@ namespace engine {
             // Choose the target size only after ray preparation can no longer
             // fail. Fallback always uses the original half-resolution filters.
             const bool giEnabled = rtgiActive || screenActive;
+            // A trace diagnostic never changes the saved unified view or an
+            // SSGI fallback. Route unitless outputs past exposure and bloom.
+            if (rtgiActive && mState->render.rtgi.Inspecting())
+                screenGi.unifiedView = mState->render.rtgi.UnitlessView() ? GiDebugView::Visibility : GiDebugView::Indirect;
             if (giEnabled) {
                 const auto& motion = mTemporalAa.Motion();
                 const ScreenSpaceGi::Inputs inputs{
@@ -2379,7 +2384,7 @@ namespace engine {
                     {motion.image, motion.view}, {mOffscreenImage.image, mOffscreenImage.view},
                     {mSsaoRawImage.image, mSsaoRawImage.view},
                     mDeferred.Material(), &mSsrDepthHierarchy, mSceneLayout.handle, rtgiActive,
-                    rtgiActive && !mState->render.rtgi.halfResolution};
+                    rtgiActive && !mState->render.rtgi.halfResolution, rtgiActive && mState->render.rtgi.Guided()};
                 const auto& gi = screenGi;
                 if (resetGiTargets || mScreenSpaceGi.NeedsConfigure(mSceneExtent, inputs, gi)) {
                     WaitForSceneResources(sceneResourcesIdle);
@@ -2691,6 +2696,15 @@ namespace engine {
                     configuration.Add(rt.maxDistance); configuration.Add(rt.normalBias);
                     configuration.Add(rt.radianceClamp); configuration.Add(rt.historyWeight);
                     configuration.Add(rt.sunShadows);
+                    configuration.Add(rt.technique);
+                    if (rt.Guided()) {
+                        configuration.Add(rt.varianceStrength); configuration.Add(rt.sampleEmitters);
+                        configuration.Add(rt.emitterCandidates); configuration.Add(rt.emitterRate);
+                        configuration.Add(rt.skinnedOcclusion); configuration.Add(rt.skinnedBounce);
+                        configuration.Add(rt.poseResponse); configuration.Add(rt.adaptive);
+                        configuration.Add(rt.stableRate); configuration.Add(rt.noiseThreshold);
+                        configuration.Add(rt.debug);
+                    }
                 }
                 configuration.Add(giLighting.mode); configuration.Add(giLighting.quality);
                 configuration.Add(screenSky); configuration.Add(screenGi.DebugView());
