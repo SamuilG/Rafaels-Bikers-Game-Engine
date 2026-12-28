@@ -132,6 +132,14 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
     }
     root.Boolean("iblEnabled", settings.iblEnabled);
     root.Boolean("giEnabled", settings.giEnabled);
+    if (const auto block = root.Object("giLighting")) {
+        auto& lighting = settings.giLighting;
+        block->Choice("mode", lighting.mode, GiLightingMode::Unified);
+        block->Choice("quality", lighting.quality, GiQuality::High);
+        block->Number("intensity", lighting.intensity, 0.f, GiLightingSettings::kMaxIntensity);
+        block->Number("skyIntensity", lighting.skyIntensity, 0.f, GiLightingSettings::kMaxIntensity);
+        block->Boolean("multiBounce", lighting.multiBounce);
+    }
     root.Boolean("bloomEnabled", settings.bloomEnabled);
     root.Boolean("ssrEnabled", settings.ssrEnabled);
     if (const auto reflections = root.Object("reflections")) {
@@ -315,6 +323,19 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
         ddgi->Number("skyContribution", probes.skyContribution, 0.0f, 1.0f);
         ddgi->Number("skyRadianceClamp", probes.skyRadianceClamp, D::kMinRadianceClamp, D::kMaxRadianceClamp);
     }
+    if (const auto block = root.Object("rtgi")) {
+        using R = RtgiSettings;
+        auto& rtgi = settings.rtgi;
+        block->Boolean("enabled", rtgi.enabled);
+        block->Boolean("fallback", rtgi.fallback);
+        block->Boolean("halfResolution", rtgi.halfResolution);
+        block->Boolean("sunShadows", rtgi.sunShadows);
+        block->Number("samples", rtgi.samples, 1, R::kMaxSamples);
+        block->Number("maxDistance", rtgi.maxDistance, R::kMinDistance, R::kMaxDistance);
+        block->Number("normalBias", rtgi.normalBias, R::kMinBias, R::kMaxBias);
+        block->Number("radianceClamp", rtgi.radianceClamp, R::kMinClamp, R::kMaxClamp);
+        block->Number("historyWeight", rtgi.historyWeight, 0.f, R::kMaxHistoryWeight);
+    }
     if (const auto volumetricLighting = root.Object("volumetricLighting")) {
         auto& fog = settings.volumetricLighting;
         volumetricLighting->Boolean("enabled", fog.enabled);
@@ -419,6 +440,16 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
             {"gaussianCenterDensity", scanner.gaussianCenterDensity}}}
     };
     if (settings.rayAlphaTest) value["rayAlphaTest"] = true;
+    // Save authored controls separately from the resolved DDGI/SSGI presets.
+    // Unmodified legacy scenes retain their original document shape.
+    auto lighting = settings.giLighting;
+    lighting.debugView = GiDebugView::Off;
+    if (lighting != GiLightingSettings{}) {
+        value["giLighting"] = {
+            {"mode", static_cast<std::uint32_t>(lighting.mode)}, {"quality", static_cast<std::uint32_t>(lighting.quality)},
+            {"intensity", lighting.intensity}, {"skyIntensity", lighting.skyIntensity}, {"multiBounce", lighting.multiBounce}
+        };
+    }
     auto contacts = settings.contactShadows;
     contacts.showMask = false;
     if (contacts != ContactShadowSettings{}) {
@@ -462,6 +493,13 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
         value["ddgi"]["schedule"] = static_cast<std::uint32_t>(ddgi.schedule);
     if (ddgi.localBudget != DdgiSettings{}.localBudget) value["ddgi"]["localBudget"] = ddgi.localBudget;
     if (ddgi.localRadius != DdgiSettings{}.localRadius) value["ddgi"]["localRadius"] = ddgi.localRadius;
+    if (const auto& r = settings.rtgi; r != RtgiSettings{}) {
+        value["rtgi"] = {
+            {"enabled", r.enabled}, {"fallback", r.fallback}, {"halfResolution", r.halfResolution},
+            {"sunShadows", r.sunShadows}, {"samples", r.samples}, {"maxDistance", r.maxDistance},
+            {"normalBias", r.normalBias}, {"radianceClamp", r.radianceClamp}, {"historyWeight", r.historyWeight}
+        };
+    }
     // Leave the original document shape unchanged for legacy environments.
     if (env.backgroundEv != 0.0f) value["environment"]["backgroundEv"] = env.backgroundEv;
     if (!env.skyboxAsset.empty()) value["environment"]["skyboxAsset"] = env.skyboxAsset;

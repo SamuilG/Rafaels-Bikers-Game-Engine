@@ -49,6 +49,7 @@ void main() {
     guide = surfaceGuide(pixel);
     vec4 current = texelFetch(rawIndirect, halfPixel, 0);
     resolved = current;
+    if (usesRtgi()) resolved.a += 2.0; // A disoccluded receiver starts at age one.
     if (rcDebugView() != 0) return;
     bool adaptive = adaptiveSampling();
     if (adaptive && !screenSky()) resolved.a = 0.0;
@@ -60,6 +61,18 @@ void main() {
     float previousTrust;
     float confidence = sampleHistory(pixel, motion, guide, previousSignal, previousTrust);
     if (confidence <= 0.0) return;
+    if (usesRtgi()) {
+        // A one-ray observation can only be fully open or fully blocked.
+        // Clipping the history to that range biases both sky and rare emitters.
+        float age = round(previousTrust);
+        float weight = ssgi.viewAxes[1].w;
+        if (age < 12.0) weight = min(weight, age / (age + 1.0));
+        float moving = smoothstep(4.0, 625.0, motionPixelsSquared(motion));
+        resolved = mix(current, previousSignal, min(weight, 1.0 - moving * 0.17) * confidence);
+        float nextAge = 1.0 + round(confidence * age);
+        if (nextAge < 12.0) resolved.a += 2.0 * nextAge;
+        return;
+    }
 
     vec4 low = current;
     vec4 high = current;

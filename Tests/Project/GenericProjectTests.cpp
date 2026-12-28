@@ -749,6 +749,111 @@ static void AtmosphereAssets() {
     std::puts("PASS atmosphere: solar clock, cloud settings, bounds, optional images and saved project");
 }
 
+static void GiLightingDocuments() {
+    auto settings = DeserializeRenderSettings({{"ssgi", {{"enabled", true}, {"intensity", 3.5}}},
+        {"ddgi", {{"enabled", true}, {"intensity", 8}, {"skyContribution", 0.65}}}});
+    const auto legacy = SerializeRenderSettings(settings);
+    Require(settings.giLighting.mode == GiLightingMode::Legacy && !legacy.contains("giLighting"),
+        "legacy scene unexpectedly opted into unified GI");
+    settings.giLighting.debugView = GiDebugView::Gains;
+    Require(SerializeRenderSettings(settings) == legacy, "GI diagnostics changed a legacy snapshot");
+
+    auto partial = legacy;
+    partial["giLighting"] = {{"mode", 1}, {"debugView", 4}};
+    auto unified = DeserializeRenderSettings(partial);
+    const auto& defaults = unified.giLighting;
+    Require(defaults.mode == GiLightingMode::Unified && defaults.quality == GiQuality::Balanced &&
+        defaults.intensity == 1.f && defaults.skyIntensity == 1.f && defaults.multiBounce &&
+        defaults.debugView == GiDebugView::Off, "partial GI lighting settings changed the defaults");
+    for (const auto mode : {GiLightingMode::Legacy, GiLightingMode::Unified}) {
+        unified.giLighting.mode = mode;
+        unified.giLighting.quality = GiQuality::Low;
+        unified.giLighting.intensity = 0.f;
+        unified.giLighting.skyIntensity = GiLightingSettings::kMaxIntensity;
+        unified.giLighting.multiBounce = false;
+        auto preview = unified;
+        preview.giLighting.debugView = GiDebugView::Gains;
+        preview.ddgi.unifiedLighting = preview.ssgi.unifiedLighting = true;
+        preview.ddgi.unifiedView = preview.ssgi.unifiedView = GiDebugView::Sky;
+        const auto saved = SerializeRenderSettings(preview);
+        Json native = {{"Entities", Json::array()}, {kSceneRenderSettings, saved}};
+        ValidateSceneSnapshot(native);
+        const auto restored = ReadSceneRenderSettings(native);
+        Require(!saved.at("giLighting").contains("debugView") && restored == unified &&
+            saved.at("ssgi") == legacy.at("ssgi") && saved.at("ddgi") == legacy.at("ddgi"),
+            "GI lighting round trip lost saved settings or changed backend controls");
+        const auto resolved = ResolveGiLighting(*restored);
+        if (mode == GiLightingMode::Legacy)
+            Require(resolved.ddgi == settings.ddgi && resolved.ssgi == settings.ssgi, "lost legacy GI after reload");
+        else
+            Require(resolved.ddgi.unifiedLighting && resolved.ssgi.unifiedLighting &&
+                resolved.ddgi.intensity == 0.f && resolved.ssgi.intensity == 0.f &&
+                resolved.ddgi.skyIntensity == GiLightingSettings::kMaxIntensity &&
+                resolved.ssgi.skyIntensity == GiLightingSettings::kMaxIntensity && !resolved.ddgi.multiBounce,
+                "unified GI controls were not applied after reload");
+    }
+    for (const auto& invalid : {Json(false), Json{{"mode", -1}}, Json{{"mode", 2}}, Json{{"quality", 1.5}},
+         Json{{"quality", 3}}, Json{{"intensity", -0.01}}, Json{{"intensity", 4.01}},
+         Json{{"skyIntensity", -0.01}}, Json{{"skyIntensity", 4.01}}, Json{{"skyIntensity", "1"}},
+         Json{{"intensity", std::numeric_limits<double>::infinity()}}, Json{{"multiBounce", 1}}}) {
+        auto scene = Document();
+        scene[kSceneRenderSettings]["giLighting"] = invalid;
+        Reject([&] { ValidateSceneDocument(scene); }, "scene accepted invalid GI lighting");
+        Reject([&] { ValidateSceneSnapshot(scene); }, "snapshot accepted invalid GI lighting");
+    }
+    std::puts("PASS GI lighting defaults, saved backend controls, transient diagnostics and bounds");
+}
+
+static void RtgiDocuments() {
+    const auto legacy = DeserializeRenderSettings({{"ddgi", {{"enabled", true}, {"intensity", 2.5}}}});
+    auto partial = SerializeRenderSettings(legacy);
+    Require(legacy.rtgi == RtgiSettings{} && !partial.contains("rtgi") && !UsesRtgi(legacy) && UsesDdgi(legacy),
+        "legacy scene unexpectedly opted into RTGI");
+    partial["rtgi"] = {{"enabled", true}};
+    const auto enabled = DeserializeRenderSettings(partial);
+    Require(enabled.rtgi == RtgiSettings{.enabled = true} && enabled.ddgi == legacy.ddgi &&
+        enabled.ssgi == legacy.ssgi && enabled.giLighting == legacy.giLighting &&
+        UsesRtgi(enabled) && !UsesDdgi(enabled) && UsesScreenSpaceGi(enabled),
+        "partial RTGI configuration lost defaults or overwrote the original GI selection");
+
+    for (bool upper : {false, true}) {
+        auto settings = enabled;
+        settings.ssgi.enabled = upper;
+        settings.rtgi = {.enabled = true, .fallback = !upper, .halfResolution = false, .sunShadows = false,
+            .samples = upper ? 4 : 1, .maxDistance = upper ? 500.f : 1.f, .normalBias = upper ? 0.2f : 0.001f,
+            .radianceClamp = upper ? 50.f : 0.1f, .historyWeight = upper ? 0.98f : 0.f};
+        auto scene = Document();
+        scene[kSceneRenderSettings] = SerializeRenderSettings(settings);
+        ValidateSceneDocument(scene);
+        ValidateSceneSnapshot(scene);
+        auto restored = ReadSceneRenderSettings(scene).value();
+        const auto resolved = ResolveGiLighting(restored);
+        Require(restored == settings && !resolved.ddgi.enabled && resolved.ssgi.unifiedLighting &&
+            resolved.ssgi.enabled == settings.rtgi.fallback && UsesScreenSpaceGi(restored) == settings.rtgi.fallback,
+            "RTGI lost authored settings or applied the wrong fallback or calibration");
+        restored.giEnabled = false;
+        Require(!UsesRtgi(restored) && !UsesScreenSpaceGi(restored) && !UsesDdgi(restored),
+            "GI master switch left RTGI or its fallback active");
+        restored.giEnabled = true;
+        restored.rtgi.enabled = false;
+        const auto disabled = DeserializeRenderSettings(SerializeRenderSettings(restored));
+        Require(disabled == restored && UsesDdgi(disabled) && UsesScreenSpaceGi(disabled) == settings.ssgi.enabled &&
+            ResolveGiLighting(disabled).ddgi == legacy.ddgi, "disabling RTGI lost settings or changed legacy GI");
+    }
+    for (const auto& invalid : {Json(false), Json{{"enabled", 1}}, Json{{"fallback", "true"}},
+         Json{{"halfResolution", 0}}, Json{{"sunShadows", nullptr}}, Json{{"samples", 1.5}},
+         Json{{"samples", 0}}, Json{{"samples", 5}}, Json{{"maxDistance", 0.99}}, Json{{"maxDistance", 501}},
+         Json{{"normalBias", 0.0009}}, Json{{"normalBias", 0.201}}, Json{{"radianceClamp", 0.09}},
+         Json{{"radianceClamp", 50.1}}, Json{{"historyWeight", -0.01}}, Json{{"historyWeight", 0.99}},
+         Json{{"historyWeight", std::numeric_limits<double>::quiet_NaN()}}}) {
+        auto scene = Document();
+        scene[kSceneRenderSettings]["rtgi"] = invalid;
+        Reject([&] { ValidateSceneDocument(scene); }, "scene accepted invalid RTGI settings");
+        Reject([&] { ValidateSceneSnapshot(scene); }, "snapshot accepted invalid RTGI settings");
+    }
+    std::puts("PASS RTGI defaults, priority, independent fallback, retained settings and bounds");
+}
+
 static void SaveRoundTrip() {
     Fixture fixture;
     const auto source = fixture.root / "source/Assets";
@@ -766,6 +871,11 @@ static void SaveRoundTrip() {
     settings.ssaoHalfResolution = false;
     settings.ssao = {.radius = 1.25f, .strength = 0.5f, .bias = 0.07f, .power = 6.0f};
     settings.gtao = {.radius = 2.25f, .strength = 1.5f, .bias = 0.025f, .thickness = 0.55f, .maxRadiusPixels = 80.0f};
+    settings.giLighting.mode = GiLightingMode::Unified;
+    settings.giLighting.quality = GiQuality::High;
+    settings.giLighting.intensity = 1.75f;
+    settings.giLighting.skyIntensity = 0.4f;
+    settings.rtgi.samples = 2;
     settings.ssgi.enabled = true;
     settings.ssgi.method = ScreenSpaceGiMethod::RadianceCascades;
     settings.ssgi.rc = {.cascadeCount = 5, .probeSpacing = 8, .baseDirections = 16, .steps = 16,
@@ -1201,6 +1311,8 @@ static void RecentProjectHistory() {
 }
 
 int main() try {
+    GiLightingDocuments();
+    RtgiDocuments();
     ValidateDocuments(); AnimationDocuments(); SkyboxAssets(); SunEffects(); AtmosphereAssets(); SaveRoundTrip(); ResourcePreflight(); FailurePreservesFiles();
     MultipleScenesRoundTrip(); MultipleSceneFailures();
     ImportExternalAssets();

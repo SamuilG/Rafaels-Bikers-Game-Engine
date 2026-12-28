@@ -6,6 +6,35 @@ layout(set = 0, binding = 6) uniform sampler2D temporalIndirect;
 layout(set = 0, binding = 7) uniform sampler2D geometryGuide;
 layout(location = 0) out vec4 filtered;
 
+// Follow each surface out from the center. A silhouette terminates a run
+// even if a sample farther along the axis happens to match the receiver.
+vec4 filterRtgi(ivec2 pixel, ivec2 size, vec4 center) {
+    bool horizontal = (ssgi.flags & 128u) != 0u;
+    ivec2 axis = horizontal ? ivec2(1,0) : ivec2(0,1);
+    vec4 sum = historyLight(texelFetch(temporalIndirect, pixel, 0));
+    float total = 1.0;
+    const float kernel[5] = float[5](0.94, 0.79, 0.59, 0.39, 0.23);
+    for (int side = -1; side <= 1; side += 2) {
+        float last = center.w;
+        float continuity = 1.0;
+        for (int i = 0; i < 5; ++i) {
+            ivec2 tap = pixel + axis * (side * (i + 1));
+            if (any(lessThan(tap, ivec2(0))) || any(greaterThanEqual(tap, size))) break;
+            vec4 guide = texelFetch(geometryGuide, tap, 0);
+            float limit = max(0.025, last * 0.02);
+            float depth = 1.0 - smoothstep(limit, limit * 2.5, abs(guide.w - last));
+            float normal = smoothstep(0.68, 0.96, dot(center.xyz, guide.xyz));
+            continuity = min(continuity, depth * normal);
+            if (continuity <= 0.0 || guide.w <= 0.0) break;
+            last = guide.w;
+            float w = continuity * kernel[i];
+            sum += historyLight(texelFetch(temporalIndirect, tap, 0)) * w;
+            total += w;
+        }
+    }
+    return sum / total;
+}
+
 // Follow connected surfaces, rather than jumping a probe spacing at a time.
 // A rejected guide closes the entire spoke, including any coplanar receiver
 // behind that silhouette. Test depth locally so sloping floors stay connected.
@@ -56,6 +85,10 @@ void main() {
     vec4 center = texelFetch(geometryGuide, pixel, 0);
     filtered = vec4(0.0);
     if (center.w <= 0.0) return;
+    if (usesRtgi()) {
+        filtered = filterRtgi(pixel, size, center);
+        return;
+    }
     if (usesRc()) {
         filtered = filterRc(pixel, size, center);
         return;

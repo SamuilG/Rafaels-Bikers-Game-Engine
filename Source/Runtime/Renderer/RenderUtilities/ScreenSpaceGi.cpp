@@ -1,4 +1,6 @@
 #include "ScreenSpaceGi.hpp"
+#include "RtgiTrace.hpp"
+#include <cstring>
 #include "SsrDepthHierarchy.hpp"
 #include "FullscreenEffectPipeline.hpp"
 #include "../FrameGraphCapture.hpp"
@@ -58,10 +60,11 @@ namespace engine {
 bool ScreenSpaceGi::NeedsConfigure(VkExtent2D extent, const Inputs& inputs, const ScreenSpaceGiSettings& settings) const {
     const auto& rc = settings.rc;
     // Keep the atlases for instant A/B switching, but allocate none for ordinary SSGI.
-    if (settings.method == ScreenSpaceGiMethod::RadianceCascades &&
+    if (!inputs.traced && settings.method == ScreenSpaceGiMethod::RadianceCascades &&
         (CascadeCount(rc) != mCascadeCount || ProbeSpacing(rc) != mProbeSpacing ||
             BaseDirections(rc) != mBaseDirections)) return true;
     return !mPool.handle || extent.width != mExtent.width || extent.height != mExtent.height ||
+        inputs.traced != mInputs.traced || inputs.fullResolution != mInputs.fullResolution ||
         InputViews(inputs) != InputViews(mInputs);
 }
 
@@ -119,18 +122,19 @@ void ScreenSpaceGi::Configure(const lut::VulkanWindow& window, const lut::Alloca
     mPool = {};
     mInputs = inputs;
     mExtent = extent.width && extent.height ? extent : window.swapchainExtent;
-    mHalfExtent = {(mExtent.width + 1) / 2, (mExtent.height + 1) / 2};
-    mSource = create_offscreen_buffer(window, allocator, mExtent);
-    auto halfTarget = [&] { return create_offscreen_buffer(window, allocator, mHalfExtent, 0); };
-    mRaw = halfTarget();
-    mFiltered = halfTarget();
+    mTraceExtent = inputs.fullResolution ? mExtent : VkExtent2D{(mExtent.width + 1) / 2, (mExtent.height + 1) / 2};
+    mSource = {};
+    if (!inputs.traced) mSource = create_offscreen_buffer(window, allocator, mExtent);
+    auto traceTarget = [&] { return create_offscreen_buffer(window, allocator, mTraceExtent, 0); };
+    mRaw = traceTarget();
+    mFiltered = traceTarget();
     for (auto& history : mHistory) {
-        history.signal = halfTarget();
-        history.guide = halfTarget();
+        history.signal = traceTarget();
+        history.guide = traceTarget();
     }
 
     mCascades = {};
-    mCascadeCount = settings.method == ScreenSpaceGiMethod::RadianceCascades ? CascadeCount(settings.rc) : 0;
+    mCascadeCount = !inputs.traced && settings.method == ScreenSpaceGiMethod::RadianceCascades ? CascadeCount(settings.rc) : 0;
     mBaseDirections = BaseDirections(settings.rc);
     mProbeSpacing = ProbeSpacing(settings.rc);
     if (mCascadeCount && !mRcTrace.handle) {
@@ -197,7 +201,10 @@ void ScreenSpaceGi::Configure(const lut::VulkanWindow& window, const lut::Alloca
         current.temporal = sets[1 + 4 * i];
         current.spatial = sets[2 + 4 * i];
         current.composite = sets[3 + 4 * i];
-        update(current.trace, {{0, inputs.depth.view}, {1, inputs.normal.view}, {2, inputs.bright.view},
+        // RTGI owns its trace set. Reuse the spare set and raw image for
+        // the second axis of its separable filter after temporal resolve.
+        if (inputs.traced) update(current.trace, {{6, mRaw.view}, {7, current.guide.view}});
+        else update(current.trace, {{0, inputs.depth.view}, {1, inputs.normal.view}, {2, inputs.bright.view},
             {3, mSource.view}, {5, inputs.motion.view}, {6, previous.signal.view}, {7, previous.guide.view}});
         update(current.temporal, {{0, inputs.depth.view}, {1, inputs.normal.view}, {2, inputs.bright.view},
             {4, mRaw.view}, {5, inputs.motion.view}, {6, previous.signal.view}, {7, previous.guide.view}});
@@ -221,7 +228,8 @@ void ScreenSpaceGi::Configure(const lut::VulkanWindow& window, const lut::Alloca
 }
 
 void ScreenSpaceGi::Draw(VkCommandBuffer cmd, VkPipeline pipeline, VkDescriptorSet set, VkExtent2D extent,
-    std::span<const ImageAndView> targets, const void* parameters, VkDescriptorSet sceneSet) const {
+    std::span<const ImageAndView> targets, const void* parameters, VkDescriptorSet sceneSet,
+    VkPipelineLayout traceLayout) const {
     std::array<VkRenderingAttachmentInfo, 2> attachments{};
     for (size_t i = 0; i < targets.size(); ++i) {
         attachments[i] = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
@@ -241,7 +249,7 @@ void ScreenSpaceGi::Draw(VkCommandBuffer cmd, VkPipeline pipeline, VkDescriptorS
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-    const auto layout = sceneSet ? mCompositeLayout.handle : mLayout.handle;
+    const auto layout = traceLayout ? traceLayout : sceneSet ? mCompositeLayout.handle : mLayout.handle;
     const VkDescriptorSet sets[]{sceneSet, set};
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0,
         sceneSet ? 2u : 1u, sceneSet ? sets : &set, 0, nullptr);
@@ -252,7 +260,7 @@ void ScreenSpaceGi::Draw(VkCommandBuffer cmd, VkPipeline pipeline, VkDescriptorS
 
 void ScreenSpaceGi::Record(VkCommandBuffer cmd, const ImageAndView& output, const glsl::SceneUniform& scene,
     const ScreenSpaceGiSettings& settings, uint32_t frame, bool historyValid, bool editorBackdrop,
-    VkDescriptorSet sceneSet, FrameGraph* frameGraph) {
+    VkDescriptorSet sceneSet, FrameGraph* frameGraph, const RtgiTrace* trace) {
     FrameGraphCapture graph(frameGraph);
     using Access = FrameGraph::Access;
     historyValid &= mHistoryLayoutsReady && frame != 0;
@@ -260,9 +268,14 @@ void ScreenSpaceGi::Record(VkCommandBuffer cmd, const ImageAndView& output, cons
     const auto& current = mHistory[write];
     const auto& previous = mHistory[1 - write];
     uint32_t samplingFlags;
-    const bool cascaded = settings.method == ScreenSpaceGiMethod::RadianceCascades;
+    const auto rt = trace ? trace->Current() : RtgiTrace::Dispatch{};
+    const bool cascaded = !trace && settings.method == ScreenSpaceGiMethod::RadianceCascades;
     const auto& rc = settings.rc;
-    if (cascaded) {
+    if (trace) {
+        const auto samples = uint32_t(std::clamp(rt.settings.samples, 1, RtgiSettings::kMaxSamples));
+        samplingFlags = (1u << 30) | (mInputs.fullResolution ? 1u << 29 : 0u) |
+            (samples << 8) | (rt.settings.sunShadows ? 1u << 16 : 0u);
+    } else if (cascaded) {
         assert(mCascadeCount > 0);
         // Bits 8..11 select the level for each draw. See rc_common.glsl.
         samplingFlags = kRadianceCascades | (mProbeSpacing == 8 ? 64u : 0u) | (mBaseDirections == 16 ? 128u : 0u)
@@ -291,11 +304,24 @@ void ScreenSpaceGi::Record(VkCommandBuffer cmd, const ImageAndView& output, cons
         std::clamp(settings.intensity, 0.0f, ScreenSpaceGiSettings::kMaxIntensity), frame,
         (historyValid ? 1u : 0u) | (editorBackdrop ? 2u : 0u) | (settings.DebugOnly() ? 4u : 0u) | samplingFlags};
 
-    graph.Image(mRaw.image, "SSGI radiance / confidence", mHalfExtent, kFormat);
-    graph.Image(mFiltered.image, "SSGI filtered radiance", mHalfExtent, kFormat);
+    if (trace) {
+        // RTGI reads the world transform from the scene set. Reuse the free
+        // push-constant lanes for cutout table address and trace controls.
+        using Limits = RtgiSettings;
+        parameters.radius = std::clamp(rt.settings.maxDistance, Limits::kMinDistance, Limits::kMaxDistance);
+        parameters.viewAxes[0].w = std::clamp(rt.settings.normalBias, Limits::kMinBias, Limits::kMaxBias);
+        parameters.viewAxes[1].w = std::clamp(rt.settings.historyWeight, 0.f, Limits::kMaxHistoryWeight);
+        parameters.viewAxes[2].w = std::clamp(rt.settings.radianceClamp, Limits::kMinClamp, Limits::kMaxClamp);
+        std::memcpy(&parameters.viewAxes[0].x, &rt.cutouts, sizeof(rt.cutouts));
+    }
+    const auto category = trace ? "RTGI" : "Screen-space GI";
+    graph.Image(mRaw.image, trace ? "RTGI radiance / occlusion" : "SSGI radiance / confidence", mTraceExtent, kFormat);
+    graph.Image(mFiltered.image, trace ? "RTGI filtered radiance" : "SSGI filtered radiance", mTraceExtent, kFormat);
     for (uint32_t i = 0; i < 2; ++i) {
-        graph.Image(mHistory[i].signal.image, i == 0 ? "SSGI history A" : "SSGI history B", mHalfExtent, kFormat, 1, true);
-        graph.Image(mHistory[i].guide.image, i == 0 ? "SSGI history guide A" : "SSGI history guide B", mHalfExtent, kFormat, 1, true);
+        graph.Image(mHistory[i].signal.image, trace ? (i ? "RTGI history B" : "RTGI history A") :
+            (i ? "SSGI history B" : "SSGI history A"), mTraceExtent, kFormat, 1, true);
+        graph.Image(mHistory[i].guide.image, trace ? (i ? "RTGI history guide B" : "RTGI history guide A") :
+            (i ? "SSGI history guide B" : "SSGI history guide A"), mTraceExtent, kFormat, 1, true);
     }
     const std::array guides{mInputs.depth.image, mInputs.normal.image, mInputs.bright.image};
 
@@ -329,8 +355,8 @@ void ScreenSpaceGi::Record(VkCommandBuffer cmd, const ImageAndView& output, cons
             resolveLevel = std::clamp(rc.debugCascade, 0, mCascadeCount - 1);
         parameters.flags |= uint32_t(resolveLevel) << 8;
     }
-    graph.Pass(cascaded ? "RC irradiance resolve" : "SSGI ray trace", "Screen-space GI");
-    graph.Viewport(mHalfExtent);
+    graph.Pass(trace ? "RTGI trace" : cascaded ? "RC irradiance resolve" : "SSGI ray trace", category);
+    graph.Viewport(mTraceExtent);
     if (!mHistoryLayoutsReady) {
         // Trace and resolve share these descriptors. Initialize read-only
         // layouts before tracing even when the shader skips unwritten history.
@@ -341,7 +367,7 @@ void ScreenSpaceGi::Record(VkCommandBuffer cmd, const ImageAndView& output, cons
     }
     for (auto guide : guides) graph.Use(guide, Access::Sample);
     if (cascaded) graph.Use(mCascades[resolveLevel].intervals.image, Access::Sample);
-    else graph.Use(mSource.image, Access::Sample);
+    else if (!trace) graph.Use(mSource.image, Access::Sample);
     if (historyValid && (samplingFlags & kAdaptiveSteps) != 0u) {
         graph.Use(mInputs.motion.image, Access::Sample);
         graph.Use(previous.signal.image, Access::Sample);
@@ -349,12 +375,14 @@ void ScreenSpaceGi::Record(VkCommandBuffer cmd, const ImageAndView& output, cons
     }
     graph.Use(mRaw.image, Access::Color);
     Transition(cmd, mRaw.image, VK_IMAGE_LAYOUT_UNDEFINED, kColor);
-    Draw(cmd, cascaded ? mRcResolve.handle : mTrace.handle, cascaded ? mCascades[resolveLevel].resolve : current.trace,
-        mHalfExtent, std::array{View(mRaw)}, &parameters);
+    if (trace)
+        Draw(cmd, rt.pipeline, rt.set, mTraceExtent, std::array{View(mRaw)}, &parameters, sceneSet, rt.layout);
+    else Draw(cmd, cascaded ? mRcResolve.handle : mTrace.handle, cascaded ? mCascades[resolveLevel].resolve : current.trace,
+        mTraceExtent, std::array{View(mRaw)}, &parameters);
     Transition(cmd, mRaw.image, kColor, kSampled);
 
-    graph.Pass("SSGI temporal resolve", "Screen-space GI");
-    graph.Viewport(mHalfExtent);
+    graph.Pass(trace ? "RTGI temporal resolve" : "SSGI temporal resolve", category);
+    graph.Viewport(mTraceExtent);
     for (auto guide : guides) graph.Use(guide, Access::Sample);
     graph.Use(mRaw.image, Access::Sample);
     graph.Use(mInputs.motion.image, Access::Sample);
@@ -367,17 +395,31 @@ void ScreenSpaceGi::Record(VkCommandBuffer cmd, const ImageAndView& output, cons
         graph.Use(target.image, Access::Color);
         Transition(cmd, target.image, kSampled, kColor);
     }
-    Draw(cmd, mTemporal.handle, current.temporal, mHalfExtent, historyTargets, &parameters);
+    Draw(cmd, mTemporal.handle, current.temporal, mTraceExtent, historyTargets, &parameters);
     for (const auto& target : historyTargets) Transition(cmd, target.image, kColor, kSampled);
 
-    graph.Pass("SSGI spatial filter", "Screen-space GI");
-    for (const auto& target : historyTargets) graph.Use(target.image, Access::Sample);
+    if (trace) {
+        graph.Pass("RTGI horizontal filter", category);
+        graph.Viewport(mTraceExtent);
+        for (const auto& target : historyTargets) graph.Use(target.image, Access::Sample);
+        graph.Use(mRaw.image, Access::Color);
+        Transition(cmd, mRaw.image, kSampled, kColor);
+        auto horizontal = parameters;
+        horizontal.flags |= 128u;
+        Draw(cmd, mSpatial.handle, current.spatial, mTraceExtent, std::array{View(mRaw)}, &horizontal);
+        Transition(cmd, mRaw.image, kColor, kSampled);
+    }
+    graph.Pass(trace ? "RTGI spatial filter" : "SSGI spatial filter", category);
+    graph.Viewport(mTraceExtent);
+    graph.Use(trace ? VkImage(mRaw.image) : VkImage(current.signal.image), Access::Sample);
+    graph.Use(current.guide.image, Access::Sample);
     graph.Use(mFiltered.image, Access::Color);
     Transition(cmd, mFiltered.image, VK_IMAGE_LAYOUT_UNDEFINED, kColor);
-    Draw(cmd, mSpatial.handle, current.spatial, mHalfExtent, std::array{View(mFiltered)}, &parameters);
+    Draw(cmd, mSpatial.handle, trace ? current.trace : current.spatial, mTraceExtent, std::array{View(mFiltered)}, &parameters);
     Transition(cmd, mFiltered.image, kColor, kSampled);
 
-    graph.Pass("SSGI upsample / HDR composition", "Screen-space GI");
+    graph.Pass(trace ? "RTGI HDR composition" : "SSGI upsample / HDR composition", category);
+    graph.Viewport(mExtent);
     for (auto guide : guides) graph.Use(guide, Access::Sample);
     for (VkImage image : {VkImage(mFiltered.image), VkImage(current.guide.image),
         mInputs.albedo.image, mInputs.emissiveMetallic.image, mInputs.color.image, mInputs.ssao.image,
@@ -386,6 +428,8 @@ void ScreenSpaceGi::Record(VkCommandBuffer cmd, const ImageAndView& output, cons
     graph.Use(output.image, Access::Color);
     // The composite no longer needs cascade intervals or the sequence index.
     parameters.viewAxes[0].w = std::clamp(settings.skyIntensity, 0.f, ScreenSpaceGiSettings::kMaxIntensity);
+    // The composite no longer needs the RC temporal weight or camera translation.
+    parameters.viewAxes[1].w = settings.unifiedLighting ? 1.f : 0.f;
     parameters.frame = settings.DebugView();
     Draw(cmd, mComposite.handle, current.composite, mExtent, std::array{output}, &parameters, sceneSet);
 }

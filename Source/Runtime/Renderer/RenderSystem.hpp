@@ -18,6 +18,7 @@
 #include "RenderUtilities/SceneScanCapture.hpp"
 #include "RenderUtilities/SceneScanSmoothing.hpp"
 #include "RenderUtilities/ScreenSpaceGi.hpp"
+#include "RenderUtilities/RtgiTrace.hpp"
 #include "RenderUtilities/RayQueryScene.hpp"
 #include "RenderUtilities/RayReflections.hpp"
 #include "RenderUtilities/DdgiRenderer.hpp"
@@ -360,7 +361,7 @@ namespace engine {
             mState->capabilities.activeMsaaSamples = count;
             const bool resized = mAaExtent.width != mSceneExtent.width || mAaExtent.height != mSceneExtent.height;
             const bool samplesChanged = uint32_t(mMsaa.samples) != count;
-            const bool allocateTemporal = (mState->render.taaEnabled || UsesScreenSpaceGi(mState->render) || mState->capabilities.dlssActive) && !mTemporalAllocated;
+            const bool allocateTemporal = (mState->render.taaEnabled || UsesScreenSpaceGi(mState->render) || UsesRtgi(mState->render) || mState->capabilities.dlssActive) && !mTemporalAllocated;
             if (!resized && !samplesChanged && !allocateTemporal) return;
             // Only settings/size changes wait; normal frames retain the existing
             // fence schedule and never wait for a temporal history readback.
@@ -455,6 +456,7 @@ namespace engine {
             mRayQueryScene.Invalidate();
             mRayReflections.Invalidate();
             mDdgi.Invalidate();
+            mRtgi.Invalidate();
             ResetPerformanceHistory();
             ResetEyeAdaptation();
             mSceneScanCapture.Clear();
@@ -1577,22 +1579,13 @@ namespace engine {
                     {mSsrOutputImage.image, mSsrOutputImage.view}, {mSsaoRawImage.image, mSsaoRawImage.view}, mState->render.path == RenderPath::Deferred,
                     mSceneExtent);
             }
-            if (UsesScreenSpaceGi(mState->render)) {
-                const auto& motion = mTemporalAa.Motion();
-                const ScreenSpaceGi::Inputs inputs{
-                    {mDepthBuffer.image, mDepthBuffer.view}, {mNormalImage.image, mNormalImage.view},
-                    {mBrightImage.image, mBrightImage.view}, mDeferred.Albedo(), mDeferred.EmissiveMetallic(),
-                    {motion.image, motion.view}, {mOffscreenImage.image, mOffscreenImage.view},
-                    {mSsaoRawImage.image, mSsaoRawImage.view},
-                    mDeferred.Material(), &mSsrDepthHierarchy, mSceneLayout.handle};
-                const auto& gi = mState->render.ssgi;
-                if (mSceneTargetsDirty || mScreenSpaceGi.NeedsConfigure(mSceneExtent, inputs, gi)) {
-                    WaitForSceneResources(sceneResourcesIdle);
-                    mDeferred.EnableGi(mWindow);
-                    mScreenSpaceGi.Configure(mWindow, mAllocator, inputs, gi, mSceneExtent);
-                    mTemporalAa.ResetHistory();
-                }
-            }
+            // Use one immutable snapshot for allocation, the ray worker,
+            // the main composite and the frame graph. Leave the scene intact.
+            const auto resolvedGi = ResolveGiLighting(mState->render);
+            const auto& probes = resolvedGi.ddgi;
+            const auto& screenGi = resolvedGi.ssgi;
+            const bool resetGiTargets = mSceneTargetsDirty;
+            const bool rtgiSelected = UsesRtgi(mState->render);
             mSceneTargetsDirty = false;
             mFrameIndex = (mFrameIndex + 1) % mCmdBuffers.size();
 
@@ -1963,7 +1956,7 @@ namespace engine {
             // The diagnostic ray view pauses lighting but still needs the
             // selected character geometry for inspection.
             const bool useRaySkins = (requestContacts && contacts.skinned) ||
-                (deferredRays && ddgiSelected && mState->render.ddgi.skinnedOcclusion) ||
+                (deferredRays && ddgiSelected && probes.skinnedOcclusion) ||
                 (deferredRays && reflections.skinned && mState->render.ssrEnabled && reflections.mode != ReflectionMode::Ssr);
             std::vector<RenderBatch> skinnedBatches, raySkins;
             std::vector<glm::mat4> temporalBones;
@@ -1994,7 +1987,7 @@ namespace engine {
                     pose.Bytes(ptr, std::min(boneCount, kMaxBoneMatrices) * sizeof(glm::mat4));
                     portalShadowSkinFingerprint = pose.value;
                 }
-                if ((!raySkins.empty() || mState->render.taaEnabled || UsesScreenSpaceGi(mState->render) ||
+                if ((!raySkins.empty() || mState->render.taaEnabled || UsesScreenSpaceGi(mState->render) || UsesRtgi(mState->render) ||
                     sceneUniforms.directionalShadow.raster.z >= 0.5f ||
                     mForceFrameGraphCapture || mState->editor.showFrameGraph) && ActiveRenderMode() == view_mode::Default) {
                     const auto* matrices = static_cast<const glm::mat4*>(ptr);
@@ -2119,7 +2112,8 @@ namespace engine {
             const bool requestReflections = defaultMode && !restrictedPlayerView && rayView == RayQueryView::Off &&
                 mState->render.path == RenderPath::Deferred && mState->render.ssrEnabled &&
                 reflections.mode != ReflectionMode::Ssr;
-            const bool requestRayLighting = requestDdgi || requestReflections || requestContacts;
+            const bool requestRtgi = rtgiSelected && defaultMode && !restrictedPlayerView && rayView == RayQueryView::Off;
+            const bool requestRayLighting = requestDdgi || requestRtgi || requestReflections || requestContacts;
             std::uint64_t rayPlayer = 0;
             if (!raySkins.empty() && !mRestrictedPlayerPath.empty()) {
                 const auto player = mSceneManager->find_entity(mRestrictedPlayerPath.c_str());
@@ -2129,7 +2123,7 @@ namespace engine {
                 static_cast<std::uint32_t>(std::clamp(reflections.skinnedBudget, ReflectionSettings::kMinSkinTriangles,
                     ReflectionSettings::kMaxSkinTriangles)), reflections.refitTlas, requestReflections && reflections.skinned};
             const auto& rigidChanges = mSceneManager ? mSceneManager->RigidChanges() : emptyChanges;
-            bool rayQueryActive = false, ddgiActive = false, reflectionsActive = false;
+            bool rayQueryActive = false, ddgiActive = false, rtgiActive = false, reflectionsActive = false;
             // Visibility and lighting read the same immutable candidates. The worker
             // owns ray-query and DDGI state until we join before composing the view.
             const auto prepareLighting = [&](const glsl::SceneUniform& lightingUniforms) {
@@ -2154,8 +2148,12 @@ namespace engine {
                 }
                 ddgiActive = mDdgi.Prepare(mWindow, mAllocator, mFrameIndex, mCmdBuffers.size(),
                     requestDdgi && rayQueryActive ? &mRayQueryScene : nullptr, mState->capabilities.rayQuery,
-                    mState->render.ddgi, mState->editor.ddgiResetSequence, lightingUniforms, mSceneExtent, ddgiInputs,
+                    probes, mState->editor.ddgiResetSequence, lightingUniforms, mSceneExtent, ddgiInputs,
                     mRayQueryGeometry, mModel, mDdgiTextures, mState->capabilities.ddgi);
+                rtgiActive = mRtgi.Prepare(mWindow, mAllocator, mFrameIndex, mCmdBuffers.size(), requestRtgi,
+                    requestRtgi && rayQueryActive ? &mRayQueryScene : nullptr, mState->render.rtgi,
+                    {mDepthBuffer.view, mNormalImage.view, mBrightImage.view, mSceneLayout.handle},
+                    mSceneExtent, mRayQueryGeometry, mModel, mDdgiTextures, mState->capabilities.rtgi);
                 RayReflections::Inputs targets{};
                 if (requestReflections && rayQueryActive) {
                     targets = {{mDepthBuffer.image, mDepthBuffer.view}, {mNormalImage.image, mNormalImage.view},
@@ -2367,14 +2365,33 @@ namespace engine {
             else prepareLighting(sceneUniforms);
             // Portal views have their own uniforms. Only defer the main view's
             // diffuse sky term once we know the replacement pass will run.
-            const auto& probes = mState->render.ddgi;
-            const auto& screenGi = mState->render.ssgi;
-            const bool giEnabled = UsesScreenSpaceGi(mState->render) && defaultMode && !ddgiActive;
+            const bool screenActive = !rtgiActive && !ddgiActive && defaultMode &&
+                (!rtgiSelected || requestRtgi) && UsesScreenSpaceGi(mState->render);
+            // Choose the target size only after ray preparation can no longer
+            // fail. Fallback always uses the original half-resolution filters.
+            const bool giEnabled = rtgiActive || screenActive;
+            if (giEnabled) {
+                const auto& motion = mTemporalAa.Motion();
+                const ScreenSpaceGi::Inputs inputs{
+                    {mDepthBuffer.image, mDepthBuffer.view}, {mNormalImage.image, mNormalImage.view},
+                    {mBrightImage.image, mBrightImage.view}, mDeferred.Albedo(), mDeferred.EmissiveMetallic(),
+                    {motion.image, motion.view}, {mOffscreenImage.image, mOffscreenImage.view},
+                    {mSsaoRawImage.image, mSsaoRawImage.view},
+                    mDeferred.Material(), &mSsrDepthHierarchy, mSceneLayout.handle, rtgiActive,
+                    rtgiActive && !mState->render.rtgi.halfResolution};
+                const auto& gi = screenGi;
+                if (resetGiTargets || mScreenSpaceGi.NeedsConfigure(mSceneExtent, inputs, gi)) {
+                    WaitForSceneResources(sceneResourcesIdle);
+                    if (!rtgiActive) mDeferred.EnableGi(mWindow);
+                    mScreenSpaceGi.Configure(mWindow, mAllocator, inputs, gi, mSceneExtent);
+                    mTemporalAa.ResetHistory();
+                }
+            }
             auto& contactStatus = mState->capabilities.contactShadows;
             const auto contactRays = requestContacts && rayQueryActive
                 ? mRayQueryScene.LightingInputs() : RayQueryScene::Inputs{};
             mDeferred.PrepareContacts(mWindow, mAllocator, mSceneLayout.handle, mFrameIndex, mCmdBuffers.size(),
-                contactRays.world, contactRays.cutouts, giEnabled, contacts, contactStatus);
+                contactRays.world, contactRays.cutouts, screenActive, contacts, contactStatus);
             if (requestContacts && !rayQueryActive)
                 contactStatus.message = mState->capabilities.rayQuery.message;
             const auto contactState = contactStatus.active ? contacts : ContactShadowSettings{};
@@ -2383,6 +2400,11 @@ namespace engine {
                 sceneUniforms.iblEnabled && rayView == RayQueryView::Off;
             sceneUniforms.deferredSky = probeSky ? 1.f :
                 screenSky ? std::clamp(screenGi.skyContribution, 0.f, 1.f) : 0.f;
+            // Off-screen reflection hits and back-side transmission still
+            // sample the diffuse cube directly. Keep them on the same gain
+            // as the active solver without altering the portal snapshots.
+            if ((probeSky || screenSky) && probes.unifiedLighting)
+                sceneUniforms.environment.scalesRotation.y = probes.skyIntensity;
             if (dlssActive) {
                 const auto mode = mState->camera.State().mode;
                 const auto crossing = mState->effects.portalShardCrossingSequence;
@@ -2418,10 +2440,18 @@ namespace engine {
             const auto probeView = ddgiActive ? probes.DebugView() : 0u;
             // SSGI history alpha changes encoding when sky visibility is enabled.
             const bool skyTakeover = probeSky || screenSky;
+            const auto giLighting = (giEnabled || ddgiActive) && probes.unifiedLighting
+                ? mState->render.giLighting : GiLightingSettings{};
+            const bool changedGi = giLighting != mLastGiLighting || rtgiActive != mRtgiWasActive ||
+                (rtgiActive && mRtgi.ResetHistory()) ||
+                (screenActive && screenGi.unifiedLighting && screenGi.method != mLastScreenGiMethod);
+            mRtgiWasActive = rtgiActive;
+            mLastGiLighting = giLighting;
+            mLastScreenGiMethod = screenGi.method;
             const auto reflectionState = reflectionsActive ? reflections : kNoRayReflections;
             const unsigned rayVisibility = (mState->render.rayAlphaTest ? 1u : 0u) |
                 (ddgiActive && probes.skinnedOcclusion ? (probes.skinnedBounce ? 4u : 2u) : 0u);
-            if (rayVisibility != mLastRayVisibility ||
+            if (changedGi || rayVisibility != mLastRayVisibility ||
                 contactState != mLastContactShadows || reflectionState != mLastReflections || ddgiActive != mDdgiWasActive ||
                 probeMarkers != mDdgiMarkerMode || nearGrid != mDdgiHadNearGrid ||
                 probeView != mDdgiView || skyTakeover != mHadDeferredSky) {
@@ -2481,10 +2511,10 @@ namespace engine {
             }
             // Visibility is a unitless fraction. Keep the output transfer
             // function but bypass the scene's exposure and tone curve.
-            const bool skyVisibility = probeView == 3u || (giEnabled && screenGi.DebugView() == 3u);
+            const bool unitlessGi = probeView >= 3u || (giEnabled && screenGi.DebugView() >= 3u);
             auto displayToneMapping = mState->render.toneMapping;
-            if (skyVisibility) displayToneMapping.acesEnabled = false;
-            const float manualExposure = skyVisibility ? 1.0f : mState->render.bloomExposure;
+            if (unitlessGi) displayToneMapping.acesEnabled = false;
+            const float manualExposure = unitlessGi ? 1.0f : mState->render.bloomExposure;
             auto& eyeStatus = mState->renderStats.eyeAdaptation;
             // The frame-slot fence above already covers the meter's image-to-buffer copy.
             eyeStatus = eyeActive ? mEyeExposure.Update(eyeSettings, manualExposure, dt, mEyeMeter.Read(mFrameIndex))
@@ -2597,8 +2627,8 @@ namespace engine {
                 }) : nullptr};
             const AntiAliasingFrame antiAliasing{&mMsaa, temporalEnabled ? &mTemporalAa : nullptr, mFrameIndex, &temporalGeometry,
                 {portalTemporalEnabled[0] ? &mPortalTemporal[0] : nullptr, portalTemporalEnabled[1] ? &mPortalTemporal[1] : nullptr}};
-            const ScreenSpaceGiFrame giFrame{mScreenSpaceGi, mTemporalAa, sceneUniforms, mState->render.ssgi,
-                mTemporalAa.FrameNumber(), mTemporalAa.HistoryValid(), mSceneDescriptors};
+            const ScreenSpaceGiFrame giFrame{mScreenSpaceGi, mTemporalAa, sceneUniforms, screenGi,
+                mTemporalAa.FrameNumber(), mTemporalAa.HistoryValid(), mSceneDescriptors, rtgiActive ? &mRtgi : nullptr};
             struct PortalTargetViews { ImageAndView color, bright, normal, depth; };
             std::array<PortalTargetViews, 4> portalTargets{};
             for (std::size_t i = 0; i < portalTargets.size(); ++i) {
@@ -2645,56 +2675,65 @@ namespace engine {
                 configuration.Add(reflectionState.skinned);
                 configuration.Add(settings.rayAlphaTest);
                 if (reflectionState.skinned || (contactStatus.active && contacts.skinned) ||
-                    (ddgiActive && settings.ddgi.skinnedOcclusion)) {
+                    (ddgiActive && probes.skinnedOcclusion)) {
                     configuration.Add(reflections.skinnedBudget); configuration.Add(reflections.refitTlas);
                 }
                 configuration.Add(aoMode);
                 configuration.Add(aoParameters);
                 configuration.Add(restrictedPlayerView);
                 configuration.Add(settings.ssaoHalfResolution); configuration.Add(settings.bloomEnabled);
-                configuration.Add(giEnabled); configuration.Add(settings.ssgi.indirectOnly);
+                configuration.Add(giEnabled); configuration.Add(screenGi.indirectOnly);
+                configuration.Add(rtgiActive);
+                if (rtgiActive) {
+                    const auto& rt = settings.rtgi;
+                    configuration.Add(rt.samples); configuration.Add(rt.halfResolution);
+                    configuration.Add(rt.maxDistance); configuration.Add(rt.normalBias);
+                    configuration.Add(rt.radianceClamp); configuration.Add(rt.historyWeight);
+                    configuration.Add(rt.sunShadows);
+                }
+                configuration.Add(giLighting.mode); configuration.Add(giLighting.quality);
                 configuration.Add(screenSky); configuration.Add(screenGi.DebugView());
                 configuration.Add(screenGi.skyMode); configuration.Add(screenGi.skyIntensity);
                 configuration.Add(screenGi.skyContribution);
                 configuration.Add(rayView);
                 configuration.Add(ddgiActive);
                 if (ddgiActive) {
-                    configuration.Add(settings.ddgi.counts); configuration.Add(settings.ddgi.raysPerProbe);
-                    configuration.Add(settings.ddgi.probesPerFrame); configuration.Add(indirectOnly);
-                    configuration.Add(settings.ddgi.intensity); configuration.Add(settings.ddgi.visibilityPower);
-                    configuration.Add(settings.ddgi.normalBias); configuration.Add(settings.ddgi.viewBias);
-                    configuration.Add(settings.ddgi.classification); configuration.Add(settings.ddgi.relocation);
-                    configuration.Add(settings.ddgi.multiBounce); configuration.Add(settings.ddgi.feedback);
-                    configuration.Add(settings.ddgi.clearance);
+                    configuration.Add(probes.counts); configuration.Add(probes.raysPerProbe);
+                    configuration.Add(probes.probesPerFrame); configuration.Add(indirectOnly);
+                    configuration.Add(probes.intensity); configuration.Add(probes.visibilityPower);
+                    configuration.Add(probes.normalBias); configuration.Add(probes.viewBias);
+                    configuration.Add(probes.classification); configuration.Add(probes.relocation);
+                    configuration.Add(probes.multiBounce); configuration.Add(probes.feedback);
+                    configuration.Add(probes.clearance);
                     configuration.Add(probeMarkers); configuration.Add(mState->capabilities.ddgi.largeScene);
-                    configuration.Add(settings.ddgi.skinnedOcclusion);
-                    if (settings.ddgi.skinnedOcclusion) {
-                        configuration.Add(settings.ddgi.skinnedBounce);
-                        configuration.Add(settings.ddgi.skinnedRadius);
-                        configuration.Add(settings.ddgi.skinnedResponse);
+                    configuration.Add(probes.skinnedOcclusion);
+                    if (probes.skinnedOcclusion) {
+                        configuration.Add(probes.skinnedBounce);
+                        configuration.Add(probes.skinnedRadius);
+                        configuration.Add(probes.skinnedResponse);
                     }
-                    configuration.Add(settings.ddgi.schedule);
-                    if (settings.ddgi.schedule == DdgiSchedule::LocalPriority) {
-                        configuration.Add(settings.ddgi.localBudget);
-                        configuration.Add(settings.ddgi.localRadius);
+                    configuration.Add(probes.schedule);
+                    if (probes.schedule == DdgiSchedule::LocalPriority) {
+                        configuration.Add(probes.localBudget);
+                        configuration.Add(probes.localRadius);
                     }
                     configuration.Add(mState->capabilities.ddgi.emitterCount);
-                    configuration.Add(nearGrid); configuration.Add(settings.ddgi.nearScale);
-                    configuration.Add(settings.ddgi.nearBudget); configuration.Add(settings.ddgi.fastResponse);
-                    configuration.Add(settings.ddgi.adaptiveUpdates); configuration.Add(settings.ddgi.convergenceThreshold);
-                    configuration.Add(settings.ddgi.rapidRelight); configuration.Add(mState->capabilities.ddgi.sleeping);
+                    configuration.Add(nearGrid); configuration.Add(probes.nearScale);
+                    configuration.Add(probes.nearBudget); configuration.Add(probes.fastResponse);
+                    configuration.Add(probes.adaptiveUpdates); configuration.Add(probes.convergenceThreshold);
+                    configuration.Add(probes.rapidRelight); configuration.Add(mState->capabilities.ddgi.sleeping);
                     configuration.Add(probes.skyMode); configuration.Add(probes.skyIntensity);
                     configuration.Add(probes.skyContribution); configuration.Add(probes.skyRadianceClamp);
                     configuration.Add(probeView);
                 }
-                configuration.Add(settings.ssgi.intensity); configuration.Add(settings.ssgi.radius);
-                configuration.Add(settings.ssgi.method);
-                configuration.Add(settings.ssgi.rayCount);
-                configuration.Add(settings.ssgi.sliceCount);
-                configuration.Add(settings.ssgi.sliceSteps);
-                configuration.Add(settings.ssgi.thickness);
-                if (settings.ssgi.method == ScreenSpaceGiMethod::RadianceCascades) {
-                    const auto& rc = settings.ssgi.rc;
+                configuration.Add(screenGi.intensity); configuration.Add(screenGi.radius);
+                configuration.Add(screenGi.method);
+                configuration.Add(screenGi.rayCount);
+                configuration.Add(screenGi.sliceCount);
+                configuration.Add(screenGi.sliceSteps);
+                configuration.Add(screenGi.thickness);
+                if (screenGi.method == ScreenSpaceGiMethod::RadianceCascades) {
+                    const auto& rc = screenGi.rc;
                     configuration.Add(rc.cascadeCount); configuration.Add(rc.probeSpacing);
                     configuration.Add(rc.baseDirections); configuration.Add(rc.steps);
                     configuration.Add(rc.intervalScale); configuration.Add(rc.thickness);
@@ -3189,6 +3228,7 @@ namespace engine {
             mUiCommands = {};
             mGpuTimer.Shutdown();
             mDdgi.Shutdown();
+            mRtgi.Shutdown();
             mRayReflections.Shutdown();
             mSkyEnvironment.Shutdown();
             mRayQueryScene.Shutdown();
@@ -4509,6 +4549,8 @@ namespace engine {
         ScanPointCloudDraw mSceneScanDraw;
         SceneScanSmoothing mSceneScanSmoothing;
         ScreenSpaceGi mScreenSpaceGi;
+        RtgiTrace mRtgi;
+        bool mRtgiWasActive{};
         RayQueryScene mRayQueryScene;
         RayReflections mRayReflections;
         // Inactive RT must differ from the default Hybrid settings, so that
@@ -4520,6 +4562,8 @@ namespace engine {
         DdgiRenderer mDdgi;
         bool mDdgiWasActive{}, mHadDeferredSky{}, mDdgiHadNearGrid{};
         std::uint32_t mDdgiView{}, mDdgiMarkerMode{};
+        GiLightingSettings mLastGiLighting{};
+        ScreenSpaceGiMethod mLastScreenGiMethod{};
         SceneComposition mComposition;
         DlssPass mDlss;
         VkExtent2D mSceneExtent{}, mSceneOutputExtent{}, mDlssConfiguredOutput{};

@@ -763,6 +763,14 @@ int main(int argc, char** argv) try {
     if (args.at(2) == "ddgi-level1") return CheckBikersQuality(output, LiveMode::DdgiOne);
     if (args.at(2) == "ddgi-level2") return CheckBikersQuality(output, LiveMode::DdgiTwo);
     if (args.at(2) == "ddgi-corners") return CheckBikersQuality(output, LiveMode::DdgiCorners);
+    if (args.at(2) == "phase11-sponza") return CheckSponzaQuality(output, SponzaSuite::GiLighting);
+    if (args.at(2) == "phase11-level1") return CheckBikersQuality(output, LiveMode::GiOne);
+    if (args.at(2) == "phase11-level2") return CheckBikersQuality(output, LiveMode::GiTwo);
+    if (args.at(2) == "phase11-fallback") return CheckBikersQuality(output, LiveMode::GiFallback);
+    if (args.at(2) == "phase111-sponza") return CheckSponzaQuality(output, SponzaSuite::Rtgi);
+    if (args.at(2) == "phase111-level1") return CheckBikersQuality(output, LiveMode::RtgiOne);
+    if (args.at(2) == "phase111-level2") return CheckBikersQuality(output, LiveMode::RtgiTwo);
+    if (args.at(2) == "phase111-fallback") return CheckBikersQuality(output, LiveMode::RtgiFallback);
     if (args.at(2) == "ddgi-rigid-level1") return CheckBikersQuality(output, LiveMode::DdgiOne, true);
     if (args.at(2) == "ddgi-rigid-level2") return CheckBikersQuality(output, LiveMode::DdgiTwo, true);
     if (args.at(2) == "ddgi-fallback") return CheckBikersQuality(output, LiveMode::DdgiFallback);

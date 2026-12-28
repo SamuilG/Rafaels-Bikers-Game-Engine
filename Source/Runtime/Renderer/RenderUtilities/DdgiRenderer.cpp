@@ -461,9 +461,12 @@ struct LightingState {
     struct Changes {
         bool source{}, localMotion{}, skyMotion{};
     };
-    Changes Update(const Parameters& params) {
+    Changes Update(const Parameters& params, bool unifiedLighting) {
         auto diffuse = params.environment;
         diffuse.scalesRotation.z = 0.f; // Specular IBL.
+        // Unified sky is wholly probe-traced. Its gain applies at the
+        // receiver, after the radiance cache, even when it is zero.
+        if (unifiedLighting) diffuse.scalesRotation.y = 0.f;
         Changes changed;
         changed.source = count != params.work.w ||
             environment.scalesRotation != diffuse.scalesRotation ||
@@ -578,6 +581,7 @@ struct Convergence {
         if (!next.skinnedOcclusion)
             next.skinnedRadius = next.skinnedResponse = 0.f;
         next.skyOnly = next.skyOcclusion = false;
+        next.unifiedView = GiDebugView::Off;
         next.skyIntensity = 1.f; // Applied only at the receiver.
         next.intensity = 1.f;
         next.viewBias = 0.f;
@@ -772,7 +776,7 @@ struct DdgiRenderer::Impl {
     std::size_t slot{};
     std::uint32_t updateCount{}, resetSequence{};
     bool autoBounds{}, adaptLargeScenes{};
-    bool clear{}, scroll{};
+    bool clear{}, scroll{}, unifiedLighting{};
 };
 
 DdgiRenderer::DdgiRenderer() = default;
@@ -900,7 +904,11 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         // The emitter resolve runs after integration and counter readback.
         // Reuse the ray scratch instead of a separate image and descriptor.
         // Cap the cost of visibility queries on high resolution viewports.
-        const auto step = std::clamp((extent.height + 299u) / 300u, 2u, 6u);
+        // Visibility for small emitters has an independent cost in dense
+        // cities. Scale the receiver lattice with the unified probe budget
+        // (5 / 4 / 3 px at 720p), preserving the fine band at the horizon.
+        const auto rows = settings.unifiedLighting ? std::clamp(budget * 4u / 5u, 144u, 300u) : 300u;
+        const auto step = std::clamp((extent.height + rows - 1u) / rows, 2u, settings.unifiedLighting ? 8u : 6u);
         const auto width = (extent.width + step - 1) / step;
         const auto height = (extent.height + step - 1) / step;
         const VkDeviceSize emitterBytes = status.emitterCount ? VkDeviceSize(width) * height * 16 : 0;
@@ -948,6 +956,7 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         // Changing modes starts a clean comparison. Dragging either slider must
         // leave the scheduler moving through the entire grid, even at low budgets.
         state.clear = allocate || volume.grid != grid || resetSequence != state.resetSequence ||
+            state.unifiedLighting != settings.unifiedLighting ||
             state.feedback.z != feedback.z || state.feedback.w != feedback.w ||
             (state.feedback.x > 0.f) != (feedback.x > 0.f);
         const bool geometryChange = volume.rigidRevision != rayStats.rigidRevision;
@@ -957,6 +966,7 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
             ++state.statsEpoch;
         }
         state.feedback = feedback;
+        state.unifiedLighting = settings.unifiedLighting;
         state.showLocalUpdates = settings.ShowLocalUpdates();
         state.showProbes = settings.showProbes || state.showLocalUpdates;
         state.showInactive = settings.showInactive;
@@ -1002,6 +1012,12 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         params.settings = {std::clamp(settings.hysteresis, 0.f, 0.99f), std::clamp(settings.normalBias, 0.f, 0.5f),
             std::clamp(settings.visibilityPower, 1.f, 6.f), std::clamp(settings.intensity, 0.f, 8.f)};
         params.environment = scene.environment;
+        // A single diffuse gain after sky transport, including the uncovered
+        // fallback. Do not change the camera sky, direct lights or specular IBL.
+        if (settings.unifiedLighting) {
+            params.environment.scalesRotation.y = params.sky.y;
+            params.sky.y = 1.f;
+        }
         params.basis = glm::vec4(grid.axis, settings.autoBounds ? 0.8f : 0.5f, grid.large ? kLocalSpacing : 0.f);
         params.feedback = feedback;
         params.revision = {volume.placementRevision, 0, fixedUpdates, layerCount};
@@ -1087,7 +1103,7 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         volume.skySnapshot = inputs.skySnapshot;
         volume.skyClamp = skyClamp;
         volume.skyContribution = skyBlend;
-        const auto lighting = volume.lighting.Update(params);
+        const auto lighting = volume.lighting.Update(params, settings.unifiedLighting);
         const bool skyMotion = lighting.skyMotion || (replaced && !skyCut);
         // A moving headlamp still wakes the scheduler. On a city grid it
         // shouldn't restart global history rejection on every frame.
@@ -1117,6 +1133,7 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
             vmaCopyAllocationToMemory(allocator.allocator, frame.counters.allocation, 0, &result,
                 sizeof(Counters) + frame.measured * sizeof(float)) == VK_SUCCESS) {
             volume.lastStats = result.counters;
+            status.retiredRayCount = result.counters.rays;
             status.statsReady = true;
             if (frame.measured && frame.driftEpoch == convergence.epoch && !convergence.sleeping)
                 convergence.Observe(result, frame.measured, fixedUpdates, frame.walk, layerCount);
@@ -1205,6 +1222,8 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         frame.driftEpoch = convergence.epoch;
         frame.measured = settings.adaptiveUpdates ? state.updateCount : 0;
         params.ring.w = frame.measured ? 1 : 0;
+        // This material model bit is independent of the temporal change flags.
+        if (settings.unifiedLighting) params.revision.y |= 32u;
         Check(vmaCopyMemoryToAllocation(allocator.allocator, &params, frame.parameters.allocation, 0, sizeof(params)),
             "frame upload");
         frame.volume = state.volume;

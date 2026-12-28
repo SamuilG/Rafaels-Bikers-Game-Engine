@@ -2029,18 +2029,20 @@ namespace engine {
 
     static void DrawAnimatedRayBudget(ReflectionSettings&, const RenderCapabilities&, bool active);
 
+    static void DrawDdgiCharacterSwitches(DdgiSettings& ddgi) {
+        ImGui::Checkbox(_SL("Skinned indirect occlusion"), &ddgi.skinnedOcclusion);
+        ImGui::SetItemTooltip("%s", _SL("Animated meshes can block light reaching a probe hit. Probe placement stays rigid."));
+        if (ddgi.skinnedOcclusion) {
+            ImGui::Checkbox(_SL("Character bounce and sky"), &ddgi.skinnedBounce);
+            ImGui::SetItemTooltip("%s", _SL("Probe rays also hit character materials and block sky rays. Legacy IBL keeps its sky."));
+        }
+    }
+
     static void DrawDdgiSettings(RenderSettings& render, const RenderOverrides& overrides, EditorState& editor,
         const RenderCapabilities& capabilities) {
         using D = DdgiSettings;
         auto& ddgi = render.ddgi;
         const auto& status = capabilities.ddgi;
-        ImGui::SeparatorText(_SL("DDGI Settings"));
-        if (render.path != RenderPath::Deferred || !capabilities.rayQueryEnabled)
-            ImGui::TextWrapped("%s", _SL("DDGI requires Deferred rendering and Vulkan Ray Query."));
-        if (editor.rayQueryView != RayQueryView::Off)
-            ImGui::TextWrapped("%s", _SL("Ray Query diagnostics take priority. Set Ray view to Off to see DDGI."));
-        if (ddgi.enabled && !status.message.empty()) ImGui::TextWrapped("%s", _SL(status.message.c_str()));
-
         ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.52f);
         constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
         ImGui::Checkbox(_SL("Fit grid to scene"), &ddgi.autoBounds);
@@ -2116,11 +2118,8 @@ namespace engine {
                 ddgi.showLocalUpdates = false;
             }
         }
-        ImGui::Checkbox(_SL("Skinned indirect occlusion"), &ddgi.skinnedOcclusion);
-        ImGui::SetItemTooltip("%s", _SL("Animated meshes can block light reaching a probe hit. Probe placement stays rigid."));
+        DrawDdgiCharacterSwitches(ddgi);
         if (ddgi.skinnedOcclusion) {
-            ImGui::Checkbox(_SL("Character bounce and sky"), &ddgi.skinnedBounce);
-            ImGui::SetItemTooltip("%s", _SL("Probe rays also hit character materials and block sky rays. Legacy IBL keeps its sky."));
             const bool priority = ddgi.schedule == DdgiSchedule::LocalPriority;
             if (priority || ddgi.fastResponse) {
                 numeric_edit::SliderFloat(_SL("Pose radius"), &ddgi.skinnedRadius,
@@ -2219,7 +2218,9 @@ namespace engine {
             ImGui::TreePop();
         }
         ImGui::PopItemWidth();
+    }
 
+    static void DrawDdgiStatus(const DdgiSettings& ddgi, const DdgiStatus& status) {
         if (status.active && ImGui::TreeNode(_SL("Probe Status"))) {
             ImGui::TextWrapped("%s", status.sleeping
                 ? _SL("Probes converged. Tracing is paused. Compositing continues with cached lighting.")
@@ -2515,6 +2516,129 @@ namespace engine {
             gi.skyOnly = gi.skyOcclusion = false;
     }
 
+    static void DrawGiQuality(GiLightingSettings& lighting, bool fallback) {
+        const char* qualities[]{_SL("Low"), _SL("Balanced"), _SL("High")};
+        static_assert(IM_ARRAYSIZE(qualities) == static_cast<int>(GiQuality::High) + 1);
+        int quality = static_cast<int>(lighting.quality);
+        if (ImGui::Combo(fallback ? _SL("Fallback quality") : _SL("GI quality"), &quality, qualities, IM_ARRAYSIZE(qualities)))
+            lighting.quality = static_cast<GiQuality>(quality);
+        ImGui::SetItemTooltip("%s", fallback
+            ? _SL("Uses the shared GI quality for SSGI fallback. RTGI has its own sampling controls.")
+            : _SL("Changes the sampling budget for both DDGI and SSGI. Gains stay the same."));
+    }
+
+    static void DrawRtgiSettings(RenderSettings& render, const EditorState& editor,
+        const RenderCapabilities& capabilities, const char* const* screenMethods, int screenMethodCount) {
+        using R = RtgiSettings;
+        auto& rt = render.rtgi;
+        const auto& status = capabilities.rtgi;
+        ImGui::SeparatorText(_SL("RTGI settings"));
+        if (status.active)
+            ImGui::TextWrapped(_SL("RTGI  %u x %u   Up to %llu GI rays per frame"),
+                status.width, status.height, static_cast<unsigned long long>(status.rayBudget));
+        else if (editor.rayQueryView != RayQueryView::Off)
+            ImGui::TextWrapped("%s", _SL("Turn off Ray view to see RTGI."));
+        else {
+            if (render.path != RenderPath::Deferred || !capabilities.rayQueryEnabled)
+                ImGui::TextWrapped("%s", _SL("RTGI requires Deferred rendering and Vulkan Ray Query."));
+            ImGui::TextWrapped("%s", rt.fallback ? _SL("RTGI inactive. SSGI fallback is enabled.")
+                                                : _SL("RTGI inactive. SSGI fallback is off."));
+        }
+        if (!status.message.empty()) ImGui::TextWrapped("%s", _SL(status.message.c_str()));
+
+        constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
+        ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.50f);
+        ImGui::Checkbox(_SL("Half-resolution RTGI"), &rt.halfResolution);
+        ImGui::SetItemTooltip("%s", _SL("Trace at half width and height. Full resolution can use four times as many rays."));
+        ImGui::Checkbox(_SL("Sun shadows at hits"), &rt.sunShadows);
+        ImGui::SetItemTooltip("%s", _SL("Check the main sun at indirect hits. Extra shadow rays are outside the GI ray count."));
+        numeric_edit::SliderInt(_SL("Samples per pixel"), &rt.samples, 1, R::kMaxSamples, "%d", clamp);
+        numeric_edit::SliderFloat(_SL("GI ray distance"), &rt.maxDistance, R::kMinDistance, R::kMaxDistance, "%.1f", clamp);
+        numeric_edit::SliderFloat(_SL("Origin bias"), &rt.normalBias, R::kMinBias, R::kMaxBias, "%.3f", clamp);
+        ImGui::SetItemTooltip("%s", _SL("Move each ray origin along the normal in scene units to reduce self-intersections."));
+        numeric_edit::SliderFloat(_SL("Radiance limit"), &rt.radianceClamp, R::kMinClamp, R::kMaxClamp, "%.2f", clamp);
+        ImGui::SetItemTooltip("%s", _SL("Lower limits suppress isolated bright samples and can dim small lights."));
+        numeric_edit::SliderFloat(_SL("RTGI history"), &rt.historyWeight, 0.f, R::kMaxHistoryWeight, "%.2f", clamp);
+        ImGui::SetItemTooltip("%s", _SL("Higher weights smooth noise and delay the response to lighting changes."));
+        if (ImGui::Button(_SL("Reset RTGI tracing"))) {
+            const bool fallback = rt.fallback;
+            rt = R{};
+            rt.enabled = true;
+            rt.fallback = fallback;
+        }
+        ImGui::Checkbox(_SL("Enable SSGI fallback"), &rt.fallback);
+        ImGui::SetItemTooltip("%s", _SL("Use SSGI when RTGI is unavailable. DDGI keeps its own fallback switch."));
+        if (rt.fallback) {
+            int method = static_cast<int>(render.ssgi.method);
+            if (ImGui::Combo(_SL("SSGI method"), &method, screenMethods, screenMethodCount))
+                render.ssgi.method = static_cast<ScreenSpaceGiMethod>(method);
+            DrawGiQuality(render.giLighting, true);
+        }
+        ImGui::PopItemWidth();
+    }
+
+    static void DrawUnifiedGiSettings(RenderSettings& render, const RenderOverrides& overrides,
+        const RenderCapabilities& capabilities) {
+        auto& lighting = render.giLighting;
+        const bool ibl = overrides.IblEnabled(render);
+        ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.52f);
+        if (!render.rtgi.enabled) DrawGiQuality(lighting, false);
+        constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
+        numeric_edit::SliderFloat(_SL("Bounce gain"), &lighting.intensity, 0.f, GiLightingSettings::kMaxIntensity, "%.2f", clamp);
+        ImGui::SetItemTooltip("%s", _SL("Scales local indirect light without changing direct light or exposure."));
+        ImGui::BeginDisabled(!ibl);
+        numeric_edit::SliderFloat(_SL("Sky diffuse"), &lighting.skyIntensity, 0.f, GiLightingSettings::kMaxIntensity, "%.2f", clamp);
+        ImGui::SetItemTooltip("%s", _SL("Multiplies total IBL intensity once. Specular reflections keep their own strength."));
+        ImGui::EndDisabled();
+        if (render.ddgi.enabled && !render.rtgi.enabled) ImGui::Checkbox(_SL("Multiple diffuse bounces"), &lighting.multiBounce);
+        const char* views[]{_SL("Off"), _SL("Indirect only"), _SL("Sky only"), _SL("Sky visibility"), _SL("Effective gains")};
+        static_assert(IM_ARRAYSIZE(views) == static_cast<int>(GiDebugView::Gains) + 1);
+        int view = static_cast<int>(lighting.debugView);
+        if (ImGui::Combo(_SL("GI debug"), &view, views, IM_ARRAYSIZE(views)))
+            lighting.debugView = static_cast<GiDebugView>(view);
+        ImGui::SetItemTooltip("%s", _SL("This view is temporary and applies to all unified GI methods."));
+        ImGui::PopItemWidth();
+        if (lighting.debugView == GiDebugView::Gains)
+            ImGui::TextWrapped("%s", _SL("Red = bounce, green = GI sky, blue = IBL fallback. Each gain x is shown as x / (1 + x)."));
+        else if (lighting.debugView == GiDebugView::Visibility)
+            ImGui::TextWrapped("%s", _SL("White shows visible sky. Black shows full occlusion."));
+        if (render.rtgi.enabled) {
+            if (ImGui::Button(_SL("Reset GI gains"))) {
+                lighting.intensity = GiLightingSettings{}.intensity;
+                lighting.skyIntensity = GiLightingSettings{}.skyIntensity;
+            }
+        } else if (ImGui::Button(_SL("Reset unified GI"))) {
+            lighting = GiLightingSettings{};
+            lighting.mode = GiLightingMode::Unified;
+        }
+
+        const auto active = ResolveGiLighting(render);
+        const auto& screen = active.ssgi;
+        const auto& probes = active.ddgi;
+        if (!ibl)
+            ImGui::TextWrapped("%s", _SL("IBL is off. Check Environment / IBL and the scene override."));
+        else
+            ImGui::TextWrapped("%s", _SL("Sky diffuse replaces Diffuse strength in Environment / IBL."));
+        ImGui::TextWrapped(_SL("Gains before exposure   Bounce %.2f   Sky %.2f"),
+            screen.intensity, ibl ? render.environment.intensity * screen.skyIntensity : 0.f);
+        if (probes.enabled) {
+            ImGui::TextWrapped(_SL("DDGI budget   %d probes x %d rays per frame"), probes.probesPerFrame, probes.raysPerProbe);
+            if (!capabilities.ddgi.active)
+                ImGui::TextWrapped("%s", screen.enabled ? _SL("DDGI inactive. Using the SSGI fallback.")
+                                                        : _SL("DDGI inactive. SSGI fallback is off."));
+        }
+        if (screen.enabled && !(probes.enabled && capabilities.ddgi.active) &&
+            !(render.rtgi.enabled && capabilities.rtgi.active)) {
+            if (screen.method == ScreenSpaceGiMethod::VisibilitySlices)
+                ImGui::TextWrapped(_SL("SSGI   %d slices, %d steps per side"), screen.sliceCount, screen.sliceSteps);
+            else if (screen.method == ScreenSpaceGiMethod::RayMarch)
+                ImGui::TextWrapped(_SL("SSGI   %d rays per sample"), screen.rayCount);
+            else
+                ImGui::TextWrapped(_SL("RC   %d cascades, %d base directions, %d steps"),
+                    screen.rc.cascadeCount, screen.rc.baseDirections, screen.rc.steps);
+        }
+    }
+
     static void DrawGlobalIllumination(RenderSettings& render, const RenderOverrides& overrides, EditorState& editor,
         const RenderCapabilities& capabilities, bool diagnosticsActive) {
         ImGui::SeparatorText(_SL("Global Illumination"));
@@ -2524,17 +2648,20 @@ namespace engine {
 
         auto& screen = render.ssgi;
         auto& probes = render.ddgi;
-        bool enabled = render.giEnabled && (screen.enabled || probes.enabled);
+        auto& rt = render.rtgi;
+        bool enabled = render.giEnabled && (screen.enabled || probes.enabled || rt.enabled);
         ImGui::BeginDisabled(!available);
         if (ImGui::Checkbox(_SL("Enable GI"), &enabled)) {
             render.giEnabled = enabled;
-            if (enabled && !screen.enabled && !probes.enabled) screen.enabled = true;
+            if (enabled && !screen.enabled && !probes.enabled && !rt.enabled) screen.enabled = true;
         }
 
         constexpr int ddgiMethod = static_cast<int>(ScreenSpaceGiMethod::RadianceCascades) + 1;
-        const char* methods[] = {_SL("Visibility slices"), _SL("Ray march"), _SL("Radiance Cascades (RC)"), _SL("DDGI")};
-        static_assert(IM_ARRAYSIZE(methods) == ddgiMethod + 1);
-        const int selected = probes.enabled ? ddgiMethod : static_cast<int>(screen.method);
+        constexpr int rtgiMethod = ddgiMethod + 1;
+        const char* methods[] = {_SL("Visibility slices"), _SL("Ray march"), _SL("Radiance Cascades (RC)"),
+            _SL("DDGI"), _SL("Ray traced GI (RTGI)")};
+        static_assert(IM_ARRAYSIZE(methods) == rtgiMethod + 1);
+        const int selected = rt.enabled ? rtgiMethod : probes.enabled ? ddgiMethod : static_cast<int>(screen.method);
         ImGui::TextUnformatted(_SL("GI Method"));
         ImGui::SetNextItemWidth(-1.0f);
         if (ImGui::BeginCombo("##GiMethod", methods[selected])) {
@@ -2542,7 +2669,8 @@ namespace engine {
                 if (ImGui::Selectable(methods[method], method == selected)) {
                     render.giEnabled = enabled;
                     probes.enabled = method == ddgiMethod;
-                    if (!probes.enabled) {
+                    rt.enabled = method == rtgiMethod;
+                    if (method < ddgiMethod) {
                         screen.method = static_cast<ScreenSpaceGiMethod>(method);
                         screen.enabled = true;
                     }
@@ -2552,9 +2680,42 @@ namespace engine {
             ImGui::EndCombo();
         }
 
+        // RTGI always uses the unified response, including its SSGI fallback.
+        // Keep the user's original calibration intact for the other methods.
+        auto& lighting = render.giLighting;
+        const char* modes[]{_SL("Legacy"), _SL("Unified")};
+        int mode = static_cast<int>(rt.enabled ? GiLightingMode::Unified : lighting.mode);
+        ImGui::BeginDisabled(rt.enabled);
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.52f);
+        if (ImGui::Combo(_SL("GI calibration"), &mode, modes, IM_ARRAYSIZE(modes))) {
+            lighting.mode = static_cast<GiLightingMode>(mode);
+            lighting.debugView = GiDebugView::Off;
+        }
+        ImGui::EndDisabled();
+        if (rt.enabled)
+            ImGui::TextWrapped("%s", _SL("RTGI uses Unified for one diffuse bounce. Other methods keep your calibration."));
+        else
+            ImGui::SetItemTooltip("%s", _SL("Unified shares gains and quality across methods. Legacy restores the original per-method settings."));
+        const bool unified = rt.enabled || lighting.mode == GiLightingMode::Unified;
         if (enabled) {
-            if (probes.enabled) {
-                DrawDdgiSettings(render, overrides, editor, capabilities);
+            if (unified) DrawUnifiedGiSettings(render, overrides, capabilities);
+            if (rt.enabled) {
+                DrawRtgiSettings(render, editor, capabilities, methods, ddgiMethod);
+            } else if (probes.enabled) {
+                ImGui::SeparatorText(_SL("DDGI Settings"));
+                if (render.path != RenderPath::Deferred || !capabilities.rayQueryEnabled)
+                    ImGui::TextWrapped("%s", _SL("DDGI requires Deferred rendering and Vulkan Ray Query."));
+                if (editor.rayQueryView != RayQueryView::Off)
+                    ImGui::TextWrapped("%s", _SL("Ray Query diagnostics take priority. Set Ray view to Off to see DDGI."));
+                if (!capabilities.ddgi.message.empty()) ImGui::TextWrapped("%s", _SL(capabilities.ddgi.message.c_str()));
+                if (unified) {
+                    DrawDdgiCharacterSwitches(probes);
+                    if (ImGui::Button(_SL("Clear DDGI history"))) ++editor.ddgiResetSequence;
+                    DrawDdgiStatus(ResolveGiLighting(render).ddgi, capabilities.ddgi);
+                } else {
+                    DrawDdgiSettings(render, overrides, editor, capabilities);
+                    DrawDdgiStatus(probes, capabilities.ddgi);
+                }
                 if (ImGui::TreeNode(_SL("Screen-space fallback"))) {
                     ImGui::Checkbox(_SL("Enable SSGI fallback"), &screen.enabled);
                     ImGui::SetItemTooltip("%s", _SL("Uses the selected screen-space method when DDGI cannot run."));
@@ -2563,11 +2724,11 @@ namespace engine {
                         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
                         if (ImGui::Combo(_SL("SSGI method"), &method, methods, ddgiMethod))
                             screen.method = static_cast<ScreenSpaceGiMethod>(method);
-                        DrawScreenSpaceGiSettings(render, overrides);
+                        if (!unified) DrawScreenSpaceGiSettings(render, overrides);
                     }
                     ImGui::TreePop();
                 }
-            } else {
+            } else if (!unified) {
                 ImGui::SeparatorText(_SL("Screen-space GI Settings"));
                 DrawScreenSpaceGiSettings(render, overrides);
             }
@@ -2603,7 +2764,7 @@ namespace engine {
     }
 
     static void DrawEnvironmentLightingSettings(RenderSettings& render, const RenderOverrides& overrides, EditorState& editor,
-        const SkyboxStatus& status) {
+        const SkyboxStatus& status, bool unifiedGiActive) {
         if (!ImGui::CollapsingHeader(_SL("Environment / IBL"))) return;
         DrawSkyboxSettings(render.environment, editor, status);
         DrawSunSettings(render.environment.sun);
@@ -2620,8 +2781,11 @@ namespace engine {
         if (!render.environment.atmosphere.enabled)
             numeric_edit::SliderFloat(_SL("Rotation (deg)"), &render.environment.rotationDegrees, -180.0f, 180.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
         ImGui::BeginDisabled(!overrides.IblEnabled(render));
+        ImGui::BeginDisabled(unifiedGiActive);
         numeric_edit::SliderFloat(_SL("Diffuse strength"), &render.environment.diffuseIntensity, 0.0f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
         ImGui::SetItemTooltip("%s", _SL("Scales diffuse sky lighting for legacy IBL, SSGI and DDGI."));
+        ImGui::EndDisabled();
+        if (unifiedGiActive) ImGui::TextWrapped("%s", _SL("Use Sky diffuse in Global Illumination."));
         numeric_edit::SliderFloat(_SL("Specular strength"), &render.environment.specularIntensity, 0.0f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
         ImGui::SetItemTooltip("%s", _SL("Scales environment reflections in all sky lighting modes."));
         ImGui::EndDisabled();
@@ -2861,13 +3025,16 @@ namespace engine {
             }
             ImGui::EndDisabled();
             DrawGlobalIllumination(render, overrides, editor, capabilities, diagnosticsActive);
-            DrawEnvironmentLightingSettings(render, overrides, editor, capabilities.skybox);
+            const bool ddgiActive = UsesDdgi(render) && capabilities.ddgi.active;
+            const bool rtgiActive = UsesRtgi(render) && capabilities.rtgi.active;
+            const bool giActive = ddgiActive || rtgiActive || UsesScreenSpaceGi(render);
+            const bool unifiedGiActive = giActive && (render.rtgi.enabled || render.giLighting.mode == GiLightingMode::Unified);
+            DrawEnvironmentLightingSettings(render, overrides, editor, capabilities.skybox, unifiedGiActive);
             ImGui::Spacing();
             ImGui::Checkbox(_SL("Particle System"), &render.particlesEnabled);
             auto& fog = render.volumetricLighting;
-            const bool ddgiActive = UsesDdgi(render) && capabilities.ddgi.active;
-            const bool indirectOnly = ddgiActive ? render.ddgi.DebugView() != 0
-                                                 : UsesScreenSpaceGi(render) && render.ssgi.DebugOnly();
+            const bool indirectOnly = giActive && (unifiedGiActive ? render.giLighting.debugView != GiDebugView::Off :
+                ddgiActive ? render.ddgi.DebugView() != 0 : render.ssgi.DebugOnly());
             const bool fogAvailable = !diagnosticsActive && render.path == RenderPath::Deferred && !indirectOnly;
             ImGui::BeginDisabled(!fogAvailable);
             ImGui::Checkbox(_SL("Volumetric Lighting"), &fog.enabled);

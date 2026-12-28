@@ -8,6 +8,7 @@ namespace engine {
 class FrameGraph;
 class TemporalAntiAliasing;
 class SsrDepthHierarchy;
+class RtgiTrace;
 
 class ScreenSpaceGi {
 public:
@@ -15,6 +16,7 @@ public:
         ImageAndView depth, normal, bright, albedo, emissiveMetallic, motion, color, ssao, material;
         const SsrDepthHierarchy* hierarchy{};
         VkDescriptorSetLayout sceneLayout{};
+        bool traced{}, fullResolution{};
     };
 
     bool NeedsConfigure(VkExtent2D, const Inputs&, const ScreenSpaceGiSettings&) const;
@@ -23,7 +25,8 @@ public:
     ImageAndView RadianceSource() const { return {mSource.image, mSource.view}; }
     // The input depth is depth-read-only; all other inputs are shader-read-only.
     void Record(VkCommandBuffer, const ImageAndView& output, const glsl::SceneUniform&,
-        const ScreenSpaceGiSettings&, uint32_t frame, bool historyValid, bool editorBackdrop, VkDescriptorSet sceneSet, FrameGraph*);
+        const ScreenSpaceGiSettings&, uint32_t frame, bool historyValid, bool editorBackdrop, VkDescriptorSet sceneSet, FrameGraph*,
+        const RtgiTrace* trace = nullptr);
 
 private:
     struct History {
@@ -36,10 +39,10 @@ private:
         VkDescriptorSet trace{}, resolve{};
     };
     void Draw(VkCommandBuffer, VkPipeline, VkDescriptorSet, VkExtent2D, std::span<const ImageAndView>,
-        const void* parameters, VkDescriptorSet sceneSet = VK_NULL_HANDLE) const;
+        const void* parameters, VkDescriptorSet sceneSet = VK_NULL_HANDLE, VkPipelineLayout traceLayout = VK_NULL_HANDLE) const;
 
     Inputs mInputs{};
-    VkExtent2D mExtent{}, mHalfExtent{};
+    VkExtent2D mExtent{}, mTraceExtent{};
     labut2::ImageWithView mSource;
     labut2::ImageWithView mRaw, mFiltered;
     std::array<History, 2> mHistory;
@@ -62,5 +65,6 @@ struct ScreenSpaceGiFrame {
     uint32_t frame;
     bool historyValid;
     VkDescriptorSet sceneSet;
+    const RtgiTrace* trace{};
 };
 }

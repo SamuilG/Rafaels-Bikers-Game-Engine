@@ -1,5 +1,9 @@
 # DDGI · Large scenes and diffuse sky lighting
 
+For the shared DDGI and SSGI controls see [GI calibration (Phase 11.0)](GiLighting.md).
+The per-method options below describe Legacy mode. Unified mode keeps them
+saved while using a shared preset for the current frame.
+
 Choose **Deferred**, leave the viewport in **Default** shading and set
 **Ray Query diagnostics → Ray view** to **Off**. Under **Render Settings → Global Illumination**,
 enable **GI** and select **DDGI** in **GI Method**. Use **Show DDGI only** to inspect the

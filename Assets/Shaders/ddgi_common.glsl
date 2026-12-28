@@ -56,6 +56,7 @@ void placeProbe(uint id, vec3 offset, int generation) {
 
 uint gridSize() { return grid.revision.w; }
 bool traceSky() { return grid.sky.x > 0.0; }
+bool unifiedLighting() { return (grid.revision.y & 32u) != 0u; }
 // During the first sweep after a hot swap, a neighbor can still hold the old sky.
 bool refreshSky() { return (grid.revision.y & 4u) != 0u; }
 bool refreshLocal() { return refreshSky() && grid.sky.x < 1.0; }

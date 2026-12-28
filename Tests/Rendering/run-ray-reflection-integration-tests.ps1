@@ -4,11 +4,13 @@ param(
     [switch] $Contacts,
     [switch] $LocalDdgi,
     [switch] $Phase10,
+    [switch] $Phase11,
+    [switch] $Phase111,
     [switch] $FunctionalOnly,
     [switch] $Continuous,
     [ValidateSet('720p','1080p')][string] $FixedResolution,
     [switch] $RigidOnly,
-    [ValidateSet('all', 'sponza', 'bikers', 'chart', 'level1', 'level2')][string] $Scene = 'all'
+    [ValidateSet('all', 'sponza', 'bikers', 'chart', 'level1', 'level2', 'fallback')][string] $Scene = 'all'
 )
 $ErrorActionPreference = 'Stop'
 if ($FunctionalOnly -and -not $Phase10) { throw 'Use -FunctionalOnly with -Phase10.' }
@@ -19,7 +21,8 @@ if ($FixedResolution -and (-not $Phase10 -or $FunctionalOnly -or $Scene -notin '
 if ($RigidOnly -and (-not $LocalDdgi -or $Scene -notin 'level1','level2')) {
     throw 'Use -RigidOnly with -LocalDdgi -Scene level1 or level2.'
 }
-if (-not $Phase10 -and -not $LocalDdgi -and $Scene -in 'level1','level2') { throw 'Single Bikers levels require -LocalDdgi or -Phase10.' }
+if (-not $Phase10 -and -not $Phase11 -and -not $Phase111 -and -not $LocalDdgi -and $Scene -in 'level1','level2') { throw 'Single Bikers levels require -LocalDdgi, -Phase10, -Phase11 or -Phase111.' }
+if ($Scene -eq 'fallback' -and -not $Phase111) { throw 'Use -Scene fallback with -Phase111.' }
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/ray-reflection-integration'
 if ($Quality) { $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/reflection-quality' }
@@ -42,6 +45,18 @@ if ($Phase10) {
     if ($FunctionalOnly) { $outputDirectory = Join-Path $outputDirectory 'checks' }
     if ($Continuous) { $outputDirectory = Join-Path $outputDirectory "continuous-$FixedResolution" }
     elseif ($FixedResolution) { $outputDirectory = Join-Path $outputDirectory "fixed-$FixedResolution" }
+}
+if ($Phase11) {
+    if ($Phase10 -or $Skinned -or $Quality -or $Contacts -or $LocalDdgi -or $Scene -eq 'chart') {
+        throw 'Use -Phase11 independently with all, sponza, bikers, level1 or level2.'
+    }
+    $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/gi-lighting'
+}
+if ($Phase111) {
+    if ($Phase11 -or $Phase10 -or $Skinned -or $Quality -or $Contacts -or $LocalDdgi -or $Scene -eq 'chart') {
+        throw 'Use -Phase111 independently with all, sponza, bikers, level1, level2 or fallback.'
+    }
+    $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/rtgi'
 }
 $projectFile = Join-Path $repoRoot 'Intermediate/Projects/Editor.vcxproj'
 if (-not (Test-Path -LiteralPath $projectFile)) { throw 'Generate the Visual Studio projects first.' }
@@ -138,6 +153,13 @@ try {
         if ($Scene -in 'level1', 'level2') { $modes += "phase10-$Scene" }
         if ($FunctionalOnly -and $Scene -in 'all', 'bikers', 'level1') { $modes += 'ddgi-corners' }
     }
+    if ($Phase11 -or $Phase111) {
+        $prefix = if ($Phase111) { 'phase111' } else { 'phase11' }
+        $modes = @()
+        if ($Scene -in 'all','sponza') { $modes += "$prefix-sponza" }
+        if ($Scene -in 'all','bikers') { $modes += @("$prefix-level1","$prefix-level2","$prefix-fallback") }
+        if ($Scene -in 'level1','level2','fallback') { $modes += "$prefix-$Scene" }
+    }
     foreach ($mode in $modes) {
         $env:STEER_DISABLE_RAY_QUERY = if ($mode.EndsWith('fallback')) { '1' } else { $null }
         $output = Join-Path $outputDirectory $mode
@@ -153,7 +175,9 @@ try {
         $null = $process.Handle
         # The seven-lane city replay warms each 30-frame block and can
         # take much longer than a single chart on memory-limited devices.
-        $timeoutMs = if ($Phase10 -and -not $FunctionalOnly) { 3600000 } else { 600000 }
+        $timeoutMs = if ($Phase10 -and -not $FunctionalOnly) { 3600000 }
+                     elseif ($mode -in 'phase11-level2','phase111-level2') { 1800000 }
+                     else { 600000 }
         if (-not $process.WaitForExit($timeoutMs)) {
             Stop-Process -InputObject $process -ErrorAction SilentlyContinue
             throw "Timed out running $mode tests. See $output"
@@ -169,6 +193,51 @@ finally {
 }
 
 # Compare frame totals, never a sum of percentiles for independent passes.
+if ($Phase11 -or $Phase111) {
+    $cases = @{
+        "$prefix-sponza" = @('main', 'pbr-studio', 'color-room')
+        "$prefix-level1" = @('level1', 'corner')
+        "$prefix-level2" = @('level2')
+        "$prefix-fallback" = @('level1')
+    }
+    $metrics = @('gi_ms', 'frame_ms', 'emitters_ms', 'as_ms', 'reflections_ms')
+    if ($Phase111) { $metrics += @('trace_ms','temporal_ms','spatial_ms','composite_ms') }
+    $summary = foreach ($run in $modes) {
+        foreach ($id in $cases[$run]) {
+            $folder = Join-Path $outputDirectory "$run/$id"
+            $rows = Import-Csv -LiteralPath (Join-Path $folder 'frames.csv')
+            $poses = @(Import-Csv -LiteralPath (Join-Path $folder 'poses.csv'))
+            $expected = if ($run -eq 'phase111-fallback') { 1 } elseif ($Phase111) { 3 }
+                        elseif ($run -eq 'phase11-fallback') { 2 } else { 4 }
+            if ($poses.Count -ne $expected) { throw "Incomplete GI comparison in $folder" }
+            foreach ($pose in $poses) {
+                $samples = @($rows | Where-Object { $_.mode -eq $pose.mode })
+                if ($samples.Count -ne 80) { throw "Incomplete $id $($pose.mode) timing" }
+                $stats = [ordered]@{ scene = "$run/$id"; mode = $pose.mode; frames = $samples.Count }
+                foreach ($key in $metrics) {
+                    [double[]] $values = $samples.$key
+                    [Array]::Sort($values)
+                    $stats[$key] = ($values[39] + $values[40]) / 2
+                    $stats["p95_$key"] = $values[75]
+                }
+                $stats['max_rays'] = ($samples | Measure-Object -Property rays -Maximum).Maximum
+                if ($Phase111) { $stats['rtgi_primary_budget'] = $pose.ray_budget }
+                $stats['active_frames'] = @($samples | Where-Object { [int]$_.updated -gt 0 }).Count
+                if ($pose.mode -eq 'unified-ddgi' -and $stats.max_rays -gt 16384) {
+                    throw "Unified probe budget exceeded in $folder"
+                }
+                [pscustomobject] $stats
+            }
+        }
+    }
+    $summary | Export-Csv -LiteralPath (Join-Path $outputDirectory "summary-$Scene.csv") -NoTypeInformation -Encoding utf8
+    if ($Phase111) {
+        $summary | Format-Table scene, mode, gi_ms, p95_gi_ms, frame_ms, p95_frame_ms, rtgi_primary_budget
+    } else {
+        $summary | Format-Table scene, mode, gi_ms, p95_gi_ms, frame_ms, p95_frame_ms, max_rays, active_frames
+    }
+}
+
 if ($Skinned -and $Scene -in 'all', 'bikers') {
     $folder = Join-Path $outputDirectory 'skinned-bikers'
     $rows = Import-Csv -LiteralPath (Join-Path $folder 'replay.csv')

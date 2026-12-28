@@ -10,7 +10,8 @@ namespace badminton::hud_detail {
 class TrajectoryReach {
     glm::vec3 player;
     float turn;
-    std::array<ReachZone,3> zones{};
+    struct Volume { ReachZone zone; Guard direction; };
+    std::array<Volume,3> zones{};
     int count=0;
 public:
     explicit TrajectoryReach(const HudView& h) : player(h.player), turn(h.playerTurn) {
@@ -20,7 +21,7 @@ public:
         const auto locked=h.focused ? h.activeGuard() : Guard::Neutral;
         for (auto dir : {Guard::Up,Guard::Left,Guard::Right})
             if (locked==Guard::Neutral || locked==dir)
-                zones[count++]=reachZone(dir,h.zoneOffset());
+                zones[count++]={reachZone(dir,h.zoneOffset()),dir};
     }
 
     // Emit consecutive endpoints and whether the segment ending there is
@@ -37,11 +38,11 @@ public:
             // Leave the roots unclipped until we've identified the actual
             // crossings. Endpoints inside the volume are not surface hits.
             float enter=-1,leave=2;
-            const auto& zone=zones[i];
+            const auto& [zone,direction]=zones[i];
             if (!zone.intersect(a,b,enter,leave) || leave<0 || enter>1) continue;
             // Half-open segments share a single hit at a sample boundary.
-            if (enter>=0 && enter<1) surface(zone,glm::mix(a,b,enter));
-            if (leave>=0 && leave<1 && leave!=enter) surface(zone,glm::mix(a,b,leave));
+            if (enter>=0 && enter<1) surface(zone,glm::mix(a,b,enter),direction,enter);
+            if (leave>=0 && leave<1 && leave!=enter) surface(zone,glm::mix(a,b,leave),direction,leave);
             enter=std::max(0.f,enter);
             leave=std::min(1.f,leave);
             if (leave>enter) spans[n++]={enter,leave};
@@ -57,6 +58,66 @@ public:
             t=hi;
         }
         if (t<1) emit(end,false);
+    }
+};
+
+// A single scene owns the animation. Both crossings of one volume share
+// its reveal, even when a forecast is resampled or becomes flown history.
+class ReachMarkers {
+    struct Track {
+        float age=0, secondary=0;
+        bool visible=false;
+    };
+    std::array<Track,4> tracks{};
+    float elapsed=0;
+public:
+    struct Patch {
+        ReachZone zone;
+        glm::vec3 hit;
+        Guard direction;
+        float time, opacity;
+    };
+    struct Style { float span, opacity, white; };
+    std::vector<Patch> patches;
+
+    void advance(const HudView& h,float dt) {
+        if (!h.showTrajectory || h.phase!=Phase::Rally || h.receiver!=0 || h.trajectory.size()<2) {
+            tracks={};
+            elapsed=0;
+        } else elapsed+=dt;
+    }
+
+    void resolve() {
+        // F8 traverses both parts of the path backwards. Use time along
+        // the incoming flight, including fractions within the same tick.
+        Guard first=Guard::Neutral;
+        float earliest=0;
+        std::array<bool,4> present{};
+        for (const auto& patch:patches) {
+            present[int(patch.direction)]=true;
+            if (first==Guard::Neutral || patch.time<earliest) {
+                first=patch.direction;
+                earliest=patch.time;
+            }
+        }
+        for (int i=1;i<4;++i) {
+            auto& t=tracks[i];
+            if (!present[i]) { t={}; continue; }
+            const float target=i==int(first)?0.f:1.f;
+            const float step=elapsed/.09f;
+            t.secondary=t.visible?t.secondary+std::clamp(target-t.secondary,-step,step):target;
+            t.age=t.visible?std::min(.16f,t.age+elapsed):0.f;
+            t.visible=true;
+        }
+        elapsed=0;
+    }
+
+    Style style(Guard direction) const {
+        const auto& t=tracks[int(direction)];
+        const float reveal=glm::smoothstep(0.f,.065f,t.age);
+        const float white=1.f-glm::smoothstep(.035f,.16f,t.age);
+        return {glm::mix(.72f,.50f,t.secondary),reveal*glm::mix(1.f,.72f,t.secondary),
+                glm::mix(white,1.f,.035f*t.secondary)};
     }
 };
 

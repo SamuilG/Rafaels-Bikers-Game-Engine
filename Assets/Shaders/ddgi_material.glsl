@@ -56,9 +56,15 @@ void readRayMaterial(uint index, uvec3 vertexIndices, vec3 bary, out vec4 baseMe
     baseMetallic = clamp(baseMetallic, 0.0, 1.0);
 }
 
-void ddgiMaterial(uint index, uvec3 vertexIndices, vec3 bary, out vec3 diffuse, out vec3 emissive) {
+void ddgiMaterial(uint index, uvec3 vertexIndices, vec3 bary, bool unified, out vec3 diffuse, out vec3 emissive) {
     vec4 base, glow;
     readRayMaterial(index, vertexIndices, bary, base, glow);
     diffuse = base.rgb * (1.0 - base.a);
+    if (unified) {
+        // Same Lambertian source as PBR_GI_SOURCE. Apply F0 once per
+        // diffuse scattering event, leaving emitted radiance untouched.
+        vec3 dielectric = unpackUnorm4x8(uint(ddgiMaterials[index].emission.w)).rgb;
+        diffuse *= 1.0 - mix(dielectric, base.rgb, base.a);
+    }
     emissive = glow.rgb;
 }

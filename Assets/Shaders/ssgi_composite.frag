@@ -18,6 +18,7 @@ layout(set = SSGI_SET, binding = 14) uniform sampler2D gMaterial;
 layout(location = 0) out vec4 color;
 
 vec4 upsample(ivec2 pixel, vec4 center) {
+    if (rtgiNative()) return texelFetch(filteredIndirect, pixel, 0);
     ivec2 size = textureSize(filteredIndirect, 0);
     vec2 grid = ssgiHalfGrid(vec2(pixel));
     ivec2 origin = ivec2(floor(grid));
@@ -27,10 +28,21 @@ vec4 upsample(ivec2 pixel, vec4 center) {
     for (int y = 0; y <= 1; ++y) for (int x = 0; x <= 1; ++x) {
         ivec2 tap = clamp(origin + ivec2(x, y), ivec2(0), size - 1);
         vec2 bilinear = mix(1.0 - fraction, fraction, vec2(x, y));
-        float weight = bilinear.x * bilinear.y * guideWeight(center, texelFetch(geometryGuide, tap, 0));
+        vec4 guide = texelFetch(geometryGuide, tap, 0);
+        float match = guideWeight(center, guide);
+        if (usesRtgi() && guide.w > 0.0) {
+            // Give a close surface with a bevel or normal map a small vote
+            // when none of the four samples matches the shading normal.
+            float dz = abs(guide.w - center.w) / max(center.w, 0.25);
+            match += 0.02 * (1.0 - smoothstep(0.015, 0.05, dz)) *
+                smoothstep(-0.2, 0.6, dot(guide.xyz, center.xyz));
+        }
+        float weight = bilinear.x * bilinear.y * match;
         sum += texelFetch(filteredIndirect, tap, 0) * weight;
         total += weight;
     }
+    // Missing support on a thin occluded silhouette must not inject open sky.
+    if (usesRtgi()) return total > 0.0001 ? sum / total : vec4(0,0,0,1);
     return sum / max(total, 0.05);
 }
 
@@ -49,6 +61,12 @@ void main() {
     vec3 bounced = vec3(0.0), sky = vec3(0.0);
     float visibility = 0.0;
     vec4 center = surfaceGuide(pixel);
+    bool unified = ssgi.viewAxes[1].w > 0.5;
+    if (ssgi.frame == 4u) {
+        color.rgb = center.w > 0.0 ? giGainView(ssgi.strength,
+            screenSky() ? uScene.iblParams.x * ssgi.viewAxes[0].w : 0.0, uScene.deferredSky) : vec3(0);
+        return;
+    }
     if (center.w > 0.0 && (ssgi.strength > 0.0 || screenSky())) {
         vec4 material = texelFetch(albedo, pixel, 0);
         float metal = texelFetch(emissiveMetallic, pixel, 0).a;
@@ -59,7 +77,9 @@ void main() {
         if (surface.r >= 0.0) {
             vec4 fresnel = pbrFresnelTerms(material.rgb, metal, pbrUnpackDielectric(surface.gba));
             diffuseResponse *= (1.0 - metal) * clamp(1.0 - fresnel.rgb, 0.0, 1.0);
-            if (screenSky()) {
+            if (unified) {
+                skyResponse = diffuseResponse * surface.r;
+            } else if (screenSky()) {
                 // Match the view-dependent diffuse lobe in deferred lighting.
                 vec4 axis = ssgi.projection[3] - ssgi.projection[2] * center.w;
                 vec2 xy = ((ssgiUv(pixel) * 2.0 - 1.0) * axis.w - axis.xy) /
@@ -80,7 +100,10 @@ void main() {
             visibility = 1.0 - clamp(incoming.a, 0.0, 1.0);
             vec3 direction = environmentDirection(center.xyz, uScene.iblParams.w);
             vec3 irradiance = environmentColor(textureLod(uDiffuseEnvironment, direction, 0.0).rgb, uScene.environmentTint);
-            vec3 ambient = irradiance * skyResponse * (material.a * uScene.iblParams.x * uScene.iblParams.y);
+            // Unified diffuse sky replaces the old per-scene diffuse
+            // multiplier. The primary pass already withheld this lobe.
+            float diffuseGain = unified ? 1.0 : uScene.iblParams.y;
+            vec3 ambient = irradiance * skyResponse * (material.a * uScene.iblParams.x * diffuseGain);
             sky = ambient * (visibility * ssgi.viewAxes[0].w * uScene.deferredSky);
             if (!indirectOnly) sky += ambient * (1.0 - uScene.deferredSky);
         }
@@ -95,6 +118,6 @@ void main() {
     if (coverage < 0.0001) return;
     // The completed, non-reflective HDR image is the source of the SSR trace.
     float ao = texelFetch(ssao, pixel, 0).r;
-    vec3 hdr = applyDeferredScreenEffects(color.rgb + sky, vec3(0), ao);
+    vec3 hdr = composeGiSky(color.rgb, sky, visibility, ao, unified);
     color.rgb = clamp(hdr + bounced, vec3(0.0), vec3(65504.0));
 }

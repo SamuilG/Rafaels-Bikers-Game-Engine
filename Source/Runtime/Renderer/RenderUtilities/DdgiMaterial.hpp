@@ -21,7 +21,7 @@ DdgiTexture DownsampleDdgiTexture(const EngineTexture& texture);
 // Matches the std430 layout in ddgi_material.glsl.
 struct alignas(16) DdgiMaterial {
     glm::vec4 baseMetallic;
-    glm::vec4 emission;
+    glm::vec4 emission; // RGB radiance and packed dielectric RGB8 in w.
     VkDeviceAddress texcoords{};
     std::uint32_t firstTexel{};
     float roughness{1.f};

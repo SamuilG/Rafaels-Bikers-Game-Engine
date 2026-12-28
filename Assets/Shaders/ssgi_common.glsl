@@ -12,7 +12,8 @@ layout(push_constant) uniform SsgiParameters {
     float strength;
     uint frame; // Composite reuses this as the debug selector.
     // Bits 0–4: history, backdrop, indirect only, visibility slices, adaptive steps.
-    // Bits 8–15: ray or slice count, 16–23: slice steps, 24–30: thickness or RC view, 31: sky.
+    // Bits 8–15: count, 16–23: steps or sun shadow, 24–29: thickness or RC view.
+    // Bit 30 selects RTGI (then bit 29 selects native resolution), 31: sky.
     uint flags;
 } ssgi;
 
@@ -21,6 +22,8 @@ const uint ssgiVisibilitySlices = 8u;
 const uint ssgiAdaptiveSteps = 16u;
 const uint ssgiRadianceCascades = 32u;
 bool usesRc() { return (ssgi.flags & ssgiRadianceCascades) != 0u; }
+bool usesRtgi() { return (ssgi.flags & 0x40000000u) != 0u; }
+bool rtgiNative() { return (ssgi.flags & 0x60000000u) == 0x60000000u; }
 bool usesSlices() { return (ssgi.flags & ssgiVisibilitySlices) != 0u; }
 int sampleCount() { return int((ssgi.flags >> 8u) & 0xffu); }
 bool adaptiveSampling() { return (ssgi.flags & ssgiAdaptiveSteps) != 0u; }
@@ -32,21 +35,25 @@ int rcSpacing(int level) { return ((ssgi.flags & 64u) != 0u ? 8 : 4) << level; }
 // enabled, keep its five confidence levels in disjoint ranges [0,1]..[8,9].
 // Decode before interpolation so angular coverage never mixes with confidence.
 float historyTrust(float a) {
+    // RTGI stores only the first eleven ages. Mature histories keep the
+    // entire [0,1] range of FP16 for visibility to avoid rounding drift.
+    if (usesRtgi()) return a < 2.0 ? 12.0 : floor(a * 0.5);
     return screenSky() ? floor(a * 0.5) * 0.25 : a;
 }
 vec4 historyLight(vec4 value) {
-    if (screenSky() && adaptiveSampling()) value.a = mod(value.a, 2.0);
+    if (usesRtgi() || (screenSky() && adaptiveSampling())) value.a = mod(value.a, 2.0);
     return value;
 }
 
 ivec2 ssgiSize() { return textureSize(ssgiDepth, 0); }
-ivec2 ssgiFullPixel(ivec2 halfPixel) { return min(halfPixel * 2 + 1, ssgiSize() - 1); }
+ivec2 ssgiFullPixel(ivec2 halfPixel) { return rtgiNative() ? halfPixel : min(halfPixel * 2 + 1, ssgiSize() - 1); }
 vec2 ssgiUv(ivec2 pixel) { return (vec2(pixel) + 0.5) / vec2(ssgiSize()); }
 
 // Map full-resolution pixel indices to the centers selected by ssgiFullPixel.
 // On odd axes the last two samples are one pixel apart instead of two.
 vec2 ssgiHalfGrid(vec2 pixel) {
     vec2 extent = vec2(ssgiSize() - 1);
+    if (rtgiNative()) return clamp(pixel, vec2(0.0), extent);
     vec2 last = floor(extent * 0.5);
     return clamp(max((pixel - 1.0) * 0.5, last + (pixel - extent)), vec2(0.0), last);
 }

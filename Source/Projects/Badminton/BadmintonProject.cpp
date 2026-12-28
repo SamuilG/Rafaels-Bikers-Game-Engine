@@ -155,6 +155,7 @@ private:
     float accumulator = 0;
     float fadeScale = 1;
     CourtCamera camera;
+    hud_detail::ReachMarkers reachMarkers;
     glsl::FocusVolumeParameters volume{};
     float focusFade=0, aimFade=0;
     int shoulderNode=-1, elbowNode=-1;
@@ -176,6 +177,7 @@ private:
 
     void syncActors() {
         guardInput.reset();
+        reachMarkers={};
         solver.reset();
         opponentSolver.reset();
         for (int i=0;i<2;++i) {
@@ -459,14 +461,14 @@ private:
                 sample.jump=match->contact->jump;
                 sample.pathNext=1;
                 sample.tailCount=0;
-                drawHud(sample,origin,size);
+                drawHud(sample,origin,size,reachMarkers);
             } else if (impact[1].visible) {
                 auto sample=hud;
                 sample.shuttle=offset(1,online->remote().contact->cork,0);
                 sample.pathNext=1;
                 sample.tailCount=0;
-                drawHud(sample,origin,size);
-            } else drawHud(hud,origin,size);
+                drawHud(sample,origin,size,reachMarkers);
+            } else drawHud(hud,origin,size,reachMarkers);
             if (!hud.online && !hud.paused && !hud.focused) racket::drawLevelHint(origin,size);
         },{});
         if (startOnSecond) switchLevel();
@@ -805,6 +807,7 @@ private:
             shuttle*=glm::mat4_cast(glm::rotation(glm::vec3(0,1,0),featherAxis(m,velocity,contact!=nullptr)));
         scene->set_local_transform(roots[2],shuttle);
         cameraAdvance=advance;
+        reachMarkers.advance(m.hud,advance);
         if (!m.hud.focused && !camera.inCloseUp())
             presentCourtCamera(advance);
     }

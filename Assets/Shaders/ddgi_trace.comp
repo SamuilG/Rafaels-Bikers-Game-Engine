@@ -116,7 +116,7 @@ void main() {
             if (dot(n, dir) > 0.0) n = -n;
             vec2 uv = rayQueryGetIntersectionBarycentricsEXT(ray, true);
             vec3 diffuse, emission;
-            ddgiMaterial(id, tri, vec3(1.0 - uv.x - uv.y, uv), diffuse, emission);
+            ddgiMaterial(id, tri, vec3(1.0 - uv.x - uv.y, uv), unifiedLighting(), diffuse, emission);
             L = outgoing(origin + dir * dist, n, diffuse, emission, fineProbe(probe), bounce, sky);
         } else if (traceSky()) {
             // Sample the original linear radiance once. Cosine convolution

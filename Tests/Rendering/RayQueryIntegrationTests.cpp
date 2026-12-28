@@ -1625,9 +1625,13 @@ int main(int argc, char** argv) try {
             roomSun.set<LightComponent>(reference);
         }
         // Isolate query/debug and DDGI ownership of the acceleration structures.
-        // Default Hybrid would legitimately keep the TLAS alive with both off.
+        // Hybrid reflections and the Color Room's contact shadows would
+        // independently keep the TLAS alive with both off.
         state.render.reflections.mode = ReflectionMode::Ssr;
+        state.render.contactShadows.mode = DirectionalShadowMode::Cascades;
         // The authored scene can opt into DDGI. Capture a known SSGI baseline first.
+        state.render.giLighting = {};
+        state.render.giEnabled = true;
         state.render.ddgi = DdgiSettings{};
         state.render.path = RenderPath::Deferred;
         state.render.particlesEnabled = false;

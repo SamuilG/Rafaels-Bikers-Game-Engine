@@ -362,8 +362,10 @@ void CheckGlossyChart(RenderSystem& renderer, SceneManager& scene, const fs::pat
 #include "DdgiCharacterTiming.inl"
 #include "DdgiCharacterScenes.inl"
 #include "DdgiCornerTests.inl"
+#include "GiLightingTests.inl"
+#include "RtgiTests.inl"
 
-enum class SponzaSuite { Reflections, ReflectionChart, Skinned, Contacts, ContactChart, LocalChart, LocalDdgi, CharacterChart, Characters };
+enum class SponzaSuite { Reflections, ReflectionChart, Skinned, Contacts, ContactChart, LocalChart, LocalDdgi, CharacterChart, Characters, GiLighting, Rtgi };
 
 int CheckSponzaQuality(const fs::path& output, SponzaSuite suite = SponzaSuite::Reflections, bool timings = true) {
     const auto riderFile = fs::absolute("Assets/Models/character.glb").string();
@@ -405,7 +407,14 @@ int CheckSponzaQuality(const fs::path& output, SponzaSuite suite = SponzaSuite::
         Require(found, "Missing project camera");
         const bool reflections = state.render.ssrEnabled;
         ConfigureComparison(renderer);
-        if (suite == SponzaSuite::Characters) {
+        if (suite == SponzaSuite::GiLighting || suite == SponzaSuite::Rtgi) {
+            state.render.ssrEnabled = reflections;
+            state.render.rtgi.enabled = false;
+            for (int i = 0; i < 48; ++i) SunTick(renderer, camera);
+            RayQueryTestAccess::EnableCapture(renderer);
+            if (suite == SponzaSuite::Rtgi) CheckRtgi(renderer, output, id);
+            else CheckGiLighting(renderer, output, id);
+        } else if (suite == SponzaSuite::Characters) {
             state.render.ssrEnabled = reflections;
             CheckCharacterSponza(renderer,output,id,camera,riderFile,timings);
         } else if (suite == SponzaSuite::LocalDdgi) {
@@ -440,14 +449,17 @@ int CheckSponzaQuality(const fs::path& output, SponzaSuite suite = SponzaSuite::
 }
 
 enum class LiveMode { GgxHybrid, GgxFast, GgxRt, LegacyHybrid, Skinned, Fallback, Contacts, ContactFallback,
-    DdgiOne, DdgiTwo, DdgiFallback, DdgiCorners };
+    DdgiOne, DdgiTwo, DdgiFallback, DdgiCorners, GiOne, GiTwo, GiFallback, RtgiOne, RtgiTwo, RtgiFallback };
 
 int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = false,
                        bool characters = false, bool timings = true, CharacterReplaySettings profile = {}) {
     const VkExtent2D extent = profile.height==1080 ? VkExtent2D{1920,1080} : VkExtent2D{1280,720};
     const auto project = ProjectDescriptor::Load("Projects/Bikers/Bikers.steerproj");
     const bool ddgi = mode == LiveMode::DdgiOne || mode == LiveMode::DdgiTwo || mode == LiveMode::DdgiFallback;
-    const bool leeds = mode == LiveMode::DdgiTwo;
+    const bool liveRtgi = mode == LiveMode::RtgiOne || mode == LiveMode::RtgiTwo;
+    const bool rtgi = liveRtgi || mode == LiveMode::RtgiFallback;
+    const bool giLighting = rtgi || mode == LiveMode::GiOne || mode == LiveMode::GiTwo || mode == LiveMode::GiFallback;
+    const bool leeds = mode == LiveMode::DdgiTwo || mode == LiveMode::GiTwo || mode == LiveMode::RtgiTwo;
     const std::string level = leeds ? "level2" : "level1";
     auto options = bikers::CreateOptions(project, false, level);
     options.imguiIniPath = (output / "game-layout.ini").string();
@@ -464,6 +476,7 @@ int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = f
     int played = 0, frames = 0, liveSamples = 0;
     const bool contacts = mode == LiveMode::Contacts || mode == LiveMode::ContactFallback;
     RiderReplay replay;
+    RtgiMotion motion;
     bool complete = false;
     float peakSpeed = 0.f;
     std::ofstream live(output / "bikers-live-timings.csv");
@@ -479,6 +492,25 @@ int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = f
         if (!frame.runGameplay || !renderer->HasPresentedFrame() || complete) return;
         ++played;
         auto& state = RayQueryTestAccess::State(*renderer);
+        if (liveRtgi) motion.Record(*renderer, level, played, player);
+        if (giLighting && played == 140) {
+            // The same physical bike and follow controller as the reflection replay.
+            // Keep this pose for every solver/lighting combination.
+            Require(player.isAlive && peakSpeed > 1.f && RayQueryTestAccess::Scene(*renderer).get_entity_count() > 100,
+                "Missing live Bikers gameplay");
+            if (liveRtgi) motion.Finish();
+            const auto compare = rtgi ? CheckRtgi : CheckGiLighting;
+            compare(*renderer, output, level, mode == LiveMode::GiFallback || mode == LiveMode::RtgiFallback);
+            if (mode == LiveMode::GiOne || mode == LiveMode::RtgiOne) {
+                const auto wall = glm::inverse(glm::lookAt(glm::vec3(151,4,152), glm::vec3(158.044f,.84f,152), glm::vec3(0,1,0)));
+                state.camera.RequestFree();
+                Require(state.camera.SetFreeTransform(wall), "Missing wall camera");
+                compare(*renderer, output, "corner", false);
+            }
+            complete = true;
+            glfwSetWindowShouldClose(renderer->GetGLFWWindow(), GLFW_TRUE);
+            return;
+        }
         if (mode == LiveMode::DdgiCorners) {
             if (played == 24) {
                 RayQueryTestAccess::EnableCapture(*renderer);
@@ -538,7 +570,7 @@ int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = f
         }
         const auto& graph = renderer->GetFrameGraph();
         peakSpeed = std::max(peakSpeed, player.bikeSpeed);
-        if (((played >= 48 && played <= 104) || played >= 128) &&
+        if (!giLighting && ((played >= 48 && played <= 104) || played >= 128) &&
             graph.timingState == FrameGraph::TimingState::Ready) {
             const ReflectionTimings t(graph);
             Require(t.trace > 0 && t.resolve > 0 && (t.ssr > 0) == (mode != LiveMode::GgxRt) &&
@@ -562,7 +594,7 @@ int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = f
             }
             live << '\n';
         }
-        if (played == 24 || played == 60 || played == 104 || played == 140 || played == 188) {
+        if (!giLighting && (played == 24 || played == 60 || played == 104 || played == 140 || played == 188)) {
             Require(state.capabilities.reflections.active && RayQueryTestAccess::Scene(*renderer).get_entity_count() > 100,
                 "Native Bikers did not render its gameplay world");
             RayQueryTestAccess::Read(*renderer, output / ("bikers-live-" + std::to_string(played) + ".png"),extent);
@@ -613,7 +645,17 @@ int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = f
     };
     Application game(std::move(options));
     Require(renderer != nullptr, "Bikers renderer was not configured");
+    const bool authoredReflections = RayQueryTestAccess::State(*renderer).render.ssrEnabled;
     ConfigureComparison(*renderer,extent);
+    if (giLighting) {
+        auto& settings = RayQueryTestAccess::State(*renderer).render;
+        settings.ssrEnabled = authoredReflections;
+        if (liveRtgi) motion.Begin(settings, output / level);
+        else settings.rtgi.enabled = false;
+        game.Run();
+        Require(complete, "GI lighting gameplay capture was interrupted");
+        return 0;
+    }
     auto& rt = RayQueryTestAccess::State(*renderer).render.reflections;
     rt.mode = mode == LiveMode::GgxRt ? ReflectionMode::RayTraced : ReflectionMode::Hybrid;
     rt.technique = mode == LiveMode::LegacyHybrid ? ReflectionTechnique::Legacy : ReflectionTechnique::Ggx;
