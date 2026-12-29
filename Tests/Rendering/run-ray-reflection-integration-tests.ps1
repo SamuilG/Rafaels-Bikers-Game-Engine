@@ -10,6 +10,7 @@ param(
     [switch] $Phase111,
     [switch] $Phase114,
     [switch] $RtgiCache,
+    [switch] $RestirDi,
     [switch] $FunctionalOnly,
     [switch] $Continuous,
     [ValidateSet('720p','1080p')][string] $FixedResolution,
@@ -24,6 +25,12 @@ if ($HybridOrbit) {
     $HybridStability = $true
     if ($Scene -eq 'all') { $Scene = 'bikers' }
     if ($Scene -notin 'bikers','level1','level2') { throw 'Use -HybridOrbit with bikers, level1 or level2.' }
+}
+if ($RestirDi) {
+    if ($Phase111 -or $Phase114 -or $RtgiCache -or $RtgiMemory -or $RtgiStability -or $HybridStability) {
+        throw 'Use -RestirDi independently.'
+    }
+    $Phase11 = $true
 }
 if ($RtgiCache) {
     if ($Phase111 -or $Phase114 -or $RtgiMemory -or $RtgiStability) { throw 'Use -RtgiCache independently.' }
@@ -46,7 +53,7 @@ if ($RtgiMemory -and ($Continuous -or $Quality -or $Skinned -or $Contacts -or $L
     throw 'Use -RtgiMemory independently with -Scene level2.'
 }
 if (-not $HybridStability -and -not $Phase10 -and -not $Phase11 -and -not $Phase111 -and -not $RtgiMemory -and -not $RtgiStability -and -not $LocalDdgi -and $Scene -in 'level1','level2') { throw 'Single Bikers levels require -HybridStability, -LocalDdgi, -Phase10, -Phase11, -Phase111, -RtgiStability or -RtgiMemory.' }
-if ($Scene -eq 'fallback' -and -not ($Phase111 -or $HybridStability)) { throw 'Use -Scene fallback with -Phase111 or -HybridStability.' }
+if ($Scene -eq 'fallback' -and -not ($Phase111 -or $HybridStability -or $RestirDi)) { throw 'Use -Scene fallback with -Phase111, -HybridStability or -RestirDi.' }
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/ray-reflection-integration'
 if ($Quality) { $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/reflection-quality' }
@@ -75,6 +82,7 @@ if ($Phase11) {
         throw 'Use -Phase11 independently with all, sponza, bikers, level1 or level2.'
     }
     $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/gi-lighting'
+    if ($RestirDi) { $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/restir-di' }
 }
 if ($Phase111) {
     if ($Phase11 -or $Phase10 -or $Skinned -or $Quality -or $Contacts -or $LocalDdgi -or $Scene -eq 'chart') {
@@ -237,6 +245,7 @@ try {
         if ($Continuous) { $testArguments += ' continuous' }
         if ($Phase114) { $testArguments += ' guided' }
         if ($RtgiCache) { $testArguments += ' cache' }
+        if ($RestirDi) { $testArguments += ' restir' }
         $process = Start-Process -FilePath $executable -ArgumentList $testArguments `
             -WorkingDirectory $repoRoot -WindowStyle Hidden -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
         $null = $process.Handle
@@ -260,6 +269,51 @@ finally {
 }
 
 # Compare frame totals, never a sum of percentiles for independent passes.
+if ($RestirDi) {
+    $cases = @{
+        'phase11-sponza' = @('main', 'pbr-studio', 'color-room')
+        'phase11-level1' = @('level1')
+        'phase11-level2' = @('level2','leeds-night')
+    }
+    $preset = $null
+    $summary = foreach ($run in $modes) {
+        if ($run.EndsWith('fallback')) { continue }
+        foreach ($id in $cases[$run]) {
+            $folder = Join-Path $outputDirectory "$run/$id"
+            $rows = Import-Csv -LiteralPath (Join-Path $folder 'frames.csv')
+            $images = Import-Csv -LiteralPath (Join-Path $folder 'images.csv')
+            $settings = @($rows | Select-Object candidates,max_history,neighbors,radius,gain,sky_gain,probes,rays -Unique)
+            if ($settings.Count -ne 1) { throw "GI parameters changed during $id" }
+            $key = $settings[0] | ConvertTo-Json -Compress
+            if ($null -eq $preset) { $preset = $key }
+            if ($key -ne $preset) { throw "GI parameters changed across scenes at $id" }
+            foreach ($mode in 'legacy','restir') {
+                $samples = @($rows | Where-Object mode -eq $mode)
+                if ($samples.Count -ne 80) { throw "Missing $id $mode samples" }
+                $first = $samples[0]
+                $stats = [ordered]@{ scene=$id; mode=$mode; active=$first.active; lights=$first.emitters; bytes=$first.restir_bytes }
+                foreach ($metric in 'gi_ms','emitters_ms','frame_ms','tlas_ms','reflections_ms') {
+                    [double[]]$values = $samples.$metric
+                    [array]::Sort($values)
+                    $stats[$metric] = ($values[39]+$values[40])/2
+                    $stats["p95_$metric"] = $values[75]
+                }
+                foreach ($view in 'lit','gi') {
+                    $image = @($images | Where-Object { $_.mode -eq $mode -and $_.view -eq $view })
+                    if ($image.Count -ne 1) { throw "Missing $id $mode $view images" }
+                    $stats["mean_$view"] = $image[0].mean_rgb8
+                    $stats["mae_$view"] = $image[0].mae_rgb8
+                }
+                [pscustomobject]$stats
+            }
+        }
+    }
+    if ($summary) {
+        $summary | Export-Csv -LiteralPath (Join-Path $outputDirectory "summary-$Scene.csv") -NoTypeInformation -Encoding utf8
+        $summary | Format-Table scene,mode,active,lights,gi_ms,emitters_ms,frame_ms,mae_gi
+    }
+    return
+}
 if ($RtgiCache) {
     $cases = @{
         'phase111-sponza' = @('main', 'aisle', 'pbr-studio', 'color-room')

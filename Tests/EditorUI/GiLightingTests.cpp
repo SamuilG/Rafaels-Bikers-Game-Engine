@@ -273,6 +273,23 @@ void CheckPanel(Language language) {
         r.giLighting.mode == GiLightingMode::Legacy && ResolveGiLighting(r).ddgi == authored.ddgi,
         "RTGI changed Legacy DDGI settings");
 
+    caps.rtgi.active = false;
+    caps.ddgi.active = true;
+    edit("Static emitter sampling", 1);
+    Require(r.ddgi.restirDi, "Legacy DDGI cannot select ReSTIR DI");
+    edit("GI calibration", 1);
+    edit("ReSTIR candidates");
+    edit("ReSTIR history");
+    edit("ReSTIR radius", -1, 80.f);
+    edit("ReSTIR neighbors");
+    const auto sampled = ResolveGiLighting(r).ddgi;
+    const DdgiSettings defaults{};
+    Require(sampled.restirDi && sampled.restirCandidates < defaults.restirCandidates && sampled.restirHistory < defaults.restirHistory &&
+        sampled.restirNeighbors < defaults.restirNeighbors && sampled.restirRadius > defaults.restirRadius, "Unified DDGI lost ReSTIR controls");
+    edit("Static emitter sampling", 0);
+    Require(!ResolveGiLighting(r).ddgi.restirDi && r.ddgi.restirRadius == sampled.restirRadius,
+        "Switching back to legacy sampling lost ReSTIR tuning");
+
     openPage("Lighting");
     r.path = RenderPath::Deferred;
     r.ssrEnabled = caps.reflections.active = true;

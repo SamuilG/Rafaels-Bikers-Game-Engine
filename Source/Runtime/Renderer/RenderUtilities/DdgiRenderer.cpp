@@ -65,6 +65,11 @@ struct alignas(16) Parameters {
     VkDeviceAddress cutouts;
     std::uint32_t skinMask;
     float skinResponse;
+    glm::mat4 diPreviousVP;
+    glm::vec4 diRows;
+    glm::uvec4 diOptions;
+    VkDeviceAddress diBuffer;
+    std::uint32_t diCells, diHistory;
 };
 struct Composite {
     glm::mat4 inverseVP;
@@ -72,7 +77,8 @@ struct Composite {
 };
 static_assert(offsetof(Parameters, lights) == 224 && offsetof(Parameters, workList) == 1248 &&
     offsetof(Parameters, sky) == 5344 && offsetof(Parameters, atmosphere) == 5376 &&
-    offsetof(Parameters, cutouts) == 5440 && sizeof(Parameters) == 5456 && sizeof(Composite) == 80);
+    offsetof(Parameters, cutouts) == 5440 && offsetof(Parameters, diPreviousVP) == 5456 &&
+    offsetof(Parameters, diBuffer) == 5552 && sizeof(Parameters) == 5568 && sizeof(Composite) == 80);
 static_assert(DdgiSettings::kMaxCount * DdgiSettings::kMaxCount * DdgiSettings::kMaxCount * 2 <= 65536);
 struct Counters {
     std::uint32_t relocated, inactive, rays, placementRays;
@@ -618,7 +624,77 @@ struct Volume {
     float skyDistance{}, skyContribution{}, skyClamp{};
 };
 
+// Ping-pong storage for temporal reservoirs, receiving surfaces and resolved
+// radiance. The two dispatches share the graphics queue with the atlas. Keep
+// old allocations in the flight slots until the last referencing fence retires.
+struct DiStorage {
+    lut::Buffer buffer;
+    VkDeviceAddress address{};
+    VkDeviceSize bytes{};
+};
+
+struct DirectLighting {
+    std::shared_ptr<DiStorage> storage;
+    glm::vec3 eye{}, direction{};
+    glm::uvec3 shape{}, controls{};
+    float radius{};
+    bool recorded{};
+    std::uint32_t sequence{};
+
+    void Prepare(const lut::VulkanWindow& window, const lut::Allocator& allocator, lut::PipelineLayout& layout,
+        lut::Pipeline& pipeline, const DdgiSettings& settings, const glsl::SceneUniform& scene, VkExtent2D extent,
+        const Composite& previous, const glm::mat4& previousVP, std::uint32_t step, bool reset,
+        Parameters& params, DdgiStatus& status) {
+        const auto width = (extent.width + step - 1) / step;
+        const auto height = (extent.height + step - 1) / step;
+        // Three uvec4 planes per history. Address the extra allocation through
+        // BDA to preserve DDGI's six-storage-descriptor device contract.
+        const VkDeviceSize bytes = VkDeviceSize(width) * height * 2 * 3 * 16;
+        if (!bytes || bytes > (64u << 20)) throw lut::Error("ReSTIR DI receiver budget exceeded");
+        if (!pipeline.handle)
+            pipeline = Compute(window.device, layout.handle, "Assets/Shaders/spirv/ddgi_restir.comp.spv");
+        if (!storage || storage->bytes != bytes) {
+            auto next = std::make_shared<DiStorage>();
+            next->buffer = lut::create_buffer(allocator, bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, 0, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
+            VkBufferDeviceAddressInfo address{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
+            address.buffer = next->buffer.buffer;
+            next->address = vkGetBufferDeviceAddress(window.device, &address);
+            if (!next->address) throw lut::Error("ReSTIR DI buffer has no device address");
+            next->address += next->buffer.offset;
+            next->bytes = bytes;
+            storage = std::move(next);
+            reset = true;
+        }
+        const glm::uvec3 size{extent.width, extent.height, step};
+        const glm::uvec3 options{std::clamp(settings.restirCandidates, 1, 32),
+            std::clamp(settings.restirHistory, 0, 32), std::clamp(settings.restirNeighbors, 0, 4)};
+        const float scale = std::isfinite(settings.restirRadius) ? std::clamp(settings.restirRadius, 1.f, 8.f) : 2.f;
+        const glm::vec3 forward{scene.camera[0].z, scene.camera[1].z, scene.camera[2].z};
+        const bool valid = recorded && !reset && shape == size && controls == options && radius == scale &&
+            glm::distance(eye, glm::vec3(scene.cameraPos)) < 3.f && glm::dot(direction, forward) > .85f;
+        if (!valid) sequence = 0;
+        params.diPreviousVP = previousVP;
+        const auto& inv = previous.inverseVP;
+        params.diRows = {inv[3].y - eye.y * inv[3].w, inv[1].y - eye.y * inv[1].w, scale, 0.f};
+        params.diBuffer = storage->address;
+        params.diCells = width * height;
+        params.diHistory = valid && options.y != 0;
+        params.diOptions = glm::uvec4(options, sequence++);
+        status.restirActive = true;
+        status.restirHistoryValid = params.diHistory != 0;
+        status.restirBytes = bytes;
+        eye = glm::vec3(scene.cameraPos);
+        direction = forward;
+        shape = size;
+        controls = options;
+        radius = scale;
+        recorded = false;
+    }
+};
+
 struct Frame {
+    std::shared_ptr<DiStorage> di;
     VkDescriptorSet set{};
     lut::Buffer parameters, counters;
     std::uint64_t statsEpoch{};
@@ -632,7 +708,7 @@ struct Frame {
 struct Pipelines {
     lut::DescriptorSetLayout bindings;
     lut::PipelineLayout layout;
-    lut::Pipeline scroll, placement, trace, integrate, filter, emitters, composite, markers;
+    lut::Pipeline scroll, placement, trace, integrate, filter, emitters, restir, composite, markers;
     lut::Sampler sampler;
     lut::DescriptorPool pool;
     VkDeviceSize maxStorage{};
@@ -781,6 +857,9 @@ struct DdgiRenderer::Impl {
     Inputs inputs{};
     VkExtent2D extent{};
     Composite composite{};
+    DirectLighting di;
+    VkExtent2D diFailedSize{};
+    std::string diFailure;
     glm::mat4 viewProjection{};
     glm::vec4 feedback{};
     std::uint64_t statsEpoch{};
@@ -797,6 +876,8 @@ void DdgiRenderer::Shutdown() { mImpl.reset(); }
 
 void DdgiRenderer::Invalidate() {
     if (!mImpl) return;
+    mImpl->di = {};
+    mImpl->diFailure.clear();
     mImpl->materials.reset();
     mImpl->spare = {};
     mImpl->volume.reset();
@@ -826,6 +907,7 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
     // their own bindings, volume and material tables across edits and resizes.
     if (mImpl && mImpl->pipelines) {
         auto& retired = mImpl->pipelines->frames[slot];
+        retired.di.reset();
         retired.volume.reset();
         // Only recycle after the final referencing frame has signaled. The
         // active table has a separate reference in Impl and is never mutated.
@@ -872,16 +954,21 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
                 glm::uvec3(settings.counts[0], settings.counts[1], settings.counts[2]));
         const auto grid = refit ? Fit(settings, rays.batches, model) : state.volume->grid;
         status.largeScene = grid.large;
+        // Opted-in indoor scenes may have eligible bulbs even without a
+        // scrolling volume. The legacy fitting and RTGI tables stay separate.
+        const bool indexLights = !cache && (grid.large || settings.restirDi);
+        const bool changeSampling = !cache && state.materials && state.materials->sampleEmitters != indexLights;
+        bool changedIndex = false;
         // Dynamic props can move every frame. Only an edited static emitter
         // changes the world-space light index without changing a material.
         const bool materialChange = rays.materialsChanged || rays.rigidCutoutsChanged || changeOwner ||
-            (!cache && (!state.materials || state.materials->sampleEmitters != grid.large ||
-                (grid.large && MovedDdgiEmitter(rays.moved, model))));
+            (!cache && (!state.materials || changeSampling ||
+                (indexLights && MovedDdgiEmitter(rays.moved, model))));
         if (cache) {
             state.materials.reset();
             state.spare = {};
         } else if (materialChange || hits.materialsChanged || state.materials->entries.records.size() != hits.batches.size()) {
-            auto data = BuildDdgiMaterials(hits.batches, geometry, model, textures, grid.large,
+            auto data = BuildDdgiMaterials(hits.batches, geometry, model, textures, indexLights,
                 state.materials ? state.materials->cache.get() : nullptr, rays.cutouts != 0);
             // Fall back to ordinary ray hits if the optional index alone
             // would push an otherwise supported material table over the limit.
@@ -900,7 +987,8 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
             materials->cache = std::move(data.cache);
             materials->bytes = materials->entries.records.size() * sizeof(DdgiMaterial) + materials->texelBytes;
             materials->emitterCount = data.emitterCount;
-            materials->sampleEmitters = grid.large;
+            changedIndex = !data.reuseEmitters && (data.emitterCount || (state.materials && state.materials->emitterCount));
+            materials->sampleEmitters = indexLights;
             state.materials = std::move(materials);
         }
         status.emitterCount = cache ? 0 : state.materials->emitterCount;
@@ -979,7 +1067,7 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
             settings.relocation ? 1.f : 0.f, settings.classification ? 1.f : 0.f};
         // Changing modes starts a clean comparison. Dragging either slider must
         // leave the scheduler moving through the entire grid, even at low budgets.
-        state.clear = changeOwner || allocate || volume.grid != grid || resetSequence != state.resetSequence ||
+        state.clear = changeOwner || changeSampling || allocate || volume.grid != grid || resetSequence != state.resetSequence ||
             state.unifiedLighting != settings.unifiedLighting ||
             state.feedback.z != feedback.z || state.feedback.w != feedback.w ||
             (state.feedback.x > 0.f) != (feedback.x > 0.f);
@@ -1250,6 +1338,31 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         if (settings.unifiedLighting) params.revision.y |= 32u;
         // RTGI retains hit emission. Its index is a sampling proposal only.
         if (cache) params.revision.y |= 64u;
+        if (status.emitterCount) params.revision.y |= 128u;
+        if (!settings.restirDi || !resolveEmitters) {
+            state.di = {};
+            state.diFailure.clear();
+        } else {
+            if (state.clear || state.diFailedSize.width != extent.width || state.diFailedSize.height != extent.height)
+                state.diFailure.clear();
+            if (state.diFailure.empty()) {
+                try {
+                    state.di.Prepare(window, allocator, pipelines.layout, pipelines.restir, settings, scene, extent,
+                        state.composite, state.viewProjection, step, state.clear || changedIndex, params, status);
+                    frame.di = state.di.storage;
+                } catch (const std::exception& error) {
+                    // Keep the ordinary explicit sampler and avoid retrying
+                    // a failed optional allocation every frame.
+                    state.di = {};
+                    state.diFailedSize = extent;
+                    state.diFailure = error.what();
+                }
+            }
+            if (!state.diFailure.empty()) {
+                status.restirFallback = true;
+                status.message = state.diFailure;
+            }
+        }
         Check(vmaCopyMemoryToAllocation(allocator.allocator, &params, frame.parameters.allocation, 0, sizeof(params)),
             "frame upload");
         frame.volume = state.volume;
@@ -1259,7 +1372,7 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         status.probeCount = count;
         status.updated = state.updateCount;
         status.valid = volume.valid + status.nearValid;
-        status.bytes = volume.rayBytes + volume.probeBytes + volume.placementBytes + (cache ? 0 : state.materials->bytes) +
+        status.bytes = status.restirBytes + volume.rayBytes + volume.probeBytes + volume.placementBytes + (cache ? 0 : state.materials->bytes) +
             state.spare.records.size() * sizeof(DdgiMaterial) +
             frameCount * (sizeof(Parameters) + sizeof(Readback));
         return true;
@@ -1363,9 +1476,20 @@ void DdgiRenderer::RecordComposite(VkCommandBuffer cmd, const ImageAndView& outp
         graph.Use(state.inputs.normal.image, FrameGraph::Access::Sample);
         Barrier(cmd, kCompute | kFragment | kCopy | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT |
             VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-            VK_ACCESS_2_MEMORY_WRITE_BIT, kCompute, kWrite | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipes.emitters.handle);
+            VK_ACCESS_2_MEMORY_WRITE_BIT, kCompute, kRead | kWrite | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+            frame.di ? pipes.restir.handle : pipes.emitters.handle);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipes.layout.handle, 0, 1, &frame.set, 0, nullptr);
+        if (frame.di) {
+            auto pass = state.composite;
+            pass.flags.y = 2u; // Fresh candidates + temporal resampling.
+            vkCmdPushConstants(cmd, pipes.layout.handle, kPushStages, 0, sizeof(pass), &pass);
+            vkCmdDispatch(cmd, (size.width + 7) / 8, (size.height + 7) / 8, 1);
+            Barrier(cmd, kCompute, kWrite, kCompute, kRead | kWrite);
+            // Spatial reuse reads only the immutable temporal reservoirs.
+            vkCmdPushConstants(cmd, pipes.layout.handle, kPushStages, 0, sizeof(Composite), &state.composite);
+            state.di.recorded = true;
+        }
         vkCmdDispatch(cmd, (size.width + 7) / 8, (size.height + 7) / 8, 1);
         Barrier(cmd, kCompute, kWrite, kFragment, kRead);
     }

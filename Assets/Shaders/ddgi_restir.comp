@@ -1,0 +1,248 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+#define DDGI_RESTIR
+#include "ddgi_common.glsl"
+#include "ddgi_emitters.glsl"
+#include "ddgi_receivers.glsl"
+#include "ddgi_load_receiver.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, set = 0, binding = 2) writeonly buffer ReceiverData { uvec4 receivers[]; };
+// In each half: world position + normal, light + M + W + reciprocal depth,
+// then the temporally filtered result. Spatial resampling never modifies the
+// first two planes, so a dispatch cannot read its own spatial feedback.
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer History { uvec4 data[]; };
+
+uint hash32(uint x) {
+    x ^= x >> 16u; x *= 0x7feb352du;
+    x ^= x >> 15u; x *= 0x846ca68bu;
+    return x ^ (x >> 16u);
+}
+
+float random01(inout uint seed) {
+    seed = seed * 1664525u + 1013904223u;
+    return float(seed >> 8u) * (1.0 / 16777216.0);
+}
+
+struct Reservoir {
+    uint light;
+    uint count;
+    float weightSum;
+    float selectedTarget;
+};
+
+float target(vec3 c) {
+    return dot(c, vec3(.299, .587, .114));
+}
+
+float evaluate(uint id, vec3 origin, vec3 n) {
+    vec3 dir;
+    float dist, radius;
+    return target(emitterContribution(id, origin, n, dir, dist, radius));
+}
+
+void stream(inout Reservoir r, uint id, float p, float weight, uint m, inout uint seed) {
+    // Zero-contribution proposals still belong to the original population.
+    r.count += m;
+    r.weightSum += weight;
+    if (random01(seed) * r.weightSum < weight) {
+        r.light = id;
+        r.selectedTarget = p;
+    }
+}
+
+float normalization(Reservoir r) {
+    return r.light != 0u ? r.weightSum / max(1e-12, float(r.count) * r.selectedTarget) : 0.0;
+}
+
+// Resample a source reservoir at the new receiver, using the source
+// normalization and capped multiplicity. Visibility always uses today's TLAS.
+void mergeSample(inout Reservoir r, uvec4 src, uint limit, vec3 origin, vec3 n, inout uint seed) {
+    uint m = min(src.y, limit);
+    if (m == 0u) return;
+    float p = src.x == 0u ? 0.0 : evaluate(src.x, origin, n);
+    stream(r, src.x, p, p * uintBitsToFloat(src.z) * float(m), m, seed);
+}
+
+bool compatible(uvec4 surface, vec3 pos, vec3 n, float maxDistance) {
+    if (surface.w == 0u || dot(unpackSnorm4x8(surface.w).xyz, n) < .94) return false;
+    vec3 delta = pos - uintBitsToFloat(surface.xyz);
+    return dot(delta,delta) <= maxDistance*maxDistance &&
+        abs(dot(n, delta)) < min(.10, .018 + .12*maxDistance);
+}
+
+// Interpolate only the filtered radiance. A reservoir contains a discrete
+// light address, so take it from the most relevant compatible receiver.
+int reproject(History h, uint base, vec3 pos, vec3 n, ivec2 size, int stepSize, inout uvec4 filtered) {
+    vec4 clip = grid.diPreviousVP * vec4(pos, 1);
+    if (clip.w <= 0.0 || clip.z < 0.0 || clip.z > clip.w || any(greaterThan(abs(clip.xy), vec2(clip.w)))) return -1;
+    vec2 pixel = (clip.xy/clip.w * .5 + .5) * vec2(size) - .5;
+    ReceiverRows prev = receiverLattice(float(size.y), stepSize, grid.diRows.x, grid.diRows.y);
+    float row = receiverIndexY(prev, pixel.y);
+    float tolerance = clamp(.016 * distance(pos, grid.eye.xyz), .06, .55);
+    float best = 0.0, total = 0.0;
+    int selected = -1;
+    vec4 sum = vec4(0);
+    for (int j=0; j<2; ++j) {
+        int y = int(floor(row)) + j;
+        if (y<0 || y*stepSize>=size.y) continue;
+        int sx = receiverStepX(prev, y, stepSize);
+        float col = (pixel.x - float(sx/2)) / float(sx);
+        for (int i=0; i<2; ++i) {
+            int x = int(floor(col)) + i;
+            if (x<0 || x*sx>=size.x) continue;
+            float w = (1.0-abs(float(j)-fract(row))) * (1.0-abs(float(i)-fract(col)));
+            int slot = y*int(pc.flags.w)+x;
+            if (w<.002 || !compatible(h.data[base+uint(slot)],pos,n,tolerance)) continue;
+            uvec4 previous = h.data[base + 2u*grid.diCells + uint(slot)];
+            if (w>best) {
+                selected = slot;
+                best = w;
+                filtered.zw = previous.zw;
+            }
+            sum += w * readIrradiance(previous.xy);
+            total += w;
+        }
+    }
+    if (total < .12) return -1;
+    vec4 value = sum/total;
+    // Repeatedly filtering across partially covered surfaces smears light
+    // under motion. Restrict color history independently from candidate M.
+    filtered.xy = packIrradiance(value.rgb, min(value.a, mix(3.0,32.0,smoothstep(.85,1.0,best))));
+    return selected;
+}
+
+void generate(History h, uint base, uint prev, uint idx, ivec2 cell, ivec2 size, ReceiverRows rows,
+              int sx, int stepSize, uint seed) {
+    vec4 surface;
+    vec3 n;
+    uint plane = grid.diCells;
+    if (!loadReceiver(cell, size, rows, sx, surface, n)) {
+        h.data[base + idx] = uvec4(0);
+        return;
+    }
+    vec3 pos = surface.xyz;
+    vec3 origin = pos + n * receiverBias(pos, n);
+    uvec2 refs = emitterBucket(pos);
+    uint count = refs.y - refs.x;
+    uint samples = min(count, grid.diOptions.x);
+    Reservoir r = Reservoir(0u, 0u, 0.0, 0.0);
+    // One random phase per cell gives unique stratified proposals with
+    // aggregate probability 1/N. Small buckets visit every light once.
+    // Rotate the proposal strata by a low-discrepancy phase. Consecutive
+    // updates cover different sections even in a long hash bucket.
+    float phase = fract(float(hash32(idx) >> 8u) * (1.0/16777216.0)
+                      + float(grid.diOptions.w & 4095u) * .61803399);
+    for (uint i = 0u; i < samples; ++i) {
+        uint offset = uint((float(i)+phase) * (float(count) / float(samples)));
+        uint slot = refs.x + min(count - 1u, offset);
+        uint id = ddgiTexels[slot >> 1u][slot & 1u];
+        float p = evaluate(id, origin, n);
+        stream(r, id, p, p * float(count), 1u, seed);
+    }
+    // Cull a fully blocked initial sample before it can dominate several
+    // frames or adjacent receivers. Keep fractional penumbrae in the
+    // proposal and apply their attenuation exactly once during shading.
+    if (r.light != 0u && r.selectedTarget > 0.0) {
+        vec3 dir;
+        float dist, radius;
+        emitterContribution(r.light, origin, n, dir, dist, radius);
+        if (emitterVisibility(origin, dir, dist, radius) == 0.0) {
+            r.light = 0u;
+            r.weightSum = 0.0;
+        }
+    }
+    uvec4 filtered = uvec4(0);
+    if (grid.diHistory != 0u && count != 0u) {
+        int id = reproject(h,prev,pos,n,size,stepSize,filtered);
+        if (id >= 0) {
+            uvec4 source = h.data[prev + plane + uint(id)];
+            mergeSample(r, source, samples * grid.diOptions.y, origin, n, seed);
+        }
+    }
+    h.data[base+idx] = uvec4(floatBitsToUint(pos), packSnorm4x8(vec4(n,0)));
+    h.data[base+plane+idx] = uvec4(r.light, r.count, floatBitsToUint(normalization(r)), floatBitsToUint(surface.w));
+    h.data[base+2u*plane+idx] = filtered;
+}
+
+void shade(History h, uint base, uint idx, ivec2 cell, ivec2 size, ReceiverRows rows, int stepSize, uint seed) {
+    uint plane = grid.diCells;
+    uvec4 surface = h.data[base+idx];
+    if (surface.w == 0u) {
+        receivers[idx] = uvec4(0);
+        return;
+    }
+    vec3 n = normalize(unpackSnorm4x8(surface.w).xyz);
+    vec3 pos = uintBitsToFloat(surface.xyz);
+    vec3 origin = pos + n * receiverBias(pos,n);
+    uvec4 self = h.data[base+plane+idx];
+    Reservoir r = Reservoir(0u, 0u, 0.0, 0.0);
+    mergeSample(r, self, self.y, origin, n, seed);
+    uint taps = grid.diOptions.z;
+    if (taps != 0u && self.y != 0u) {
+        float angle = random01(seed)*6.2831853;
+        float radius = mix(1.0,grid.diRows.z,random01(seed));
+        float tolerance = clamp(.024 * radius * distance(pos,grid.eye.xyz), .08, .65);
+        int x = cell.x * receiverStepX(rows, cell.y, stepSize);
+        for (uint i=0u; i<taps; ++i) {
+            float a = angle + float(i)*(6.2831853/float(taps));
+            ivec2 d = ivec2(round(radius * vec2(cos(a), sin(a))));
+            int y = cell.y + d.y;
+            if (y<0 || y*stepSize>=size.y) continue;
+            int sx = receiverStepX(rows,y,stepSize);
+            int col = x/sx + d.x;
+            if (col<0 || col*sx>=size.x) continue;
+            uint ref = uint(y)*pc.flags.w + uint(col);
+            if (ref == idx || !compatible(h.data[base+ref], pos,n,tolerance)) continue;
+            mergeSample(r, h.data[base+plane+ref], self.y, origin,n,seed);
+        }
+    }
+
+    vec3 light = vec3(0);
+    float visibility = 0.0;
+    if (r.light != 0u) {
+        vec3 dir;
+        float dist, radius;
+        vec3 value = emitterContribution(r.light,origin,n,dir,dist,radius);
+        visibility = emitterVisibility(origin,dir,dist,radius);
+        light = value * (normalization(r) * visibility);
+        light *= grid.spacing.w / max(grid.spacing.w, max(light.r,max(light.g,light.b)));
+    }
+    uint address = base + 2u*plane + idx;
+    uvec4 history = h.data[address];
+    vec4 old = readIrradiance(history.xy);
+    // Reject a changed blocker on the same lamp immediately. A different
+    // lamp is a new stochastic observation of the same integral.
+    float age = min(old.a, float(grid.diOptions.y));
+    if (history.z == r.light && abs(uintBitsToFloat(history.w)-visibility) > .2) age = 0.0;
+    light = mix(light, old.rgb, age/(age+1.0));
+    h.data[address] = uvec4(packIrradiance(light, age+1.0), r.light, floatBitsToUint(visibility));
+    receivers[idx] = uvec4(packIrradiance(light,1), self.w, surface.w);
+}
+
+void main() {
+    ivec2 size = textureSize(depthMap, 0);
+    ivec2 cell = ivec2(gl_GlobalInvocationID.xy);
+    int stepSize = int(pc.flags.z);
+    ReceiverRows rows = receiverRows(float(size.y), stepSize);
+    int sx = receiverStepX(rows, cell.y, stepSize);
+    if (cell.y * stepSize >= size.y || cell.x >= int(pc.flags.w)) return;
+    uint idx = uint(cell.y)*pc.flags.w + uint(cell.x);
+    uint base = (grid.diOptions.w & 1u) * 3u * grid.diCells;
+    uint prev = 3u * grid.diCells - base;
+    uint seed = hash32(idx ^ (grid.diOptions.w * 0x9e3779b9u));
+    History h = History(grid.diBuffer);
+    // A previous jittered horizon can round to a different row. Mark
+    // unused half-width slots invalid rather than exposing stale IDs.
+    if (cell.x * sx >= size.x) {
+        if (pc.flags.y == 2u) h.data[base+idx] = uvec4(0);
+        return;
+    }
+    if (pc.flags.y == 2u)
+        generate(h,base,prev,idx,cell,size,rows,sx,stepSize,seed);
+    else
+        shade(h,base,idx,cell,size,rows,stepSize,hash32(seed));
+}

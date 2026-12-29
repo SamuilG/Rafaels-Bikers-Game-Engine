@@ -2040,6 +2040,28 @@ namespace engine {
     }
 
 
+    static void DrawDdgiEmitterSampling(DdgiSettings& ddgi) {
+        const char* methods[]{_SL("Legacy"), _SL("ReSTIR DI")};
+        int method = ddgi.restirDi ? 1 : 0;
+        ImGui::SetNextItemWidth(RenderSettingWidth(_SL("Static emitter sampling")));
+        if (ImGui::Combo(_SL("Static emitter sampling"), &method, methods, IM_ARRAYSIZE(methods)))
+            ddgi.restirDi = method == 1;
+        ImGui::SetItemTooltip("%s", _SL("Selects static emitters for direct lighting on visible surfaces."));
+        if (!ddgi.restirDi) return;
+        constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
+        PushRenderFieldWidth(_SL("ReSTIR candidates"));
+        numeric_edit::SliderInt(_SL("ReSTIR candidates"), &ddgi.restirCandidates, 1, 32, "%d", clamp);
+        numeric_edit::SliderInt(_SL("ReSTIR history"), &ddgi.restirHistory, 0, 32, "%d", clamp);
+        ImGui::SetItemTooltip("%s", _SL("History in frames. Zero disables temporal reuse."));
+        numeric_edit::SliderInt(_SL("ReSTIR neighbors"), &ddgi.restirNeighbors, 0, 4, "%d", clamp);
+        ImGui::SetItemTooltip("%s", _SL("Zero disables spatial reuse."));
+        ImGui::BeginDisabled(ddgi.restirNeighbors == 0);
+        numeric_edit::SliderFloat(_SL("ReSTIR radius"), &ddgi.restirRadius, 1.f, 8.f, "%.2f", clamp);
+        ImGui::SetItemTooltip("%s", _SL("Search radius in downsampled grid steps."));
+        ImGui::EndDisabled();
+        ImGui::PopItemWidth();
+    }
+
     static void DrawDdgiCharacterSwitches(DdgiSettings& ddgi) {
         ImGui::Checkbox(_SL("Skinned indirect occlusion"), &ddgi.skinnedOcclusion);
         ImGui::SetItemTooltip("%s", _SL("Animated meshes can block light reaching a probe hit. Probe placement stays rigid."));
@@ -2258,8 +2280,22 @@ namespace engine {
                 ImGui::TextWrapped(_SL("Near spacing XYZ  %.2f / %.2f / %.2f"),
                     status.nearSpacing[0], status.nearSpacing[1], status.nearSpacing[2]);
             }
-            if (status.largeScene)
+            if (status.largeScene || ddgi.restirDi)
                 ImGui::TextWrapped(_SL("Sampled static emitters  %u"), status.emitterCount);
+            if (ddgi.restirDi) {
+                if (!status.emitterCount) ImGui::TextWrapped("%s", _SL("No static emitters found."));
+                if (status.restirFallback)
+                    ImGui::TextWrapped("%s", _SL("ReSTIR DI unavailable. Using legacy sampling."));
+                else if (status.restirActive) {
+                    ImGui::TextWrapped("%s", _SL("ReSTIR DI active"));
+                    if (ddgi.restirHistory)
+                        ImGui::TextWrapped("%s", status.restirHistoryValid
+                            ? _SL("ReSTIR history valid") : _SL("ReSTIR history not ready"));
+                } else if (status.emitterCount) {
+                    ImGui::TextWrapped("%s", _SL("ReSTIR DI inactive"));
+                }
+                ImGui::TextWrapped(_SL("ReSTIR DI memory %.2f MiB"), static_cast<double>(status.restirBytes) / (1024.0 * 1024.0));
+            }
             if (status.statsReady) {
                 ImGui::TextWrapped(_SL("Relocated %u   Inactive %u"), status.relocated, status.inactive);
                 ImGui::TextWrapped(_SL("Probe rays %u   Placement rays %u"), status.rayCount, status.placementRays);
@@ -2863,6 +2899,7 @@ namespace engine {
                 DrawRtgiSettings(render, editor, capabilities.rtgi.cache, methods, ddgiMethod);
             } else if (probes.enabled) {
                 ImGui::SeparatorText(_SL("DDGI Settings"));
+                DrawDdgiEmitterSampling(probes);
                 if (unified) {
                     DrawDdgiCharacterSwitches(probes);
                     if (ImGui::Button(_SL("Clear DDGI history"))) ++editor.ddgiResetSequence;

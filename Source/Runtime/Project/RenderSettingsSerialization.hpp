@@ -306,6 +306,11 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
         ddgi->Number("radianceClamp", probes.radianceClamp, D::kMinRadianceClamp, D::kMaxRadianceClamp);
         ddgi->Boolean("autoBounds", probes.autoBounds);
         ddgi->Boolean("adaptLargeScenes", probes.adaptLargeScenes);
+        ddgi->Boolean("restirDi", probes.restirDi);
+        ddgi->Number("restirCandidates", probes.restirCandidates, 1, 32);
+        ddgi->Number("restirHistory", probes.restirHistory, 0, 32);
+        ddgi->Number("restirNeighbors", probes.restirNeighbors, 0, 4);
+        ddgi->Number("restirRadius", probes.restirRadius, 1.f, 8.f);
         constexpr float limit = std::numeric_limits<float>::max();
         ddgi->Array("center", probes.center, {-limit, -limit, -limit}, {limit, limit, limit});
         ddgi->Array("size", probes.size,
@@ -513,6 +518,11 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
     if (ddgi.skinnedRadius != DdgiSettings{}.skinnedRadius) value["ddgi"]["skinnedRadius"] = ddgi.skinnedRadius;
     if (ddgi.skinnedResponse != DdgiSettings{}.skinnedResponse) value["ddgi"]["skinnedResponse"] = ddgi.skinnedResponse;
     if (ddgi.viewBias != 0.0f) value["ddgi"]["viewBias"] = ddgi.viewBias;
+    if (ddgi.restirDi) value["ddgi"]["restirDi"] = true;
+    if (ddgi.restirCandidates != DdgiSettings{}.restirCandidates) value["ddgi"]["restirCandidates"] = ddgi.restirCandidates;
+    if (ddgi.restirHistory != DdgiSettings{}.restirHistory) value["ddgi"]["restirHistory"] = ddgi.restirHistory;
+    if (ddgi.restirNeighbors != DdgiSettings{}.restirNeighbors) value["ddgi"]["restirNeighbors"] = ddgi.restirNeighbors;
+    if (ddgi.restirRadius != DdgiSettings{}.restirRadius) value["ddgi"]["restirRadius"] = ddgi.restirRadius;
     if (ddgi.schedule != DdgiSchedule::RoundRobin)
         value["ddgi"]["schedule"] = static_cast<std::uint32_t>(ddgi.schedule);
     if (ddgi.localBudget != DdgiSettings{}.localBudget) value["ddgi"]["localBudget"] = ddgi.localBudget;

@@ -509,6 +509,7 @@ void CheckGlossyChart(RenderSystem& renderer, SceneManager& scene, const fs::pat
 #include "DdgiCornerTests.inl"
 #include "GiLightingTests.inl"
 #include "RtgiTests.inl"
+#include "RestirDiTests.inl"
 #include "RtgiMemoryTests.inl"
 #include "RtgiStabilityTests.inl"
 #include "RtgiNightTests.inl"
@@ -587,6 +588,7 @@ int CheckSponzaQuality(const fs::path& output, SponzaSuite suite = SponzaSuite::
             for (int i = 0; i < 48; ++i) SunTick(renderer, camera);
             RayQueryTestAccess::EnableCapture(renderer);
             if (suite == SponzaSuite::Rtgi) CheckRtgi(renderer, output, id);
+            else if (restirTest) CheckRestirDi(renderer, output, id);
             else CheckGiLighting(renderer, output, id);
             if (cacheRtgi && suite == SponzaSuite::Rtgi && id == "main") {
                 // Keep the authored camera and add the unobstructed aisle from
@@ -702,6 +704,14 @@ int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = f
             }
             return;
         }
+        if (restirTest && played == 12) {
+            ConfigureRestirDi(state.render,true);
+            state.render.ssgi.enabled = true;
+        }
+        if (restirTest && played >= 79 && mode != LiveMode::GiFallback) {
+            const auto& d = state.capabilities.ddgi;
+            Require(d.active && !d.restirFallback && (!leeds || d.restirActive), "Live Bikers GI unavailable");
+        }
         if (liveRtgi) motion.Record(*renderer, level, played, player);
         // Record an independent camera sweep on the moving bike. Keep the
         // normal follow run intact for the slow parallax comparison.
@@ -740,17 +750,17 @@ int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = f
             Require(player.isAlive && peakSpeed > 1.f && RayQueryTestAccess::Scene(*renderer).get_entity_count() > 100,
                 "Missing live Bikers gameplay");
             if (liveRtgi) motion.Finish();
-            const auto compare = rtgi ? CheckRtgi : CheckGiLighting;
+            const auto compare = rtgi ? CheckRtgi : restirTest ? CheckRestirDi : CheckGiLighting;
             if (memory) residency.Finish(*renderer);
             else compare(*renderer, output, level, mode == LiveMode::GiFallback || mode == LiveMode::RtgiFallback);
-            if (mode == LiveMode::GiOne || mode == LiveMode::RtgiOne) {
+            if (!restirTest && (mode == LiveMode::GiOne || mode == LiveMode::RtgiOne)) {
                 const auto wall = glm::inverse(glm::lookAt(glm::vec3(151,4,152), glm::vec3(158.044f,.84f,152), glm::vec3(0,1,0)));
                 state.camera.RequestFree();
                 Require(state.camera.SetFreeTransform(wall), "Missing wall camera");
                 compare(*renderer, output, "corner", false);
             }
             if (liveRtgi && guidedRtgi) CheckRtgiReplay(*renderer, output / level, replay);
-            if (cacheRtgi && mode == LiveMode::RtgiTwo) {
+            if ((cacheRtgi && mode == LiveMode::RtgiTwo) || (restirTest && mode == LiveMode::GiTwo)) {
                 // After both ride replays, repeat the comparison at midnight.
                 // Only change the in-memory time and camera. Keep 720p and 1/1 gains.
                 const CameraSettings lens{.mode = CameraMode::Free, .automaticFov = false, .fov = 75.f};
@@ -760,7 +770,8 @@ int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = f
                 sky.enabled = sky.useTimeOfDay = true;
                 sky.animateTime = false;
                 sky.timeHours = 0.f;
-                CheckRtgiCache(*renderer, output / "leeds-night", "leeds-night");
+                if (restirTest) CheckRestirDi(*renderer, output, "leeds-night");
+                else CheckRtgiCache(*renderer, output / "leeds-night", "leeds-night");
                 sky = original;
             }
             complete = true;

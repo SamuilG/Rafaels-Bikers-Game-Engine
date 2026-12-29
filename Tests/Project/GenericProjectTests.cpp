@@ -159,6 +159,11 @@ static void ValidateDocuments() {
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["center"] = {0, 1}; }, "accepted a malformed DDGI center");
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["size"] = {10, 0, 4}; }, "accepted a zero DDGI volume");
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["adaptLargeScenes"] = 1; }, "accepted numeric large-scene adaptation");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["restirDi"] = 1; }, "accepted numeric ReSTIR DI switch");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["restirCandidates"] = 0; }, "accepted zero ReSTIR candidates");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["restirHistory"] = 33; }, "accepted excessive ReSTIR history");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["restirNeighbors"] = 5; }, "accepted excessive ReSTIR neighbors");
+    bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["restirRadius"] = 0.5; }, "accepted undersized ReSTIR radius");
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["relocation"] = "false"; }, "accepted string DDGI relocation");
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["classification"] = 0; }, "accepted numeric DDGI classification");
     bad([](Json& j) { j[kSceneRenderSettings]["ddgi"]["multiBounce"] = 1; }, "accepted numeric DDGI multi-bounce");
@@ -333,6 +338,18 @@ static void ValidateDocuments() {
             "DDGI sky settings must preserve both endpoints");
     }
     const auto defaultGrid = SerializeRenderSettings(partialDdgi).at("ddgi");
+    Require(!partialDdgi.ddgi.restirDi && partialDdgi.ddgi.restirCandidates == 32 && partialDdgi.ddgi.restirHistory == 24 &&
+        partialDdgi.ddgi.restirNeighbors == 4 && partialDdgi.ddgi.restirRadius == 2.f && !defaultGrid.contains("restirDi") &&
+        !defaultGrid.contains("restirCandidates") && !defaultGrid.contains("restirHistory") &&
+        !defaultGrid.contains("restirNeighbors") && !defaultGrid.contains("restirRadius"), "Legacy scene acquired ReSTIR settings");
+    for (bool upper : {false, true}) {
+        const auto opts = DeserializeRenderSettings({{"ddgi", {{"restirDi", true}, {"restirCandidates", upper ? 32 : 1},
+            {"restirHistory", upper ? 32 : 0}, {"restirNeighbors", upper ? 4 : 0}, {"restirRadius", upper ? 8.f : 1.f}}}});
+        const auto& d = opts.ddgi;
+        Require(d.restirDi && d.restirCandidates == (upper ? 32 : 1) && d.restirHistory == (upper ? 32 : 0) &&
+            d.restirNeighbors == (upper ? 4 : 0) && d.restirRadius == (upper ? 8.f : 1.f) &&
+            DeserializeRenderSettings(SerializeRenderSettings(opts)).ddgi == d, "ReSTIR limits failed to round-trip");
+    }
     Require(partialDdgi.ddgi.schedule == DdgiSchedule::RoundRobin && !defaultGrid.contains("schedule") &&
         !defaultGrid.contains("localBudget") && !defaultGrid.contains("localRadius"),
         "Unmodified scenes must preserve cyclic scheduling and their original document shape");

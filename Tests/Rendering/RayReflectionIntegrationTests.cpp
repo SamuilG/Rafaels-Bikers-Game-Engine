@@ -779,11 +779,12 @@ static void CheckScene(RenderSystem& renderer, SceneManager& scene, UserState& s
 }
 
 // One comparison preset for every scene, including the live game replays.
-static bool guidedRtgi = false, cacheRtgi = false;
+static bool guidedRtgi = false, cacheRtgi = false, restirTest = false;
 #include "ReflectionQualityTests.inl"
 
 int main(int argc, char** argv) try {
     const auto args = apps::CommandLinePaths(argc, argv);
+    restirTest = args.back() == "restir";
     cacheRtgi = args.back() == "cache";
     guidedRtgi = cacheRtgi || args.back() == "guided";
     const auto output = fs::absolute(args.at(1));

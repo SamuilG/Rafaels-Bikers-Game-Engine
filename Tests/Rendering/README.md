@@ -41,6 +41,23 @@ Tests/Rendering/run-ray-reflection-integration-tests.ps1 -Phase114
 Tests/Rendering/run-ray-reflection-integration-tests.ps1 -RtgiCache
 ```
 
+Run the standalone DDGI static-emitter comparison after a Release build.
+
+```powershell
+Tests/Rendering/run-ray-reflection-integration-tests.ps1 -RestirDi -Scene all
+```
+
+The suite loads Sponza Main, PBR Studio, Color Room and both playable Bikers
+levels. It also captures a midnight view in Leeds and tests the SSGI fallback.
+One preset is enforced across scenes. Each fixed camera uses Legacy, ReSTIR,
+ReSTIR, Legacy in that order at 1280 × 720, with 72 warm-up and 40 timed frames
+per lane. Check `Intermediate/Diagnostics/restir-di/summary-all.csv` for GPU
+medians, P95 values and active emitter counts. Zero emitters skip the pass.
+The extra night sequence contains 25 GI-only images per mode. Compare poses
+`i` and `24-i` to measure repeatability while panning. The separate
+`run-ray-query-integration-tests.ps1` suite exercises two static emitters,
+occlusion, index changes and restoring legacy sampling.
+
 The cache suite writes paired still and ride timings under
 `Intermediate/Diagnostics/rtgi/cache`. Its `gi_ms` sums the probe update and
 RTGI passes on each frame, with TLAS timing listed separately. Inspect

@@ -2486,10 +2486,12 @@ namespace engine {
             const bool skyTakeover = probeSky || screenSky;
             const auto giLighting = (giEnabled || ddgiActive) && probes.unifiedLighting
                 ? mState->render.giLighting : GiLightingSettings{};
-            const bool changedGi = giLighting != mLastGiLighting || rtgiActive != mRtgiWasActive ||
+            const bool restirActive = ddgiActive && mState->capabilities.ddgi.restirActive;
+            const bool changedGi = restirActive != mRestirWasActive || giLighting != mLastGiLighting || rtgiActive != mRtgiWasActive ||
                 cacheActive != mCacheWasActive || (cacheActive && mDdgi.HistoryReset()) ||
                 (rtgiActive && mRtgi.ResetHistory()) ||
                 (screenActive && screenGi.unifiedLighting && screenGi.method != mLastScreenGiMethod);
+            mRestirWasActive = restirActive;
             mRtgiWasActive = rtgiActive;
             mCacheWasActive = cacheActive;
             mLastGiLighting = giLighting;
@@ -2784,6 +2786,11 @@ namespace engine {
                         configuration.Add(probes.localRadius);
                     }
                     configuration.Add(mState->capabilities.ddgi.emitterCount);
+                    configuration.Add(restirActive);
+                    if (restirActive) {
+                        configuration.Add(probes.restirCandidates); configuration.Add(probes.restirHistory);
+                        configuration.Add(probes.restirNeighbors); configuration.Add(probes.restirRadius);
+                    }
                     configuration.Add(nearGrid); configuration.Add(probes.nearScale);
                     configuration.Add(probes.nearBudget); configuration.Add(probes.fastResponse);
                     configuration.Add(probes.adaptiveUpdates); configuration.Add(probes.convergenceThreshold);
@@ -4692,6 +4699,7 @@ namespace engine {
         ReflectionSettings mLastReflections = kNoRayReflections;
         ContactShadowSettings mLastContactShadows;
         DdgiRenderer mDdgi;
+        bool mRestirWasActive{};
         bool mDdgiWasActive{}, mHadDeferredSky{}, mDdgiHadNearGrid{};
         std::uint32_t mDdgiView{}, mDdgiMarkerMode{};
         GiLightingSettings mLastGiLighting{};

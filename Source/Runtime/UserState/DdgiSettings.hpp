@@ -77,6 +77,12 @@ struct DdgiSettings {
     bool showProbes = false;
     bool showInactive = false;
     bool showLocalUpdates = false;
+    // Visible-surface sampling of static emitters in standalone DDGI.
+    bool restirDi = false;
+    int restirCandidates = 32;
+    int restirHistory = 24; // Frames; zero disables temporal reuse.
+    int restirNeighbors = 4; // Zero disables spatial reuse.
+    float restirRadius = 2.f; // Downsampled grid steps.
     // Set only on the resolved, per-frame copy of the settings.
     bool unifiedLighting = false;
     GiDebugView unifiedView = GiDebugView::Off;
@@ -100,6 +106,8 @@ struct DdgiStatus {
     bool active{};
     bool largeScene{};
     std::uint32_t emitterCount{};
+    bool restirActive{}, restirFallback{}, restirHistoryValid{};
+    std::uint64_t restirBytes{};
     std::array<float, 3> spacing{}, nearSpacing{};
     std::uint32_t probeCount{}, updated{}, valid{}, rayCount{};
     // Completed slot, including the last active frames retired during sleep.

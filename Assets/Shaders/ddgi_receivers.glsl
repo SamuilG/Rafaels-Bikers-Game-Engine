@@ -15,12 +15,7 @@ struct ReceiverRows {
     float outerRate;  // buffer rows per pixel outside the band
 };
 
-ReceiverRows receiverRows(float height, int stepSize) {
-    // Find the horizontal ray at the center column of the jittered camera.
-    // Anchoring the lattice here keeps it on the road as the camera pitches.
-    vec4 p = pc.inverseVP[3];
-    precise float vertical = p.y - grid.eye.y * p.w;
-    precise float dy = pc.inverseVP[1].y - grid.eye.y * pc.inverseVP[1].w;
+ReceiverRows receiverLattice(float height, int stepSize, float vertical, float dy) {
     if (abs(vertical) >= abs(dy))
         return ReceiverRows(float(stepSize / 2), 0.0, 0.0, 1.0 / float(stepSize));
 
@@ -35,6 +30,15 @@ ReceiverRows receiverRows(float height, int stepSize) {
     // A one-row disagreement could address unwritten entries in the wide rows.
     precise float pivot = roundEven((center + 0.5 - radius) * rate + radius - 0.5);
     return ReceiverRows(center, pivot, radius, rate);
+}
+
+ReceiverRows receiverRows(float height, int stepSize) {
+    // Find the horizontal ray at the center column of the jittered camera.
+    // Anchoring the lattice here keeps it on the road as the camera pitches.
+    vec4 p = pc.inverseVP[3];
+    precise float vertical = p.y - grid.eye.y * p.w;
+    precise float dy = pc.inverseVP[1].y - grid.eye.y * pc.inverseVP[1].w;
+    return receiverLattice(height, stepSize, vertical, dy);
 }
 
 float receiverPixelY(ReceiverRows rows, float index) {

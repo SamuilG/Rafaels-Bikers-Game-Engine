@@ -336,6 +336,13 @@ inline ResolvedGiLighting ResolveGiLighting(const RenderSettings& settings) {
     d.enabled = settings.ddgi.enabled && !settings.rtgi.enabled;
     d.skinnedOcclusion = settings.ddgi.skinnedOcclusion;
     d.skinnedBounce = settings.ddgi.skinnedBounce;
+    if (!settings.rtgi.enabled) {
+        d.restirDi = settings.ddgi.restirDi;
+        d.restirCandidates = settings.ddgi.restirCandidates;
+        d.restirHistory = settings.ddgi.restirHistory;
+        d.restirNeighbors = settings.ddgi.restirNeighbors;
+        d.restirRadius = settings.ddgi.restirRadius;
+    }
     s.enabled = settings.rtgi.enabled ? settings.rtgi.fallback : settings.ssgi.enabled;
     s.method = settings.ssgi.method;
     d.unifiedLighting = s.unifiedLighting = true;

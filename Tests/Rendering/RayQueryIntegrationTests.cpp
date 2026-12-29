@@ -586,6 +586,29 @@ void CheckStaticEmitters(RenderSystem& renderer, SceneManager& scene, UserState&
     // Integrate the green excess over the floor, independent of its screen row.
     lamps.get_mut<MaterialComponent>().instance = MakeMaterialInstance(page->model.materials[1]);
     lamps.modified<MaterialComponent>();
+    // Compare the same two receivers against the exhaustive estimator.
+    // Change a blocker without changing the selected emitters, then move
+    // both sources to exercise invalidation of packed light addresses.
+    gi.restirDi = true;
+    const auto resampled = capture("restir-both", 4);
+    Require(status.restirActive && status.restirHistoryValid && status.emitterCount == count &&
+        green(resampled,false) > .85*left && green(resampled,true) > .85*right &&
+        green(resampled,false) < 1.15*left && green(resampled,true) < 1.15*right,
+        "DI resampling lost a lamp or counted its emission twice");
+    auto shade = add(2, at(-2.f, 1.6f));
+    const auto shadowed = capture("restir-blocked", 4);
+    Require(green(shadowed,false) < .25*left && green(shadowed,true) > .85*right,
+        "DI reuse ignored the current shadow ray");
+    shade.destruct();
+    scene.set_local_transform(lamps, at(80, 2));
+    const auto diMoved = capture("restir-moved", 1);
+    Require(MeanDelta(diMoved, off) < .25, "Old DI samples survived a light-index rebuild");
+    scene.set_local_transform(lamps, at(0, 2));
+    gi.restirDi = false;
+    const auto diLegacy = capture("restir-returned");
+    Require(!status.restirActive && !status.restirBytes && MeanDelta(diLegacy, both) < .1,
+        "Returning to the ordinary light estimator retained DI state");
+    std::cout << "PASS ReSTIR two lamps, blocker, moved lights and legacy restore" << std::endl;
     const float focal = both.height * .5f / std::tan(glm::radians(renderer.RenderCameraState().cameraFov) * .5f);
     const auto greenSignal = [](const Image& image, int rx, int ry) {
         const int cx = int(image.width) / 2, cy = int(image.height) / 2;
@@ -1632,7 +1655,9 @@ int main(int argc, char** argv) try {
         // independently keep the TLAS alive with both off.
         state.render.reflections.mode = ReflectionMode::Ssr;
         state.render.contactShadows.mode = DirectionalShadowMode::Cascades;
-        // The authored scene can opt into DDGI. Capture a known SSGI baseline first.
+        // An authored RTGI override also keeps the TLAS alive and takes
+        // priority over DDGI. Start both comparison paths from SSGI.
+        state.render.rtgi.enabled = false;
         state.render.giLighting = {};
         state.render.giEnabled = true;
         state.render.ddgi = DdgiSettings{};

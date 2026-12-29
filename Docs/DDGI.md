@@ -99,8 +99,85 @@ term to avoid counting the same source twice.
 Moving objects, emission textures, meshes with triangle edges over 2 units,
 and meshes that require more than 512 groups per instance keep ordinary
 probe-hit sampling. Very small features in these materials can still be
-missed. Manual volumes, smaller scenes and scenes with large-scene adaptation
-disabled keep the original probe sampling for all sources.
+missed. With **Legacy** selected, manual volumes, smaller scenes and scenes
+with large-scene adaptation disabled keep probe sampling for all sources.
+
+### ReSTIR DI for static emitters
+
+Choose **GI & Sky → Global Illumination → DDGI** and find **DDGI Settings**.
+**Static emitter sampling** defaults to **Legacy**, including for older scenes.
+**ReSTIR DI** opts into the compact emitter index even on small or manual
+volumes. Both calibration modes support the switch. Check the emitter count
+and active status in **Probe Status**. No eligible emitters means no receiver
+dispatch or reservoir allocation. This setting only affects standalone DDGI.
+The RTGI world cache, dynamic light components and specular reflections
+have separate sampling paths.
+
+| Control | Initial value | Range | Effect |
+| --- | ---: | ---: | --- |
+| ReSTIR candidates | 32 | 1–32 | Maximum proposals from the local hash bucket per receiver. Smaller buckets are fully enumerated. |
+| ReSTIR history | 24 | 0–32 | Cap on reused candidate mass in frames and on color accumulation. Zero disables temporal reuse. |
+| ReSTIR neighbors | 4 | 0–4 | Spatial proposals per receiver. Zero disables spatial reuse. |
+| ReSTIR radius | 2 | 1–8 | Search radius in receiver lattice steps. Larger values increase the risk of light crossing edges. |
+
+The two compute dispatches follow the [ReSTIR reservoir resampling approach](https://research.nvidia.com/publication/2020-07_spatiotemporal-reservoir-resampling-real-time-ray-tracing-dynamic-direct).
+The first makes stratified proposals weighted by estimated luminance,
+rejects a fully blocked winner, and combines it with a reprojected sample.
+World position, plane distance and normal gate reuse. Color can interpolate
+across up to four compatible receivers. A light ID comes from one receiver.
+The second combines nearby reservoirs, rechecks visibility at the current
+surface and accumulates filtered irradiance. There are at most two visibility
+queries per valid receiver. Secondary probe hits keep the original light loop.
+
+This is a biased real-time estimate. Occlusion, finite history and the radiance
+clamp can change brightness around small lights. Motion can expose shimmer,
+and new blockers can take several frames to settle. Try shorter history for
+trails, a smaller radius for thin walls, and more candidates for noisy streets.
+For sparse lights, compare with **Legacy**, which can be faster and steadier.
+
+Camera cuts, resizing, changes to the light index or reuse settings, and a
+probe reset discard history. The two histories cost 96 bytes per receiver
+(5.27 MiB at 320 × 180). The 64 MiB limit applies to that allocation. Retiring
+allocations survive until their in-flight frames finish. Failure to allocate
+or load the optional pipeline uses the legacy sampler. Without ray queries
+the existing GI fallback policy applies.
+
+#### Five-level comparison
+
+The first Release comparison used an RTX 2060 SUPER at 1280 × 720.
+All scenes used Unified Balanced, 256 probes × 64 rays, both gains at 1,
+multi-bounce on, eye adaptation off, and the four initial values above.
+Each level retained its own exposure. Bikers ran the playable bike and
+follow camera for 140 frames before the fixed-pose comparisons. The night
+view changed the time to midnight and the camera in memory. Timings are GPU
+medians in milliseconds over 80 frames per mode after warm-up.
+
+| Scene | Indexed groups, Legacy → DI | Emitter pass, Legacy → DI | All DDGI, Legacy → DI |
+| --- | ---: | ---: | ---: |
+| Sponza Main | 0 → 0 | skipped | 0.671 → 0.671 |
+| Sponza PBR Studio | 0 → 68 | 0 → 0.070 | 0.565 → 0.757 |
+| Sponza Color Room | 0 → 0 | skipped | 0.556 → 0.557 |
+| Bikers Level 1 | 5 → 5 | 0.014 → 0.027 | 0.604 → 0.634 |
+| Leeds ride | 39,744 → 39,744 | 0.971 → 0.610 | 3.105 → 2.598 |
+| Leeds midnight | 39,744 → 39,744 | 1.709 → 0.375 | 3.795 → 2.239 |
+
+Leeds midnight full-frame median dropped from 11.375 to 9.775 ms and P95
+from 12.814 to 10.889 ms. PBR Studio includes the extra work of indexing
+lights that Legacy leaves to probe hits. The two skipped cases check for
+regressions without eligible lights. These results depend on camera and GPU.
+
+At midnight the mean absolute difference between the first two matched
+lit images was 0.163 luma units on a 0–255 scale. The brightest local
+difference in 16 × 16 tile means was 6.83 near the shop. In 12 still
+GI-only captures the largest adjacent tile change was 0.31 for ReSTIR DI
+and 0.04 for Legacy. The 12 matching poses during a return pan showed
+more residual variation with ReSTIR DI (mean absolute luma difference 0.449
+versus <0.001). The largest tile difference reached 24.54 at the screen
+edge as the lit facade entered view. Inspect moving edges and occlusion
+changes before enabling this mode for a level.
+
+See the [rendering tests](../Tests/Rendering/README.md) for the command,
+capture locations and timing protocol.
 
 ## Choosing the diffuse sky source
 
