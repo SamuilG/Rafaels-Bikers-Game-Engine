@@ -185,8 +185,47 @@ void CheckPanel(Language language) {
     edit("GI debug", 4);
     Require(r.giLighting.debugView == GiDebugView::Gains && r.giLighting.intensity < 1 &&
         r.giLighting.skyIntensity < 1, "Missing RTGI gain controls");
-    Require(!r.rtgi.Guided(), "An existing RTGI scene selected guidance by default");
+    const auto& rt = r.rtgi;
+    const auto standalone = r.ddgi;
+    const auto fallback = r.ssgi;
+    Require(!rt.Guided() && !rt.ddgiCache && !rt.cacheOnly && !ResolveRtgiCache(r).enabled,
+        "Classic RTGI enabled guidance or cache by default");
+    io.DisplaySize.x = 304;
+    edit("DDGI world cache");
+    Require(rt.ddgiCache && ResolveRtgiCache(r).enabled && !UsesDdgi(r), "Classic cache unavailable");
+    edit("Cache strength", -1, 1.f);
+    Require(rt.ddgiCache && rt.cacheStrength == 0.f && !ResolveRtgiCache(r).enabled,
+        "Zero strength did not suspend the cache");
+    edit("Cache strength", -1, 45.f);
+    edit("Probes per frame", -1, 106.f);
+    edit("Rays per probe", -1, 75.f);
+    edit("Cache feedback");
+    const auto cache = ResolveRtgiCache(r);
+    Require(cache.enabled && cache.intensity == rt.cacheStrength && rt.cacheStrength < authored.rtgi.cacheStrength &&
+        cache.feedback == rt.cacheFeedback && rt.cacheFeedback < authored.rtgi.cacheFeedback,
+        "Cache strength or feedback did not update");
+    Require(cache.probesPerFrame == rt.cacheProbesPerFrame && rt.cacheProbesPerFrame > authored.rtgi.cacheProbesPerFrame &&
+        cache.raysPerProbe == rt.cacheRaysPerProbe && rt.cacheRaysPerProbe > authored.rtgi.cacheRaysPerProbe,
+        "Cache budget did not follow the sliders");
+    Require(body->ContentSize.x <= body->InnerRect.GetWidth() + 1.f, "Classic cache overflowed narrow dock");
+    auto cached = rt;
+    edit("DDGI world cache");
+    Require(!rt.ddgiCache && !ResolveRtgiCache(r).enabled, "Cache stayed active after disabling");
+    edit("DDGI world cache");
+    Require(rt == cached && r.ddgi == standalone && r.ssgi == fallback, "Cache toggle lost settings or changed other GI");
     edit("RTGI technique", 1);
+    cached.technique = RtgiTechnique::VarianceGuided;
+    Require(rt == cached, "Switching to Guided changed cache settings");
+    edit("Show cache only");
+    Require(rt.Guided() && rt.cacheOnly && ResolveRtgiCache(r).enabled && !UsesDdgi(r), "Guided cache view unavailable");
+    edit("Preview EV", -1, 69.f);
+    Require(rt.cachePreviewEv > 0 && ResolveRtgiCache(r).intensity == rt.cacheStrength,
+        "Preview exposure changed the cache strength or did not respond");
+    Require(body->ContentSize.x <= body->InnerRect.GetWidth() + 1.f, "Guided cache overflowed narrow dock");
+    edit("Show cache only");
+    Require(!rt.cacheOnly, "Cache view stayed active");
+    io.DisplaySize.x = 360;
+    frame();
     edit("RTGI debug", 6);
     edit("Variance filter");
     edit("Emitter budget", 2);
@@ -197,7 +236,6 @@ void CheckPanel(Language language) {
     // The preceding combo's first row overlaps this slider. Click well
     // away from its selection to avoid opening numeric text input.
     edit("Noise threshold", -1, 106.f);
-    const auto& rt = r.rtgi;
     Require(rt.Guided() && rt.debug == RtgiDebug::Sampling && rt.UnitlessView(), "Guided work view unavailable");
     Require(rt.varianceStrength < 1.f, "Variance filter slider");
     Require(rt.emitterRate == 3 && rt.emitterCandidates < 4, "Emitter budget and candidates");
@@ -220,7 +258,9 @@ void CheckPanel(Language language) {
     reset.enabled = true;
     reset.fallback = false;
     reset.technique = RtgiTechnique::VarianceGuided;
-    Require(r.rtgi == reset && r.giLighting.intensity < 1, "Tracing reset overwrote other settings");
+    Require(rt == reset && !ResolveRtgiCache(r).enabled && r.giLighting.intensity < 1,
+        "Tracing reset left cache overrides or changed GI gains");
+    Require(r.ddgi == standalone && r.ssgi == fallback, "Guided cache or tracing reset changed DDGI or SSGI");
     edit("Reset GI gains");
     Require(r.giLighting.intensity == 1 && r.giLighting.skyIntensity == 1 &&
         r.giLighting.quality == GiQuality::Low && r.giLighting.mode == GiLightingMode::Legacy,

@@ -12,6 +12,11 @@ namespace {
 constexpr auto kImage = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 constexpr auto kStorage = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
 constexpr auto kWorld = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+constexpr auto kUniform = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+constexpr VkDescriptorSetLayoutBinding probeBindings[]{
+    {3, kStorage, 1, VK_SHADER_STAGE_FRAGMENT_BIT},
+    {6, kUniform, 1, VK_SHADER_STAGE_FRAGMENT_BIT},
+    {17, kStorage, 1, VK_SHADER_STAGE_FRAGMENT_BIT}};
 constexpr std::array types{kImage, kImage, kImage, kStorage, kStorage, kStorage, kWorld};
 void Check(VkResult result, const char* name) {
     if (result != VK_SUCCESS) throw lut::Error("RTGI {} failed ({})", name, int(result));
@@ -37,21 +42,22 @@ struct Materials {
     bool emitterFallback{};
 };
 struct Slot {
-    VkDescriptorSet set{};
+    VkDescriptorSet set{}, cacheSet{};
     std::shared_ptr<const Materials> retained;
 };
 }
 
 struct RtgiTrace::Impl {
-    lut::DescriptorSetLayout setLayout, historyLayout;
-    lut::PipelineLayout layout;
-    lut::Pipeline pipeline, guided;
+    lut::DescriptorSetLayout setLayout, historyLayout, probeLayout;
+    lut::PipelineLayout layout, cacheLayout;
+    lut::Pipeline pipeline, guided, cached, cachedGuided;
+    std::string cacheFailure;
     lut::Sampler sampler;
     lut::DescriptorPool pool;
     std::vector<Slot> slots;
     std::shared_ptr<const Materials> materials;
     VkDeviceSize limit{};
-    bool reset{};
+    bool reset{}, supportsCache{};
     Dispatch dispatch{};
 
     Impl(const lut::VulkanWindow& window, VkDescriptorSetLayout sceneLayout, uint32_t count) : slots(count) {
@@ -59,6 +65,11 @@ struct RtgiTrace::Impl {
         VkPhysicalDeviceProperties props{};
         vkGetPhysicalDeviceProperties(window.physicalDevice, &props);
         limit = props.limits.maxStorageBufferRange;
+        // Three material/mesh buffers plus two atlas buffers in the trace,
+        // six storage buffers in the DDGI compute layout. Check before
+        // creating either optional layout, even on four-SSBO devices.
+        supportsCache = props.limits.maxPerStageDescriptorStorageBuffers >= 6 &&
+            props.limits.maxDescriptorSetStorageBuffers >= 6;
         std::array<VkDescriptorSetLayoutBinding, types.size()> bindings{};
         for (uint32_t i = 0; i < types.size(); ++i)
             bindings[i] = {i, types[i], 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
@@ -88,10 +99,10 @@ struct RtgiTrace::Impl {
         VkSampler s{};
         Check(vkCreateSampler(device, &si, nullptr, &s), "sampler");
         sampler = lut::Sampler(device, s);
-        const VkDescriptorPoolSize sizes[]{{kImage, 3 * count}, {kStorage, 3 * count}, {kWorld, count}};
+        const VkDescriptorPoolSize sizes[]{{kImage, 3 * count}, {kStorage, 5 * count}, {kWorld, count}, {kUniform, count}};
         VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        pi.maxSets = count;
-        pi.poolSizeCount = 3;
+        pi.maxSets = 2 * count;
+        pi.poolSizeCount = uint32_t(std::size(sizes));
         pi.pPoolSizes = sizes;
         VkDescriptorPool p{};
         Check(vkCreateDescriptorPool(device, &pi, nullptr, &p), "descriptor pool");
@@ -135,7 +146,10 @@ RtgiTrace::RtgiTrace() = default;
 RtgiTrace::~RtgiTrace() = default;
 void RtgiTrace::Invalidate() {
     mFailure.clear();
-    if (mImpl) mImpl->materials.reset();
+    if (mImpl) {
+        mImpl->materials.reset();
+        mImpl->cacheFailure.clear();
+    }
 }
 void RtgiTrace::Shutdown() {
     mFailure.clear();
@@ -180,7 +194,10 @@ bool RtgiTrace::Prepare(const lut::VulkanWindow& window, const lut::Allocator& a
         if (settings.Guided() && !rt.guided.handle)
             rt.guided = CreateFullscreenEffectPipeline(window, rt.layout.handle, "Assets/Shaders/spirv/rtgi_guided.frag.spv",
                 VK_FORMAT_R16G16B16A16_SFLOAT);
-        const auto& last = rt.dispatch.settings;
+        auto last = rt.dispatch.settings;
+        last.cachePreviewEv = settings.cachePreviewEv; // Display-only changes preserve accumulated light.
+        if (last.ddgiCache != settings.ddgiCache || last.technique != settings.technique)
+            rt.cacheFailure.clear();
         const bool rebuild = !rt.materials || rays.layoutChanged || rays.materialsChanged ||
             (last.UsesSkins() && last.skinnedBounce) != surfaces ||
             (last.Guided() && last.sampleEmitters) != emitters ||
@@ -233,5 +250,70 @@ bool RtgiTrace::Prepare(const lut::VulkanWindow& window, const lut::Allocator& a
         mFailure = status.message = ex.what();
         return false;
     }
+}
+
+bool RtgiTrace::PrepareCache(const lut::VulkanWindow& window, VkDescriptorSetLayout sceneLayout, size_t slot,
+    DdgiRenderer::Inputs& inputs, DdgiStatus& status) {
+    auto& rt = *mImpl;
+    if (!rt.cacheFailure.empty()) {
+        status.message = rt.cacheFailure;
+        return false;
+    }
+    try {
+        if (!rt.supportsCache) throw lut::Error("RTGI cache requires six storage buffers");
+        if (!rt.cacheLayout.handle) {
+            VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+            info.bindingCount = uint32_t(std::size(probeBindings));
+            info.pBindings = probeBindings;
+            VkDescriptorSetLayout ds{};
+            Check(vkCreateDescriptorSetLayout(window.device, &info, nullptr, &ds), "cache descriptors");
+            rt.probeLayout = lut::DescriptorSetLayout(window.device, ds);
+            const VkDescriptorSetLayout sets[]{sceneLayout, rt.setLayout.handle, rt.historyLayout.handle, ds};
+            const VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 128};
+            VkPipelineLayoutCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+            ci.setLayoutCount = uint32_t(std::size(sets));
+            ci.pSetLayouts = sets;
+            ci.pushConstantRangeCount = 1;
+            ci.pPushConstantRanges = &push;
+            VkPipelineLayout layout{};
+            Check(vkCreatePipelineLayout(window.device, &ci, nullptr, &layout), "cache layout");
+            rt.cacheLayout = lut::PipelineLayout(window.device, layout);
+        }
+        const bool guided = rt.dispatch.settings.Guided();
+        auto& pipeline = guided ? rt.cachedGuided : rt.cached;
+        if (!pipeline.handle)
+            pipeline = CreateFullscreenEffectPipeline(window, rt.cacheLayout.handle,
+                guided ? "Assets/Shaders/spirv/rtgi_guided_cache.frag.spv" : "Assets/Shaders/spirv/rtgi_trace_cache.frag.spv",
+                VK_FORMAT_R16G16B16A16_SFLOAT);
+        auto& frame = rt.slots.at(slot);
+        if (!frame.cacheSet)
+            frame.cacheSet = lut::alloc_desc_set(window, rt.pool.handle, rt.probeLayout.handle);
+        inputs.hitMaterials = frame.retained->entries.buffer;
+        inputs.hitTexels = frame.retained->texels->buffer;
+        return true;
+    } catch (const std::exception& ex) {
+        rt.cacheFailure = status.message = ex.what();
+        return false;
+    }
+}
+
+void RtgiTrace::BindCache(VkDevice device, size_t slot, const DdgiRenderer& ddgi) {
+    auto& rt = *mImpl;
+    auto& dispatch = rt.dispatch;
+    const auto buffers = ddgi.ReflectionProbes();
+    dispatch.cacheSet = rt.slots.at(slot).cacheSet;
+    // While the cache fades in, old samples contain only the first
+    // bounce. Shorten their tail, then restore the normal noise filter.
+    // Advance with real sweeps, independently of TAA and camera resets.
+    const float progress = ddgi.FixedSweepProgress();
+    const float ramp = glm::smoothstep(1.f, 1.2f, progress) * (1.f - glm::smoothstep(2.f, 3.f, progress));
+    dispatch.cacheHistoryLimit = 1.f - .18f * ramp * glm::smoothstep(0.f, .4f, dispatch.settings.cacheStrength);
+    std::array<VkWriteDescriptorSet, std::size(probeBindings)> writes{};
+    for (size_t i = 0; i < writes.size(); ++i)
+        writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dispatch.cacheSet, probeBindings[i].binding,
+            0, 1, probeBindings[i].descriptorType, nullptr, &buffers[i], nullptr};
+    vkUpdateDescriptorSets(device, uint32_t(writes.size()), writes.data(), 0, nullptr);
+    dispatch.layout = rt.cacheLayout.handle;
+    dispatch.pipeline = dispatch.settings.Guided() ? rt.cachedGuided.handle : rt.cached.handle;
 }
 } // namespace engine

@@ -3,6 +3,9 @@
 #include <cmath>
 #include <fstream>
 #include <string>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace engine {
     // =======================================================
@@ -431,6 +434,11 @@ namespace engine {
     }
 
     bool InputSystem::IsWindowFocused() const {
+#ifdef _WIN32
+        // GLFW checks the active window of this thread. Two processes can
+        // both pass that test during launch, but only one owns real input.
+        if (GetForegroundWindow()!=GetActiveWindow()) return false;
+#endif
         return mWindow && glfwGetWindowAttrib(mWindow, GLFW_FOCUSED) == GLFW_TRUE;
     }
 

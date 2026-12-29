@@ -251,12 +251,16 @@ namespace engine {
         // than once per primitive of a large imported model.
         std::unordered_map<const ModelAsset*, std::shared_ptr<const ModelAsset>> removedAssets;
         std::unordered_map<SkeletonInstance*, std::optional<RiderIKComponent>> orphaned;
+        std::unordered_map<uint32_t, std::vector<StaticMeshEdit>> removals;
         const std::function<void(flecs::entity)> destroy = [&](flecs::entity current) {
             if (!current.is_valid() || !current.is_alive()) return;
             std::vector<flecs::entity> children;
             current.children([&](flecs::entity child) { children.push_back(child); });
             for (auto child : children) destroy(child);
-            if (m_physics_system && m_physics_system->get_system() && current.has<PhysicsBody>()) {
+            if (m_physics_system && current.has<PhysicsBody>() &&
+                m_physics_system->is_static_block(current.get<PhysicsBody>().bodyID)) {
+                removals[current.get<PhysicsBody>().bodyID].push_back({current.id(), std::nullopt});
+            } else if (m_physics_system && m_physics_system->get_system() && current.has<PhysicsBody>()) {
                 auto& bodies = m_physics_system->get_body_interface();
                 const JPH::BodyID id(current.get<PhysicsBody>().bodyID);
                 JPH::BodyLockRead lock(m_physics_system->get_system()->GetBodyLockInterface(), id);
@@ -279,6 +283,7 @@ namespace engine {
             current.destruct();
         };
         destroy(entity);
+        for (const auto& [body, edits] : removals) m_physics_system->edit_static_block(body, edits);
         if (!orphaned.empty()) {
             std::unordered_map<SkeletonInstance*, flecs::entity> survivors;
             m_world->each([&](flecs::entity part, const SkinComponent& skin) {
@@ -307,6 +312,22 @@ namespace engine {
         return LoadStaticParts(model, baseMeshIdx, baseMatIdx, layer, BodyCreation::Immediate);
     }
 
+    void SceneManager::AttachStaticColliders(std::span<const StaticMeshInstance> parts) {
+        if (!m_physics_system || parts.empty()) return;
+        if (parts.size() >= PhysicsSystem::staticBlockThreshold) {
+            const auto bodies = m_physics_system->create_static_mesh_blocks(parts);
+            for (size_t i = 0; i < parts.size(); ++i)
+                m_world->entity(parts[i].entity).set<PhysicsBody>({bodies[i].GetIndexAndSequenceNumber()});
+            return;
+        }
+        for (const auto& part : parts) {
+            auto entity = m_world->entity(part.entity);
+            const auto id = m_physics_system->create_static_mesh_body(*part.mesh, part.world);
+            if (id.IsInvalid()) throw std::runtime_error("Could not reconstruct static physics for " + std::string(entity.path().c_str()));
+            entity.set<PhysicsBody>({id.GetIndexAndSequenceNumber()});
+        }
+    }
+
     flecs::entity SceneManager::LoadStaticParts(const EngineModel& model, uint32_t baseMeshIdx, uint32_t baseMatIdx,
         RenderLayer layer, BodyCreation bodies) {
         std::print("Loading static model with {} instances\n", model.scenes.size());
@@ -315,6 +336,10 @@ namespace engine {
         const bool track = layer == RenderLayer::Default && mLoadingAsset && !mLoadingAsset->hlod.roots.empty();
         std::vector<uint64_t> parts;
         if (track) parts.reserve(model.scenes.size());
+        const bool group = bodies == BodyCreation::Immediate && m_physics_system &&
+                           model.scenes.size() >= PhysicsSystem::staticBlockThreshold;
+        std::vector<StaticMeshInstance> colliders;
+        if (group) colliders.reserve(model.scenes.size());
 
         for (const auto& instance : model.scenes) {
             auto e = CreateModelPart(*m_world, instance.name, "StaticObject", mStaticEntityCounter)
@@ -331,7 +356,9 @@ namespace engine {
             RecordModelPart(e);
             if (track) parts.push_back(e.id());
 
-            if (bodies == BodyCreation::Immediate && m_physics_system) {
+            if (group) {
+                colliders.push_back({e.id(), &model.meshes[instance.meshIndex], instance.transform});
+            } else if (bodies == BodyCreation::Immediate && m_physics_system) {
                 JPH::BodyID bodyID = m_physics_system->create_static_mesh_body(model.meshes[instance.meshIndex], instance.transform);
                 if (!bodyID.IsInvalid()) {
                     e.set<PhysicsBody>({ bodyID.GetIndexAndSequenceNumber() });
@@ -342,6 +369,7 @@ namespace engine {
                 firstEntity = e;
             }
         }
+        if (group) AttachStaticColliders(colliders);
         if (track) mHlod.Add(mLoadingAsset, mLoadingImport->transform, std::move(parts));
         // Rebalance once after inserting the static meshes, before editor raycasts.
         if (bodies == BodyCreation::Immediate && m_physics_system && model.scenes.size() > 1)
@@ -538,7 +566,9 @@ namespace engine {
     {
         if (!m_physics_system) return flecs::entity::null();
 
-        uint32_t hitBodyID = m_physics_system->cast_ray(origin, direction, max_distance);
+        uint64_t owner = 0;
+        uint32_t hitBodyID = m_physics_system->cast_ray(origin, direction, max_distance, &owner);
+        if (owner) return m_world->is_alive(owner) ? m_world->entity(owner) : flecs::entity::null();
 
         if (hitBodyID == JPH::BodyID::cInvalidBodyID) {
             return flecs::entity::null();
@@ -1284,36 +1314,26 @@ namespace engine {
                         if (bikeBodyID != JPH::BodyID::cInvalidBodyID) {
                             const glm::vec3 bikePos = cameraState.OcclusionTarget(mState->player.State().position, mState->player.State().bikeScale);
 
-                            std::vector<uint32_t> ignoredIDs;
-                            ignoredIDs.push_back(bikeBodyID);
+                            // A single ray may cross multiple pieces of one static block.
+                            // Resolve them directly instead of fading every member of the body.
+                            const auto hits = m_physics_system->cast_ray_all_except(cameraPos, bikePos, bikeBodyID);
+                            std::unordered_set<uint32_t> standalone;
                             const auto openCutout = [](flecs::entity e) {
                                 if (!e.has<OpacityComponent>()) e.set<OpacityComponent>({1.0f, 0.0f});
                                 else e.get_mut<OpacityComponent>().targetFade = 0.0f;
                             };
-
                             m_world->defer_begin();
-                            while (true) {
-                                uint32_t hitBodyID = m_physics_system->cast_ray_ignore_multiple(cameraPos, bikePos, ignoredIDs);
-
-                                if (hitBodyID == JPH::BodyID::cInvalidBodyID) {
-                                    break;
-                                }
-
-                                // std::print("[X-Ray] Hit blocking object ID: {}\n", hitBodyID);
-
+                            for (const auto& hit : hits) {
+                                if (!hit.entity) standalone.insert(hit.bodyID);
+                                else if (m_world->is_alive(hit.entity)) openCutout(m_world->entity(hit.entity));
+                            }
+                            if (!standalone.empty()) {
                                 m_world->query<const PhysicsBody>().each([&](flecs::entity e, const PhysicsBody& pb) {
-                                    if (pb.bodyID == hitBodyID) {
-                                        openCutout(e);
-                                    }
-                                    });
-
+                                    if (standalone.contains(pb.bodyID)) openCutout(e);
+                                });
                                 m_world->query<const CompoundParent>().each([&](flecs::entity e, const CompoundParent& cp) {
-                                    if (cp.bodyID == hitBodyID) {
-                                        openCutout(e);
-                                    }
-                                    });
-
-                                ignoredIDs.push_back(hitBodyID);
+                                    if (standalone.contains(cp.bodyID)) openCutout(e);
+                                });
                             }
                             m_world->defer_end();
                         }

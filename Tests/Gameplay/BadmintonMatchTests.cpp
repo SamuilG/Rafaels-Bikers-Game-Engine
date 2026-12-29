@@ -386,6 +386,107 @@ static void testDirectionalDash() {
     }
 }
 
+static void testHeldForwardChase() {
+    const Controls press{.direction={0,1},.dash=true,.dashHeld=true};
+    const Controls hold{.dashHeld=true};
+    // Early starts leave room for the racket. Late starts have to brake
+    // mid-run. Both must match the preview even across the dash/run seam.
+    for (bool keepW:{false,true}) for (int digit:{1,3,4}) for (int delay:{0,29,50}) {
+        Match m(manualFixture(),true);
+        m.hud.assisted=keepW;
+        m.hud.showTrajectory=false;
+        const Guard guard=digit==3 ? Guard::Left : Guard::Right;
+        m.hud.guard=guard;
+        feedBall(m,digit);
+        runTicks(m,delay);
+        auto& p=m.players[0];
+        const auto start=p.pos, goal=m.hud.landing;
+        Controls held=hold;
+        if (keepW) held.direction=press.direction;
+        m.stepFrame(press);
+        bool ran=false, clicked=false;
+        float distance=glm::distance(start,goal);
+        for (int n=1;n<=130 && p.dash.chase!=Chase::Planted;++n) {
+            assert(p.dash.chase==Chase::Running && !m.hud.highStance && !p.dash.chain);
+            assert(glm::distance(p.pos,goal)<=distance+.00001f);
+            distance=glm::distance(p.pos,goal);
+            if (!p.dash.active() && p.motion==Motion::Move && p.energy<.92f) ran=true;
+            const auto cue=m.hud.beats[int(guard)];
+            if (!clicked && cue.ready) {
+                auto strike=m;
+                Controls click=held;
+                click.swing=Swing{guard,digit==3};
+                strike.stepFrame(click);
+                for (int i=0;i<30 && !strike.contact;++i) strike.stepFrame(held);
+                assert(strike.contact && strike.hud.peakHit && strike.hud.receiver==1);
+                assert(glm::distance(cue.point,strike.contact->cork)<.001f);
+                assert(strike.players[0].dash.chase==Chase::Off);
+                clicked=true;
+            }
+            m.stepFrame(held);
+        }
+        assert(clicked && p.dash.chase==Chase::Planted && m.hud.inRange==guard);
+        assert(p.velocity==glm::vec3{} && !p.dash.active() && !m.contact);
+        if (digit==1) assert(glm::distance(start,p.pos)<1.2f);
+        // The late assisted start is already about 75 cm closer to
+        // the net. One shortened stride covers that drop.
+        else if (m.hud.assisted && delay==50) assert(!ran && glm::distance(start,p.pos)<1.65f);
+        else assert(ran && glm::distance(start,p.pos)>1.65f);
+        const auto stop=p.pos;
+        auto late=m;
+        auto click=held;
+        click.swing=Swing{guard,false};
+        late.stepFrame(click);
+        for (int i=0;i<30 && !late.contact;++i) late.stepFrame(held);
+        assert(late.contact && late.hud.receiver==1);
+        runTicks(m,7,held);
+        assert(p.pos==stop && p.velocity==glm::vec3{} && !p.striking());
+        auto manual=m;
+        manual.stepFrame({.direction={1,0}});
+        assert(manual.players[0].dash.chase==Chase::Off && manual.players[0].pos.x>stop.x);
+        for (int i=0;i<90 && m.hud.phase==Phase::Rally;++i) m.stepFrame(held);
+        assert(m.hud.phase==Phase::Practice && p.dash.chase==Chase::Off);
+    }
+    // A preselected keyboard shot needs its authored contact point
+    // rather than the edge of a mouse reach zone.
+    for (int digit:{1,3,4}) {
+        Match queued(manualFixture(),true);
+        queued.hud.guard=digit==3 ? Guard::Left : Guard::Right;
+        feedBall(queued,digit);
+        auto first=press;
+        first.stroke=Shot::Clear;
+        queued.stepFrame(first);
+        for (int i=0;i<150 && !queued.hud.receiver;++i) queued.stepFrame(hold);
+        assert(queued.hud.receiver==1 && queued.contacts==2 && queued.lastShot==Shot::Clear);
+    }
+    // Releasing Shift keeps the original one-step lunge, including for
+    // short serves. Re-holding the level alone cannot restart the chase.
+    for (int digit:{1,4}) {
+        Match m(manualFixture(),true);
+        m.hud.guard=Guard::Right;
+        feedBall(m,digit);
+        m.stepFrame(press);
+        const auto end=m.players[0].dash.end;
+        runTicks(m,54);
+        runTicks(m,4,hold);
+        assert(m.players[0].pos==end && m.players[0].dash.chase==Chase::Off);
+    }
+    Match m(manualFixture(),true);
+    m.hud.guard=Guard::Left;
+    feedBall(m,3);
+    m.stepFrame(press);
+    runTicks(m,60,hold);
+    assert(m.players[0].dash.chase==Chase::Running && glm::length(m.players[0].velocity)>1.f);
+    auto focus=m;
+    focus.stepFrame({.dashHeld=true,.toggleFocus=true});
+    assert(focus.hud.focused && focus.players[0].dash.chase==Chase::Off);
+    m.stepFrame({});
+    assert(m.players[0].dash.chase==Chase::Off && m.players[0].velocity==glm::vec3{});
+    feedBall(m,7);
+    m.stepFrame(press);
+    assert(m.players[0].dash.active() && m.players[0].dash.chase==Chase::Off);
+}
+
 static void testGuidedDashAndHeldRetreat() {
     const Controls shift{.dashHeld=true};
     const Controls retreat{.direction={0,-1},.dash=true,.dashHeld=true};
@@ -2996,6 +3097,7 @@ int main() {
     testDash();
     testDirectionalDash();
     testGuidedDashAndHeldRetreat();
+    testHeldForwardChase();
     testRecoveryAndEnergy();
     testImmediateSwings();
     testMouseAttacks();

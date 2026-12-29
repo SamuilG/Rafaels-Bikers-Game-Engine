@@ -19,6 +19,9 @@
 
 
 #include <memory>
+#include <optional>
+#include <span>
+#include <unordered_map>
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <vector> 
@@ -43,6 +46,20 @@ namespace Layers
 
 namespace engine {
     class EventSystem;
+
+    struct StaticMeshInstance {
+        uint64_t entity;
+        const EngineMesh* mesh;
+        glm::mat4 world;
+    };
+    struct StaticMeshEdit {
+        uint64_t entity;
+        std::optional<glm::mat4> world; // Empty removes just this part.
+    };
+    struct PhysicsRayHit {
+        uint32_t bodyID;
+        uint64_t entity; // Resolved for spatially grouped static meshes.
+    };
 
     class PhysicsSystem final : public System {
     public:
@@ -69,6 +86,14 @@ namespace engine {
         // Create a static triangle mesh body from EngineMesh vertices and indices
         JPH::BodyID create_static_mesh_body(const EngineMesh& mesh, const glm::mat4& transform);
 
+        // IDs are returned in input order. A block may own many source entities.
+        static constexpr size_t staticBlockThreshold = 1024;
+        std::vector<JPH::BodyID> create_static_mesh_blocks(std::span<const StaticMeshInstance> instances);
+        bool is_static_block(uint32_t id) const { return mStaticBlocks.contains(id); }
+        void edit_static_block(uint32_t id, std::span<const StaticMeshEdit> edits);
+        bool get_static_part_shape(uint32_t id, uint64_t entity, JPH::TransformedShape& result) const;
+        std::vector<PhysicsRayHit> cast_ray_all_except(const glm::vec3& start, const glm::vec3& end, uint32_t ignoreID);
+
         // Create a dynamic convex hull body from EngineMesh vertices
         JPH::BodyID create_dynamic_convex_body(const EngineMesh& mesh, const glm::mat4& transform, float mass = 1.0f);
 
@@ -80,7 +105,7 @@ namespace engine {
         //=============================UI System Interactions=============================
         // cast_ray
         // Raycast from origin in direction, return first hit BodyID射线检测，返回第一个被击中的物理 BodyID
-        uint32_t cast_ray(const glm::vec3& origin, const glm::vec3& direction, float max_distance = 1000.0f);
+        uint32_t cast_ray(const glm::vec3& origin, const glm::vec3& direction, float max_distance = 1000.0f, uint64_t* entity = nullptr);
         bool cast_ray_hit_point(const glm::vec3& origin, const glm::vec3& direction, float max_distance, glm::vec3& outHitPoint, uint32_t* outBodyID = nullptr);
 
         uint32_t cast_ray_ignore(const glm::vec3& start, const glm::vec3& end, uint32_t ignoreBodyIDRaw);
@@ -114,6 +139,21 @@ namespace engine {
 
 
         bool mOwnsJoltRegistration = false;
+        struct StaticPart {
+            uint64_t entity;
+            JPH::ShapeRefC shape;
+            JPH::Vec3 position;
+            JPH::Quat rotation;
+        };
+        struct StaticBlock {
+            std::vector<StaticPart> parts;
+            JPH::ShapeRefC shape;
+            JPH::Vec3 origin;
+            JPH::Quat rotation;
+            bool build();
+        };
+        std::unordered_map<uint32_t, StaticBlock> mStaticBlocks;
+        uint64_t static_part_owner(uint32_t id, JPH::SubShapeID subShape) const;
         std::unique_ptr<JPH::TempAllocatorImpl> m_tempAllocator;
         std::unique_ptr<JPH::JobSystemThreadPool> m_jobSystem;
         std::unique_ptr<JPH::PhysicsSystem> m_physicsSystem;

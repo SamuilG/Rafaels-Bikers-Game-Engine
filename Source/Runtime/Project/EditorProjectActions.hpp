@@ -38,6 +38,12 @@ struct EditorRecentProject {
     std::string error;
 };
 
+struct LocalPlayStatus {
+    enum Step { Idle, Starting, Connected, Stopping };
+    Step step = Idle;
+    std::string error;
+};
+
 // The editor submits host actions; it never destroys/reloads an Application
 // from inside a render frame. Empty callback results mean success.
 struct EditorProjectActions {
@@ -64,6 +70,10 @@ struct EditorProjectActions {
     std::function<std::string()> setStartupScene;
     std::function<void()> closeProject;
     std::function<std::string()> runProject;
+    // Optional standalone multiplayer test, owned by the editor host.
+    std::function<std::string()> startLocalPlay;
+    std::function<void()> stopLocalPlay;
+    std::function<LocalPlayStatus()> pollLocalPlay;
     std::string packageDirectory;
     std::function<void(const GamePackageRequest&)> packageGame;
     std::function<const GamePackageStatus&()> packageStatus;

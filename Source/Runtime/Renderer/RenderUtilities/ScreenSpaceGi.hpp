@@ -1,6 +1,7 @@
 #pragma once
 #include "setup.hpp"
 #include "../../UserState/RenderSettings.hpp"
+#include <glm/vec2.hpp>
 #include <array>
 #include <span>
 
@@ -9,6 +10,7 @@ class FrameGraph;
 class TemporalAntiAliasing;
 class SsrDepthHierarchy;
 class RtgiTrace;
+class DdgiRenderer;
 
 class ScreenSpaceGi {
 public:
@@ -42,12 +44,15 @@ private:
     };
     void Draw(VkCommandBuffer, VkPipeline, VkDescriptorSet, VkExtent2D, std::span<const ImageAndView>,
         const void* parameters, VkDescriptorSet sceneSet = VK_NULL_HANDLE, VkPipelineLayout traceLayout = VK_NULL_HANDLE,
-        VkDescriptorSet feedback = VK_NULL_HANDLE) const;
+        VkDescriptorSet feedback = VK_NULL_HANDLE, VkDescriptorSet cache = VK_NULL_HANDLE) const;
 
     Inputs mInputs{};
     VkExtent2D mExtent{}, mTraceExtent{};
     labut2::ImageWithView mSource;
-    labut2::ImageWithView mRaw, mFiltered;
+    // SSGI uses separate raw/filtered targets. RTGI alternates the same
+    // pair so the previous spatial estimate survives until the final axis.
+    std::array<labut2::ImageWithView, 2> mRadiance;
+    glm::vec2 mLastProjectionOffset{};
     std::array<History, 2> mHistory;
     std::array<Cascade, RadianceCascadeSettings::kMaxCascadeCount> mCascades;
     int mCascadeCount{}, mProbeSpacing{}, mBaseDirections{};
@@ -69,5 +74,6 @@ struct ScreenSpaceGiFrame {
     bool historyValid;
     VkDescriptorSet sceneSet;
     const RtgiTrace* trace{};
+    DdgiRenderer* cache{}; // Probe updates only. This frame owns HDR composition.
 };
 }

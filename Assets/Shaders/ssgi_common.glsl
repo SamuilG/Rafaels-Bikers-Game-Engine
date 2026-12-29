@@ -41,6 +41,35 @@ float rtgiError(vec3 moments, float visibility) {
 bool rtgiNative() { return (ssgi.flags & 0x60000000u) == 0x60000000u; }
 bool usesSlices() { return (ssgi.flags & ssgiVisibilitySlices) != 0u; }
 int sampleCount() { return int((ssgi.flags >> 8u) & 0xffu); }
+
+// Some render targets truncate on write. A small one-sided error compounds
+// over a long history, especially on dim walls. Explicitly round the bounded,
+// nonnegative signal and its moments to the nearest representable half.
+vec4 rtgiHistoryFP16(vec4 v) {
+    uvec4 bits = floatBitsToUint(v);
+    uvec4 rounded = (bits + 4095u + ((bits >> 13u) & 1u)) & 0xffffe000u;
+    // The spacing below the smallest normal half is constant (2^-24).
+    vec4 subnormal = roundEven(v * 16777216.0) * (1.0 / 16777216.0);
+    return mix(subnormal, uintBitsToFloat(rounded), greaterThanEqual(v, vec4(1.0 / 16384.0)));
+}
+
+// A very bright sample with no comparable neighbour is unreliable when a
+// receiver has just appeared. Bound only the excess over the local estimate.
+// Once history contributes enough samples the entire Monte Carlo tail passes.
+float rtgiIsolatedHit(float peak, float total) {
+    return smoothstep(0.60, 0.96, peak / (total + 0.001)) * smoothstep(0.03, 0.17, peak);
+}
+
+float rtgiImpulseScale(float isolation, float current, float previous, float history) {
+    float strength = smoothstep(0.0, 0.6, ssgi.viewAxes[1].w);
+    if (rtgiGuided()) strength *= ssgi.viewAxes[1].x;
+    // At 1 spp, pass at most 36% of an isolated excess into the new
+    // estimate. History or multiple independent samples relax this bound.
+    float share = min(1.0, 0.36 * sqrt(float(sampleCount())) / max(0.001, 1.0 - history));
+    float excess = max(0.0, 1.0 - (0.01 + 2.0 * previous) / max(current, 0.0001));
+    return 1.0 - strength * isolation * excess * (1.0 - share);
+}
+
 bool adaptiveSampling() { return (ssgi.flags & ssgiAdaptiveSteps) != 0u; }
 int rcDebugView() { return usesRc() ? int((ssgi.flags >> 24) & 127u) : 0; }
 int rcSpacing(int level) { return ((ssgi.flags & 64u) != 0u ? 8 : 4) << level; }
@@ -91,6 +120,13 @@ float guideWeight(vec4 center, vec4 neighbor) {
     float depthLimit = max(0.035, center.w * 0.04);
     return (1.0 - smoothstep(0.0, depthLimit, difference)) *
         smoothstep(0.75, 0.98, dot(center.xyz, neighbor.xyz));
+}
+
+// Both the initial temporal gather and the final RTGI filter must reject
+// the same surfaces. Otherwise the second blend can reintroduce a disocclusion.
+bool acceptsGiHistory(vec4 old, vec3 normal, float depth) {
+    return old.w > 0.0 && dot(normal, old.xyz) >= (usesRtgi() ? 0.76 : 0.85) &&
+        abs(depth - old.w) <= max(0.035, depth * 0.025);
 }
 
 bool reprojectGuide(sampler2D historyGuide, ivec2 pixel, vec4 guide, vec4 motion,

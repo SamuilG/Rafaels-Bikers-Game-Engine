@@ -1,5 +1,13 @@
 # Project descriptor regressions
 
+## Local multiplayer windows on Windows
+
+Run `Tests/Project/run-local-play-tests.ps1` to exercise the named startup
+channel without a GPU. Add `-WithGames` after building Release x64 Demo to
+launch the real Badminton host and guest. The test checks duplicate prevention,
+connection and shutdown, then reuses the launcher for Racket Clash. It opens
+two game windows at a time and closes only its own test processes.
+
 ## Sponza sample portability
 
 `Tests/Project/run-sponza-project-tests.ps1` can be invoked from any working

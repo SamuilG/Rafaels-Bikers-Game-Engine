@@ -639,6 +639,7 @@ struct Pipelines {
     std::vector<Frame> frames;
 
     Pipelines(const lut::VulkanWindow& window, const lut::Allocator& allocator, std::size_t frameCount);
+    void EnsureComposite(const lut::VulkanWindow&);
     void Bind(VkDevice, const Frame&, const RayQueryScene::Inputs&, const DdgiRenderer::Inputs&) const;
 };
 
@@ -683,12 +684,6 @@ Pipelines::Pipelines(const lut::VulkanWindow& window, const lut::Allocator& allo
     trace = Compute(device, rawLayout, "Assets/Shaders/spirv/ddgi_trace.comp.spv");
     integrate = Compute(device, rawLayout, "Assets/Shaders/spirv/ddgi_integrate.comp.spv");
     filter = Compute(device, rawLayout, "Assets/Shaders/spirv/ddgi_filter.comp.spv");
-    emitters = Compute(device, rawLayout, "Assets/Shaders/spirv/ddgi_emitters.comp.spv");
-    composite = CreateFullscreenEffectPipeline(window, rawLayout, "Assets/Shaders/spirv/ddgi_composite.frag.spv",
-        VK_FORMAT_R16G16B16A16_SFLOAT);
-    markers = CreateFullscreenEffectPipeline(window, rawLayout, "Assets/Shaders/spirv/ddgi_probes.frag.spv",
-        VK_FORMAT_R16G16B16A16_SFLOAT, 7, 1, VK_FORMAT_UNDEFINED, nullptr, VK_FORMAT_UNDEFINED,
-        "Assets/Shaders/spirv/ddgi_probes.vert.spv");
 
     VkSamplerCreateInfo samplerInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     samplerInfo.addressModeU = samplerInfo.addressModeV = samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
@@ -715,6 +710,20 @@ Pipelines::Pipelines(const lut::VulkanWindow& window, const lut::Allocator& allo
     }
 }
 
+// An RTGI-only session has no screen emitter pass, full-screen DDGI
+// composite or probe markers. Defer their creation until DDGI owns the view.
+void Pipelines::EnsureComposite(const lut::VulkanWindow& window) {
+    if (!emitters.handle)
+        emitters = Compute(window.device, layout.handle, "Assets/Shaders/spirv/ddgi_emitters.comp.spv");
+    if (!composite.handle)
+        composite = CreateFullscreenEffectPipeline(window, layout.handle, "Assets/Shaders/spirv/ddgi_composite.frag.spv",
+            VK_FORMAT_R16G16B16A16_SFLOAT);
+    if (!markers.handle)
+        markers = CreateFullscreenEffectPipeline(window, layout.handle, "Assets/Shaders/spirv/ddgi_probes.frag.spv",
+            VK_FORMAT_R16G16B16A16_SFLOAT, 7, 1, VK_FORMAT_UNDEFINED, nullptr, VK_FORMAT_UNDEFINED,
+            "Assets/Shaders/spirv/ddgi_probes.vert.spv");
+}
+
 void Pipelines::Bind(VkDevice device, const Frame& frame, const RayQueryScene::Inputs& rays,
     const DdgiRenderer::Inputs& inputs) const {
     VkWriteDescriptorSetAccelerationStructureKHR top{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
@@ -731,8 +740,10 @@ void Pipelines::Bind(VkDevice device, const Frame& frame, const RayQueryScene::I
     writes[0].pNext = &top;
     const VkDescriptorBufferInfo buffers[]{
         {rays.meshes, 0, VK_WHOLE_SIZE}, {frame.volume->rays.buffer, 0, VK_WHOLE_SIZE},
-        {frame.volume->probes.buffer, 0, VK_WHOLE_SIZE}, {frame.materials->entries.gpu.buffer, 0, VK_WHOLE_SIZE},
-        {frame.materials->texels->buffer, 0, VK_WHOLE_SIZE}, {frame.parameters.buffer, 0, sizeof(Parameters)}
+        {frame.volume->probes.buffer, 0, VK_WHOLE_SIZE},
+        {inputs.CacheOnly() ? inputs.hitMaterials : frame.materials->entries.gpu.buffer, 0, VK_WHOLE_SIZE},
+        {inputs.CacheOnly() ? inputs.hitTexels : frame.materials->texels->buffer, 0, VK_WHOLE_SIZE},
+        {frame.parameters.buffer, 0, sizeof(Parameters)}
     };
     for (std::size_t i = 0; i < std::size(buffers); ++i) {
         writes[i+1].descriptorType = i == 5 ? kUniform : kStorage;
@@ -766,6 +777,7 @@ struct DdgiRenderer::Impl {
     MaterialEntries spare;
     std::shared_ptr<Volume> volume;
     std::string failure;
+    DdgiSettings failedSettings{};
     Inputs inputs{};
     VkExtent2D extent{};
     Composite composite{};
@@ -828,7 +840,14 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
     }
     if (!mImpl) mImpl = std::make_unique<Impl>();
     auto& state = *mImpl;
-    if (!state.failure.empty() && resetSequence == state.resetSequence) {
+    const bool cache = inputs.CacheOnly();
+    const bool changeOwner = cache != state.inputs.CacheOnly();
+    // A reduced cache budget can fit after an allocation failure. Keep
+    // latching failures while the requested resource sizes are unchanged.
+    const bool retryCache = cache && (settings.probesPerFrame != state.failedSettings.probesPerFrame ||
+        settings.raysPerProbe != state.failedSettings.raysPerProbe ||
+        settings.skyContribution != state.failedSettings.skyContribution);
+    if (!state.failure.empty() && !retryCache && !changeOwner && resetSequence == state.resetSequence) {
         status.message = state.failure;
         return false;
     }
@@ -836,6 +855,7 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         state.failure.clear();
         if (!state.pipelines) state.pipelines = std::make_unique<Pipelines>(window, allocator, frameCount);
         auto& pipelines = *state.pipelines;
+        if (!cache) pipelines.EnsureComposite(window);
         auto& frame = pipelines.frames.at(slot);
         // Fit, placement revisions, scrolling and emitter positions only
         // follow the rigid prefix. A shadow ray needs no surface data.
@@ -846,7 +866,7 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
 
         // A moving prop at an extremity must not drag the entire cache with it.
         // Refit on scene activation, grid edits or an explicit history reset.
-        const bool refit = !state.volume || !settings.autoBounds || !state.autoBounds ||
+        const bool refit = changeOwner || !state.volume || !settings.autoBounds || !state.autoBounds ||
             state.adaptLargeScenes != settings.adaptLargeScenes ||
             state.resetSequence != resetSequence || (state.volume->grid.counts !=
                 glm::uvec3(settings.counts[0], settings.counts[1], settings.counts[2]));
@@ -854,9 +874,13 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         status.largeScene = grid.large;
         // Dynamic props can move every frame. Only an edited static emitter
         // changes the world-space light index without changing a material.
-        const bool materialChange = !state.materials || rays.materialsChanged || rays.rigidCutoutsChanged ||
-            state.materials->sampleEmitters != grid.large || (grid.large && MovedDdgiEmitter(rays.moved, model));
-        if (materialChange || hits.materialsChanged || state.materials->entries.records.size() != hits.batches.size()) {
+        const bool materialChange = rays.materialsChanged || rays.rigidCutoutsChanged || changeOwner ||
+            (!cache && (!state.materials || state.materials->sampleEmitters != grid.large ||
+                (grid.large && MovedDdgiEmitter(rays.moved, model))));
+        if (cache) {
+            state.materials.reset();
+            state.spare = {};
+        } else if (materialChange || hits.materialsChanged || state.materials->entries.records.size() != hits.batches.size()) {
             auto data = BuildDdgiMaterials(hits.batches, geometry, model, textures, grid.large,
                 state.materials ? state.materials->cache.get() : nullptr, rays.cutouts != 0);
             // Fall back to ordinary ray hits if the optional index alone
@@ -879,7 +903,7 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
             materials->sampleEmitters = grid.large;
             state.materials = std::move(materials);
         }
-        status.emitterCount = state.materials->emitterCount;
+        status.emitterCount = cache ? 0 : state.materials->emitterCount;
         status.spacing = {grid.spacing.x, grid.spacing.y, grid.spacing.z};
         settings.nearField = settings.nearField || grid.large;
         const std::uint32_t layerCount = grid.counts.x * grid.counts.y * grid.counts.z;
@@ -955,7 +979,7 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
             settings.relocation ? 1.f : 0.f, settings.classification ? 1.f : 0.f};
         // Changing modes starts a clean comparison. Dragging either slider must
         // leave the scheduler moving through the entire grid, even at low budgets.
-        state.clear = allocate || volume.grid != grid || resetSequence != state.resetSequence ||
+        state.clear = changeOwner || allocate || volume.grid != grid || resetSequence != state.resetSequence ||
             state.unifiedLighting != settings.unifiedLighting ||
             state.feedback.z != feedback.z || state.feedback.w != feedback.w ||
             (state.feedback.x > 0.f) != (feedback.x > 0.f);
@@ -1224,6 +1248,8 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         params.ring.w = frame.measured ? 1 : 0;
         // This material model bit is independent of the temporal change flags.
         if (settings.unifiedLighting) params.revision.y |= 32u;
+        // RTGI retains hit emission. Its index is a sampling proposal only.
+        if (cache) params.revision.y |= 64u;
         Check(vmaCopyMemoryToAllocation(allocator.allocator, &params, frame.parameters.allocation, 0, sizeof(params)),
             "frame upload");
         frame.volume = state.volume;
@@ -1233,18 +1259,26 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         status.probeCount = count;
         status.updated = state.updateCount;
         status.valid = volume.valid + status.nearValid;
-        status.bytes = volume.rayBytes + volume.probeBytes + volume.placementBytes + state.materials->bytes +
+        status.bytes = volume.rayBytes + volume.probeBytes + volume.placementBytes + (cache ? 0 : state.materials->bytes) +
             state.spare.records.size() * sizeof(DdgiMaterial) +
             frameCount * (sizeof(Parameters) + sizeof(Readback));
         return true;
     } catch (const std::exception& error) {
         Invalidate();
         state.resetSequence = resetSequence;
+        state.inputs = inputs;
+        state.failedSettings = settings;
         state.failure = status.message = error.what();
         return false;
     }
 }
 
+bool DdgiRenderer::HistoryReset() const { return mImpl->clear; }
+float DdgiRenderer::FixedSweepProgress() const {
+    const auto& v = *mImpl->volume;
+    const auto size = v.grid.counts;
+    return float(v.sweep) + float(v.cursor) / float(size.x * size.y * size.z);
+}
 bool DdgiRenderer::IndirectOnly() const { return mImpl->composite.flags.x != 0; }
 
 std::array<VkDescriptorBufferInfo, 3> DdgiRenderer::ReflectionProbes() const {

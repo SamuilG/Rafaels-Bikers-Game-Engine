@@ -2,6 +2,7 @@
 #include <vector>
 #include <memory>
 #include <chrono>
+#include <functional>
 #include <string_view>
 #include "System.h"
 #include "ApplicationOptions.hpp"
@@ -27,7 +28,8 @@ namespace engine {
         void ShowMainWindow();
 
         ~Application();
-        void Run();
+        // Optional per-window cap, evaluated before input. Zero means uncapped.
+        void Run(const std::function<unsigned(bool focused)>& frameRateLimit = {});
 
         template<typename T, typename... Args>
         T* AddSystem(Args&&... args) {

@@ -162,6 +162,86 @@ namespace {
         std::puts("PASS camera switching cannot revive the player or disable riding permission");
     }
 
+    void TestIndependentGameplayCameras() {
+        PlayerState player;
+        CameraController camera;
+        Require(camera.ApplySettings(CameraSettings{}, glm::mat4(1), player), "load a Follow scene");
+        camera.InitializeGameplayCameras(player);
+        Require(camera.State().mode == CameraMode::Follow, "gameplay starts on the player camera");
+        const auto follow = camera.State();
+        Require(camera.ToggleGameplayCamera() && camera.State().mode == CameraMode::Free &&
+            camera.FreeFlightOwnsDriveInput(), "toggle gives Free the view and movement input");
+        const auto start = camera.State();
+        Require(glm::length(start.camera2world[3] - follow.camera2world[3]) > 0.001f,
+            "Free starts away from the player camera");
+
+        CameraInput flight;
+        flight.localMove = {0, 0, -6};
+        flight.lookDelta = {0.4f, 0.2f};
+        flight.fovDelta = -12;
+        flight.distanceDelta = 3;
+        const glm::vec3 travel(8, 1, -3);
+        player.position += travel;
+        camera.Update(kDt, flight, player);
+        const auto parked = camera.State();
+        Near(glm::length(parked.camera2world[3] - start.camera2world[3]), 6 * kDt, 0.0001f,
+            "Free moves only by its own input");
+        Require(glm::length(parked.camera2world[2] - start.camera2world[2]) > 0.001f &&
+            parked.cameraFov < start.cameraFov, "Free turns and zooms");
+        const auto chase = camera.PlayerCameraState();
+        Require(chase.mode == CameraMode::Follow, "player camera remains in Follow during flight");
+        SameMatrix(chase.camera2world, glm::translate(glm::mat4(1), travel) * follow.camera2world,
+            "background Follow tracks only the rider, ignoring flight controls");
+        Near(chase.cameraFov, follow.cameraFov, 0.0001f, "Free zoom leaves Follow unchanged");
+
+        Require(camera.ToggleGameplayCamera() && camera.State().mode == CameraMode::Follow,
+            "toggle returns to the player");
+        SameMatrix(camera.State().camera2world, chase.camera2world, "Follow resumes at the updated pose");
+        camera.SetOrbit(0.7f, 0.3f, 12, true);
+        camera.SetFov(42);
+        camera.Update(kDt, {}, player);
+        const auto adjusted = camera.State();
+        camera.InitializeGameplayCameras(player);
+        const auto* scanner = camera.FreeCameraState();
+        Require(scanner && scanner->mode == CameraMode::Free, "scanner remains available in Follow");
+        SameMatrix(scanner->camera2world, parked.camera2world, "scan frustum stays with the parked camera");
+        Near(scanner->cameraFov, parked.cameraFov, 0.0001f, "scan frustum uses the free lens");
+        Require(camera.ToggleGameplayCamera() && camera.State().mode == CameraMode::Free, "resume Free");
+        SameMatrix(camera.PlayerCameraState().camera2world, adjusted.camera2world, "retain adjusted Follow");
+        SameMatrix(camera.State().camera2world, parked.camera2world, "retain Free position and direction");
+        Near(camera.State().cameraFov, parked.cameraFov, 0.0001f, "retain Free lens");
+        Near(camera.State().targetFov, parked.targetFov, 0.0001f, "retain Free zoom target");
+
+        auto portal = PortalRequest();
+        portal.teleportImmediately = true;
+        Require(camera.BeginPortal(portal), "the rider can teleport during flight");
+        SameMatrix(camera.State().camera2world, parked.camera2world, "portal moves only the player camera");
+        Require(camera.BeginCinematic() && !camera.ToggleGameplayCamera(), "cinematic retains priority");
+        camera.EndCinematic();
+        SameMatrix(camera.State().camera2world, parked.camera2world, "cinematic restores free camera");
+        camera.ResetFollow();
+        Require(camera.ToggleGameplayCamera(), "resume flight after respawn");
+        SameMatrix(camera.State().camera2world, parked.camera2world, "respawn only resets the follow camera");
+
+        camera.ResetForNewRun();
+        Require(camera.State().mode == CameraMode::Follow && !camera.FreeFlightOwnsDriveInput() && !camera.FreeCameraState(),
+            "new run releases flight controls");
+        CameraSettings scene;
+        scene.mode = CameraMode::Free;
+        scene.automaticFov = false;
+        scene.fov = 63;
+        const auto authored = glm::translate(glm::mat4(1), glm::vec3(31, 7, -9));
+        Require(camera.ApplySettings(scene, authored, player), "load a Free scene after reset");
+        camera.InitializeGameplayCameras(player);
+        Require(camera.FreeFlightOwnsDriveInput() && camera.PlayerCameraState().mode == CameraMode::Follow,
+            "authored Free opens on the scanner with a separate player camera");
+        Require(camera.ToggleGameplayCamera(), "visit Follow");
+        Require(camera.ToggleGameplayCamera() && camera.State().mode == CameraMode::Free, "visit scene Free");
+        SameMatrix(camera.State().camera2world, authored, "new scene replaces the previous Free pose");
+        Near(camera.State().cameraFov, scene.fov, 0.0001f, "new scene supplies the Free lens");
+        std::puts("PASS independent gameplay cameras preserve flight and track the rider across toggles");
+    }
+
     void TestExtremeSpeedAcrossCameraModes() {
         PlayerController player;
         CameraController camera;
@@ -768,6 +848,7 @@ int main() {
     TestPlayerLifeCycle();
     TestPlayerEffectsAndMotion();
     TestCameraCannotControlPlayerLife();
+    TestIndependentGameplayCameras();
     TestExtremeSpeedAcrossCameraModes();
     TestManualLensAndOrbit();
     TestAutomaticFollowLensAfterFree();

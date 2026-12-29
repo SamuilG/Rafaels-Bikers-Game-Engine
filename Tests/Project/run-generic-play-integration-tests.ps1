@@ -1,6 +1,6 @@
-param([switch] $MultiSceneOnly, [switch] $BikersLevel2Only)
+param([switch] $MultiSceneOnly, [switch] $BikersLevel2Only, [switch] $StaticCollisionOnly)
 $ErrorActionPreference = 'Stop'
-if ($MultiSceneOnly -and $BikersLevel2Only) { throw 'Choose either -MultiSceneOnly or -BikersLevel2Only.' }
+if (@($MultiSceneOnly, $BikersLevel2Only, $StaticCollisionOnly).Where({ $_ }).Count -gt 1) { throw 'Choose one test mode.' }
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/generic-play-integration'
 $projectFile = Join-Path $repoRoot 'Intermediate/Projects/Editor.vcxproj'
@@ -61,16 +61,18 @@ $stderr = Join-Path $outputDirectory 'errors.txt'
 $testArguments = '"' + $outputDirectory + '"'
 if ($MultiSceneOnly) { $testArguments += ' --multi-scene' }
 if ($BikersLevel2Only) { $testArguments += ' --bikers-level2' }
+if ($StaticCollisionOnly) { $testArguments += ' --static-collision' }
 $process = Start-Process -FilePath $executable -ArgumentList $testArguments `
     -WorkingDirectory $repoRoot -WindowStyle Hidden -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
 # Retain the native process handle before it exits. Windows PowerShell 5 can
 # otherwise return a null ExitCode for a short-lived Start-Process -PassThru.
 $null = $process.Handle
-# Seven separate Vulkan application lifetimes, including the level selection
-# checks for the editor and standalone game, can exceed three minutes.
-if (-not $process.WaitForExit(360000)) {
+# Leeds loads a 1.8 GB asset into both the editor and standalone application.
+# Allow for cold caches and contention with a local build on the same device.
+$timeoutSeconds = if ($BikersLevel2Only) { 1200 } else { 360 }
+if (-not $process.WaitForExit($timeoutSeconds * 1000)) {
     Stop-Process -Id $process.Id -ErrorAction SilentlyContinue
-    throw 'The hidden integration process exceeded 360 seconds; see its diagnostics.'
+    throw "The hidden integration process exceeded $timeoutSeconds seconds; see its diagnostics."
 }
 $process.WaitForExit()
 Get-Content -LiteralPath $stdout -Tail 30

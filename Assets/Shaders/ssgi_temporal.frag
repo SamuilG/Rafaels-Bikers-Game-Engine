@@ -20,7 +20,6 @@ float sampleHistory(ivec2 pixel, vec4 motion, vec4 surface, out vec4 signal, out
 
     vec2 grid = ssgiHalfGrid(p);
     vec2 f = fract(grid);
-    float tolerance = max(0.035, motion.z * 0.025);
     vec4 sum = vec4(0.0);
     trust = 0.0;
     float support = 0.0;
@@ -30,8 +29,7 @@ float sampleHistory(ivec2 pixel, vec4 motion, vec4 surface, out vec4 signal, out
         if (w <= 0.0) continue;
         ivec2 tap = ivec2(grid) + ivec2(x, y);
         vec4 old = texelFetch(historyGuide, tap, 0);
-        if (old.w <= 0.0 || dot(surface.xyz, old.xyz) < (usesRtgi() ? 0.76 : 0.85) ||
-            abs(motion.z - old.w) > tolerance) continue;
+        if (!acceptsGiHistory(old, surface.xyz, motion.z)) continue;
         vec4 stored = texelFetch(history, tap, 0);
         sum += historyLight(stored) * w;
         trust += historyTrust(stored.a) * w;
@@ -45,8 +43,9 @@ float sampleHistory(ivec2 pixel, vec4 motion, vec4 surface, out vec4 signal, out
 // Gather unmodulated irradiance and blocked solid angle before they enter
 // history. A freshly exposed pixel no longer has to trust one binary sky
 // sample, and reprojection cannot accumulate a raw firefly for many frames.
-vec4 gatherRtgi(ivec2 pixel, ivec2 size, vec4 center, vec4 current) {
+vec4 gatherRtgi(ivec2 pixel, ivec2 size, vec4 center, vec4 current, out float isolation) {
     vec4 sum = current;
+    float peak = rtgiLuma(current.rgb);
     float total = 1.0;
     const ivec2 offsets[4] = ivec2[4](ivec2(1,0), ivec2(-1,0), ivec2(0,1), ivec2(0,-1));
     for (int i = 0; i < 4; ++i) {
@@ -55,9 +54,12 @@ vec4 gatherRtgi(ivec2 pixel, ivec2 size, vec4 center, vec4 current) {
         vec4 other = surfaceGuide(ssgiFullPixel(tap));
         float depth = 1.0 - smoothstep(0.01, 0.04, abs(center.w - other.w) / max(center.w, 0.5));
         float w = depth * smoothstep(0.50, 0.92, dot(center.xyz, other.xyz));
-        sum += texelFetch(rawIndirect, tap, 0) * w;
+        vec4 value = texelFetch(rawIndirect, tap, 0) * w;
+        peak = max(peak, rtgiLuma(value.rgb));
+        sum += value;
         total += w;
     }
+    isolation = rtgiIsolatedHit(peak, rtgiLuma(sum.rgb));
     return sum / total;
 }
 
@@ -67,10 +69,36 @@ void main() {
     ivec2 size = textureSize(rawIndirect, 0);
     guide = surfaceGuide(pixel);
     vec4 current = texelFetch(rawIndirect, halfPixel, 0);
-    if (usesRtgi() && guide.w > 0.0)
-        current = gatherRtgi(halfPixel, size, guide, current);
     resolved = current;
-    if (usesRtgi()) resolved.a += 2.0; // A disoccluded receiver starts at age one.
+    if (usesRtgi()) {
+        if (guide.w <= 0.0) return;
+        float isolation;
+        current = gatherRtgi(halfPixel, size, guide, current, isolation);
+        vec4 old = vec4(0);
+        float age = 0.0, confidence = 0.0;
+        float weight = ssgi.viewAxes[1].w;
+        if ((ssgi.flags & ssgiHistoryValid) != 0u && weight > 0.0) {
+            vec4 velocity = texelFetch(motionVectors, pixel, 0);
+            vec4 signal;
+            float trust;
+            confidence = sampleHistory(pixel, velocity, guide, signal, trust);
+            if (confidence > 0.0) {
+                // A single ray cannot clamp a converged estimate of sky visibility.
+                old = signal;
+                age = round(trust);
+                if (age < 12.0) weight = min(weight, age / (age + 1.0));
+                float moving = smoothstep(4.0, 625.0, motionPixelsSquared(velocity));
+                weight = min(weight, 1.0 - moving * 0.10);
+            }
+        }
+        weight *= confidence;
+        current.rgb *= rtgiImpulseScale(isolation, rtgiLuma(current.rgb), rtgiLuma(old.rgb), weight);
+        resolved = mix(current, old, weight);
+        // Restart a newly visible receiver at age one, including after a cut.
+        float nextAge = 1.0 + round(confidence * age);
+        if (nextAge < 12.0) resolved.a += 2.0 * nextAge;
+        return;
+    }
     if (rcDebugView() != 0) return;
     bool adaptive = adaptiveSampling();
     if (adaptive && !screenSky()) resolved.a = 0.0;
@@ -82,18 +110,6 @@ void main() {
     float previousTrust;
     float confidence = sampleHistory(pixel, motion, guide, previousSignal, previousTrust);
     if (confidence <= 0.0) return;
-    if (usesRtgi()) {
-        // A one-ray observation can only be fully open or fully blocked.
-        // Clipping the history to that range biases both sky and rare emitters.
-        float age = round(previousTrust);
-        float weight = ssgi.viewAxes[1].w;
-        if (age < 12.0) weight = min(weight, age / (age + 1.0));
-        float moving = smoothstep(4.0, 625.0, motionPixelsSquared(motion));
-        resolved = mix(current, previousSignal, min(weight, 1.0 - moving * 0.10) * confidence);
-        float nextAge = 1.0 + round(confidence * age);
-        if (nextAge < 12.0) resolved.a += 2.0 * nextAge;
-        return;
-    }
 
     vec4 low = current;
     vec4 high = current;

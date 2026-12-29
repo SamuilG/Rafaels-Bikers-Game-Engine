@@ -11,8 +11,28 @@
 namespace engine {
 class CameraController {
 public:
-    const CameraState& State() const { return mState; }
+    const CameraState& State() const { return ViewingFreeCamera() ? *mFreeCamera : mState; }
+    const CameraState& PlayerCameraState() const { return mState; }
+    const CameraState* FreeCameraState() const { return mFreeCamera ? &*mFreeCamera : nullptr; }
     void ResetForNewRun() { *this = CameraController{}; }
+    // Opt in after the level has applied its authored camera and spawned the rider.
+    // Both cameras live for the run. Only the selected one receives look/zoom input.
+    void InitializeGameplayCameras(const PlayerState& player) {
+        if (mFreeCamera || IsTakenOver()) return;
+        mFreeCamera = mState;
+        if (mState.mode == CameraMode::Free) {
+            // Keep the authored view on screen and build the chase camera behind it.
+            RequestFollow();
+            mState.cameraFov = mState.targetFov;
+            RefreshFollowPreview(player);
+            mFreeFlightOwnsDriveInput = true;
+        } else {
+            // A follow-only start gets a stationary vantage above the initial orbit.
+            mFreeCamera->mode = CameraMode::Free;
+            mFreeCamera->thirdPersonMode = false;
+            mFreeCamera->camera2world[3].y += 1.5f;
+        }
+    }
     bool ApplySettings(const CameraSettings& settings, const glm::mat4& freeTransform,
         const PlayerState& player) {
         if (IsTakenOver() || !settings.IsValid()) return false;
@@ -80,13 +100,18 @@ public:
     bool RequestFollow() { return RequestMode(CameraMode::Follow); }
     bool RequestFree() { return RequestMode(CameraMode::Free); }
     bool ToggleGameplayCamera() {
+        if (IsTakenOver()) return false;
+        if (mFreeCamera && mState.mode == CameraMode::Follow) {
+            mFreeFlightOwnsDriveInput = !mFreeFlightOwnsDriveInput;
+            return true;
+        }
         if (mState.mode == CameraMode::Free) return RequestFollow();
         if (!RequestFree()) return false;
         mFreeFlightOwnsDriveInput = true;
         return true;
     }
     bool FreeFlightOwnsDriveInput() const {
-        return mState.mode == CameraMode::Free && mFreeFlightOwnsDriveInput;
+        return mFreeFlightOwnsDriveInput && State().mode == CameraMode::Free;
     }
     void SetFollowTarget(const glm::vec3& target) { mState.followTargetPos = target; }
     void HoldAutoAlign() { mState.cameraIdleTimer = 0.0f; }
@@ -110,12 +135,17 @@ public:
     }
     void SetFov(float degrees) {
         if (mState.mode == CameraMode::Cinematic || !std::isfinite(degrees)) return;
-        mState.targetFov = std::clamp(degrees, 10.0f, 120.0f);
+        auto& camera = ViewingFreeCamera() ? *mFreeCamera : mState;
+        camera.targetFov = std::clamp(degrees, 10.0f, 120.0f);
         // Free-camera lens edits should not disable the follow camera's distance mapping.
-        if (mBaseMode == CameraMode::Follow) UseAutomaticFov(false);
+        if (!ViewingFreeCamera() && mBaseMode == CameraMode::Follow) UseAutomaticFov(false);
     }
     void UseAutomaticFov(bool enabled) {
         if (mState.mode == CameraMode::Cinematic) return;
+        if (ViewingFreeCamera()) {
+            mFreeCamera->automaticFov = enabled;
+            return;
+        }
         mState.automaticFov = enabled;
         if (enabled) mFollowManualFov.reset();
         else mFollowManualFov = mState.targetFov;
@@ -128,6 +158,7 @@ public:
     bool SetMoveSpeed(float speed) {
         if (IsTakenOver() || !std::isfinite(speed)) return false;
         mState.moveSpeed = std::clamp(speed, CameraState::kMinMoveSpeed, CameraState::kMaxMoveSpeed);
+        if (mFreeCamera) mFreeCamera->moveSpeed = mState.moveSpeed;
         return true;
     }
 
@@ -143,8 +174,8 @@ public:
         mState.occlusionTargetHeight = std::clamp(height, 0.0f, 3.0f);
     }
     bool SetFreeTransform(const glm::mat4& transform) {
-        if (mState.mode != CameraMode::Free) return false;
-        mState.camera2world = transform;
+        if (State().mode != CameraMode::Free) return false;
+        (ViewingFreeCamera() ? *mFreeCamera : mState).camera2world = transform;
         return true;
     }
     bool BeginCinematic() {
@@ -177,7 +208,7 @@ public:
         mBaseMode = mState.mode;
     }
     std::optional<glm::mat4> PortalExitBackfaceToSkip() const {
-        if (!mExitCrossing) return std::nullopt;
+        if (!mExitCrossing || ViewingFreeCamera()) return std::nullopt;
         return mExitCrossing->surface;
     }
     void CancelPortal() {
@@ -299,9 +330,16 @@ public:
         HoldAutoAlign();
         return true;
     }
-    void Update(float dt, const CameraInput& input, const PlayerState& player) {
+    void Update(float dt, const CameraInput& controls, const PlayerState& player) {
         if (mState.mode == CameraMode::Cinematic || !std::isfinite(dt) || dt <= 0.0f) return;
         const float aElapsedTime = std::min(dt, 0.05f);
+        if (ViewingFreeCamera()) {
+            UpdateFreePose(*mFreeCamera, controls, aElapsedTime);
+            if (controls.fovDelta != 0.0f) SetFov(mFreeCamera->targetFov + controls.fovDelta);
+            mFreeCamera->cameraFov += (mFreeCamera->targetFov - mFreeCamera->cameraFov) * (6.0f * aElapsedTime);
+        }
+        // Keep the rider's orbit, speed effects and portal traversal live off screen.
+        const CameraInput input = ViewingFreeCamera() ? CameraInput{} : controls;
         const float dx = input.lookDelta.x, dy = input.lookDelta.y;
         if (mState.thirdPersonMode) {
             glm::vec3 right(std::cos(mState.Yaw), 0.0f, -std::sin(mState.Yaw));
@@ -480,14 +518,7 @@ public:
 		cam = glm::inverse(view_matrix);
 	}
         else {
-            if (dx != 0.0f || dy != 0.0f) {
-                const glm::vec4 position = cam[3];
-                cam[3] = glm::vec4(0,0,0,1);
-                cam = glm::rotate(glm::mat4(1.0f), -dx, glm::vec3(0,1,0)) * cam;
-                cam[3] = position;
-                cam = glm::rotate(cam, -dy, glm::vec3(1,0,0));
-            }
-            if (input.allowFreeMovement) cam = cam * glm::translate(glm::mat4(1.0f), input.localMove * aElapsedTime);
+            UpdateFreePose(mState, input, aElapsedTime);
         }
         UpdateExitCrossing(dt);
         const float lensStep = 6.0f * aElapsedTime;
@@ -502,6 +533,20 @@ public:
         }
     }
 private:
+    bool ViewingFreeCamera() const {
+        return mFreeCamera && mFreeFlightOwnsDriveInput && mState.mode != CameraMode::Cinematic;
+    }
+    static void UpdateFreePose(CameraState& camera, const CameraInput& input, float dt) {
+        auto& cam = camera.camera2world;
+        if (input.lookDelta.x != 0.0f || input.lookDelta.y != 0.0f) {
+            const glm::vec4 position = cam[3];
+            cam[3] = glm::vec4(0,0,0,1);
+            cam = glm::rotate(glm::mat4(1.0f), -input.lookDelta.x, glm::vec3(0,1,0)) * cam;
+            cam[3] = position;
+            cam = glm::rotate(cam, -input.lookDelta.y, glm::vec3(1,0,0));
+        }
+        if (input.allowFreeMovement) cam = glm::translate(cam, input.localMove * dt);
+    }
     // Handoff can precede the eye crossing the exit plane by a few centimetres.
     // Only the newly entered surface may be hidden, and only on the way out.
     struct ExitCrossing {
@@ -591,6 +636,7 @@ private:
         return fallbackLength > 0.0001f ? fallback / std::sqrt(fallbackLength) : glm::vec3(0,0,1);
     }
     CameraState mState;
+    std::optional<CameraState> mFreeCamera;
     CameraState mCinematicReturn;
     std::optional<ExitCrossing> mExitCrossing;
     std::optional<float> mFollowManualFov;

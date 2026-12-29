@@ -2,10 +2,84 @@
 #extension GL_GOOGLE_include_directive : require
 #include "ssgi_common.glsl"
 
-layout(set = 0, binding = 3) uniform sampler2D rtgiMoments;
+// Binding 3 holds guided moments or the Classic temporal result. On the
+// vertical pass binding 1 (ssgiNormal) holds the previous normal and depth.
+layout(set = 0, binding = 3) uniform sampler2D rtgiStats;
+layout(set = 0, binding = 4) uniform sampler2D previousFiltered;
+layout(set = 0, binding = 5) uniform sampler2D motionVectors;
 layout(set = 0, binding = 6) uniform sampler2D temporalIndirect;
 layout(set = 0, binding = 7) uniform sampler2D geometryGuide;
 layout(location = 0) out vec4 filtered;
+
+// A rare emitter hit can survive the first temporal pass and then light
+// a whole filter footprint for one frame. Stabilize that estimate once,
+// after both axes. Keep visibility on its existing, independent history.
+vec3 stabilizeRtgi(ivec2 cell, vec3 normal, vec3 current, float variance, float taps) {
+    float base = ssgi.viewAxes[1].w;
+    if ((ssgi.flags & ssgiHistoryValid) == 0u || base <= 0.0 || rtgiDebug() >= 4u) return current;
+    // The primary resolver restarts a newly visible receiver at age one.
+    // Never reintroduce a rejected history, even on the static fast path.
+    vec4 stats = texelFetch(rtgiStats, cell, 0);
+    float age = rtgiGuided() ? stats.z : historyTrust(stats.a);
+    if (age <= 1.0) return current;
+    ivec2 pixel = ssgiFullPixel(cell);
+    vec4 motion = texelFetch(motionVectors, pixel, 0);
+    vec2 delta = motion.xy * vec2(ssgiSize());
+    // Remove projection jitter only for classifying receiver motion.
+    vec2 velocity = delta - ssgi.projection[1].xy;
+    float speed2 = dot(velocity, velocity);
+    if (!(motion.w >= 0.5 && motion.z > 0.0 && speed2 < 36.0)) return current;
+
+    vec3 previous = vec3(0);
+    float support = 0.0;
+    // Avoid repeated bilinear blur from projection jitter on a static
+    // surface. Edges and moving receivers still need per-tap validation.
+    if (speed2 < 0.005 && acceptsGiHistory(texelFetch(ssgiNormal, cell, 0), normal, motion.z)) {
+        previous = texelFetch(previousFiltered, cell, 0).rgb;
+        support = 1.0;
+    } else {
+        vec2 p = vec2(pixel) + delta;
+        if (any(lessThan(p, vec2(-0.5))) || any(greaterThanEqual(p, vec2(ssgiSize()) - 0.5))) return current;
+        vec2 grid = ssgiHalfGrid(p);
+        vec2 f = fract(grid);
+        for (int y = 0; y <= 1; ++y) for (int x = 0; x <= 1; ++x) {
+            vec2 bilinear = mix(1.0 - f, f, vec2(x, y));
+            float w = bilinear.x * bilinear.y;
+            if (w <= 0.0) continue;
+            ivec2 tap = ivec2(grid) + ivec2(x, y);
+            if (!acceptsGiHistory(texelFetch(ssgiNormal, tap, 0), normal, motion.z)) continue;
+            previous += w * texelFetch(previousFiltered, tap, 0).rgb;
+            support += w;
+        }
+        if (support < 0.0001) return current;
+        previous /= support;
+    }
+
+    // The dimmest receivers see bright emitters very infrequently. Let them
+    // converge longer at rest, then release the estimate quickly during motion.
+    float previousLuma = rtgiLuma(previous);
+    float dark = 1.0 - smoothstep(0.012, 0.15, previousLuma);
+    float quiet = min(0.98, mix(base, 1.0, 0.66 * smoothstep(0.3, 0.94, base) * dark));
+    float moving = min(base, 0.72) * (1.0 - smoothstep(1.0, 36.0, speed2));
+    float weight = mix(quiet, moving, smoothstep(0.01, 0.5, speed2));
+    weight *= smoothstep(0.0, 0.13, support);
+    if (rtgiGuided()) {
+        float heat = mod(abs(stats.w), 2.0);
+        weight *= ssgi.viewAxes[1].x * (1.0 - 0.7 * ssgi.viewAxes[1].z * smoothstep(0.01, 0.4, heat));
+    }
+    // Only a change shared by multiple scan lines should interrupt a
+    // settled receiver. A lone emitter hit has a large vertical variance.
+    float luma = rtgiLuma(current);
+    float variation = sqrt(variance) / max(luma, 0.0001);
+    float agreement = 1.0 - smoothstep(0.03, 0.13, variation);
+    float relativeChange = abs(luma - previousLuma) / (max(luma, previousLuma) + 0.001);
+    float change = smoothstep(0.03, 0.15, relativeChange);
+    weight *= 1.0 - 0.85 * change * agreement * smoothstep(1.0, 3.0, taps);
+
+    float frames = float(ssgi.frame);
+    weight = min(weight, frames / (frames + 1.0));
+    return rtgiHistoryFP16(vec4(mix(current, previous, weight), 0.0)).rgb;
+}
 
 // Follow each surface out from the center. A silhouette terminates a run
 // even if a sample farther along the axis happens to match the receiver.
@@ -13,13 +87,16 @@ vec4 filterRtgi(ivec2 pixel, ivec2 size, vec4 center) {
     bool horizontal = (ssgi.flags & 128u) != 0u;
     ivec2 axis = horizontal ? ivec2(1,0) : ivec2(0,1);
     vec4 sum = historyLight(texelFetch(temporalIndirect, pixel, 0));
+    // Track the variance between the horizontal estimates in the final axis.
+    float second = rtgiLuma(sum.rgb);
+    second *= second;
     float total = 1.0;
     const float kernel[9] = float[9](0.97, 0.88, 0.75, 0.60, 0.46, 0.32, 0.22, 0.13, 0.08);
     int radius = 7;
     float widen = 0.0;
     bool guided = rtgiGuided();
     if (guided) {
-        vec4 m = texelFetch(rtgiMoments, pixel, 0);
+        vec4 m = texelFetch(rtgiStats, pixel, 0);
         uint view = rtgiDebug();
         if (view == 4u) {
             float sigma = sqrt(rtgiVariance(m.xy));
@@ -56,11 +133,22 @@ vec4 filterRtgi(ivec2 pixel, ivec2 size, vec4 center) {
             float w = continuity * normal * kernel[i];
             // Fade in each additional tap to avoid a popping radius.
             if (guided) w *= (1.0 + widen * float(i*i) * 0.045) * clamp(7.0 + 2.0*widen - float(i), 0.0, 1.0);
-            sum += historyLight(texelFetch(temporalIndirect, tap, 0)) * w;
+            vec4 s = historyLight(texelFetch(temporalIndirect, tap, 0));
+            sum += s * w;
+            if (!horizontal) {
+                float lum = rtgiLuma(s.rgb);
+                second += w * lum * lum;
+            }
             total += w;
         }
     }
-    return sum / total;
+    vec4 result = sum / total;
+    if (!horizontal) {
+        float average = rtgiLuma(result.rgb);
+        float variance = max(0.0, second / total - average * average);
+        result.rgb = stabilizeRtgi(pixel, center.xyz, result.rgb, variance, total);
+    }
+    return result;
 }
 
 // Follow connected surfaces, rather than jumping a probe spacing at a time.

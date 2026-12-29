@@ -71,6 +71,17 @@ struct RestrictedViewDepthCapture {
 	ImageAndView target;
 };
 
+struct ScanDroneFrame {
+	VkPipeline pipeline{};
+	VkPipelineLayout layout{};
+	VkDescriptorSet inputs{};
+	glm::mat4 worldFromDrone{1.0f};
+	glm::mat4 projection{1.0f};
+	engine::RestrictedPlayerDepth* terrain{};
+	bool refresh{};
+	std::vector<RenderBatch> batches;
+};
+
 struct PortalShardPass {
 	std::span<const engine::PortalShardVisual> shards;
 	VkImage sceneCopy;
@@ -361,7 +372,8 @@ void record_commands(
 	engine::RayQueryScene* aRayQuery = nullptr,
 	engine::DdgiRenderer* aDdgi = nullptr,
 	engine::UiRecording* aUi = nullptr,
-	engine::RayReflections* aReflections = nullptr
+	engine::RayReflections* aReflections = nullptr,
+	const ScanDroneFrame* aDrone = nullptr
 );
 
 

@@ -825,13 +825,13 @@ lut::DescriptorSetLayout create_composite_descriptor_layout(lut::VulkanWindow co
 	return lut::DescriptorSetLayout(aWindow.device, layout);
 }
 
-lut::DescriptorSetLayout create_post_image_descriptor_layout(lut::VulkanContext const& aContext)
+lut::DescriptorSetLayout create_post_image_descriptor_layout(lut::VulkanContext const& aContext, VkShaderStageFlags stages)
 {
 	VkDescriptorSetLayoutBinding binding{};
 	binding.binding = 0;
 	binding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 	binding.descriptorCount = 1;
-	binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+	binding.stageFlags = stages;
 
 	VkDescriptorSetLayoutCreateInfo layoutInfo{};
 	layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
@@ -854,7 +854,8 @@ lut::DescriptorSetLayout create_restricted_view_input_layout(lut::VulkanContext 
 		{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
 		{1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
 		{2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-		{3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}
+		{3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+		{4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}
 	};
 	VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
 	info.bindingCount = uint32_t(std::size(bindings));
@@ -2779,6 +2780,23 @@ lut::Pipeline create_speed_post_pipeline(lut::VulkanWindow const& aWindow, VkPip
 {
 	return create_overlay_pipeline(aWindow, aPipelineLayout, cfg::kFullscreenVertShaderPath,
 		fragPath, aWindow.swapchainFormat, VK_FORMAT_UNDEFINED);
+}
+
+lut::PipelineLayout create_scan_drone_layout(const lut::VulkanContext& context, VkDescriptorSetLayout depth, VkDescriptorSetLayout scene)
+{
+	const VkDescriptorSetLayout sets[]{depth, scene};
+	const VkPushConstantRange range{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(glsl::ScanDroneParameters)};
+	const VkPipelineLayoutCreateInfo info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 2, sets, 1, &range};
+	VkPipelineLayout layout{};
+	if (const auto result = vkCreatePipelineLayout(context.device, &info, nullptr, &layout); result != VK_SUCCESS)
+		throw lut::Error("Unable to create scan drone pipeline layout: {}", lut::to_string(result));
+	return lut::PipelineLayout(context.device, layout);
+}
+
+lut::Pipeline create_scan_drone_pipeline(const lut::VulkanWindow& window, VkPipelineLayout layout)
+{
+	return create_overlay_pipeline(window, layout, "Assets/Shaders/spirv/scan_drone.vert.spv",
+		"Assets/Shaders/spirv/scan_drone.frag.spv", window.swapchainFormat, cfg::kDepthFormat);
 }
 
 lut::Pipeline create_restricted_view_snapshot_mask_pipeline(lut::VulkanWindow const& window, VkPipelineLayout layout)

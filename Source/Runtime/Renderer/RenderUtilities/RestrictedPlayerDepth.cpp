@@ -15,7 +15,7 @@ constexpr auto kDepthAttachment = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIM
 constexpr auto kDepthReadOnly = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 constexpr VkImageSubresourceRange kDepthRange{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
 constexpr auto kDepthStages = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
-constexpr auto kReadStages = kDepthStages | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+constexpr auto kReadStages = kDepthStages | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
 constexpr auto kReadAccess = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
 constexpr auto kWriteAccess = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 
@@ -128,13 +128,13 @@ void RestrictedPlayerDepth::Shutdown() {
 }
 
 void RestrictedPlayerDepth::Record(VkCommandBuffer cmd, FrameGraph* frameGraph,
-    const std::function<void(VkPipeline, VkPipeline)>& drawPlayer, const MsaaTargets* msaa) {
+    const std::function<void(VkPipeline, VkPipeline)>& drawGeometry, const MsaaTargets* msaa, bool scanner) {
     assert(mDepth.image && mRigid.handle && mSkinned.handle);
     const bool multisampled = msaa && msaa->samples != VK_SAMPLE_COUNT_1_BIT;
     assert(mSamples == (multisampled ? msaa->samples : VK_SAMPLE_COUNT_1_BIT));
     FrameGraphCapture graph(frameGraph);
-    graph.Image(mDepth.image, "Player-only depth", mExtent, cfg::kDepthFormat);
-    graph.Pass("Restricted player depth", "Post process");
+    graph.Image(mDepth.image, scanner ? "Scanner terrain depth" : "Player-only depth", mExtent, cfg::kDepthFormat);
+    graph.Pass(scanner ? "Capture scanner terrain" : "Restricted player depth", "Post process");
     graph.Viewport(mExtent);
     graph.Use(mDepth.image, multisampled ? FrameGraphCapture::Access::Resolve : FrameGraphCapture::Access::Depth);
     if (multisampled) graph.Use(msaa->depth.image, FrameGraphCapture::Access::Depth);
@@ -163,7 +163,7 @@ void RestrictedPlayerDepth::Record(VkCommandBuffer cmd, FrameGraph* frameGraph,
     vkCmdBeginRendering(cmd, &rendering);
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
-    drawPlayer(mRigid.handle, mSkinned.handle);
+    drawGeometry(mRigid.handle, mSkinned.handle);
     vkCmdEndRendering(cmd);
 
     labut2::image_barrier(cmd, mDepth.image, writeStages, writeAccess,

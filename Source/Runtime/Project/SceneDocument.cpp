@@ -374,18 +374,22 @@ void InstantiateSceneDocument(const Json& document, SceneManager& scene, RenderS
         return transform;
     };
     auto* physics = scene.get_physics_system();
+    std::vector<StaticMeshInstance> staticParts;
     for (const auto& value : document["entities"]) {
         auto entity = entities.at(value["id"].get<std::string>());
         const auto transform = worldTransform(entity);
         if (!value.contains("model") || !value["status"]["physics"].get<bool>() || !physics) continue;
         const auto& source = *modelRecords.at(value["model"]["instance"].get<std::string>());
         const auto& mesh = scene.get_model().meshes.at(entity.get<MeshComponent>().meshIndex);
-        const auto id = source["physicsType"].get<int>() == static_cast<int>(ModelPhysicsType::Static)
-            ? physics->create_static_mesh_body(mesh, transform)
-            : physics->create_dynamic_convex_body(mesh, transform, source["mass"].get<float>());
+        if (source["physicsType"].get<int>() == static_cast<int>(ModelPhysicsType::Static)) {
+            staticParts.push_back({entity.id(), &mesh, transform});
+            continue;
+        }
+        const auto id = physics->create_dynamic_convex_body(mesh, transform, source["mass"].get<float>());
         if (id.IsInvalid()) throw std::runtime_error("Could not reconstruct physics for '" + value["name"].get<std::string>() + "'.");
         entity.set<PhysicsBody>({id.GetIndexAndSequenceNumber()});
     }
+    if (!staticParts.empty()) scene.AttachStaticColliders(staticParts);
     for (const auto& value : document["particles"]) RestoreParticle(value, renderer);
     if (physics) physics->optimize_broad_phase();
     if (settings) renderer.SetRenderSettings(*settings);

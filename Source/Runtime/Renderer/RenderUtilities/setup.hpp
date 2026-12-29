@@ -245,7 +245,10 @@ lut::PipelineLayout create_triangle_pipeline_layout( lut::VulkanContext const&, 
 lut::PipelineLayout create_post_proc_pipeline_layout( lut::VulkanContext const&, VkDescriptorSetLayout );
 lut::PipelineLayout create_composite_pipeline_layout(lut::VulkanContext const& aContext, VkDescriptorSetLayout aDescriptorLayout);
 lut::DescriptorSetLayout create_composite_descriptor_layout(lut::VulkanWindow const& aWindow);
-lut::DescriptorSetLayout create_post_image_descriptor_layout(lut::VulkanContext const& aContext);
+lut::DescriptorSetLayout create_post_image_descriptor_layout(lut::VulkanContext const& aContext,
+    VkShaderStageFlags stages = VK_SHADER_STAGE_FRAGMENT_BIT);
+lut::PipelineLayout create_scan_drone_layout(const lut::VulkanContext&, VkDescriptorSetLayout depth, VkDescriptorSetLayout scene);
+lut::Pipeline create_scan_drone_pipeline(const lut::VulkanWindow&, VkPipelineLayout);
 lut::DescriptorSetLayout create_restricted_view_input_layout(lut::VulkanContext const& context);
 lut::DescriptorSetLayout create_restricted_view_snapshot_layout(lut::VulkanContext const& context);
 

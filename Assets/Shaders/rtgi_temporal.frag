@@ -30,8 +30,7 @@ float reproject(ivec2 pixel, vec4 motion, out vec4 light, out vec4 stats) {
         if (w <= 0.0) continue;
         ivec2 tap = ivec2(grid) + ivec2(x,y);
         vec4 g = texelFetch(oldGuide, tap, 0);
-        if (g.w <= 0.0 || dot(guide.xyz, g.xyz) < 0.76 ||
-            abs(motion.z - g.w) > max(0.035, motion.z * 0.025)) continue;
+        if (!acceptsGiHistory(g, guide.xyz, motion.z)) continue;
         vec4 m = texelFetch(oldMoments, tap, 0);
         if (m.z < 1.0) continue;
         m.w = mod(abs(m.w), 2.0);
@@ -66,7 +65,7 @@ void accumulate() {
     }
 
     vec4 sum = vec4(0.0);
-    float second = 0.0, total = 0.0, character = 0.0;
+    float second = 0.0, total = 0.0, character = 0.0, peak = 0.0;
     ivec2 extent = textureSize(rawIndirect, 0);
     for (int y=-1; y<=1; ++y) for (int x=-1; x<=1; ++x) {
         ivec2 tap = cell + ivec2(x,y);
@@ -82,6 +81,7 @@ void accumulate() {
             w *= (x*y == 0) ? 0.9 : 0.72;
         }
         float l = rtgiLuma(s.rgb);
+        peak = max(peak, w * l);
         second += w * l * l;
         if (mod(s.a, 4.0) >= 2.0) character += w;
         // Store the open fraction directly. Repeated FP16 writes of a
@@ -117,6 +117,9 @@ void accumulate() {
     float change = abs(l - stats.x) / (0.01 + sigma);
     float stepResponse = smoothstep(1.5, 4.0, change) * smoothstep(2.0, 5.0, total) * ssgi.viewAxes[1].x;
     weight *= confidence * (1.0 - stepResponse * 0.48);
+    float scale = rtgiImpulseScale(rtgiIsolatedHit(peak, l * total), l, stats.x, weight);
+    current.rgb *= scale;
+    m2 *= scale * scale;
     resolved = mix(current, old, weight);
     moments.xy = vec2(rtgiLuma(resolved.rgb), mix(m2, stats.y, weight));
     moments.z = min(48.0, 1.0 + confidence * age * (1.0 - stepResponse));
@@ -125,19 +128,8 @@ void accumulate() {
     if (center.a >= 0.0 && mod(center.a, 4.0) >= 2.0) moments.w = -moments.w;
 }
 
-// Some render targets truncate on write. A small one-sided error compounds
-// over a long history, especially on dim walls. Explicitly round the bounded,
-// nonnegative signal and its moments to the nearest representable half.
-vec4 historyFP16(vec4 v) {
-    uvec4 bits = floatBitsToUint(v);
-    uvec4 rounded = (bits + 4095u + ((bits >> 13u) & 1u)) & 0xffffe000u;
-    // The spacing below the smallest normal half is constant (2^-24).
-    vec4 subnormal = roundEven(v * 16777216.0) * (1.0 / 16777216.0);
-    return mix(subnormal, uintBitsToFloat(rounded), greaterThanEqual(v, vec4(1.0 / 16384.0)));
-}
-
 void main() {
     accumulate();
-    resolved = historyFP16(resolved);
-    moments.xy = historyFP16(vec4(moments.xy, 0, 0)).xy;
+    resolved = rtgiHistoryFP16(resolved);
+    moments.xy = rtgiHistoryFP16(vec4(moments.xy, 0, 0)).xy;
 }

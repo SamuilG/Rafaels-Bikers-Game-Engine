@@ -108,6 +108,7 @@ glm::vec3 featherAxis(const Match& m,glm::vec3 velocity,bool impact) {
 class MatchScene final : public GameScene {
 public:
     explicit MatchScene(bool second=false):startOnSecond(second) {}
+    MatchScene(bool second,LocalOpponent opponent):MatchScene(second) { menu.prepareLocal(std::move(opponent)); }
 private:
     const bool startOnSecond;
     bool inClash=false;
@@ -447,6 +448,7 @@ private:
                 racket::drawHud(clash.match(),clash.side(),clash.online(),clash.isPaused(),
                                 clash.needsFocus,vp,origin,size,clash.feedback,clash.selected(),
                                 clash.freeView(),clash.showGuide(),clash.gamepad());
+                if (clash.online() && !clash.showGuide()) menu.drawSpeed(origin,size,clash.rates(),true);
                 return;
             }
             hud.viewProjection=vp;
@@ -469,6 +471,7 @@ private:
                 sample.tailCount=0;
                 drawHud(sample,origin,size,reachMarkers);
             } else drawHud(hud,origin,size,reachMarkers);
+            if (hud.online) menu.drawSpeed(origin,size,online->rates(),false,hud.focused);
             if (!hud.online && !hud.paused && !hud.focused) racket::drawLevelHint(origin,size);
         },{});
         if (startOnSecond) switchLevel();
@@ -612,8 +615,10 @@ private:
             leaveOnline();
             return true;
         }
-        if (action==Action::Host || action==Action::Join)
-            online=std::make_unique<OnlineMatch>(profiles,action==Action::Host,menu.address,OnlineMenu::port);
+        if (action==Action::Host || action==Action::Join) {
+            online=std::make_unique<OnlineMatch>(profiles,action==Action::Host,menu.address,menu.port,menu.scope());
+            if (action==Action::Host) menu.listening(online->port());
+        }
         if (online) {
             online->poll();
             if (const auto* error=online->error()) leaveOnline(error);
@@ -670,10 +675,11 @@ private:
 
     void Update(float dt) override {
         if (!match) return;
+        menu.controls(*input,inClash);
         const bool focused=input->IsGameplayInputEnabled();
         if (firstUpdate && focused) {
             firstUpdate=false;
-            if (!renderer->GetEditorPlayController()) input->SetMouseCaptured(true);
+            if (!renderer->GetEditorPlayController() && !menu.localTest()) input->SetMouseCaptured(true);
         }
         if (!online && !clash.online() && !menu.visible() && input->IsGameplayActionPressed("Court.Level")) {
             switchLevel();
@@ -706,7 +712,7 @@ private:
         float advance=0;
         if (m.hud.online) {
             // Losing focus sends neutral input; the other peer must keep playing.
-            advance=tick*online->update(dt,pending);
+            advance=tick*online->update(dt,pending,menu.inputWindow(focused),menu.speeds());
             if (const auto* error=online->error()) {
                 leaveOnline(error);
                 present(0,true);
@@ -855,6 +861,9 @@ private:
 } // namespace
 
 std::unique_ptr<engine::GameScene> createMatchScene() { return std::make_unique<MatchScene>(); }
+std::unique_ptr<engine::GameScene> createLocalScene(bool second,LocalOpponent opponent) {
+    return std::make_unique<MatchScene>(second,std::move(opponent));
+}
 std::unique_ptr<engine::GameScene> createRacketScene() { return std::make_unique<MatchScene>(true); }
 
 } // namespace badminton

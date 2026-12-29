@@ -45,7 +45,9 @@ vec3 outgoing(vec3 point, vec3 n, vec3 diffuse, vec3 emission, bool detail,
     skyBounce = vec3(0.0);
     vec3 radiance = emission;
     if (!any(greaterThan(diffuse, vec3(0.0)))) return radiance;
-    if (grid.feedback.x > 0.0)
+    // In RTGI cache mode the shared materials still contain full emission.
+    // The indexed disks guide RTGI proposals and must not add energy here.
+    if (grid.feedback.x > 0.0 && !rtgiCache())
         radiance += diffuse * grid.feedback.x * ddgiEmitters(point, n);
     // Only read the previous filtered atlas. Integration starts after this
     // entire dispatch and never feeds a freshly traced ray back into itself.
@@ -87,12 +89,16 @@ void main() {
     uint probe = updatedProbe(slot);
     if (probeState(probe) <= 0.0) return;
     vec3 origin = probePosition(probe);
+    // In occlusion-only mode RTGI retains just the rigid material prefix.
+    // Animated casters can still block a probe's path to the sky or wall.
+    bool casterOnly = rtgiCache() && grid.skinMask != 0u && (grid.skinMask & 2u) == 0u;
+    uint mask = 1u | (grid.skinMask & (casterOnly ? 0x28u : 2u));
     for (uint i = gl_LocalInvocationIndex; i < grid.counts.w; i += 64u) {
         animatedHit = false;
         vec3 dir = rayDirection(probe, slot, i);
         rayQueryEXT ray;
         float reach = max(grid.origin.w, grid.sky.w);
-        rayQueryInitializeEXT(ray, ddgiWorld, cutoutFlags(grid.cutouts), 1u | (grid.skinMask & 2u), origin, 0.001, dir, reach);
+        rayQueryInitializeEXT(ray, ddgiWorld, cutoutFlags(grid.cutouts), mask, origin, 0.001, dir, reach);
         traverseMasked(ray, grid.cutouts);
         vec3 L = vec3(0.0);
         vec3 sky = vec3(0);
@@ -102,22 +108,26 @@ void main() {
         if (rayQueryGetIntersectionTypeEXT(ray, true) == gl_RayQueryCommittedIntersectionTriangleEXT) {
             dist = rayQueryGetIntersectionTEXT(ray, true);
             uint id = rayQueryGetIntersectionInstanceCustomIndexEXT(ray, true);
-            Mesh mesh = meshes[id];
-            animatedHit = mesh.skinVertices != 0u;
-            uint index = 3u * rayQueryGetIntersectionPrimitiveIndexEXT(ray, true);
-            Positions positions = Positions(mesh.positions);
-            Indices indices = Indices(mesh.indices);
-            uvec3 tri = uvec3(indices.v[index], indices.v[index + 1u], indices.v[index + 2u]);
-            vec3 a = positionAt(positions, tri.x);
-            mat4x3 transform = rayQueryGetIntersectionObjectToWorldEXT(ray, true);
-            vec3 ab = transform * vec4(positionAt(positions, tri.y) - a, 0.0);
-            vec3 ac = transform * vec4(positionAt(positions, tri.z) - a, 0.0);
-            vec3 n = normalize(cross(ab, ac));
-            if (dot(n, dir) > 0.0) n = -n;
-            vec2 uv = rayQueryGetIntersectionBarycentricsEXT(ray, true);
-            vec3 diffuse, emission;
-            ddgiMaterial(id, tri, vec3(1.0 - uv.x - uv.y, uv), unifiedLighting(), diffuse, emission);
-            L = outgoing(origin + dir * dist, n, diffuse, emission, fineProbe(probe), bounce, sky);
+            if (casterOnly && id >= (grid.skinMask >> 8u)) {
+                animatedHit = true;
+            } else {
+                Mesh mesh = meshes[id];
+                animatedHit = mesh.skinVertices != 0u;
+                uint index = 3u * rayQueryGetIntersectionPrimitiveIndexEXT(ray, true);
+                Positions positions = Positions(mesh.positions);
+                Indices indices = Indices(mesh.indices);
+                uvec3 tri = uvec3(indices.v[index], indices.v[index + 1u], indices.v[index + 2u]);
+                vec3 a = positionAt(positions, tri.x);
+                mat4x3 transform = rayQueryGetIntersectionObjectToWorldEXT(ray, true);
+                vec3 ab = transform * vec4(positionAt(positions, tri.y) - a, 0.0);
+                vec3 ac = transform * vec4(positionAt(positions, tri.z) - a, 0.0);
+                vec3 n = normalize(cross(ab, ac));
+                if (dot(n, dir) > 0.0) n = -n;
+                vec2 uv = rayQueryGetIntersectionBarycentricsEXT(ray, true);
+                vec3 diffuse, emission;
+                ddgiMaterial(id, tri, vec3(1.0 - uv.x - uv.y, uv), unifiedLighting(), diffuse, emission);
+                L = outgoing(origin + dir * dist, n, diffuse, emission, fineProbe(probe), bounce, sky);
+            }
         } else if (traceSky()) {
             // Sample the original linear radiance once. Cosine convolution
             // happens during integration, independently of the local light.

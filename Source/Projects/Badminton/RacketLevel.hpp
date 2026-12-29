@@ -160,6 +160,7 @@ public:
     const Match& match() const { return linked?network->match():practice; }
     int side() const { return linked?network->side():0; }
     bool online() const { return linked; }
+    MatchSpeed rates() const { return network->rates(); }
     bool isPaused() const { return (paused || guidePaused) && !linked; }
 
     void sound(engine::AudioSystem* audio,bool enabled) {
@@ -198,8 +199,10 @@ public:
             disconnect(menu);
             return 0;
         }
-        if (action==Action::Host || action==Action::Join)
-            network=std::make_unique<RacketOnline>(action==Action::Host,menu.address,OnlineMenu::port);
+        if (action==Action::Host || action==Action::Join) {
+            network=std::make_unique<RacketOnline>(action==Action::Host,menu.address,menu.port,menu.scope());
+            if (action==Action::Host) menu.listening(network->port());
+        }
         if (network) {
             network->poll();
             if (const auto* error=network->error()) {
@@ -223,7 +226,7 @@ public:
         const auto stage=match().stage;
         unsigned ticks=0;
         if (linked) {
-            ticks=network->update(dt,pending);
+            ticks=network->update(dt,pending,menu.inputWindow(!needsFocus),menu.speeds());
             if (const auto* error=network->error()) {
                 disconnect(menu,error);
                 return 0;

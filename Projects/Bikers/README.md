@@ -45,8 +45,14 @@ to open a portal ahead of the bike linked to the beacon. The speed threshold
 is 36 m/s in Level 1 and 27 m/s in Leeds. Press **Q** while riding to close
 the pair. After a crash, hold **R** to respawn in place.
 
-From the follow camera, press **T** to enter free flight. Move with **WASD**,
-ascend or descend with **E/Q** and scan surfaces in view up to 100 m away.
+Press **T** to switch between the rider's follow camera and the free camera.
+The follow camera tracks the bike during free flight. The free camera keeps
+its position, orientation and lens while you ride. It starts at the scene's
+authored free pose or, for a follow start, 1.5 m above the initial follow
+camera. Both cameras reset when the level reloads.
+
+In free flight, move with **WASD**, ascend or descend with **E/Q** and scan
+surfaces in view up to 100 m away.
 Hold the **left mouse button** to scan continuously into round points. Click
 the **right mouse button** to sample 950,000 positions by default in one
 frame and add soft Gaussian splats that follow the surface. The splats store
@@ -78,14 +84,25 @@ Press **Y** in free flight to add a snapshot of visible surfaces within the
 same 100 m scan range.
 Snapshots stay fixed in the world for the current level.
 Press **`'`** (apostrophe) to clear all snapshots and both point cloud styles.
-Press **T** again to return to the follow camera. If the scene starts with an
-authored Free Camera, use **T** to enter follow mode first.
+Press **T** to return to the follow camera. A small quadrotor marks the
+free camera's position and orientation. It stays parked when the rider moves
+and is hidden from its own camera.
 
 In either level's follow camera, press **0** to toggle restricted vision. This view shades
 the environment in grayscale using inverted SSAO and fades it to black at 15 m.
 While snapshots are active, surfaces visible in any snapshot use normal scene
 shading. Unseen surfaces remain black. Clearing snapshots restores the
 distance-based grayscale.
+With or without snapshots, the restricted view shows a continuous grid in
+the free camera's field of view. It has no distance cutoff. Distant rows
+thin out to keep individual symbols readable. Move or turn the free camera
+to aim the scan. Cyan rings mark gentle ground up to 20°, yellow
+triangles mark slopes up to 40°, and orange crosses mark steeper surfaces.
+A pulse travels outward from the drone every three seconds. Sweeping beams
+connect the lens to contacts on static terrain. In restricted vision the
+drone and its contacts show through scenery, with a coarser grid on hidden
+surfaces. The rider and bike still block them. Clearing manual scans leaves
+the drone, beams and terrain markers in place.
 Scans keep their round or Gaussian shapes and the colors recorded during
 capture. They remain visible through the environment. The rider and bike retain
 their normal surface colors and hide scan points behind them.

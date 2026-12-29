@@ -21,9 +21,9 @@ public:
     static_assert(Bytes && 5+maxLead*Bytes<=Peer::maxPayload);
 
     Lockstep(bool host,std::string_view address,std::uint16_t port,
-             std::uint32_t gameVersion,std::uint32_t content)
+             std::uint32_t gameVersion,std::uint32_t content,ListenScope scope=ListenScope::Any)
         : local(host ? 0 : 1), version(gameVersion), contentId(content) {
-        if (!(host ? peer.listen(port) : peer.connect(address,port))) fail(Failure::Transport);
+        if (!(host ? peer.listen(port,scope) : peer.connect(address,port))) fail(Failure::Transport);
     }
 
     std::uint16_t localPort() const { return peer.localPort(); }
@@ -94,10 +94,11 @@ public:
 
     // The game validates its payload before stepping. Compare state only at
     // matching simulation ticks, even if the render rates are different.
+    // A caller buffering neutral inputs may restrict play to elapsed ticks.
     template<class Step,class Digest>
-    unsigned advance(Step step,Digest digest) {
+    unsigned advance(Step step,Digest digest,unsigned budget=maxLead) {
         unsigned count=0;
-        while (ready() && !inputs[0].empty() && !inputs[1].empty()) {
+        while (count<budget && ready() && !inputs[0].empty() && !inputs[1].empty()) {
             if (!step(inputs[0].front(),inputs[1].front())) {
                 fail(Failure::Protocol);
                 break;

@@ -940,7 +940,9 @@ namespace engine {
                     // A snapshot stores local TRS. Apply grouped transforms through the
                     // editor path so child colliders inherit the final world pose and scale
                     // regardless of whether the parent or its children load first.
-                    if (scene_hierarchy::IsGroup(e) || (e.has<PhysicsBody>() && IsEntityAlive(e.parent()))) {
+                    if (scene_hierarchy::IsGroup(e) || (e.has<PhysicsBody>() &&
+                        (IsEntityAlive(e.parent()) || (sceneManager->get_physics_system() &&
+                         sceneManager->get_physics_system()->is_static_block(e.get<PhysicsBody>().bodyID))))) {
                         if (!EditorSceneAdapter(sceneManager).SetTransform(e.id(), reconstructedMat)) {
                             LogPrintf("[Error] Could not restore grouped transform: %s\n", name.c_str());
                             return false;
@@ -2667,7 +2669,49 @@ namespace engine {
         ImGui::EndDisabled();
     }
 
-    static void DrawRtgiSettings(RenderSettings& render, const char* const* screenMethods, int screenMethodCount) {
+    static void DrawRtgiCache(RenderSettings& render, EditorState& editor, const DdgiStatus& cache) {
+        auto& rt = render.rtgi;
+        constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
+        ImGui::Checkbox(_SL("DDGI world cache"), &rt.ddgiCache);
+        ImGui::SetItemTooltip("%s", _SL("Look up indirect light at RTGI hits. The first bounce and primary sky stay with RTGI."));
+        if (!rt.ddgiCache) return;
+        PushRenderFieldWidth(_SL("Probes per frame"));
+        numeric_edit::SliderFloat(_SL("Cache strength"), &rt.cacheStrength, 0.f, 1.f, "%.2f", clamp);
+        ImGui::SetItemTooltip("%s", _SL("Scales only the light returned by probes. Zero stops cache updates and lookups."));
+        numeric_edit::SliderInt(_SL("Probes per frame"), &rt.cacheProbesPerFrame,
+            DdgiSettings::kMinBudget, RtgiSettings::kMaxCacheBudget, "%d", clamp);
+        numeric_edit::SliderInt(_SL("Rays per probe"), &rt.cacheRaysPerProbe,
+            DdgiSettings::kMinRays, DdgiSettings::kMaxRays, "%d", clamp);
+        numeric_edit::SliderFloat(_SL("Cache feedback"), &rt.cacheFeedback, 0.f, DdgiSettings::kMaxFeedback, "%.2f", clamp);
+        ImGui::SetItemTooltip("%s", _SL("Controls further bounces inside the probe grid. Zero keeps the first cached bounce."));
+        ImGui::PopItemWidth();
+        const auto resolved = ResolveRtgiCache(render);
+        if (!resolved.enabled) {
+            ImGui::TextWrapped("%s", _SL("Cache paused. Raise cache strength and bounce gain to resume."));
+            return;
+        }
+        ImGui::Checkbox(_SL("Show cache only"), &rt.cacheOnly);
+        ImGui::SetItemTooltip("%s", _SL("Show light returned at RTGI hits after the usual filtering. Overrides other GI views until unchecked."));
+        if (rt.cacheOnly) {
+            PushRenderFieldWidth(_SL("Preview EV"));
+            numeric_edit::SliderInt(_SL("Preview EV"), &rt.cachePreviewEv, 0, RtgiSettings::kMaxCachePreviewEv, "+%d", clamp);
+            ImGui::SetItemTooltip("%s", _SL("Brightens only the cache preview. Each stop doubles the display gain."));
+            ImGui::PopItemWidth();
+        }
+        if (ImGui::Button(_SL("Clear cache history"))) ++editor.ddgiResetSequence;
+        ImGui::TextWrapped(_SL("Cache budget up to %d probe rays per frame, plus visibility tests."),
+            resolved.probesPerFrame * resolved.raysPerProbe);
+        if (cache.active)
+            ImGui::TextWrapped(_SL("Probes %u/%u   Updated %u   %.1f MiB"),
+                cache.valid, cache.probeCount, cache.updated, double(cache.bytes) / (1024.0 * 1024.0));
+        else if (!cache.message.empty()) {
+            ImGui::TextWrapped("%s", _SL("Cache unavailable. Using single-bounce RTGI."));
+            ImGui::TextWrapped("%s", cache.message.c_str());
+        }
+    }
+
+    static void DrawRtgiSettings(RenderSettings& render, EditorState& editor, const DdgiStatus& cache,
+        const char* const* screenMethods, int screenMethodCount) {
         using R = RtgiSettings;
         auto& rt = render.rtgi;
         ImGui::SeparatorText(_SL("RTGI settings"));
@@ -2692,6 +2736,7 @@ namespace engine {
         ImGui::SetItemTooltip("%s", rt.Guided()
             ? _SL("Base weight. Stable surfaces can use up to 0.036 more. Zero disables history and adaptive reuse.")
             : _SL("Higher weights smooth noise and delay the response to lighting changes."));
+        DrawRtgiCache(render, editor, cache);
         if (ImGui::Button(_SL("Reset RTGI tracing"))) {
             const bool fallback = rt.fallback;
             const auto technique = rt.technique;
@@ -2808,14 +2853,14 @@ namespace engine {
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("%s", rt.enabled
-                ? _SL("RTGI uses Unified for one diffuse bounce. Other methods keep your calibration.")
+                ? _SL("RTGI uses Unified gains. Enable the DDGI world cache for additional bounces.")
                 : _SL("Unified shares gains and quality across methods. Legacy restores the original per-method settings."));
         const bool unified = rt.enabled || lighting.mode == GiLightingMode::Unified;
         if (enabled) {
             if (available && (rt.enabled || probes.enabled)) DrawRayGiStatus(render, editor, capabilities);
             if (unified) DrawUnifiedGiSettings(render, overrides);
             if (rt.enabled) {
-                DrawRtgiSettings(render, methods, ddgiMethod);
+                DrawRtgiSettings(render, editor, capabilities.rtgi.cache, methods, ddgiMethod);
             } else if (probes.enabled) {
                 ImGui::SeparatorText(_SL("DDGI Settings"));
                 if (unified) {
@@ -3054,6 +3099,8 @@ namespace engine {
             render.reflections.mode != ReflectionMode::Ssr && capabilities.reflections.active &&
             render.reflections.debug != ReflectionDebug::Off;
         const auto gi = ResolveGiLighting(render);
+        if (rtgi && capabilities.rtgi.cache.active && render.rtgi.cacheOnly)
+            return {mode, reflectionDebug, true, true, false};
         if (rtgi && render.rtgi.Inspecting())
             return {mode, reflectionDebug, true, true, render.rtgi.UnitlessView()};
         const auto giView = ddgi ? gi.ddgi.DebugView() : (rtgi || screen) ? gi.ssgi.DebugView() : 0u;
@@ -4452,6 +4499,19 @@ namespace engine {
             ShowToast(error);
             editor.showConsole = true;
         };
+        const bool localPlay = project && project->startLocalPlay && project->stopLocalPlay && project->pollLocalPlay;
+        const auto pair = localPlay ? project->pollLocalPlay() : LocalPlayStatus{};
+        if (!pair.error.empty()) reportError(pair.error);
+        const bool activePair = pair.step != LocalPlayStatus::Idle;
+        const bool allowPair = activePair ? pair.step != LocalPlayStatus::Stopping :
+            (!play || (!play->IsPlaying() && play->PendingCommand() == EditorPlayController::Command::None));
+        const auto togglePair = [&] {
+            try {
+                if (activePair) project->stopLocalPlay();
+                else if (auto error = project->startLocalPlay(); !error.empty()) reportError(error);
+                else ShowToast(_SL("Starting two local game windows..."));
+            } catch (const std::exception& error) { reportError(error.what()); }
+        };
         const auto openProject = [&](const std::string& path, const std::string& sceneId = {}) {
             if (path.empty()) return;
             if (play && play->IsPlaying()) {
@@ -4683,6 +4743,8 @@ namespace engine {
                 }
                 catch (const std::exception& error) { reportError(error.what()); }
             }
+            if (localPlay && ImGui::MenuItem(activePair ? _SL("Stop Local Match") : _SL("Local Match (2 Windows)"),
+                nullptr, false, allowPair)) togglePair();
             if (packaging && ImGui::MenuItem(_SL("Package Game..."), nullptr, false, !project->projectFile.empty()))
                 s_PackageWindow.Show(*project);
             if (project && project->genericScene) {
@@ -4827,6 +4889,21 @@ namespace engine {
                 ImGui::SameLine();
                 ImGui::TextColored(ImVec4(0.85f, 0.2f, 0.15f, 1.0f), "Play failed");
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", play->Error().c_str());
+            }
+            if (localPlay) {
+                ImGui::SameLine();
+                ImGui::BeginDisabled(!allowPair);
+                const char* label = activePair ? _SL("Stop 2P") : "2P";
+                if (ImGui::Button(label)) togglePair();
+                ImGui::EndDisabled();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("%s", activePair ? _SL("Close both test windows") :
+                        _SL("Run the saved scene in two windows and connect them locally"));
+                if (activePair) {
+                    ImGui::SameLine();
+                    ImGui::TextUnformatted(pair.step == LocalPlayStatus::Starting ? _SL("Connecting...") :
+                        pair.step == LocalPlayStatus::Stopping ? _SL("Closing...") : _SL("Connected locally"));
+                }
             }
         }
         ImGui::EndMainMenuBar();

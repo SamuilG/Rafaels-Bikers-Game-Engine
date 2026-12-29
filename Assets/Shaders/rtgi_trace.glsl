@@ -12,6 +12,32 @@ layout(std430, set = 1, binding = 5) readonly buffer DdgiTexels { uvec2 ddgiTexe
 #include "ddgi_material.glsl"
 layout(location = 0) out vec4 indirect;
 
+#ifdef RTGI_CACHE
+// A read-only view of the atlas after this frame's DDGI integration.
+// The history set remains at 2, even when Classic leaves that set unbound.
+#define DDGI_PROBE_SET 3
+#include "ddgi_common.glsl"
+#include "ddgi_sampling.glsl"
+
+bool cacheOnly() { return (ssgi.flags & (1u << 24u)) != 0u; }
+
+vec3 cachedBounce(vec3 point, vec3 n, vec3 diffuse) {
+    // Give the distributed scheduler one full sweep, then fade in over
+    // the next. Missing cells contribute zero, never unoccluded IBL.
+    float progress = float(grid.work.z) + float(grid.work.x) / float(gridSize());
+    float gain = grid.settings.w * smoothstep(1.0, 2.0, progress);
+    if (gain <= 0.0 || !any(greaterThan(diffuse, vec3(0)))) return vec3(0);
+    vec4 sky;
+    float coverage;
+    vec3 light = gatherIrradiance(point, n, vec3(0), true, sky, coverage);
+    // Only a hit can reflect this sky lobe. A primary miss still goes
+    // through RTGI visibility. Both probe lobes already include 1/pi.
+    if (traceSky())
+        light += sky.rgb * (coverage * grid.environment.x * grid.environment.y * grid.sky.y);
+    return diffuse * gain * light;
+}
+#endif
+
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Positions { float v[]; };
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Indices { uint v[]; };
 
@@ -50,6 +76,12 @@ bool sunBlocked(vec3 origin, vec3 dir) {
 vec3 outgoing(vec3 point, vec3 n, vec3 diffuse, vec3 emission) {
     vec3 radiance = emission;
     if (!any(greaterThan(diffuse, vec3(0.0)))) return radiance;
+#ifdef RTGI_CACHE
+    // Keep the direct sun, local lights and emission diagnostics isolated.
+    if (rtgiDebug() == 0u || rtgiDebug() >= 4u)
+        radiance += cachedBounce(point, n, diffuse);
+    if (cacheOnly()) return radiance;
+#endif
     for (uint i = 0u; i < uScene.lightCount; ++i) {
         GpuLight light = uScene.lights[i];
         bool sun = light.position.w == 0.0;
@@ -105,6 +137,9 @@ vec4 traceBounce(vec3 origin, vec3 dir, float emissionWeight) {
     vec3 diffuse, emission;
     ddgiMaterial(id, tri, vec3(1.0 - uv.x - uv.y, uv), true, diffuse, emission);
     vec3 point = origin + dir * rayQueryGetIntersectionTEXT(ray, true);
+#ifdef RTGI_CACHE
+    if (cacheOnly()) emission = vec3(0);
+#endif
 #ifdef RTGI_GUIDED
     // Keep emission and the reflected term separate: only emission has a
     // second estimator. The emitter sample never changes visibility or sky.

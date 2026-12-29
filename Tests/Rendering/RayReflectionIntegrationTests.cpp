@@ -779,12 +779,13 @@ static void CheckScene(RenderSystem& renderer, SceneManager& scene, UserState& s
 }
 
 // One comparison preset for every scene, including the live game replays.
-static bool guidedRtgi = false;
+static bool guidedRtgi = false, cacheRtgi = false;
 #include "ReflectionQualityTests.inl"
 
 int main(int argc, char** argv) try {
     const auto args = apps::CommandLinePaths(argc, argv);
-    guidedRtgi = args.back() == "guided";
+    cacheRtgi = args.back() == "cache";
+    guidedRtgi = cacheRtgi || args.back() == "guided";
     const auto output = fs::absolute(args.at(1));
     const bool hardware = args.at(2) == "hardware";
     CheckHitMaterials();
@@ -807,6 +808,7 @@ int main(int argc, char** argv) try {
     if (args.at(2) == "phase11-fallback") return CheckBikersQuality(output, LiveMode::GiFallback);
     if (args.at(2) == "phase111-sponza") return CheckSponzaQuality(output, SponzaSuite::Rtgi);
     if (args.at(2) == "rtgi-stability") return CheckSponzaQuality(output, SponzaSuite::RtgiStability);
+    if (args.at(2) == "rtgi-night") return CheckBikersQuality(output, LiveMode::RtgiNight);
     if (args.at(2) == "phase111-level1") return CheckBikersQuality(output, LiveMode::RtgiOne);
     if (args.at(2) == "phase111-level2") return CheckBikersQuality(output, LiveMode::RtgiTwo);
     if (args.at(2) == "phase111-fallback") return CheckBikersQuality(output, LiveMode::RtgiFallback);

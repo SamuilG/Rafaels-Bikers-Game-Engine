@@ -46,6 +46,18 @@ struct RestrictedVisionParameters {
     glm::vec4 acesCurve{0.0f};
     glm::vec4 acesOptions{0.0f};
 };
+struct TerrainScanFrustum {
+    glm::mat4 viewFromWorld{1.0f};
+    glm::vec4 tanHalfFovAndClip{0.0f, 0.0f, 1.0f, 0.0f}; // Empty near/far interval until a scanner exists.
+};
+struct ScanDroneParameters {
+    glm::mat4 clipFromDrone;
+    glm::vec4 eyeAndTime;        // Rider eye in drone space, simulation seconds.
+    glm::vec4 viewportAndModes;  // Width, height, restricted, sRGB attachment.
+    glm::vec4 lensAndScale;      // tan(half FOV) xy, near, visual model scale.
+    glm::vec4 upAndDepth;        // World up in drone space, rider projection B.
+};
+static_assert(sizeof(ScanDroneParameters) == 128);
 struct RestrictedViewSnapshotParameters {
     glm::mat4 clipFromWorld{0.0f};
     glm::vec4 depthMapping{0.0f}; // Perspective depth = x + y / clip.w. zw offset to the unjittered scan NDC.
@@ -96,6 +108,7 @@ static_assert(sizeof(CameraPostParameters) == 128);
 static_assert(sizeof(FocusVolumeParameters) == sizeof(CameraPostParameters));
 static_assert(offsetof(RestrictedVisionParameters, playerPositionAndSrgbOutput) == 64 &&
     offsetof(RestrictedVisionParameters, headlight) == 80 && sizeof(RestrictedVisionParameters) == 128);
+static_assert(offsetof(TerrainScanFrustum, tanHalfFovAndClip) == 64 && sizeof(TerrainScanFrustum) == 80);
 static_assert(offsetof(RestrictedViewSnapshotParameters, depthMapping) == 64 &&
     offsetof(RestrictedViewSnapshotParameters, originAndRange) == 80 && sizeof(RestrictedViewSnapshotParameters) == 96);
 static_assert(sizeof(PortalGroundParameters) == 128);

@@ -60,8 +60,9 @@ inline bool ApplyGameCameraEdits(flecs::world& world, CameraController& camera, 
 inline void PublishGameCameraPose(flecs::world& world, const CameraController& camera) {
     const auto entity = FindGameCameraEntity(world);
     if (!IsEntityAlive(entity)) return;
-    entity.set<LocalTransform>({camera.State().camera2world});
-    entity.set<WorldTransform>({camera.State().camera2world});
+    const auto& pose = camera.PlayerCameraState().camera2world;
+    entity.set<LocalTransform>({pose});
+    entity.set<WorldTransform>({pose});
 }
 
 // Moving the default camera while editing changes the authored scene pose.

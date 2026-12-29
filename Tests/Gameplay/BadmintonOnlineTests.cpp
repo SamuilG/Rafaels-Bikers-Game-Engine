@@ -46,6 +46,8 @@ void wireFormat() {
     reject(2,5);   // Only four selectable keyboard shots
     reject(3,6);   // Swing button
     reject(3,33);  // Swing guard
+    reject(16,0x04);
+    reject(16,0x49);
 }
 
 template<class Poll>
@@ -67,17 +69,19 @@ void connectPair(OnlineMatch& host,OnlineMatch& guest) {
     });
 }
 
-void heldRetreat() {
-    OnlineMatch host(duelFixture(),true,"",0);
+void heldDash(bool chase) {
+    OnlineMatch host(duelFixture(),true,"",0,engine::net::ListenScope::Loopback);
+    assert(host.port()!=0);
     OnlineMatch guest(duelFixture(),false,"127.0.0.1",host.port());
     connectPair(host,guest);
     CourtInput a,b;
     a.assisted=false;
+    const MatchSpeed gm{4,chase?2:4};
     // Batch each host render as four ticks. Drain both sides to the same
-    // simulation tick before comparing the actual retreat on the court.
+    // simulation tick before comparing the two views of the runner.
     const auto render=[&] {
         const auto target=host.local().simulationStep+4;
-        host.update(4*tick,a);
+        host.update(4*tick,a,InputWindow::Network,gm);
         for (int i=0;i<4;++i) guest.update(tick,b);
         waitUntil([&] {
             host.poll();
@@ -87,11 +91,38 @@ void heldRetreat() {
             assert(host.ready() && guest.ready());
             return host.local().simulationStep==target && guest.local().simulationStep==target;
         });
-        const auto& local=host.local().players[0];
-        const auto& remote=guest.remote().players[0];
+        const auto& local=(chase?guest:host).local().players[0];
+        const auto& remote=(chase?host:guest).remote().players[0];
         assert(local.pos==remote.pos && local.energy==remote.energy);
         assert(local.dash.frame==remote.dash.frame && local.dash.chain==remote.dash.chain);
+        assert(local.dash.chase==remote.dash.chase && local.dash.chaseTarget==remote.dash.chaseTarget);
     };
+    if (chase) {
+        a.controls.stroke=Shot::Drop;
+        b.guard=Guard::Left;
+        for (int i=0;i<12 && !host.local().contacts;++i) render();
+        const auto& receiver=guest.local();
+        const auto& p=receiver.players[0];
+        assert(receiver.hud.phase==Phase::Rally && receiver.hud.receiver==0);
+        // Make space behind the service line to exercise the run after
+        // the lunge. Both peers see the host's half-speed short serve.
+        b.controls={.direction={0,-1},.dash=true,.dashAxis=-1.f};
+        for (int i=0;i<15;++i) render();
+        assert(!p.dash.active() && p.dash.high && receiver.hud.shuttleRate==.5f);
+        b.controls={.direction={0,1},.dash=true,.dashAxis=1.f,.dashHeld=true};
+        render();
+        b.controls.direction={};
+        bool ran=false;
+        for (int i=0;i<40 && p.dash.chase!=Chase::Planted;++i) {
+            render();
+            ran|=p.dash.chase==Chase::Running && !p.dash.active() && p.motion==Motion::Move;
+        }
+        assert(ran && p.dash.chase==Chase::Planted && p.velocity==glm::vec3{});
+        const auto stop=p.pos;
+        render();
+        assert(p.pos==stop);
+        return;
+    }
     // The server has no incoming landing marker to shorten the retreat.
     a.controls.stroke=Shot::Clear;
     for (int i=0;i<12 && !host.local().contacts;++i) render();
@@ -178,6 +209,119 @@ void playOnline() {
     assert(!host.ready());
 }
 
+void hostSpeeds() {
+    OnlineMatch host(duelFixture(),true,"",0,engine::net::ListenScope::Loopback);
+    OnlineMatch guest(duelFixture(),false,"127.0.0.1",host.port());
+    connectPair(host,guest);
+    CourtInput a,b;
+    MatchSpeed gm;
+    gm.adjust(-20,20);
+    assert(gm.gameRate()==.25f && gm.shuttleRate()==2.f);
+    const auto run=[&](float frame,unsigned steps) {
+        const auto goal=host.local().simulationStep+steps;
+        const auto update=[&](float dt) {
+            host.poll();
+            host.update(dt,a,InputWindow::Network,gm);
+            guest.poll();
+            guest.update(dt,b,InputWindow::Network,{8,1}); // Guest cannot override.
+            assert(host.ready() && guest.ready());
+        };
+        update(frame);
+        waitUntil([&] {
+            update(0);
+            return host.local().simulationStep==goal && guest.local().simulationStep==goal;
+        });
+    };
+    run(tick,1);
+    assert(host.rates().pack()==gm.pack() && guest.rates().pack()==gm.pack());
+    a.controls.toggleStance=true;
+    for (int i=0;i<130;++i) run(4*tick,1);
+    assert(host.local().hud.highStance && guest.remote().hud.highStance);
+    assert(host.local().hud.shuttleRate==2 && guest.local().hud.shuttleRate==2);
+    gm={8,2};
+    run(4*tick,1);
+    for (int i=0;i<70;++i) run(tick,2);
+    assert(host.rates().pack()==gm.pack() && guest.rates().pack()==gm.pack());
+}
+
+void stableLocalCadence() {
+    struct Ready {
+        enum : unsigned { maxLead=24 };
+        unsigned capacity() const { return maxLead; }
+        int remoteLead() const { return 1; }
+    } session;
+    OnlineClock clock;
+    constexpr auto active=InputWindow::Foreground;
+    for (int i=0;i<120;++i) {
+        const auto batch=clock.plan(session,(i%2 ? 1.06f : .94f)*tick,tick,active);
+        assert(batch.play==1 && batch.send==1);
+        clock.finish(active,tick,batch.play,batch.play);
+    }
+    // A consistently slow renderer must still account for real elapsed time.
+    unsigned total=0;
+    for (int i=0;i<120;++i) {
+        const auto batch=clock.plan(session,1.1f*tick,tick,active);
+        clock.finish(active,tick,batch.play,batch.play);
+        total+=batch.play;
+    }
+    assert(total==132);
+    for (int level=1;level<=8;++level) {
+        OnlineClock paced;
+        unsigned steps=0;
+        for (int i=0;i<120;++i) {
+            const auto batch=paced.plan(session,tick,tick,active,.25f*level);
+            paced.finish(active,tick,batch.play,batch.play);
+            steps+=batch.play;
+        }
+        assert(steps==30*level);
+    }
+    // The background renderer misses one deadline and then sends two ticks.
+    // Spreading them over two renders breaks the repeating 0/2 pattern.
+    clock.finish(active,tick,clock.plan(session,tick,tick,active).play,0);
+    for (int i=0;i<10;++i) {
+        const auto batch=clock.plan(session,tick,tick,active);
+        assert(batch.play==1);
+        clock.finish(active,tick,batch.play,1);
+    }
+}
+
+void localWindowPacing() {
+    OnlineMatch host(duelFixture(),true,"",0,engine::net::ListenScope::Loopback);
+    OnlineMatch guest(duelFixture(),false,"127.0.0.1",host.port());
+    connectPair(host,guest);
+    CourtInput a,b;
+    constexpr auto active=InputWindow::Foreground, idle=InputWindow::Background;
+    // A blocked renderer must not send a full 200 ms queue of stale inputs.
+    for (int frame=0;frame<60;++frame) host.update(tick,a,active);
+    a.controls.toggleStance=true;
+    host.update(tick,a,active);
+    assert(a.controls.toggleStance && !host.local().simulationStep);
+    waitUntil([&] {
+        guest.poll();
+        guest.update(2*tick,b,idle);
+        host.poll();
+        host.update(tick,a,active);
+        assert(host.ready() && guest.ready());
+        return host.local().hud.highStance;
+    });
+    assert(!a.controls.toggleStance && host.local().simulationStep<=6);
+
+    // Swap the input owner. The new foreground player must get past the
+    // neutral reserve promptly, with exactly one edge applied on each peer.
+    const auto before=guest.local().simulationStep;
+    b.controls.toggleStance=true;
+    waitUntil([&] {
+        host.poll();
+        host.update(2*tick,a,idle);
+        guest.poll();
+        guest.update(tick,b,active);
+        assert(host.ready() && guest.ready());
+        return guest.local().hud.highStance && host.remote().hud.highStance;
+    });
+    assert(!b.controls.toggleStance && guest.local().simulationStep-before<=8);
+    assert(host.local().hud.highStance && guest.remote().hud.highStance);
+}
+
 void rejectIncompatibleGame() {
     auto profiles=duelFixture();
     OnlineMatch host(profiles,true,"",0);
@@ -237,8 +381,12 @@ void recoverAfterStall() {
 
 int main() {
     wireFormat();
-    heldRetreat();
+    heldDash(false);
+    heldDash(true);
     playOnline();
+    hostSpeeds();
+    stableLocalCadence();
+    localWindowPacing();
     rejectIncompatibleGame();
     detectDivergence();
     recoverAfterStall();

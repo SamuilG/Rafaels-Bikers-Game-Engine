@@ -16,6 +16,7 @@ void ConfigureRtgiComparison(RenderSettings& r, RtgiPath requested) {
     r.ssgi.method = ScreenSpaceGiMethod::VisibilitySlices;
     r.rtgi.enabled = requested == RtgiPath::Rtgi;
     if (guidedRtgi && r.rtgi.enabled) r.rtgi.technique = RtgiTechnique::VarianceGuided;
+    r.rtgi.ddgiCache = cacheRtgi && r.rtgi.enabled;
     r.rtgi.fallback = true;
 }
 
@@ -36,6 +37,18 @@ void CheckRtgiPath(RenderSystem& renderer, const std::string& id, RtgiPath path,
                   << '/' << traced << " RTGI status " << rt.message << '\n';
         for (const auto& pass : g.passes) std::cerr << pass.category << "  " << pass.name << '\n';
         throw std::runtime_error("Unexpected GI pass selection");
+    }
+    if (cacheRtgi) {
+        const auto& p = rt.cache;
+        const auto settings = ResolveRtgiCache(r);
+        const bool cached = traced && settings.enabled;
+        if (cached && !p.active) std::cerr << "Cache unavailable: " << p.message << std::endl;
+        Require(cached == p.active && (probes || !HasPass(g, "DDGI emitters")) &&
+            (probes || HasPass(g, "DDGI trace") == (cached && p.updated > 0)) &&
+            (probes || HasPass(g, "DDGI integrate") == (cached && p.updated > 0)),
+            "Unexpected probe update or duplicate emitter resolve");
+        if (cached) Require(p.probeCount && p.bytes && !p.emitterCount && p.updated <= unsigned(settings.probesPerFrame) &&
+            (p.updated || p.sleeping), "Missing cache or exceeded probe budget");
     }
     if (traced) {
         const unsigned divisor = r.rtgi.halfResolution ? 2 : 1;
@@ -71,7 +84,8 @@ struct RtgiTimes {
             if (pass.name == "RTGI horizontal filter" || pass.name == "RTGI spatial filter") spatial += t;
             if (pass.name == "RTGI HDR composition") composite = t;
         }
-        Require((ddgi > 0) == probes && (ssgi > 0) == (path == RtgiPath::Ssgi) && (rtgi > 0) == traced &&
+        const bool cacheUpdate = cacheRtgi && traced && HasPass(graph, "DDGI trace");
+        Require((ddgi > 0) == (probes || cacheUpdate) && (ssgi > 0) == (path == RtgiPath::Ssgi) && (rtgi > 0) == traced &&
             (!traced || (trace > 0 && temporal > 0 && spatial > 0 && composite > 0)),
             "Missing or duplicate RTGI comparison timings");
     }
@@ -109,7 +123,8 @@ struct RtgiMotion {
         csv.open(output / "motion.csv");
         csv.precision(9);
         csv << "game_frame,frame,bike_speed,bike_x,bike_y,bike_z,camera_x,camera_y,camera_z,fov,"
-               "frame_ms,rtgi_ms,trace_ms,temporal_ms,spatial_ms,composite_ms,as_ms,reflections_ms,ray_budget\n";
+               "frame_ms,rtgi_ms,trace_ms,temporal_ms,spatial_ms,composite_ms,as_ms,reflections_ms,ray_budget"
+            << (cacheRtgi ? ",cache_ms,gi_ms" : "") << '\n';
         Require(csv.good(), "Cannot open RTGI motion data");
     }
 
@@ -138,7 +153,9 @@ struct RtgiMotion {
                 << ',' << row.bike.z << ',' << row.eye.x << ',' << row.eye.y << ',' << row.eye.z << ',' << row.fov
                 << ',' << *row.graph.gpu.milliseconds << ',' << t.rtgi << ',' << t.trace << ',' << t.temporal
                 << ',' << t.spatial << ',' << t.composite << ',' << reflections.builds << ',' << reflections.Total()
-                << ',' << row.budget << '\n';
+                << ',' << row.budget;
+            if (cacheRtgi) csv << ',' << t.ddgi << ',' << t.ddgi + t.rtgi;
+            csv << '\n';
             peakSpeed = std::max(peakSpeed, row.speed);
             if (!count) firstEye = row.eye;
             cameraTravel = std::max(cameraTravel, glm::distance(firstEye, row.eye));
@@ -170,9 +187,12 @@ struct RtgiMotion {
     }
 };
 
+#include "RtgiCacheTests.inl"
+
 // Phase 11.1. No world update between solvers. Fixed camera, manual exposure,
 // authored lights and a single set of GI controls across all six viewpoints.
 void CheckRtgi(RenderSystem& renderer, const fs::path& root, const std::string& id, bool fallback = false) {
+    if (cacheRtgi && !fallback) return CheckRtgiCache(renderer, root / id, id);
     auto& state = RayQueryTestAccess::State(renderer);
     auto& r = state.render;
     const auto saved = r;
@@ -531,24 +551,31 @@ void CheckRtgiReplay(RenderSystem& renderer, const fs::path& output, const Rider
     FrameGraphProfiling timing;
     std::ofstream csv(output / "ride.csv");
     csv << "round,mode,sample,frame,frame_ms,rtgi_ms,trace_ms,temporal_ms,spatial_ms,composite_ms,"
-           "as_ms,skinning_ms,reflections_ms,skin_blas_ms,tlas_ms\n";
-    for (int round = 0; round < 2; ++round) for (int j = 0; j < 2; ++j) {
-        const bool guided = (round + j) % 2 != 0;
+           "as_ms,skinning_ms,reflections_ms,skin_blas_ms,tlas_ms"
+        << (cacheRtgi ? ",cache_ms,gi_ms" : "") << '\n';
+    const auto select = [&](bool variant) {
         r = saved;
         ConfigureRtgiComparison(r, RtgiPath::Rtgi);
-        if (!guided) r.rtgi.technique = RtgiTechnique::Classic;
-        for (int i=80; i<120; ++i) submit(i);
-        Require(!guided || state.capabilities.rtgi.skinnedCount >= 2, "Rider missing from RTGI replay");
+        if (cacheRtgi) r.rtgi.ddgiCache = variant;
+        else if (!variant) r.rtgi.technique = RtgiTechnique::Classic;
+        return cacheRtgi ? (variant ? "cached-rtgi" : "guided-rtgi") : (variant ? "guided-rtgi" : "unified-rtgi");
+    };
+    for (int round = 0; round < 2; ++round) for (int j = 0; j < 2; ++j) {
+        const auto name = select((round + j) % 2 != 0);
+        for (int i=cacheRtgi ? 24 : 80; i<120; ++i) submit(i);
+        Require(!r.rtgi.Guided() || state.capabilities.rtgi.skinnedCount >= 2, "Rider missing from RTGI replay");
         for (int i=0; i<120 + lag; ++i) {
             submit(i);
             auto& g = pending[i % lag];
             if (i >= lag) {
                 const RtgiTimes t(g, timing, renderer, RtgiPath::Rtgi);
                 const ReflectionTimings refl(g);
-                csv << round << ',' << (guided ? "guided-rtgi" : "unified-rtgi") << ',' << i-lag << ',' << g.frame
+                csv << round << ',' << name << ',' << i-lag << ',' << g.frame
                     << ',' << *g.gpu.milliseconds << ',' << t.rtgi << ',' << t.trace << ',' << t.temporal << ','
                     << t.spatial << ',' << t.composite << ',' << refl.builds << ',' << refl.skinning << ','
-                    << refl.Total() << ',' << refl.skinBlas << ',' << refl.tlas << '\n';
+                    << refl.Total() << ',' << refl.skinBlas << ',' << refl.tlas;
+                if (cacheRtgi) csv << ',' << t.ddgi << ',' << t.ddgi + t.rtgi;
+                csv << '\n';
             }
             const auto& frame = RayQueryTestAccess::SubmittedGraph(renderer);
             g.frame = frame.frame;
@@ -563,25 +590,33 @@ void CheckRtgiReplay(RenderSystem& renderer, const fs::path& output, const Rider
     // deformation and bike transforms are replayed in both directions.
     std::ofstream difference(output / "ride-delta.csv");
     difference << "mode,pose,mae_rgb8\n";
-    for (bool guided : {false, true}) {
-        r = saved;
-        ConfigureRtgiComparison(r, RtgiPath::Rtgi);
-        if (!guided) r.rtgi.technique = RtgiTechnique::Classic;
-        const std::string name = guided ? "guided-rtgi" : "unified-rtgi";
-        r.giLighting.debugView = GiDebugView::Indirect;
-        for (int i=56; i<120; ++i) submit(i);
+    std::ofstream settled;
+    if (cacheRtgi) {
+        settled.open(output / "ride-settled.csv");
+        settled << "mode,pose,mae_rgb8\n";
+    }
+    const auto compareCycle = [&](const std::string& name, const std::string& prefix, std::ofstream& result) {
         std::array<Capture, 15> outward;
         for (int i=0; i<120; ++i) {
             submit(i);
             if (i % 4 != 2) continue;
             const int pose = std::min(i,120-i);
-            auto frame = RayQueryTestAccess::Read(renderer, output / (name + "-ride-" + std::to_string(i) + ".png"));
+            auto frame = RayQueryTestAccess::Read(renderer, output / (prefix + "-ride-" + std::to_string(i) + ".png"));
             if (i < 60) outward[pose/4] = std::move(frame);
-            else difference << name << ',' << pose << ',' << MeanDelta(frame, outward[pose/4]) << '\n';
+            else result << name << ',' << pose << ',' << MeanDelta(frame, outward[pose/4]) << '\n';
         }
+        result.flush();
+        Require(result.good(), "RTGI rider image comparison failed");
+    };
+    for (bool variant : {false, true}) {
+        const std::string name = select(variant);
+        r.giLighting.debugView = GiDebugView::Indirect;
+        for (int i=56; i<120; ++i) submit(i);
+        compareCycle(name, name, difference);
+        // Replay the identical poses once more with a mature cache.
+        // Do not conflate startup drift with motion-induced differences.
+        if (cacheRtgi) compareCycle(name, name + "-settled", settled);
     }
-    difference.flush();
-    Require(difference.good(), "RTGI rider image comparison failed");
     r = saved;
     std::cout << "PASS paired RTGI rider replay and matched frames" << std::endl;
 }

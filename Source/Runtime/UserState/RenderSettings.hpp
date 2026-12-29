@@ -109,7 +109,8 @@ enum class GiQuality : uint32_t { Low, Balanced, High };
 enum class RtgiTechnique : uint32_t { Classic, VarianceGuided };
 enum class RtgiDebug : uint32_t { Off, Sun, LocalLights, Emission, Variance, History, Sampling, Characters };
 
-// One diffuse bounce. Sampling density and temporal reuse are independent
+// Trace one diffuse segment, optionally continuing at the hit via probes.
+// Sampling density and temporal reuse are independent
 // of the unified quality preset used by the optional screen-space fallback.
 struct RtgiSettings {
     static constexpr int kMaxSamples = 4;
@@ -131,6 +132,15 @@ struct RtgiSettings {
     bool adaptive = true;
     int stableRate = 2; // 1..4 updates per four frames on converged surfaces
     float noiseThreshold = .18f;
+    // Independent of the saved standalone DDGI volume and quality preset.
+    static constexpr int kMaxCacheBudget = 512;
+    bool ddgiCache = false;
+    float cacheStrength = .65f;
+    int cacheProbesPerFrame = 96, cacheRaysPerProbe = 32;
+    float cacheFeedback = .50f;
+    bool cacheOnly = false; // Viewport only, never serialized.
+    static constexpr int kMaxCachePreviewEv = 8;
+    int cachePreviewEv = 0; // Cache-only display gain, applied after filtering.
     RtgiDebug debug = RtgiDebug::Off; // Viewport only, never serialized.
     static constexpr int kMaxCandidates = 8;
     static constexpr float kMinNoise = .01f, kMaxNoise = .5f;
@@ -148,6 +158,7 @@ struct RtgiStatus {
     uint64_t emitterRayBudget{}; // Separate ceiling for guided emission.
     uint32_t emitterCount{}, skinnedCount{};
     bool emitterFallback{};
+    DdgiStatus cache; // Separate from the standalone DDGI compositing path.
     std::string message;
 };
 
@@ -368,6 +379,26 @@ inline bool UsesScreenSpaceGi(const RenderSettings& settings) {
 }
 inline bool UsesRtgi(const RenderSettings& settings) {
     return settings.path == RenderPath::Deferred && settings.giEnabled && settings.rtgi.enabled;
+}
+// Keep the saved DDGI settings intact. Cache consumers get automatic bounds,
+// a fixed update budget and a view-independent irradiance lookup at each hit.
+inline DdgiSettings ResolveRtgiCache(const RenderSettings& settings) {
+    const auto& rt = settings.rtgi;
+    DdgiSettings d;
+    d.enabled = UsesRtgi(settings) && rt.ddgiCache && rt.cacheStrength > 0.f && settings.giLighting.intensity > 0.f;
+    d.unifiedLighting = true;
+    d.intensity = std::clamp(rt.cacheStrength, 0.f, 1.f);
+    d.probesPerFrame = std::clamp(rt.cacheProbesPerFrame, DdgiSettings::kMinBudget, RtgiSettings::kMaxCacheBudget);
+    d.raysPerProbe = std::clamp(rt.cacheRaysPerProbe, DdgiSettings::kMinRays, DdgiSettings::kMaxRays);
+    d.schedule = DdgiSchedule::LocalPriority;
+    d.feedback = std::clamp(rt.cacheFeedback, 0.f, DdgiSettings::kMaxFeedback);
+    d.multiBounce = d.feedback > 0.f;
+    d.skinnedOcclusion = rt.UsesSkins();
+    d.skinnedBounce = d.skinnedOcclusion && rt.skinnedBounce;
+    d.skyMode = DdgiSkyMode::Ddgi;
+    d.skyIntensity = std::clamp(settings.giLighting.skyIntensity, 0.f, GiLightingSettings::kMaxIntensity);
+    d.skyContribution = d.skyIntensity > 0.f ? 1.f : 0.f;
+    return d;
 }
 inline bool UsesDdgi(const RenderSettings& settings) {
     return settings.path == RenderPath::Deferred && settings.giEnabled && !settings.rtgi.enabled && settings.ddgi.enabled;

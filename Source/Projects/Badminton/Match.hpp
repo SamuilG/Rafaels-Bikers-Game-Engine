@@ -88,6 +88,8 @@ struct Controls {
     float powerSteps = 0;
     bool space = false; // contextual keyboard action, separate from gamepad Y
 };
+enum class Chase { Off, Running, Planted };
+
 // Absolute displacement keeps the support feet, swept hit test and future
 // cue samples on the same path, including a shortened step at the boundary.
 struct Dash {
@@ -96,6 +98,9 @@ struct Dash {
     glm::vec3 start{}, end{};
     bool awaitingDirection=false;
     bool chain=false; // a held retreat can take another step on the next plant
+    Chase chase=Chase::Off;
+    Guard chaseGuard=Guard::Neutral;
+    glm::vec3 chaseTarget{};
     int duration() const { return high ? 60 : 52; }
     bool active() const { return frame>=0 && frame<duration(); }
     float phase() const { return glm::clamp(float(frame)/duration(),0.f,1.f); }
@@ -104,7 +109,22 @@ struct Dash {
         return high ? .52f*glm::smoothstep(.02f,.50f,t)+.48f*glm::smoothstep(.45f,.90f,t)
                     : glm::smoothstep(.03f,.76f,t);
     }
+    static constexpr int holdFrames=12;
     glm::vec3 position() const { return glm::mix(start,end,travel()); }
+    glm::vec3 advance(glm::vec3 pos) {
+        // After 100 ms of holding, a short serve may need a shorter
+        // first stride. Rebase the curve at the current position so the
+        // root stays continuous and the feet still finish on frame 52.
+        if (frame==holdFrames && chase==Chase::Running && chaseGuard!=Guard::Neutral &&
+            glm::dot(chaseTarget-end,end-start)<0) {
+            const float t=travel();
+            end=glm::dot(chaseTarget-pos,end-start)>0 ? chaseTarget : pos;
+            start=(pos-end*t)/(1.f-t);
+            chaseTarget=end;
+        }
+        ++frame;
+        return position();
+    }
 };
 struct Athlete {
     glm::vec3 pos{}, velocity{};
@@ -428,10 +448,12 @@ public:
 private:
     friend class Duel;
 
-    void beginFrame(Controls& input) {
+    void beginFrame(Controls& input,float shuttleRate=1.f) {
         ++simulationStep;
         if (input.toggleStance) hud.highStance = !hud.highStance;
-        updateFocus(input);
+        const bool retime=shuttleRate!=hud.shuttleRate;
+        if (retime) hud.shuttleRate=hud.flightScale=shuttleRate;
+        updateFocus(input,retime);
         updateDash(input);
         clock += tick;
         // Keep a single reversible clock even if a swing or footwork takes
@@ -460,6 +482,8 @@ private:
 
     void endFrame(const Controls& input) {
         auto& human = players[0];
+        if (hud.receiver || (hud.phase!=Phase::Rally && hud.phase!=Phase::Feeding))
+            human.dash.chase=Chase::Off;
         if (hud.windingUp()) {
             const auto& action=clip(0,human.motion);
             if (human.elapsed+.00001f>=action.hit+int(action.sweep.size()/2)*tick) {
@@ -541,10 +565,10 @@ private:
     // including the upcoming jump and guard reach, on all three paths:
     // live flight, trajectory preview and the late-hit wind-up.
     float flightRate(FocusRate& rate,glm::vec3 ball,glm::vec3 reach) const {
-        if (!hud.focused || hud.receiver!=0) return 1.f;
+        if (!hud.focused || hud.receiver!=0) return hud.shuttleRate;
         const auto& p=players[0];
         const auto local=rotate(ball-p.pos,-p.turn);
-        return rate.advance(focusSlowZone(hud.readyGuard(),reach).contains(local),hud.focusSpeed);
+        return hud.shuttleRate*rate.advance(focusSlowZone(hud.readyGuard(),reach).contains(local),hud.focusSpeed);
     }
 
     void exitFocus() {
@@ -554,11 +578,11 @@ private:
         hud.focusGuard=Guard::Neutral;
         hud.focused=false;
         hud.precisionAiming=false;
-        hud.flightScale=1;
+        hud.flightScale=hud.shuttleRate;
         focusRate={};
     }
 
-    void updateFocus(Controls& input) {
+    void updateFocus(Controls& input,bool rateChanged) {
         const float previousTarget=hud.focusSpeed;
         const bool wasFocused=hud.focused;
         if (hud.gm && input.focusSpeedSteps) {
@@ -590,7 +614,7 @@ private:
         if (launchJump) hud.jump.frame=0;
         // Repeated presses during a jump cannot also queue a smash.
         if (input.space && !overhead && !hud.jump.active()) input.stroke=Shot::Smash;
-        if (hud.phase==Phase::Rally && !hud.receiver && (launchJump ||
+        if (hud.phase==Phase::Rally && !hud.receiver && (rateChanged || launchJump ||
             wasFocused!=hud.focused || (hud.focused && previousTarget!=hud.focusSpeed)))
             retimeFlight(input);
         previousReach=hud.focusOffset;
@@ -820,7 +844,7 @@ private:
         hud.recoveryLeft=hud.recoveryTotal=hud.tiredLife=0;
         hud.jump={};
         focusRate={};
-        hud.flightScale=1;
+        hud.flightScale=hud.shuttleRate;
         hud.contactMeasured=false;
         clearSelection();
         clearPath();
@@ -1032,7 +1056,7 @@ private:
             hud.pathNext=1;
         }
         const float start=resample ? clock : 0.f;
-        const int horizon=int(std::lround(1200.f/(hud.focused?hud.focusSpeed:1.f)));
+        const int horizon=int(std::ceil(1200.f/(hud.shuttleRate*(hud.focused?hud.focusSpeed:1.f))));
         for (int n=1; n<=horizon; ++n) {
             const auto before = probe.pos;
             reach.advance(hud.focused,hud.readyGuard());
@@ -1082,6 +1106,7 @@ private:
         hud.landing = hud.trajectory.back();
         hud.landing.y = 0;
         hud.showLanding = r==0 && !hud.pathNet;
+        if (!r && players[0].dash.chase==Chase::Running) aimChase(players[0]);
         leaveOut = r && judge(hud.landing,r,serving,serviceSide)!=Verdict::In;
     }
     static float speed(int i, bool sprint, glm::vec3 delta,float energy,float stance) {
@@ -1101,13 +1126,17 @@ private:
     Window choose(int r, bool sprint) const {
         Window best;
         float value = 1e6f;
+        const auto& player = players[r];
+        // A queued return can steer the sprint only after the lunge.
+        const auto& dash=player.dash;
+        const bool lunging=!r && dash.chase==Chase::Running && dash.active();
+        const float delay=r ? std::max(0.f,reaction-clock) :
+                          lunging ? (dash.duration()-dash.frame)*tick : 0.f;
         for (const auto& w : options) {
             const float left = w.time-clock;
             if (left < .106f) continue;
-            const auto& player = players[r];
-            const auto delta = w.base-player.pos;
+            const auto delta = w.base-(lunging?dash.end:player.pos);
             float travel = glm::length(delta)/speed(r,sprint,delta,player.energy,hud.stanceBlend);
-            float delay = r ? std::max(0.f,reaction-clock) : 0.f;
             const float late = std::max(0.f,travel+.055f+delay-left);
             float cost = late*8.f + travel*.39f + w.time*.29f;
             if (w.motion==Motion::Low) cost+=.19f;
@@ -1120,6 +1149,61 @@ private:
     }
     static constexpr float dashCost=.08f;
 
+    // Keep the run on the landing line. At the landing itself a low drop
+    // can pass behind the racket. Project the future cork onto the line in
+    // reach-zone coordinates and leave space for the selected stroke.
+    void aimChase(Athlete& p) const {
+        auto& d=p.dash;
+        d.chaseGuard=hud.activeGuard();
+        d.chaseTarget=hud.landing;
+        const auto line=hud.landing-p.pos;
+        float best=1.f;
+        for (Guard g:{Guard::Left,Guard::Right,Guard::Up}) {
+            if (d.chaseGuard!=Guard::Neutral && d.chaseGuard!=g) continue;
+            const auto zone=reachZone(g);
+            const auto axis=line/zone.radii;
+            const float length2=glm::dot(axis,axis);
+            if (length2<.000001f) break;
+            for (int n=int(hud.trajectory.size())-1;n>=hud.pathNext;--n) {
+                const auto ball=hud.trajectory[n];
+                if (ball.z<=0) break;
+                const auto q=(ball-p.pos-zone.center)/zone.radii;
+                const float t=std::clamp(glm::dot(q,axis)/length2,0.f,1.f);
+                const auto error=q-axis*t;
+                const float score=glm::dot(error,error);
+                if (score<best) {
+                    best=score;
+                    d.chaseTarget=p.pos+line*t;
+                }
+            }
+        }
+        d.chaseTarget.x=std::clamp(d.chaseTarget.x,-3.75f,3.75f);
+        d.chaseTarget.z=std::clamp(d.chaseTarget.z,.40f,7.86f);
+        // A guard change after the plant has been committed must not
+        // send the runner back along the lunge.
+        if (d.active() && (d.frame>Dash::holdFrames || d.chaseGuard==Guard::Neutral) &&
+            glm::dot(d.chaseTarget-d.end,d.end-d.start)<0) d.chaseTarget=d.end;
+    }
+
+    // Run this on both the live sweep and the timing preview. A held W
+    // must not move the receiver again after the first playable crossing.
+    static void plantChase(Athlete& p,Guard guard,glm::vec3 a,glm::vec3 b,float z0,float z1,
+                           glm::vec3 previous,glm::vec3 current) {
+        auto& d=p.dash;
+        if (d.chase!=Chase::Running) return;
+        for (Guard g:{Guard::Left,Guard::Right,Guard::Up}) {
+            if (guard!=Guard::Neutral && guard!=g) continue;
+            float enter,leave;
+            if (!crossing(reachZone(g),a-zoneShift(g,previous),b-zoneShift(g,current),
+                          z0,z1,enter,leave)) continue;
+            d.chase=Chase::Planted;
+            if (d.active()) d.end=p.pos;
+            d.frame=d.duration();
+            p.velocity={};
+            return;
+        }
+    }
+
     // Only use an incoming forecast in the requested half-plane. Freeze
     // the destination for this step so the feet and contact sweep agree.
     bool launchDash(Athlete& p,bool high,bool held,bool awaiting,bool redirect) const {
@@ -1127,8 +1211,9 @@ private:
         const float sign=high?1.f:-1.f;
         auto end=p.pos+glm::vec3(0,0,sign*stride);
         bool chain=high && held;
-        if (hud.phase!=Phase::Practice && hud.receiver==0 && hud.showLanding &&
-            !hud.pathNet && sign*(hud.landing.z-p.pos.z)>0) {
+        const bool guided=hud.phase!=Phase::Practice && hud.receiver==0 && hud.showLanding &&
+            !hud.pathNet && sign*(hud.landing.z-p.pos.z)>0;
+        if (guided) {
             const glm::vec3 delta{hud.landing.x-p.pos.x,0,hud.landing.z-p.pos.z};
             const float distance=glm::length(delta);
             end=p.pos+delta*(stride/std::max(stride,distance));
@@ -1141,6 +1226,10 @@ private:
         if (glm::distance(end,p.pos)<.01f) return false;
         if (!redirect) p.energy=std::max(0.f,p.energy-dashCost);
         p.dash={high,0,p.pos,end,awaiting,chain && end.z<7.86f && p.energy+.000001f>=dashCost};
+        if (guided && !high && held) {
+            p.dash.chase=Chase::Running;
+            aimChase(p);
+        }
         return true;
     }
 
@@ -1157,12 +1246,22 @@ private:
         if (hud.focused || hud.jump.locksMovement() ||
             (hud.phase!=Phase::Rally && hud.phase!=Phase::Practice && hud.phase!=Phase::Feeding)) return;
         bool changed=false;
+        if (p.dash.chase!=Chase::Off && (!input.dashHeld || hud.highStance || input.direction.y<-.16f ||
+            hud.receiver || !hud.showLanding || hud.pathNet || hud.phase==Phase::Practice)) {
+            p.dash.chase=Chase::Off;
+            changed=true;
+        }
+        if (p.dash.chase==Chase::Running && p.dash.chaseGuard!=hud.activeGuard() &&
+            !(timedSwing && hud.windingUp())) {
+            aimChase(p);
+            changed=true;
+        }
         if (p.dash.chain && (!input.dashHeld || !hud.highStance || input.direction.y>.16f ||
                              p.energy+.000001f<dashCost)) {
             p.dash.chain=false;
             changed=true;
         }
-        if (input.dash) {
+        if (input.dash && p.dash.chase==Chase::Off) {
             const float axis=input.dashAxis.value_or(input.direction.y);
             const bool directional=std::abs(axis)>.16f;
             const bool high=directional ? axis<0 : hud.highStance;
@@ -1191,11 +1290,16 @@ private:
 
     void walk(Athlete& p,int i,glm::vec3 target,bool sprint,float seconds,float assistSpeed,float stance) const {
         if (p.dash.active()) {
-            ++p.dash.frame;
-            const auto next=p.dash.position();
+            const auto next=p.dash.advance(p.pos);
             p.velocity=(next-p.pos)/tick;
             p.pos=next;
             return;
+        }
+        if (!i && p.dash.chase!=Chase::Off && !pending) {
+            target=p.dash.chase==Chase::Planted ? p.pos : p.dash.chaseTarget;
+            sprint=true;
+            seconds=-1;
+            assistSpeed=1;
         }
         // The live player and the copy used by the timing cue must agree.
         // Stop residual momentum as well as manual and assisted movement.
@@ -1255,7 +1359,7 @@ private:
             walk(p,0,w.base,false,left,.78f,stance);
         else walk(p,0,p.pos,false,-1,1,stance);
         if (hud.focused) return;
-        const float yaw=!striking && left>0?w.turn:0.f;
+        const float yaw=!striking && left>0 && p.dash.chase==Chase::Off?w.turn:0.f;
         p.turn+=std::clamp(yaw-p.turn,-tick*6.f,tick*6.f);
     }
 
@@ -1287,7 +1391,7 @@ private:
         auto jump=hud.jump;
         auto a=rotate(shuttle.pos-player.pos,-player.turn);
         const int lead=beatLead+beatTolerance;
-        const int limit=refit ? int(std::ceil(lead/hud.focusSpeed))+beatTravel : lead+beatTravel;
+        const int limit=refit ? int(std::ceil(lead/(hud.focusSpeed*std::min(hud.shuttleRate,1.f))))+beatTravel : lead+beatTravel;
         const int count=std::min(int(path.size())-hud.pathNext,limit);
         approach.resize(refit?count:std::min(lead,count));
         for (int n=0;n<count;++n) {
@@ -1307,6 +1411,7 @@ private:
             reach.advance(hud.focused,guard);
             jump.advance();
             const auto current=jump.offset(reach.offset);
+            plantChase(player,guard,a,b,from.z,to.z,previous,current);
             for (Guard dir:{Guard::Up,Guard::Left,Guard::Right}) {
                 if (refit && dir!=locked) continue;
                 float enter,leave;
@@ -1360,7 +1465,7 @@ private:
                 hud.intercept=approach[plannedSteps-1].pos;
                 hud.timeToHit=(plannedSteps-nextStep)*tick;
                 const auto& step=approach[nextStep++];
-                if (p.dash.active()) ++p.dash.frame;
+                if (p.dash.active()) p.dash.advance(p.pos);
                 p.pos=step.pos;
                 p.velocity=step.velocity;
                 p.turn=step.turn;
@@ -1378,12 +1483,15 @@ private:
         if (!r && !missed) select(input);
         if (!r) {
             hud.pressLight=hud.pressHeavy=-1;
-            if (hud.swinging || (!pending && hud.readyGuard()!=Guard::Neutral)) {
+            if (hud.swinging || (!pending && (hud.readyGuard()!=Guard::Neutral || p.dash.chase!=Chase::Off))) {
                 approachSwing(input);
                 return;
             }
         }
-        const bool sprint = r && p.energy>.25f && clock>reaction;
+        // A queued keyboard stroke uses the authored contact point. Its
+        // final steps must reach that base, even inside a mouse hit zone.
+        const bool chasing=!r && pending && p.dash.chase!=Chase::Off;
+        const bool sprint = r ? p.energy>.25f && clock>reaction : chasing;
         if (!committed && !missed) {
             window = choose(r,sprint);
             if (r && clock>=reaction && !leaveOut && !pending) {
@@ -1415,8 +1523,8 @@ private:
         const bool manual = !r && !pending && glm::length(input.direction)>.16f;
         if (manual) move(r,p.pos+glm::vec3(input.direction.x,0,-input.direction.y)*2.f,sprint);
         else if (hasWindow && (r ? clock>=reaction :
-                 (hud.assisted && (pending || clock>.19f)) || (pending && dist<1.18f)))
-            move(r,window.base,sprint,left, r || !hud.assisted ? 1.f : .78f);
+                 chasing || (hud.assisted && (pending || clock>.19f)) || (pending && dist<1.18f)))
+            move(r,window.base,sprint,left, r || chasing || !hud.assisted ? 1.f : .78f);
         else move(r,p.pos,false);
         float yaw = hasWindow ? window.turn : 0.f;
         if (r || !hud.focused) p.turn += std::clamp(yaw-p.turn,-tick*6.f,tick*6.f);
@@ -1462,10 +1570,7 @@ private:
             reach.advance(hud.focused,hud.swingGuard);
             if (dashing) {
                 continueRetreat(sample);
-                if (sample.dash.active()) {
-                    ++sample.dash.frame;
-                    sample.pos=sample.dash.position();
-                }
+                if (sample.dash.active()) sample.pos=sample.dash.advance(sample.pos);
             }
             jump.advance();
             if (step(probe,tick*flightRate(rate,probe.pos,jump.offset(reach.offset)))!=Impact::None) break;
@@ -1571,6 +1676,13 @@ private:
         const auto impact = step(shuttle,dt);
         if (lastShot==Shot::SpinNet) spin.elapsed+=dt;
         if (hud.pathNext<int(hud.trajectory.size())) ++hud.pathNext;
+        auto& player=players[0];
+        if (!receiver && !pending && player.dash.chase==Chase::Running) {
+            plantChase(player,hud.activeGuard(),rotate(previousBall-previousBase,-previousTurn),
+                       rotate(shuttle.pos-player.pos,-player.turn),previousBall.z,shuttle.pos.z,
+                       previousJump.offset(previousReach),hud.zoneOffset());
+            if (player.dash.chase==Chase::Planted) animateFootwork(0);
+        }
         if (!receiver && hud.swinging && checkSwing(previousBall,previousBase,previousTurn)) return;
         if (impact!=Impact::None) {
             exitFocus();
@@ -1649,7 +1761,7 @@ private:
             exitFocus();
         } else {
             focusRate={};
-            hud.flightScale=1;
+            hud.flightScale=hud.shuttleRate;
         }
         ++contacts;
         ++hud.rally;

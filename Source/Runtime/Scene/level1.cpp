@@ -141,7 +141,7 @@ namespace engine {
 				return NormalizeFlat(fallback);
 			}
 			return NormalizeFlat(
-				glm::vec3(state->camera.State().camera2world * glm::vec4(0.0f, 0.0f, -1.0f, 0.0f)),
+				glm::vec3(state->camera.PlayerCameraState().camera2world * glm::vec4(0.0f, 0.0f, -1.0f, 0.0f)),
 				fallback);
 		}
 
@@ -1532,7 +1532,7 @@ namespace engine {
 				// published player/camera target still describes the pre-step pose, so
 				// carry the physical displacement into the target before mapping it.
 				const glm::vec3 currentFollowTarget =
-					mState->camera.State().followTargetPos +
+					mState->camera.PlayerCameraState().followTargetPos +
 					(bodyWorldPos - mState->player.State().position);
 				glm::vec3 mappedFollowTarget = TransformPoint(portalMap, currentFollowTarget);
 				glm::vec3 mappedForward = NormalizeFlat(TransformVector(portalMap, currentForward));
@@ -1603,7 +1603,7 @@ namespace engine {
 				// During a delayed handoff both the entrance camera target and
 				// the exit pose already include the clearance push. Subtracting
 				// it from the entrance half alone misaligns the rider at the seam.
-				mState->level.portalTransitionExitCorrection = mState->camera.State().portalCameraActive
+				mState->level.portalTransitionExitCorrection = mState->camera.PlayerCameraState().portalCameraActive
 					? glm::vec3(0.0f) : exitCorrection;
 
 				bi.SetPositionAndRotation(id, exitPos, exitRot, JPH::EActivation::Activate);
@@ -2033,6 +2033,9 @@ namespace engine {
 	}
 
 	void level::Update(float dt) {
+#ifndef STEER_PLAYER_ONLY
+		mState->camera.InitializeGameplayCameras(mState->player.State());
+#endif
 		const bool acceptDriveInput = !mState->camera.FreeFlightOwnsDriveInput();
 		UpdateGameplayInput(dt);
 		if (m_winUiVisible) return;

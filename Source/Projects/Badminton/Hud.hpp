@@ -359,7 +359,7 @@ struct Canvas {
         legend(edge,first+row,h.highStance?"高重心":"低重心",font,1);
         char rate[56];
         std::snprintf(rate,sizeof(rate),h.gm?"球速 %.0f%%  目标 [%.0f%%]":"球速 %.0f%%  目标 %.0f%%",
-                      h.flightScale*100,h.focusSpeed*100);
+                      h.flightScale*100,h.shuttleRate*h.focusSpeed*100);
         legend(edge,first+row*1.98f,rate,compact?13.f:15.f,1);
         if (h.gm && h.slowMode) {
             panel(pad,y,170,28);
@@ -381,7 +381,7 @@ struct Canvas {
             key(x+w-25,top+14,"]",16);
         }
         char speed[24];
-        std::snprintf(speed,sizeof(speed),h.gm?"%.0f%%":"降至 %.0f%%",h.focusSpeed*100);
+        std::snprintf(speed,sizeof(speed),h.gm?"%.0f%%":"降至 %.0f%%",h.shuttleRate*h.focusSpeed*100);
         if (h.gm) text(x+w-45.5f,top+14,speed,14,ivory);
         else text(x+w-9,top+14,speed,14,muted,1);
     }
@@ -401,7 +401,7 @@ struct Canvas {
             hints[count++]={gamepad?"左杆":"WASD",h.queued||serve?"瞄准":"跑位",h.queued?gold:ivory};
             if (h.phase==Phase::Rally || h.phase==Phase::Practice || h.phase==Phase::Feeding) {
                 if (gamepad) hints[count++]={"RT",h.highStance?"并步后退":"箭步前冲"};
-                else hints[count++]={"W/S+Shift",compact?"冲/长按退":"前冲/长按后撤"};
+                else hints[count++]={"W/S+Shift",compact?"追球/后撤":"长按追球/后撤"};
             }
         }
         if (!gamepad) {

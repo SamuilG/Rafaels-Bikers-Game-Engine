@@ -435,7 +435,7 @@ namespace engine {
             return mState->editor.showEngineUi && !mRenderingGameViewport
                 ? mState->editor.sceneCamera.State() : mState->camera.State();
         }
-        const CameraState& GetGameCameraState() const { return mState->camera.State(); }
+        const CameraState& GetGameCameraState() const { return mState->camera.PlayerCameraState(); }
         bool IsFreeCameraPreview() const {
             return mState && editor_viewport::FreeCameraPreview(mState->editor, IsEditorPlaying(), mState->camera.State().mode);
         }
@@ -454,6 +454,7 @@ namespace engine {
             return editor_viewport::ActiveRenderMode(mState->editor, mRenderingGameViewport);
         }
         void SetActiveScene(SceneManager* scene, AnimationSystem* animation) {
+            mDroneTerrainView.reset();
             mRayQueryScene.Invalidate();
             mRayReflections.Invalidate();
             mDdgi.Invalidate();
@@ -559,6 +560,7 @@ namespace engine {
         // Call after the old game scene has released its callbacks/controllers.
         void ClearSceneTransientResources() {
             WaitForGpuIdle();
+            mDroneTerrainView.reset();
             ResetPerformanceHistory();
             ResetEyeAdaptation();
             mSceneScanCapture.Clear();
@@ -1536,6 +1538,7 @@ namespace engine {
                     mSpeedPostPipe = create_speed_post_pipeline(mWindow, mSpeedPostPipeLayout.handle);
                     mFocusVolumePipe = {};
                     mRestrictedPlayerViewPipe = {};
+                    mScanDronePipe = {};
                     mBufferViewPipe = create_speed_post_pipeline(mWindow, mSpeedPostPipeLayout.handle, cfg::kDebugBufferFragShaderPath);
                     mPostProcPipe = create_post_proc_pipeline(mWindow, mPostPipeLayout.handle, mPostLayout.handle);
 
@@ -1648,6 +1651,7 @@ namespace engine {
                 }
                 if (mState->frame.runSimulationSystems && GameViewportAcceptsGameplayInput() && !editorCapturesKeyboard &&
                     mInputSystem->IsActionPressed("CameraThirdPersonToggle") && mState->camera.ToggleGameplayCamera()) {
+                    ResetTemporalHistory();
                     std::printf("Camera: %s\n", mState->camera.State().thirdPersonMode ? "Third Person" : "Free Fly");
                 }
 #endif
@@ -1760,7 +1764,7 @@ namespace engine {
 
 #ifndef STEER_PLAYER_ONLY
             if (mState->editor.showEngineUi && !mRenderingGameViewport && mSceneManager) {
-                const auto& playerCamera = mState->camera.State();
+                const auto& playerCamera = mState->camera.PlayerCameraState();
                 const auto gameExtent = ViewportPixelExtent(true);
                 const editor_camera_gizmo::CameraView cameraView{
                     playerCamera.camera2world, playerCamera.cameraFov,
@@ -2126,6 +2130,8 @@ namespace engine {
                     ReflectionSettings::kMaxSkinTriangles)), reflections.refitTlas, requestReflections && reflections.skinned};
             const auto& rigidChanges = mSceneManager ? mSceneManager->RigidChanges() : emptyChanges;
             bool rayQueryActive = false, ddgiActive = false, rtgiActive = false, reflectionsActive = false;
+            bool cacheActive = false;
+            const auto cacheSettings = ResolveRtgiCache(mState->render);
             // Visibility and lighting read the same immutable candidates. The worker
             // owns ray-query and DDGI state until we join before composing the view.
             const auto prepareLighting = [&](const glsl::SceneUniform& lightingUniforms) {
@@ -2134,8 +2140,16 @@ namespace engine {
                     dlssActive ? mDlss.OutputExtent() : mSceneExtent, rayView,
                     profileProjection * lightingUniforms.camera, camPosWorld, mState->capabilities.rayQuery, requestRayLighting,
                     rigidChanges, mRayQueryGeneration, skinInputs, mState->render.rayAlphaTest, mRayAlphaMaps);
+                rtgiActive = mRtgi.Prepare(mWindow, mAllocator, mFrameIndex, mCmdBuffers.size(), requestRtgi,
+                    requestRtgi && rayQueryActive ? &mRayQueryScene : nullptr, mState->render.rtgi,
+                    {mDepthBuffer.view, mNormalImage.view, mBrightImage.view, mSceneLayout.handle},
+                    mSceneExtent, mRayQueryGeometry, mModel, mDdgiTextures, mState->capabilities.rtgi);
+                // Standalone DDGI and the RTGI cache share the same renderer,
+                // but only the former may take over the primary lighting.
+                auto& caps = mState->capabilities;
+                const bool requestCache = rtgiActive && cacheSettings.enabled;
                 DdgiRenderer::Inputs ddgiInputs{};
-                if (requestDdgi && rayQueryActive) {
+                if ((requestDdgi || requestCache) && rayQueryActive) {
                     ddgiInputs = {{mDepthBuffer.image, mDepthBuffer.view}, {mNormalImage.image, mNormalImage.view},
                         {mBrightImage.image, mBrightImage.view}, mDeferred.Albedo(), mDeferred.EmissiveMetallic(),
                         {mOffscreenImage.image, mOffscreenImage.view},
@@ -2148,14 +2162,20 @@ namespace engine {
                         !renderCamera.portalCameraActive)
                         ddgiInputs.nearFocus = mState->player.State().position;
                 }
-                ddgiActive = mDdgi.Prepare(mWindow, mAllocator, mFrameIndex, mCmdBuffers.size(),
-                    requestDdgi && rayQueryActive ? &mRayQueryScene : nullptr, mState->capabilities.rayQuery,
-                    probes, mState->editor.ddgiResetSequence, lightingUniforms, mSceneExtent, ddgiInputs,
-                    mRayQueryGeometry, mModel, mDdgiTextures, mState->capabilities.ddgi);
-                rtgiActive = mRtgi.Prepare(mWindow, mAllocator, mFrameIndex, mCmdBuffers.size(), requestRtgi,
-                    requestRtgi && rayQueryActive ? &mRayQueryScene : nullptr, mState->render.rtgi,
-                    {mDepthBuffer.view, mNormalImage.view, mBrightImage.view, mSceneLayout.handle},
-                    mSceneExtent, mRayQueryGeometry, mModel, mDdgiTextures, mState->capabilities.rtgi);
+                const bool cacheReady = requestCache &&
+                    mRtgi.PrepareCache(mWindow, mSceneLayout.handle, mFrameIndex, ddgiInputs, caps.rtgi.cache);
+                if (cacheReady) caps.ddgi = {};
+                const bool probesReady = mDdgi.Prepare(mWindow, mAllocator, mFrameIndex, mCmdBuffers.size(),
+                    (requestDdgi || cacheReady) && rayQueryActive ? &mRayQueryScene : nullptr, caps.rayQuery,
+                    cacheReady ? cacheSettings : probes, mState->editor.ddgiResetSequence, lightingUniforms,
+                    mSceneExtent, ddgiInputs, mRayQueryGeometry, mModel, mDdgiTextures,
+                    cacheReady ? caps.rtgi.cache : caps.ddgi);
+                ddgiActive = requestDdgi && probesReady;
+                cacheActive = cacheReady && probesReady;
+                if (cacheActive) {
+                    mRtgi.BindCache(mWindow.device, mFrameIndex, mDdgi);
+                    if (mState->render.rtgi.cacheOnly) caps.rtgi.emitterRayBudget = 0;
+                }
                 RayReflections::Inputs targets{};
                 if (requestReflections && rayQueryActive) {
                     targets = {{mDepthBuffer.image, mDepthBuffer.view}, {mNormalImage.image, mNormalImage.view},
@@ -2333,6 +2353,20 @@ namespace engine {
                 for (auto& view : *views)
                     if (view) view->batches = buildPortalBatches(view->camera, view->aperture);
 
+            ScanDroneFrame drone;
+            const auto* freeCamera = mState->camera.FreeCameraState();
+            if (mRestrictedPlayerViewAvailable && renderingGameCamera && defaultMode && gameSession &&
+                renderCamera.mode == CameraMode::Follow && freeCamera && mSceneManager) {
+                drone = PrepareScanDrone(*freeCamera, projectionExtent, restrictedPlayerView);
+                if (drone.refresh) {
+                    // Use the parked camera's own culling, even when the rider faces away.
+                    const auto frustum = BuildFrustum(*mDroneTerrainView);
+                    drone.batches = mSceneManager->SelectRigidRenderBatches(rigidCandidates,
+                        {&frustum, cullingPadding, false}, nullptr, hlod);
+                    std::erase_if(drone.batches, [](const RenderBatch& b) { return !b.isStatic; });
+                }
+            }
+
             // Draw-local indices never enter the ECS or saved scenes. Shadows
             // keep using the shared texture and unchanged source alpha cutoff.
             MaterialTable materialTable(mModel.materials);
@@ -2340,6 +2374,7 @@ namespace engine {
             materialTable.Resolve(skinnedBatches);
             materialTable.Resolve(portalBatches);
             materialTable.Resolve(portal2Batches);
+            materialTable.Resolve(drone.batches);
             for (auto* views : {&portalNestedViews, &portal2NestedViews})
                 for (auto& view : *views)
                     if (view) materialTable.Resolve(view->batches);
@@ -2374,7 +2409,10 @@ namespace engine {
             const bool giEnabled = rtgiActive || screenActive;
             // A trace diagnostic never changes the saved unified view or an
             // SSGI fallback. Route unitless outputs past exposure and bloom.
-            if (rtgiActive && mState->render.rtgi.Inspecting())
+            if (cacheActive && mState->render.rtgi.cacheOnly) {
+                screenGi.unifiedView = GiDebugView::Indirect;
+                screenGi.skyIntensity = 0.f; // Isolate contributions at hits, excluding primary misses.
+            } else if (rtgiActive && mState->render.rtgi.Inspecting())
                 screenGi.unifiedView = mState->render.rtgi.UnitlessView() ? GiDebugView::Visibility : GiDebugView::Indirect;
             if (giEnabled) {
                 const auto& motion = mTemporalAa.Motion();
@@ -2449,9 +2487,11 @@ namespace engine {
             const auto giLighting = (giEnabled || ddgiActive) && probes.unifiedLighting
                 ? mState->render.giLighting : GiLightingSettings{};
             const bool changedGi = giLighting != mLastGiLighting || rtgiActive != mRtgiWasActive ||
+                cacheActive != mCacheWasActive || (cacheActive && mDdgi.HistoryReset()) ||
                 (rtgiActive && mRtgi.ResetHistory()) ||
                 (screenActive && screenGi.unifiedLighting && screenGi.method != mLastScreenGiMethod);
             mRtgiWasActive = rtgiActive;
+            mCacheWasActive = cacheActive;
             mLastGiLighting = giLighting;
             mLastScreenGiMethod = screenGi.method;
             const auto reflectionState = reflectionsActive ? reflections : kNoRayReflections;
@@ -2634,7 +2674,8 @@ namespace engine {
             const AntiAliasingFrame antiAliasing{&mMsaa, temporalEnabled ? &mTemporalAa : nullptr, mFrameIndex, &temporalGeometry,
                 {portalTemporalEnabled[0] ? &mPortalTemporal[0] : nullptr, portalTemporalEnabled[1] ? &mPortalTemporal[1] : nullptr}};
             const ScreenSpaceGiFrame giFrame{mScreenSpaceGi, mTemporalAa, sceneUniforms, screenGi,
-                mTemporalAa.FrameNumber(), mTemporalAa.HistoryValid(), mSceneDescriptors, rtgiActive ? &mRtgi : nullptr};
+                mTemporalAa.FrameNumber(), mTemporalAa.HistoryValid(), mSceneDescriptors, rtgiActive ? &mRtgi : nullptr,
+                cacheActive ? &mDdgi : nullptr};
             struct PortalTargetViews { ImageAndView color, bright, normal, depth; };
             std::array<PortalTargetViews, 4> portalTargets{};
             for (std::size_t i = 0; i < portalTargets.size(); ++i) {
@@ -2699,6 +2740,14 @@ namespace engine {
                     configuration.Add(rt.radianceClamp); configuration.Add(rt.historyWeight);
                     configuration.Add(rt.sunShadows);
                     configuration.Add(rt.technique);
+                    configuration.Add(cacheActive);
+                    if (cacheActive) {
+                        configuration.Add(rt.cacheStrength); configuration.Add(rt.cacheFeedback);
+                        configuration.Add(rt.cacheProbesPerFrame); configuration.Add(rt.cacheRaysPerProbe);
+                        configuration.Add(rt.cacheOnly);
+                        configuration.Add(mState->capabilities.rtgi.cache.largeScene);
+                        configuration.Add(mState->capabilities.rtgi.cache.sleeping);
+                    }
                     if (rt.Guided()) {
                         configuration.Add(rt.varianceStrength); configuration.Add(rt.sampleEmitters);
                         configuration.Add(rt.emitterCandidates); configuration.Add(rt.emitterRate);
@@ -2953,7 +3002,7 @@ namespace engine {
             if (restrictedPlayerView) {
                 const auto ao = ssaoPass.RestrictedInput().view;
                 const auto scattering = volumeActive ? mVolumetricLighting.Scattering().view : ao;
-                restrictedView = PrepareRestrictedPlayerView(ao, scattering, sceneResourcesIdle);
+                restrictedView = PrepareRestrictedPlayerView(ao, scattering, projectionExtent, sceneResourcesIdle);
                 if (mSceneManager && !mRestrictedPlayerPath.empty()) {
                     const auto player = mSceneManager->find_entity(mRestrictedPlayerPath.c_str());
                     if (IsEntityAlive(player)) {
@@ -3188,7 +3237,7 @@ namespace engine {
                     &mSsrDepthHierarchy, showScanner ? &scanFrame : nullptr,
                     restrictedPlayerView ? &restrictedView : nullptr, revealCapture.target.image ? &revealCapture : nullptr,
                     &instancing, rayQueryActive ? &mRayQueryScene : nullptr, ddgiActive ? &mDdgi : nullptr, ui,
-                    reflectionsActive ? &mRayReflections : nullptr
+                    reflectionsActive ? &mRayReflections : nullptr, drone.pipeline ? &drone : nullptr
                 );
                 stream.Flush(mAllocator);
                 submit_commands(mWindow,
@@ -3260,6 +3309,12 @@ namespace engine {
             mRestrictedPlayerViewInputsLayout = {};
             mRestrictedPlayerViewInputSets.clear();
             mRestrictedPlayerDepth.Shutdown();
+            mDroneDepth.Shutdown();
+            mDroneTerrainView.reset();
+            mScanDronePipe = {};
+            mScanDroneLayout = {};
+            mScanDroneSets.clear();
+            mScanDroneDepthLayout = {};
             mRestrictedViewSnapshots.clear();
             mRestrictedViewSnapshotLayout = {};
             mRestrictedViewMask = {};
@@ -3544,7 +3599,48 @@ namespace engine {
             return capture;
         }
 
-        RestrictedPlayerView PrepareRestrictedPlayerView(VkImageView ao, VkImageView scattering, bool& sceneResourcesIdle) {
+        ScanDroneFrame PrepareScanDrone(const CameraState& camera, VkExtent2D extent, bool restricted) {
+            if (!mScanDroneLayout.handle) {
+                mScanDroneDepthLayout = create_post_image_descriptor_layout(mWindow, VK_SHADER_STAGE_VERTEX_BIT);
+                mScanDroneLayout = create_scan_drone_layout(mWindow, mScanDroneDepthLayout.handle, mPortalWaveDescLayout.handle);
+                mScanDroneSets.resize(mCmdBuffers.size());
+            }
+            if (!mScanDronePipe.handle) mScanDronePipe = create_scan_drone_pipeline(mWindow, mScanDroneLayout.handle);
+            auto& inputs = mScanDroneSets[mFrameIndex];
+            if (!inputs) inputs = lut::alloc_desc_set(mWindow, mDescPool.handle, mScanDroneDepthLayout.handle);
+            ScanDroneFrame frame{mScanDronePipe.handle, mScanDroneLayout.handle, inputs, camera.camera2world};
+            // The scanner uses an infinite far plane. The fixed sample budget is
+            // independent of output resolution, DLSS and the rider's clip planes.
+            const float invTan = 1.0f / std::tan(glm::radians(camera.cameraFov) * 0.5f);
+            frame.projection = glm::mat4(0.0f);
+            frame.projection[0][0] = invTan * float(extent.height) / float(extent.width);
+            frame.projection[1][1] = -invTan;
+            frame.projection[2][2] = frame.projection[2][3] = -1.0f;
+            frame.projection[3][2] = -camera.nearPlane;
+            if (restricted) {
+                if (!mDroneDepth.Depth().image)
+                    mDroneDepth.Configure(mWindow, mAllocator, {640, 360}, mPipeLayout.handle, mSkinnedPipeLayout.handle);
+                frame.terrain = &mDroneDepth;
+                const auto view = frame.projection * glm::inverse(camera.camera2world);
+                const auto revision = mSceneManager->StaticDrawRevision();
+                frame.refresh = mDroneTerrainView != view || mDroneTerrainRevision != revision;
+                if (frame.refresh) {
+                    mDroneTerrainView = view;
+                    mDroneTerrainRevision = revision;
+                }
+            }
+            // Normal follow renders just the hull. Bind a valid unused depth view in that mode.
+            const auto sceneDepth = mState->capabilities.dlssActive ? mDlss.Depth().view : mDepthBuffer.view;
+            const VkDescriptorImageInfo depth{mPostSampler.handle, restricted ? mDroneDepth.Depth().view : sceneDepth,
+                VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+            const VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, inputs, 0, 0, 1,
+                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &depth, nullptr, nullptr};
+            vkUpdateDescriptorSets(mWindow.device, 1, &write, 0, nullptr);
+            return frame;
+        }
+
+        RestrictedPlayerView PrepareRestrictedPlayerView(VkImageView ao, VkImageView scattering,
+            VkExtent2D projectionExtent, bool& sceneResourcesIdle) {
             const auto samples = mState->render.path == RenderPath::Forward ? mMsaa.samples : VK_SAMPLE_COUNT_1_BIT;
             if (mRestrictedPlayerDepth.NeedsConfigure(mSceneOutputExtent, samples)) {
                 if (mRestrictedPlayerDepth.Depth().image) WaitForSceneResources(sceneResourcesIdle);
@@ -3573,8 +3669,24 @@ namespace engine {
                 }
                 revealMask = {mRestrictedViewMask.image, mRestrictedViewMask.view};
             }
-            auto& inputs = mRestrictedPlayerViewInputSets[mFrameIndex];
-            if (!inputs) inputs = lut::alloc_desc_set(mWindow, mDescPool.handle, mRestrictedPlayerViewInputsLayout.handle);
+            // The live scanner lens uses the same viewport as free flight, independently
+            // of the rider's zoom, temporal jitter and previously recorded Y snapshots.
+            glsl::TerrainScanFrustum frustum;
+            if (const auto* scanner = mState->camera.FreeCameraState()) {
+                const float tanHalfY = std::tan(glm::radians(scanner->cameraFov) * 0.5f);
+                const float aspect = float(projectionExtent.width) / float(projectionExtent.height);
+                frustum.viewFromWorld = glm::inverse(scanner->camera2world);
+                frustum.tanHalfFovAndClip = {tanHalfY * aspect, tanHalfY, scanner->nearPlane, scanner->farPlane};
+            }
+            auto& [inputs, scanBuffer] = mRestrictedPlayerViewInputSets[mFrameIndex];
+            if (!inputs) {
+                scanBuffer = lut::create_buffer(mAllocator, sizeof(frustum), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                    VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
+                inputs = lut::alloc_desc_set(mWindow, mDescPool.handle, mRestrictedPlayerViewInputsLayout.handle);
+            }
+            if (const auto result = vmaCopyMemoryToAllocation(mAllocator.allocator, &frustum,
+                    scanBuffer.allocation, 0, sizeof(frustum)); result != VK_SUCCESS)
+                throw lut::Error("Unable to upload terrain scan frustum: {}", lut::to_string(result));
             const auto playerDepth = mRestrictedPlayerDepth.Depth();
             const VkDescriptorImageInfo images[]{
                 {mPostSampler.handle, ao, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
@@ -3582,7 +3694,7 @@ namespace engine {
                 {mPostSampler.handle, playerDepth.view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
                 {mPostSampler.handle, revealMask.view ? revealMask.view : ao, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}
             };
-            VkWriteDescriptorSet writes[std::size(images)]{};
+            VkWriteDescriptorSet writes[std::size(images) + 1]{};
             for (uint32_t i = 0; i < std::size(images); ++i) {
                 writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
                 writes[i].dstSet = inputs;
@@ -3591,6 +3703,9 @@ namespace engine {
                 writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
                 writes[i].pImageInfo = &images[i];
             }
+            const VkDescriptorBufferInfo scanInfo{scanBuffer.buffer, 0, sizeof(frustum)};
+            writes[4] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, inputs, 4, 0, 1,
+                VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &scanInfo, nullptr};
             vkUpdateDescriptorSets(mWindow.device, uint32_t(std::size(writes)), writes, 0, nullptr);
             return {mRestrictedPlayerViewPipe.handle, mRestrictedPlayerViewLayout.handle, inputs,
                 mState->player.State().position, &mRestrictedPlayerDepth, {}, {}, mRestrictedViewSnapshots,
@@ -4567,7 +4682,7 @@ namespace engine {
         SceneScanSmoothing mSceneScanSmoothing;
         ScreenSpaceGi mScreenSpaceGi;
         RtgiTrace mRtgi;
-        bool mRtgiWasActive{};
+        bool mRtgiWasActive{}, mCacheWasActive{};
         RayQueryScene mRayQueryScene;
         RayReflections mRayReflections;
         // Inactive RT must differ from the default Hybrid settings, so that
@@ -4867,8 +4982,19 @@ namespace engine {
         lut::Pipeline mRestrictedViewMaskPipeline;
         lut::ImageWithView mRestrictedViewMask;
         VkExtent2D mRestrictedViewMaskExtent{};
-        std::vector<VkDescriptorSet> mRestrictedPlayerViewInputSets;
+        struct RestrictedViewInputs {
+            VkDescriptorSet set{};
+            lut::Buffer scanFrustum;
+        };
+        std::vector<RestrictedViewInputs> mRestrictedPlayerViewInputSets;
         RestrictedPlayerDepth mRestrictedPlayerDepth;
+        RestrictedPlayerDepth mDroneDepth;
+        std::optional<glm::mat4> mDroneTerrainView;
+        uint64_t mDroneTerrainRevision{};
+        lut::DescriptorSetLayout mScanDroneDepthLayout;
+        std::vector<VkDescriptorSet> mScanDroneSets;
+        lut::PipelineLayout mScanDroneLayout;
+        lut::Pipeline mScanDronePipe;
         lut::Pipeline mBufferViewPipe;
         std::array<std::vector<VkDescriptorSet>, 3> mBufferViewDescriptors;
         lut::PipelineLayout mSpeedPostPipeLayout;

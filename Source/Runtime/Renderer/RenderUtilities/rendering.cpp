@@ -299,7 +299,8 @@ void record_commands(
 	engine::RayQueryScene* aRayQuery,
 	engine::DdgiRenderer* aDdgi,
 	engine::UiRecording* aUi,
-	engine::RayReflections* aReflections
+	engine::RayReflections* aReflections,
+	const ScanDroneFrame* aDrone
 )
 {
 	// Begin command buffer
@@ -627,6 +628,17 @@ void record_commands(
         finishFrame();
         return;
     }
+    if (aDrone && aDrone->refresh) {
+        glsl::SceneUniform probe{};
+        probe.camera = glm::inverse(aDrone->worldFromDrone);
+        probe.cameraPos = aDrone->worldFromDrone[3];
+        probe.projection = aDrone->projection;
+        probe.projCam = probe.projection * probe.camera;
+        uploadSceneUniform(probe);
+        aDrone->terrain->Record(aCmdBuff, aFrameGraph, [&](VkPipeline rigid, VkPipeline) {
+            drawGeometryBatches(aDrone->batches, false, rigid, true);
+        }, nullptr, true);
+    }
     const bool captureScan = aSceneScan && aSceneScan->captureRequested;
     const bool captureLitScan = captureScan && aSceneScan->gaussianCapture;
     if (captureScan && !captureLitScan) {
@@ -808,6 +820,7 @@ void record_commands(
         ? motion->QueueMotion(aAntiAliasing->slot, *aAntiAliasing->geometry,
             aInstancing && aInstancing->gpuStatic ? aInstancing->gpuStatic->Calls() : 0u)
         : engine::TemporalAntiAliasing::MotionRecording{};
+    const bool giDebugOnly = (aGi && aGi->settings.DebugOnly()) || (aDdgi && aDdgi->IndirectOnly());
     auto drawTransparency = [&](const glsl::SceneUniform& camera, uint32_t view,
         const std::vector<RenderBatch>& rigid, const ImageAndView& depth, VkImageLayout before, VkExtent2D extent = {}) {
         if (!aComposition) return;
@@ -817,8 +830,7 @@ void record_commands(
         const bool temporal = aAntiAliasing && (view == 0 ? aAntiAliasing->temporal != nullptr : aAntiAliasing->portals[view < 3 ? 0 : 1] != nullptr);
         if (!draws.empty() || temporal || (view == 0 && aDlss))
             aComposition->SeedReactive(aCmdBuff, view, view != 0 && aPortalWave.crossing.wave.strength > 0.f, aFrameGraph, extent);
-        if (draws.empty() || (view == 0 && ((aGi && aGi->settings.DebugOnly()) ||
-            (aDdgi && aDdgi->IndirectOnly())))) return;
+        if (draws.empty() || (view == 0 && giDebugOnly)) return;
         const bool refractive = std::any_of(draws.begin(), draws.end(), [&](const auto& draw) {
             return aMaterials[draw.batch->materialIndex].refractive;
         });
@@ -1987,7 +1999,10 @@ void record_commands(
 	mrtInfo.pDepthAttachment = &depthAttachmentInfo;
 
 	if (aRayQuery) aRayQuery->RecordBuild(aCmdBuff, aFrameGraph);
-	if (aDdgi) aDdgi->RecordProbes(aCmdBuff, aSceneUniform.projCam, aFrameGraph);
+	// Only standalone DDGI owns a composite. A cache is updated after the
+	// shared TLAS build and consumed later by the RTGI trace in this frame.
+	if (auto* probes = aDdgi ? aDdgi : aGi ? aGi->cache : nullptr)
+		probes->RecordProbes(aCmdBuff, aSceneUniform.projCam, aFrameGraph);
 	const VkPipeline mainOpaquePipeline = deferred ? aDeferred->GeometryPipeline() : aGraphicsPipe;
 	const VkPipeline mainSkinnedPipeline = deferred ? aDeferred->SkinnedPipeline() : aSkinnedPipe;
 	if (deferred) {
@@ -2250,8 +2265,7 @@ void record_commands(
 	if ((graphSsrDraw || traceCascades) && aSsrDepthHierarchy) aSsrDepthHierarchy->Record(aCmdBuff, graph);
 	// Trace from the fully lit, non-reflective image. The depth pyramid
 	// remains available to Radiance Cascades before the screen trace.
-	const bool lightingSource = deferred && aComposition && (aGi || aDdgi) && !reflectionDebug &&
-		!(aGi && aGi->settings.DebugOnly()) && !(aDdgi && aDdgi->IndirectOnly());
+	const bool lightingSource = deferred && aComposition && (aGi || aDdgi) && !reflectionDebug && !giDebugOnly;
 	const bool afterGi = lightingSource && graphSsrDraw;
 	// Reuse an existing TAA, DLSS or screen-GI velocity pass. Reflections
 	// alone never schedule another geometry draw just to produce velocity.
@@ -2860,13 +2874,16 @@ void record_commands(
 	if (aRestrictedView) {
 		const VkDescriptorSet sets[]{aSpeedDesc, aPortalWave.crossing.descriptor, aRestrictedView->inputs};
 		vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aRestrictedView->layout, 0, std::size(sets), sets, 0, nullptr);
-		const glm::vec2 sourceJitter = aDlss && overlayTemporal
+		const glm::vec2 sourceJitter = overlayTemporal
 			? overlayTemporal->Jitter() / glm::vec2(aImageExtent.width, aImageExtent.height) : glm::vec2(0.0f);
 		glsl::RestrictedVisionParameters params{glm::inverse(depthProjection),
 			glm::vec4(aRestrictedView->playerPosition, compositeParams.srgbOutput),
 			glm::vec4(compositeParams.exposure, headlightVolume ? 1.0f : 0.0f, sourceJitter.x, sourceJitter.y),
 			compositeParams.acesCurve, compositeParams.acesOptions};
-		params.acesOptions.w = hasSnapshotMask ? 1.0f : 0.0f;
+		// The restricted pass uses only xy for ACES. Share the simulation clock
+		// with other world effects and identify which depth projection is in use.
+		params.acesOptions.z = aPortalEffectTime;
+		params.acesOptions.w = float((hasSnapshotMask ? 1 : 0) | (aDlss ? 2 : 0));
 		vkCmdPushConstants(aCmdBuff, aRestrictedView->layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(params), &params);
 	} else {
 		const VkDescriptorSet sets[]{aSpeedDesc, aPortalWave.cameraDescriptor};
@@ -2929,6 +2946,62 @@ void record_commands(
         aSceneScan->draw.Draw(aCmdBuff, aSceneScan->capture.Points(), aSceneScan->capture.Count(),
             depthProjection, outputExtent, compositeParams.srgbOutput != 0u, beam, !aRestrictedView && !smoothGaussian,
             engine::ScanPointCloudDepth::Scene, pointStyle, aSceneScan->settings.restrictedMinRadiusPixels, subset);
+        vkCmdEndRendering(aCmdBuff);
+    }
+
+    // The post-tonemap drone is an overlay, not part of the GI signal.
+    // Keep updating its terrain above for the return to normal gameplay.
+    if (aDrone && !giDebugOnly) {
+        const auto depth = aRestrictedView ? aRestrictedView->depth->Depth() : overlayDepth;
+        auto droneDepth = compDepthAtt;
+        droneDepth.imageView = depth.view;
+        graph.Pass("Scanner drone and terrain links", "Scene scanner");
+        graph.Viewport(outputExtent);
+        graph.Use(aFinalSceneColor.image, GraphAccess::LoadColor);
+        graph.Use(depth.image, GraphAccess::DepthRead);
+        if (aDrone->terrain) {
+            if (!aDrone->refresh)
+                graph.Image(aDrone->terrain->Depth().image, "Scanner terrain depth", aDrone->terrain->Extent(),
+                    cfg::kDepthFormat, 1, true);
+            graph.Use(aDrone->terrain->Depth().image, GraphAccess::Sample);
+            graph.Use(overlayDepth.image, GraphAccess::Sample);
+        }
+        lut::image_barrier(aCmdBuff, aFinalSceneColor.image,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, range);
+        speedAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        speedInfo.pDepthAttachment = &droneDepth;
+        vkCmdBeginRendering(aCmdBuff, &speedInfo);
+        vkCmdSetViewport(aCmdBuff, 0, 1, &outputViewport);
+        vkCmdSetScissor(aCmdBuff, 0, 1, &outputScissor);
+        vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aDrone->pipeline);
+        const VkDescriptorSet sets[]{aDrone->inputs, aPortalWave.crossing.descriptor};
+        vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aDrone->layout, 0, 2, sets, 0, nullptr);
+        const auto local = glm::inverse(aDrone->worldFromDrone);
+        const auto& projection = aDrone->projection;
+        const auto clip = overlayViewProjection * aDrone->worldFromDrone;
+        // Keep a distant aircraft identifiable without enlarging the terrain footprint.
+        const float scale = aRestrictedView ? std::max(1.0f, 44.0f * clip[3].w /
+            (std::abs(aSceneUniform.projection[1][1]) * float(outputExtent.height))) : 1.0f;
+        // Dense manual scans can cover the procedural grid in the composite.
+        // Keep the drone's sampled contacts over those clouds as well.
+        const float scanMode = aRestrictedView ? (aSceneScan ? 2.0f : 1.0f) : 0.0f;
+        const glsl::ScanDroneParameters params{
+            clip, {glm::vec3(local * aSceneUniform.cameraPos), aPortalEffectTime},
+            {float(outputExtent.width), float(outputExtent.height), scanMode, float(compositeParams.srgbOutput)},
+            {1.0f / projection[0][0], -1.0f / projection[1][1], -projection[3][2], scale},
+            {glm::vec3(local[1]), aSceneUniform.projection[3][2]}};
+        vkCmdPushConstants(aCmdBuff, aDrone->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+            0, sizeof(params), &params);
+        if (aRestrictedView) {
+            // Instance zero is the aircraft. Eight pairs of beam / contact ring
+            // follow, then a 64 x 36 fallback lattice for hidden terrain.
+            vkCmdDraw(aCmdBuff, 6, 64 * 36, 0, 17);
+            vkCmdDraw(aCmdBuff, 6, 16, 0, 1);
+        }
+        vkCmdDraw(aCmdBuff, 6, 1, 0, 0);
         vkCmdEndRendering(aCmdBuff);
     }
 

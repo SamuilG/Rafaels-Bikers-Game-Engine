@@ -9,6 +9,7 @@ param(
     [switch] $Phase11,
     [switch] $Phase111,
     [switch] $Phase114,
+    [switch] $RtgiCache,
     [switch] $FunctionalOnly,
     [switch] $Continuous,
     [ValidateSet('720p','1080p')][string] $FixedResolution,
@@ -23,6 +24,10 @@ if ($HybridOrbit) {
     $HybridStability = $true
     if ($Scene -eq 'all') { $Scene = 'bikers' }
     if ($Scene -notin 'bikers','level1','level2') { throw 'Use -HybridOrbit with bikers, level1 or level2.' }
+}
+if ($RtgiCache) {
+    if ($Phase111 -or $Phase114 -or $RtgiMemory -or $RtgiStability) { throw 'Use -RtgiCache independently.' }
+    $Phase111 = $true
 }
 if ($Phase114) {
     if ($Phase111) { throw 'Choose either -Phase111 or -Phase114.' }
@@ -40,7 +45,7 @@ if ($ColdStarts -gt 1 -and -not $RtgiMemory) { throw 'Use -ColdStarts with -Rtgi
 if ($RtgiMemory -and ($Continuous -or $Quality -or $Skinned -or $Contacts -or $LocalDdgi -or $Phase10 -or $Phase11 -or $Phase111 -or $Scene -notin 'all','level2')) {
     throw 'Use -RtgiMemory independently with -Scene level2.'
 }
-if (-not $HybridStability -and -not $Phase10 -and -not $Phase11 -and -not $Phase111 -and -not $RtgiMemory -and -not $LocalDdgi -and $Scene -in 'level1','level2') { throw 'Single Bikers levels require -HybridStability, -LocalDdgi, -Phase10, -Phase11, -Phase111 or -RtgiMemory.' }
+if (-not $HybridStability -and -not $Phase10 -and -not $Phase11 -and -not $Phase111 -and -not $RtgiMemory -and -not $RtgiStability -and -not $LocalDdgi -and $Scene -in 'level1','level2') { throw 'Single Bikers levels require -HybridStability, -LocalDdgi, -Phase10, -Phase11, -Phase111, -RtgiStability or -RtgiMemory.' }
 if ($Scene -eq 'fallback' -and -not ($Phase111 -or $HybridStability)) { throw 'Use -Scene fallback with -Phase111 or -HybridStability.' }
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/ray-reflection-integration'
@@ -82,12 +87,13 @@ if ($RtgiMemory) {
     if ($FixedResolution) { $outputDirectory = Join-Path $outputDirectory $FixedResolution }
 }
 if ($RtgiStability) {
-    if ($Quality -or $Skinned -or $Contacts -or $LocalDdgi -or $Phase10 -or $Phase11 -or $Phase111 -or $RtgiMemory -or $Scene -notin 'all','sponza') {
-        throw 'Use -RtgiStability independently for Sponza.'
+    if ($Quality -or $Skinned -or $Contacts -or $LocalDdgi -or $Phase10 -or $Phase11 -or $Phase111 -or $RtgiMemory -or $Scene -notin 'all','sponza','level2') {
+        throw 'Use -RtgiStability independently for Sponza or level2.'
     }
     $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/rtgi-stability'
 }
 if ($Phase114) { $outputDirectory = Join-Path $outputDirectory 'guided' }
+if ($RtgiCache) { $outputDirectory = Join-Path $outputDirectory 'cache' }
 if ($HybridStability) {
     if ($Quality -or $Skinned -or $Contacts -or $LocalDdgi -or $Phase10 -or $Phase11 -or $Phase111 -or $RtgiMemory -or $RtgiStability -or $Continuous) {
         throw 'Use -HybridStability independently.'
@@ -167,7 +173,9 @@ try {
         if ($Scene -in 'all','bikers','level1') { $modes += 'hybrid-court' }
         if ($HybridOrbit) { $modes = @($modes | Where-Object { $_ -ne 'hybrid-fallback' }) }
     }
-    if ($RtgiStability) { $modes = @('rtgi-stability') }
+    if ($RtgiStability) {
+        $modes = if ($Scene -eq 'level2') { @('rtgi-night') } else { @('rtgi-stability') }
+    }
     if ($Quality) {
         $modes = @()
         if ($Scene -in 'all', 'sponza') { $modes += 'sponza' }
@@ -228,6 +236,7 @@ try {
         if ($HybridOrbit) { $testArguments += ' orbit' }
         if ($Continuous) { $testArguments += ' continuous' }
         if ($Phase114) { $testArguments += ' guided' }
+        if ($RtgiCache) { $testArguments += ' cache' }
         $process = Start-Process -FilePath $executable -ArgumentList $testArguments `
             -WorkingDirectory $repoRoot -WindowStyle Hidden -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
         $null = $process.Handle
@@ -251,6 +260,87 @@ finally {
 }
 
 # Compare frame totals, never a sum of percentiles for independent passes.
+if ($RtgiCache) {
+    $cases = @{
+        'phase111-sponza' = @('main', 'aisle', 'pbr-studio', 'color-room')
+        'phase111-level1' = @('level1', 'corner')
+        'phase111-level2' = @('level2', 'leeds-night')
+    }
+    $preset = $null
+    $summary = foreach ($run in $modes) {
+        if ($run.EndsWith('fallback')) { continue }
+        foreach ($id in $cases[$run]) {
+            $folder = Join-Path $outputDirectory "$run/$id"
+            $fixed = Import-Csv -LiteralPath (Join-Path $folder 'frames.csv')
+            $settings = @($fixed | Select-Object width,height,spp,gain,sky_gain,strength,budget,rays_per_probe,feedback -Unique)
+            if ($settings.Count -ne 1) { throw "GI parameters changed during $id" }
+            $json = $settings[0] | ConvertTo-Json -Compress
+            if ($null -eq $preset) { $preset = $json }
+            if ($preset -ne $json) { throw "GI parameters differ across scenes in $id" }
+            $windows = @{ fixed = $fixed }
+            $images = Import-Csv -LiteralPath (Join-Path $folder 'images.csv')
+            if ($id -in 'level1','level2') {
+                $windows.ride = Import-Csv -LiteralPath (Join-Path $folder 'ride.csv')
+                $pairs = Import-Csv -LiteralPath (Join-Path $folder 'ride-delta.csv')
+                $settledPairs = Import-Csv -LiteralPath (Join-Path $folder 'ride-settled.csv')
+                if (@(Import-Csv -LiteralPath (Join-Path $folder 'motion.csv')).Count -ne 60) {
+                    throw "Missing live gameplay in $id"
+                }
+            }
+            foreach ($window in $windows.Keys) {
+                $expected = if ($window -eq 'ride') { 240 } else { 128 }
+                foreach ($lane in 'guided-rtgi','cached-rtgi') {
+                    $samples = @($windows[$window] | Where-Object { $_.mode -eq $lane })
+                    if ($samples.Count -ne $expected) { throw "Incomplete $id $lane $window comparison" }
+                    $stats = [ordered]@{ scene=$id; window=$window; mode=$lane; samples=$samples.Count }
+                    foreach ($key in 'gi_ms','cache_ms','trace_ms','frame_ms','tlas_ms') {
+                        [double[]] $values = $samples.$key
+                        [array]::Sort($values)
+                        $stats[$key] = [math]::Round(($values[$expected/2 - 1] + $values[$expected/2]) / 2, 3)
+                        $stats["p95_$key"] = [math]::Round($values[[math]::Ceiling($expected*.95) - 1], 3)
+                    }
+                    # Report consecutive frames separately from matching
+                    # poses on a return trip. Only the latter includes motion.
+                    $stats['cache_mib'] = $stats['peak_rays'] = $null
+                    $stats['gi_mae'] = $stats['gi_delta16_p99'] = $null
+                    $stats['lit_drift17'] = $stats['settled_drift17'] = $null
+                    $stats['ride_mae'] = $stats['ride_settled_mae'] = $null
+                    if ($window -eq 'fixed') {
+                        $gi = @($images | Where-Object { $_.view -eq 'gi' -and $_.mode -eq $lane })
+                        if ($gi.Count -ne 1 -or -not $gi[0].delta16_p99) { throw "Missing GI frames for $id $lane" }
+                        $stats['gi_mae'] = [double]$gi[0].mae_rgb8
+                        $stats['gi_delta16_p99'] = [double]$gi[0].delta16_p99
+                        $lit = @($images | Where-Object { $_.view -eq 'lit' -and $_.mode -eq $lane })
+                        if ($lit.Count -ne 1) { throw "Missing lit frames for $id $lane" }
+                        $stats['lit_drift17'] = [double]$lit[0].drift17_rgb8
+                        if ($id -eq 'corner') {
+                            $stable = @($images | Where-Object { $_.view -eq 'settled' -and $_.mode -eq $lane })
+                            if ($stable.Count -ne 1) { throw "Missing settled frames for $id $lane" }
+                            $stats['settled_drift17'] = [double]$stable[0].drift17_rgb8
+                        }
+                        $stats['cache_mib'] = [math]::Round(($samples | Measure-Object cache_bytes -Maximum).Maximum / 1MB, 3)
+                        $stats['peak_rays'] = ($samples | Measure-Object rays -Maximum).Maximum
+                    } else {
+                        $motion = @($pairs | Where-Object { $_.mode -eq $lane })
+                        $steady = @($settledPairs | Where-Object { $_.mode -eq $lane })
+                        if ($motion.Count -ne 15 -or $steady.Count -ne 15 -or
+                            ($motion.pose -join ',') -ne ($steady.pose -join ',')) {
+                            throw "Incomplete matching replay images for $id $lane"
+                        }
+                        $stats['ride_mae'] = [math]::Round(($motion | Measure-Object mae_rgb8 -Average).Average, 6)
+                        $stats['ride_settled_mae'] = [math]::Round(($steady | Measure-Object mae_rgb8 -Average).Average, 6)
+                    }
+                    [pscustomobject] $stats
+                }
+            }
+        }
+    }
+    if ($summary) {
+        $summary | Export-Csv -LiteralPath (Join-Path $outputDirectory "summary-$Scene.csv") -NoTypeInformation -Encoding utf8
+        $summary | Format-Table scene,window,mode,gi_ms,p95_gi_ms,cache_ms,trace_ms,frame_ms,tlas_ms
+    }
+    return
+}
 if ($HybridStability) {
     # ABBA + BAAB, with 120 frames per technique in each of the four pairs.
     $hybridRounds = 4

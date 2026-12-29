@@ -134,6 +134,15 @@ int main() {
     Require(ApplyGameCameraEdits(playWorld, playCamera, player), "Play copies unsaved camera settings");
     Require(playCamera.State().moveSpeed == 14.0f, "Play uses authored movement speed");
     SameMatrix(playCamera.State().camera2world, shot, "Play starts at the authored free pose, not drifted runtime pose");
+    playCamera.InitializeGameplayCameras(player);
+    playCamera.Update(0.05f, input, player);
+    PublishGameCameraPose(playWorld, playCamera);
+    Require(playCamera.State().camera2world != playCamera.PlayerCameraState().camera2world,
+        "the scanner moves independently of the player camera");
+    SameMatrix(playEntity.get<WorldTransform>().matrix, playCamera.PlayerCameraState().camera2world,
+        "the player camera entity remains attached to the rider while scanning");
+    SameMatrix(playEntity.get<GameCameraComponent>().freeTransform, shot,
+        "switching runtime views preserves the authored camera");
     playEntity.get_mut<GameCameraComponent>().settings.fov = 90;
     Require(entity.get<GameCameraComponent>().settings.fov == 61, "Play world cannot mutate retained authoring world");
 

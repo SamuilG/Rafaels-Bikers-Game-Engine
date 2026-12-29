@@ -828,6 +828,20 @@ static void RtgiDocuments() {
         enabled.ssgi == legacy.ssgi && enabled.giLighting == legacy.giLighting &&
         UsesRtgi(enabled) && !UsesDdgi(enabled) && UsesScreenSpaceGi(enabled),
         "partial RTGI configuration lost defaults or overwrote the original GI selection");
+    const auto& defaults = enabled.rtgi;
+    Require(!defaults.ddgiCache && !defaults.cacheOnly && defaults.cacheStrength == .65f &&
+        defaults.cacheProbesPerFrame == 96 && defaults.cacheRaysPerProbe == 32 && defaults.cacheFeedback == .5f &&
+        defaults.cachePreviewEv == 0,
+        "legacy RTGI settings did not use the disabled cache defaults");
+    const auto saved = SerializeRenderSettings(enabled);
+    for (const auto* key : {"ddgiCache", "cacheStrength", "cacheProbesPerFrame", "cacheRaysPerProbe", "cacheFeedback", "cacheOnly", "cachePreviewEv"})
+        Require(!saved.at("rtgi").contains(key), "default cache settings changed the RTGI document");
+    auto diagnostic = legacy;
+    diagnostic.rtgi.cacheOnly = true;
+    diagnostic.rtgi.cachePreviewEv = 4;
+    Require(!SerializeRenderSettings(diagnostic).contains("rtgi") &&
+        !DeserializeRenderSettings({{"rtgi", {{"cacheOnly", true}}}}).rtgi.cacheOnly,
+        "cache-only diagnosis created an RTGI block or loaded from a scene");
 
     for (bool upper : {false, true}) {
         auto settings = enabled;
@@ -842,12 +856,27 @@ static void RtgiDocuments() {
         rt.emitterCandidates = upper ? RtgiSettings::kMaxCandidates : 1;
         rt.emitterRate = rt.stableRate = upper ? 4 : 1;
         rt.noiseThreshold = upper ? RtgiSettings::kMaxNoise : RtgiSettings::kMinNoise;
+        rt.ddgiCache = upper;
+        rt.cacheStrength = upper ? 1.f : 0.f;
+        rt.cacheProbesPerFrame = upper ? RtgiSettings::kMaxCacheBudget : DdgiSettings::kMinBudget;
+        rt.cacheRaysPerProbe = upper ? DdgiSettings::kMaxRays : DdgiSettings::kMinRays;
+        rt.cacheFeedback = upper ? DdgiSettings::kMaxFeedback : 0.f;
         auto scene = Document();
         scene[kSceneRenderSettings] = SerializeRenderSettings(settings);
+        const auto& block = scene.at(kSceneRenderSettings).at("rtgi");
+        Require(block.contains("ddgiCache") == upper && block.at("cacheStrength") == rt.cacheStrength &&
+            block.at("cacheProbesPerFrame") == rt.cacheProbesPerFrame &&
+            block.contains("cacheRaysPerProbe") == upper && (!upper || block.at("cacheRaysPerProbe") == rt.cacheRaysPerProbe) &&
+            block.at("cacheFeedback") == rt.cacheFeedback && !block.contains("cacheOnly"),
+            "RTGI cache bounds were not saved under the expected keys");
         rt.debug = RtgiDebug::Sampling;
+        rt.cacheOnly = true;
+        rt.cachePreviewEv = RtgiSettings::kMaxCachePreviewEv;
         Require(scene.at(kSceneRenderSettings) == SerializeRenderSettings(settings),
             "Viewport-only RTGI diagnosis leaked into the saved scene");
         rt.debug = RtgiDebug::Off;
+        rt.cacheOnly = false;
+        rt.cachePreviewEv = 0;
         ValidateSceneDocument(scene);
         ValidateSceneSnapshot(scene);
         auto restored = ReadSceneRenderSettings(scene).value();
@@ -873,6 +902,14 @@ static void RtgiDocuments() {
          Json{{"emitterRate", 0}}, Json{{"emitterRate", 5}}, Json{{"varianceStrength", 1.1}},
          Json{{"skinnedOcclusion", 1}}, Json{{"skinnedBounce", 0}}, Json{{"poseResponse", -0.1}},
          Json{{"adaptive", 1}}, Json{{"stableRate", 5}}, Json{{"noiseThreshold", .009}},
+         Json{{"ddgiCache", 1}}, Json{{"cacheStrength", -.01}}, Json{{"cacheStrength", 1.01}},
+         Json{{"cacheStrength", std::numeric_limits<double>::quiet_NaN()}},
+         Json{{"cacheProbesPerFrame", 128.5}}, Json{{"cacheProbesPerFrame", DdgiSettings::kMinBudget - 1}},
+         Json{{"cacheProbesPerFrame", RtgiSettings::kMaxCacheBudget + 1}},
+         Json{{"cacheRaysPerProbe", 32.5}}, Json{{"cacheRaysPerProbe", DdgiSettings::kMinRays - 1}},
+         Json{{"cacheRaysPerProbe", DdgiSettings::kMaxRays + 1}},
+         Json{{"cacheFeedback", -.01}}, Json{{"cacheFeedback", DdgiSettings::kMaxFeedback + .01f}},
+         Json{{"cacheFeedback", std::numeric_limits<double>::infinity()}},
          Json{{"historyWeight", std::numeric_limits<double>::quiet_NaN()}}}) {
         auto scene = Document();
         scene[kSceneRenderSettings]["rtgi"] = invalid;

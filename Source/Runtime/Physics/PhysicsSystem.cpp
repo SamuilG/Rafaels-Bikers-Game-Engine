@@ -14,6 +14,13 @@
 #include "../Event/Event.hpp"
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
+#include <array>
+#include <atomic>
+#include <future>
+#include <map>
+#include <stdexcept>
+#include <unordered_set>
 #include <Jolt/Physics/Collision/Shape/ScaledShape.h>
 #include <glm/gtx/matrix_decompose.hpp>
 
@@ -201,7 +208,7 @@ void PhysicsSystem::Init()
 	m_tempAllocator = std::make_unique<JPH::TempAllocatorImpl>(10 * 1024 * 1024);
 	m_jobSystem = std::make_unique<JPH::JobSystemThreadPool>(JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers, std::thread::hardware_concurrency() - 1);
 
-	// Each imported static primitive can own a body, even on an instanced mesh.
+	// Includes static blocks, standalone meshes and all runtime actors.
 	const JPH::uint cMaxBodies = 65536;
 	const JPH::uint cNumBodyMutexes = 0;
 	const JPH::uint cMaxBodyPairs = 10240;
@@ -243,6 +250,7 @@ void PhysicsSystem::Update(float dt)
 }
 void PhysicsSystem::Shutdown()
 {
+	mStaticBlocks.clear();
 	m_physicsSystem.reset();
 	m_contactListener.reset();
 	m_jobSystem.reset();
@@ -310,73 +318,269 @@ void PhysicsSystem::create_ground_plane(float y)
 	m_physicsSystem->OptimizeBroadPhase();
 }
 
+namespace {
+JPH::ShapeRefC CookStaticMesh(const EngineMesh& mesh) {
+    if (mesh.positions.empty() || mesh.indices.empty() || mesh.indices.size() % 3 != 0) return {};
+    JPH::VertexList vertices;
+    vertices.reserve(mesh.positions.size());
+    for (const auto& pos : mesh.positions) vertices.emplace_back(pos.x, pos.y, pos.z);
+    JPH::IndexedTriangleList triangles;
+    triangles.reserve(mesh.indices.size() / 3);
+    for (size_t i = 0; i < mesh.indices.size(); i += 3) {
+        const auto* v = &mesh.indices[i];
+        if (std::max({v[0], v[1], v[2]}) >= vertices.size()) return {};
+        triangles.emplace_back(v[0], v[1], v[2]);
+    }
+    JPH::MeshShapeSettings settings(std::move(vertices), std::move(triangles));
+    const auto result = settings.Create();
+    if (result.HasError()) {
+        std::cout << "Error creating MeshShape: " << result.GetError() << std::endl;
+        return {};
+    }
+    return result.Get();
+}
+
+using StaticMeshCache = std::unordered_map<const EngineMesh*, JPH::ShapeRefC>;
+
+StaticMeshCache CookStaticMeshes(std::span<const StaticMeshInstance> instances) {
+    StaticMeshCache meshes;
+    size_t indices = 0;
+    for (const auto& part : instances) {
+        if (!part.mesh || !part.entity) throw std::runtime_error("Invalid static collision instance.");
+        if (meshes.try_emplace(part.mesh).second) indices += part.mesh->indices.size();
+    }
+    // Only parallelize independent, immutable mesh inputs. Workers never touch
+    // a world or Flecs. Build the largest BVHs first, with bounded scratch use.
+    if (meshes.size() < 2 || indices < 300000) {
+        for (auto& [mesh, shape] : meshes) shape = CookStaticMesh(*mesh);
+        return meshes;
+    }
+    std::vector<StaticMeshCache::value_type*> jobs;
+    jobs.reserve(meshes.size());
+    for (auto& entry : meshes) jobs.push_back(&entry);
+    std::sort(jobs.begin(), jobs.end(), [](auto* a, auto* b) {
+        return a->first->indices.size() > b->first->indices.size();
+    });
+    std::atomic<size_t> next{0};
+    const auto cook = [&] {
+        for (;;) {
+            const size_t index = next.fetch_add(1, std::memory_order_relaxed);
+            if (index >= jobs.size()) break;
+            auto& [mesh, shape] = *jobs[index];
+            shape = CookStaticMesh(*mesh);
+        }
+    };
+    std::vector<std::future<void>> workers;
+    const auto count = std::min<size_t>({jobs.size(), std::thread::hardware_concurrency(), 4});
+    for (size_t n = 1; n < count; ++n) workers.push_back(std::async(cook));
+    cook();
+    for (auto& worker : workers) worker.get();
+    return meshes;
+}
+
+JPH::ShapeRefC ScaleStaticMesh(JPH::ShapeRefC shape, const glm::vec3& scale) {
+    if (!shape) return {};
+    if (shape->GetSubType() == JPH::EShapeSubType::Scaled)
+        shape = static_cast<const JPH::ScaledShape*>(shape.GetPtr())->GetInnerShape();
+    if (scale == glm::vec3(1.f)) return shape;
+    const auto result = JPH::ScaledShapeSettings(shape, toJolt(scale)).Create();
+    if (result.HasError()) return {};
+    return result.Get();
+}
+
+JPH::BodyID AddStaticMesh(JPH::BodyInterface& bodies, const JPH::Shape* shape,
+                          JPH::Vec3 position, JPH::Quat rotation) {
+    if (!shape) return {};
+    JPH::BodyCreationSettings settings(shape, position, rotation, JPH::EMotionType::Static, Layers::NON_MOVING);
+    return bodies.CreateAndAddBody(settings, JPH::EActivation::DontActivate);
+}
+}
+
 JPH::BodyID PhysicsSystem::create_static_mesh_body(const EngineMesh& mesh, const glm::mat4& transform)
 {
-	JPH::BodyInterface& bodyInterface = m_physicsSystem->GetBodyInterface();
-
-	// 1. Build Vertex List
-	JPH::VertexList vertices;
-	vertices.reserve(mesh.positions.size());
-	for (const auto& pos : mesh.positions) {
-		vertices.push_back(JPH::Float3(pos.x, pos.y, pos.z));
-	}
-
-	// 2. Build Triangle List
-	JPH::IndexedTriangleList triangles;
-	auto numTriangles = mesh.indices.size() / 3;
-	triangles.reserve(numTriangles);
-	for (size_t i = 0; i < mesh.indices.size(); i += 3) {
-		triangles.emplace_back(
-			mesh.indices[i],
-			mesh.indices[i + 1],
-			mesh.indices[i + 2]
-		);
-	}
-
-	// 3. Create MeshShapeSettings
-	JPH::MeshShapeSettings shapeSettings(vertices, triangles);
-	JPH::ShapeSettings::ShapeResult shapeResult = shapeSettings.Create();
-	if (shapeResult.HasError()) {
-		std::cout << "Error creating MeshShape: " << shapeResult.GetError() << std::endl;
-		return JPH::BodyID(); // Invalid BodyID
-	}
-	JPH::ShapeRefC shape = shapeResult.Get();
-
-	// 4. Extract position and rotation from transform
     const auto pose = DecomposePhysicsTransform(transform);
-    if (!pose) return JPH::BodyID();
-    const auto scale = pose->scale;
-    const auto rotation = pose->rotation;
-    const auto translation = pose->position;
+    if (!pose) return {};
+    return AddStaticMesh(get_body_interface(), ScaleStaticMesh(CookStaticMesh(mesh), pose->scale),
+                         toJolt(pose->position), toJolt(pose->rotation));
+}
 
-	//fix
-	if (scale != glm::vec3(1.0f)) {
-		JPH::ScaledShapeSettings scaledSettings(shape, JPH::Vec3(scale.x, scale.y, scale.z));
-        const auto scaled = scaledSettings.Create();
-        if (scaled.HasError()) {
-            std::cout << "Error scaling static mesh body: " << scaled.GetError() << std::endl;
-            return JPH::BodyID();
+bool PhysicsSystem::StaticBlock::build() {
+    if (parts.size() == 1) {
+        shape = parts.front().shape;
+        origin = parts.front().position;
+        rotation = parts.front().rotation;
+        return true;
+    }
+    // Some GLBs bake world coordinates into vertices. Keep the hierarchy near
+    // the actual geometry, not the (often shared) authoring pivot.
+    const auto& first = parts.front();
+    origin = first.position + first.rotation * first.shape->GetLocalBounds().GetCenter();
+    rotation = JPH::Quat::sIdentity();
+    JPH::StaticCompoundShapeSettings settings;
+    for (const auto& part : parts)
+        settings.AddShape(part.position - origin, part.rotation, part.shape);
+    const auto result = settings.Create();
+    if (result.HasError()) return false;
+    shape = result.Get();
+    return true;
+}
+
+std::vector<JPH::BodyID> PhysicsSystem::create_static_mesh_blocks(std::span<const StaticMeshInstance> instances) {
+    // Batch-local keys point into a stable source mesh array. No cache survives
+    // import, and the retained Jolt shapes are independent of asset lifetimes.
+    constexpr float cellSize = 32.f;
+    constexpr size_t maxParts = 128;
+    using Cell = std::array<double, 3>;
+    std::map<Cell, std::vector<size_t>> cells;
+    const auto meshes = CookStaticMeshes(instances);
+    std::vector<StaticPart> parts;
+    parts.reserve(instances.size());
+    std::vector<JPH::BodyID> ids(instances.size());
+    std::vector<uint32_t> created;
+    created.reserve(instances.size()); // Register every new body before any further allocation.
+    auto& bodies = get_body_interface();
+
+    const auto emit = [&](auto& self, std::span<const size_t> indices) -> void {
+        StaticBlock block;
+        block.parts.reserve(indices.size());
+        for (auto i : indices) block.parts.push_back(parts[i]);
+        // A complex mesh may leave too few bits for the compound child index.
+        // Split the block rather than dropping collision or truncating a hit ID.
+        if (!block.build()) {
+            const auto half = indices.size() / 2;
+            self(self, indices.first(half));
+            self(self, indices.subspan(half));
+            return;
         }
-		shape = scaled.Get();
-	}
+        auto id = AddStaticMesh(bodies, block.shape, block.origin, block.rotation);
+        if (id.IsInvalid()) throw std::runtime_error("Static collision exceeded the physics world body capacity.");
+        const auto key = id.GetIndexAndSequenceNumber();
+        created.push_back(key);
+        mStaticBlocks.emplace(key, std::move(block));
+        for (auto i : indices) ids[i] = id;
+    };
 
+    try {
+        for (size_t i = 0; i < instances.size(); ++i) {
+            const auto& in = instances[i];
+            const auto pose = DecomposePhysicsTransform(in.world);
+            if (!pose) throw std::runtime_error("Invalid transform for entity " + std::to_string(in.entity));
+            auto shape = ScaleStaticMesh(meshes.at(in.mesh), pose->scale);
+            if (!shape) throw std::runtime_error("Invalid collision mesh for entity " + std::to_string(in.entity));
+            auto& part = parts.emplace_back(StaticPart{in.entity, shape, toJolt(pose->position), toJolt(pose->rotation)});
+            const auto bounds = shape->GetWorldSpaceBounds(
+                JPH::Mat44::sRotationTranslation(part.rotation, part.position), JPH::Vec3::sOne());
+            if (bounds.GetSize().ReduceMax() > cellSize * 2) {
+                // Keep long roads and terrain independent to avoid stretching small blocks.
+                emit(emit, std::span<const size_t>(&i, 1));
+                continue;
+            }
+            const auto center = bounds.GetCenter();
+            auto& cell = cells[{std::floor(center.GetX() / cellSize), std::floor(center.GetY() / cellSize),
+                                std::floor(center.GetZ() / cellSize)}];
+            cell.push_back(i);
+            if (cell.size() == maxParts) {
+                emit(emit, cell);
+                cell.clear();
+            }
+        }
+        for (const auto& [key, cell] : cells) if (!cell.empty()) emit(emit, cell);
+    } catch (...) {
+        for (const auto key : created) {
+            const JPH::BodyID id(key);
+            bodies.RemoveBody(id);
+            bodies.DestroyBody(id);
+            mStaticBlocks.erase(key);
+        }
+        throw;
+    }
+    return ids;
+}
 
-	JPH::BodyCreationSettings bodySettings(
-		shape,
-		JPH::RVec3(translation.x, translation.y, translation.z),
-		toJolt(rotation),
-		JPH::EMotionType::Static,
-		Layers::NON_MOVING
-	);
+void PhysicsSystem::edit_static_block(uint32_t id, std::span<const StaticMeshEdit> edits) {
+    auto& current = mStaticBlocks.at(id);
+    auto updated = current;
+    for (const auto& edit : edits) {
+        auto it = std::find_if(updated.parts.begin(), updated.parts.end(),
+            [&](const StaticPart& part) { return part.entity == edit.entity; });
+        if (it == updated.parts.end()) throw std::logic_error("Static collision owner missing from its block.");
+        if (!edit.world) {
+            updated.parts.erase(it);
+            continue;
+        }
+        const auto pose = DecomposePhysicsTransform(*edit.world);
+        if (!pose) throw std::invalid_argument("Invalid static collision transform.");
+        it->shape = ScaleStaticMesh(it->shape, pose->scale);
+        if (!it->shape) throw std::invalid_argument("Invalid static collision scale.");
+        it->position = toJolt(pose->position);
+        it->rotation = toJolt(pose->rotation);
+    }
+    auto& bodies = get_body_interface();
+    const JPH::BodyID body(id);
+    const auto wakeNeighbors = [&]() {
+        auto bounds = bodies.GetTransformedShape(body).GetWorldSpaceBounds();
+        bounds.ExpandBy(JPH::Vec3::sReplicate(0.05f));
+        bodies.ActivateBodiesInAABox(bounds, m_physicsSystem->GetDefaultBroadPhaseLayerFilter(Layers::NON_MOVING),
+                                     m_physicsSystem->GetDefaultLayerFilter(Layers::NON_MOVING));
+    };
+    // Sleeping props must respond if their support is removed or shifted.
+    wakeNeighbors();
+    if (updated.parts.empty()) {
+        bodies.RemoveBody(body);
+        bodies.DestroyBody(body);
+        mStaticBlocks.erase(id);
+        return;
+    }
+    if (!updated.build()) throw std::runtime_error("Cannot rebuild static collision block.");
+    bodies.SetShape(body, updated.shape, false, JPH::EActivation::DontActivate);
+    bodies.SetPositionAndRotation(body, updated.origin, updated.rotation, JPH::EActivation::DontActivate);
+    current = std::move(updated);
+    wakeNeighbors();
+}
 
-	JPH::Body* body = bodyInterface.CreateBody(bodySettings);
-	if (!body) {
-		std::cout << "Error creating static mesh body." << std::endl;
-		return JPH::BodyID();
-	}
+bool PhysicsSystem::get_static_part_shape(uint32_t id, uint64_t entity, JPH::TransformedShape& result) const {
+    const auto it = mStaticBlocks.find(id);
+    if (it == mStaticBlocks.end()) return false;
+    for (const auto& part : it->second.parts) {
+        if (part.entity != entity) continue;
+        result = JPH::TransformedShape(part.position + part.rotation * part.shape->GetCenterOfMass(),
+                                       part.rotation, part.shape, JPH::BodyID(id));
+        return true;
+    }
+    return false;
+}
 
-	bodyInterface.AddBody(body->GetID(), JPH::EActivation::DontActivate);
-	return body->GetID();
+uint64_t PhysicsSystem::static_part_owner(uint32_t id, JPH::SubShapeID subShape) const {
+    const auto it = mStaticBlocks.find(id);
+    if (it == mStaticBlocks.end()) return 0;
+    const auto& block = it->second;
+    if (block.parts.size() == 1) return block.parts.front().entity;
+    const auto* compound = static_cast<const JPH::StaticCompoundShape*>(block.shape.GetPtr());
+    JPH::SubShapeID remainder;
+    return block.parts[compound->GetSubShapeIndexFromID(subShape, remainder)].entity;
+}
+
+std::vector<PhysicsRayHit> PhysicsSystem::cast_ray_all_except(
+    const glm::vec3& start, const glm::vec3& end, uint32_t ignoreID) {
+    std::vector<PhysicsRayHit> hits;
+    if (!m_physicsSystem) return hits;
+    const JPH::RRayCast ray(toJolt(start), toJolt(end - start));
+    JPH::AllHitCollisionCollector<JPH::CastRayCollector> collector;
+    JPH::IgnoreSingleBodyFilter ignore{JPH::BodyID(ignoreID)};
+    JPH::RayCastSettings settings;
+    // Match the two-sided triangle test of the previous closest-hit query.
+    settings.mBackFaceModeTriangles = JPH::EBackFaceMode::CollideWithBackFaces;
+    m_physicsSystem->GetNarrowPhaseQuery().CastRay(ray, settings, collector, {}, {}, ignore);
+    // One wall can intersect multiple triangles. Only report each source part once.
+    std::unordered_set<uint64_t> owners;
+    std::unordered_set<uint32_t> bodies;
+    for (const auto& hit : collector.mHits) {
+        const auto id = hit.mBodyID.GetIndexAndSequenceNumber();
+        const auto owner = static_part_owner(id, hit.mSubShapeID2);
+        if (owner ? owners.insert(owner).second : bodies.insert(id).second)
+            hits.push_back({id, owner});
+    }
+    return hits;
 }
 
 JPH::BodyID PhysicsSystem::create_dynamic_convex_body(const EngineMesh& mesh, const glm::mat4& transform, float mass)
@@ -600,8 +804,9 @@ uint32_t PhysicsSystem::cast_ray_ignore_multiple(const glm::vec3& start, const g
 	return JPH::BodyID::cInvalidBodyID;
 }
 //=============================UI System Interactions=============================
-uint32_t PhysicsSystem::cast_ray(const glm::vec3& origin, const glm::vec3& direction, float max_distance)
+uint32_t PhysicsSystem::cast_ray(const glm::vec3& origin, const glm::vec3& direction, float max_distance, uint64_t* entity)
 {
+	if (entity) *entity = 0;
 	if (!m_physicsSystem) return JPH::BodyID::cInvalidBodyID;
 
 	//Jolt射线 (起点 和 方向向量)
@@ -627,7 +832,7 @@ uint32_t PhysicsSystem::cast_ray(const glm::vec3& origin, const glm::vec3& direc
 
 	if (isHit) {
 		// 返回击中的 BodyID 的原始数值
-		//return the raw value of the hit BodyID
+		if (entity) *entity = static_part_owner(hitResult.mBodyID.GetIndexAndSequenceNumber(), hitResult.mSubShapeID2);
 		return hitResult.mBodyID.GetIndexAndSequenceNumber();
 	}
 

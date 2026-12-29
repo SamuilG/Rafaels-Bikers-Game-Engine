@@ -10,6 +10,7 @@
 namespace engine::net {
 
 enum class State { Idle, Listening, Connecting, Connected, Disconnected, Error };
+enum class ListenScope { Any, Loopback };
 
 // One TCP opponent, driven by poll() on the game thread. No DNS or worker
 // threads. Applications own protocol negotiation and idle timeouts.
@@ -24,7 +25,7 @@ public:
 
     // Either call resets the previous session. Listening on port 0 lets the
     // OS assign a port. A successful connect() may still be Connecting.
-    bool listen(std::uint16_t port);
+    bool listen(std::uint16_t port, ListenScope scope = ListenScope::Any);
     bool connect(std::string_view ipv4, std::uint16_t port);
     void poll();
 

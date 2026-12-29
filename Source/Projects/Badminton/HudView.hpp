@@ -64,7 +64,7 @@ struct HudView {
     bool focused = false;
     bool precisionAiming = false; // mouse movement during this playable interval
     FocusAim focusAim{};
-    float focusSpeed = .5f, flightScale = 1; // GM target and applied shuttle rate
+    float focusSpeed = .5f, flightScale = 1, shuttleRate = 1; // Q factor, actual and base shuttle rates
     glm::vec3 focusOffset{}; // current reach extension in player space
     FocusJump jump{};
     glm::vec3 zoneOffset() const { return jump.offset(focusOffset); }

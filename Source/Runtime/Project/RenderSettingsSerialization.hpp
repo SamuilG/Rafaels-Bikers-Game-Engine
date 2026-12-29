@@ -350,6 +350,11 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
         block->Boolean("adaptive", rtgi.adaptive);
         block->Number("stableRate", rtgi.stableRate, 1, 4);
         block->Number("noiseThreshold", rtgi.noiseThreshold, R::kMinNoise, R::kMaxNoise);
+        block->Boolean("ddgiCache", rtgi.ddgiCache);
+        block->Number("cacheStrength", rtgi.cacheStrength, 0.f, 1.f);
+        block->Number("cacheProbesPerFrame", rtgi.cacheProbesPerFrame, DdgiSettings::kMinBudget, R::kMaxCacheBudget);
+        block->Number("cacheRaysPerProbe", rtgi.cacheRaysPerProbe, DdgiSettings::kMinRays, DdgiSettings::kMaxRays);
+        block->Number("cacheFeedback", rtgi.cacheFeedback, 0.f, DdgiSettings::kMaxFeedback);
     }
     if (const auto volumetricLighting = root.Object("volumetricLighting")) {
         auto& fog = settings.volumetricLighting;
@@ -514,6 +519,8 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
     if (ddgi.localRadius != DdgiSettings{}.localRadius) value["ddgi"]["localRadius"] = ddgi.localRadius;
     auto savedRtgi = settings.rtgi;
     savedRtgi.debug = RtgiDebug::Off;
+    savedRtgi.cacheOnly = false;
+    savedRtgi.cachePreviewEv = RtgiSettings{}.cachePreviewEv;
     if (const auto& r = savedRtgi; r != RtgiSettings{}) {
         value["rtgi"] = {
             {"enabled", r.enabled}, {"fallback", r.fallback}, {"halfResolution", r.halfResolution},
@@ -533,6 +540,11 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
         if (r.adaptive != defaults.adaptive) block["adaptive"] = r.adaptive;
         if (r.stableRate != defaults.stableRate) block["stableRate"] = r.stableRate;
         if (r.noiseThreshold != defaults.noiseThreshold) block["noiseThreshold"] = r.noiseThreshold;
+        if (r.ddgiCache != defaults.ddgiCache) block["ddgiCache"] = r.ddgiCache;
+        if (r.cacheStrength != defaults.cacheStrength) block["cacheStrength"] = r.cacheStrength;
+        if (r.cacheProbesPerFrame != defaults.cacheProbesPerFrame) block["cacheProbesPerFrame"] = r.cacheProbesPerFrame;
+        if (r.cacheRaysPerProbe != defaults.cacheRaysPerProbe) block["cacheRaysPerProbe"] = r.cacheRaysPerProbe;
+        if (r.cacheFeedback != defaults.cacheFeedback) block["cacheFeedback"] = r.cacheFeedback;
     }
     // Leave the original document shape unchanged for legacy environments.
     if (env.backgroundEv != 0.0f) value["environment"]["backgroundEv"] = env.backgroundEv;

@@ -223,7 +223,7 @@ struct Peer::Impl {
 Peer::Peer() : impl(std::make_unique<Impl>()) {}
 Peer::~Peer() = default;
 
-bool Peer::listen(std::uint16_t port) {
+bool Peer::listen(std::uint16_t port, ListenScope scope) {
     close();
     if (!impl->open()) return false;
 #ifndef _WIN32
@@ -231,7 +231,7 @@ bool Peer::listen(std::uint16_t port) {
 #endif
     sockaddr_in address{};
     address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_ANY);
+    address.sin_addr.s_addr = htonl(scope == ListenScope::Loopback ? INADDR_LOOPBACK : INADDR_ANY);
     address.sin_port = htons(port);
     if (::bind(impl->socket, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0)
         return impl->systemError("bind");

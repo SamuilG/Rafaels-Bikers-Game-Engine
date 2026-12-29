@@ -1,6 +1,7 @@
 #include "Application.hpp"
 #include "../Renderer/RenderSystem.hpp"
 #include "../Scene/SceneManager.hpp"
+#include "../Scene/SceneHierarchy.hpp"
 #include "../Scene/PortalShardScene.hpp"
 #include "../Physics/PhysicsSystem.hpp"
 #include "../Input/InputSystem.hpp"
@@ -13,6 +14,7 @@
 #include "../Project/SceneDocument.hpp"
 #include "../Project/SceneDocumentValidation.hpp"
 #include "FrameScheduler.hpp"
+#include "FramePacer.hpp"
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -176,7 +178,8 @@ namespace engine {
         Systems.clear();
     }
 
-    void Application::Run() {
+    void Application::Run(const std::function<unsigned(bool)>& frameRateLimit) {
+        FramePacer pacer;
         mLastTime = std::chrono::steady_clock::now();
         constexpr float kMaxDt = 0.05f;
         const FrameSteps steps{
@@ -209,6 +212,7 @@ namespace engine {
         };
 
         while (Running) {
+            if (frameRateLimit) pacer.wait(frameRateLimit(inputSystem->IsWindowFocused()));
             const auto cpuFrameStart = std::chrono::steady_clock::now();
             const float dt = std::min(CalcDeltaTime(), kMaxDt);
 
@@ -436,6 +440,7 @@ namespace engine {
         }
         EditorSceneAdapter runtimeScene(sceneManager);
         std::unordered_set<uint32_t> copiedBodies;
+        std::unordered_map<uint32_t, std::vector<StaticMeshEdit>> staticEdits;
         std::unordered_set<std::string> emitterPaths;
         std::unordered_set<std::string> emitterAncestors;
         auto& runtimeWorld = sceneManager->get_world();
@@ -483,6 +488,11 @@ namespace engine {
             if (source.has<PhysicsBody>() && target.has<PhysicsBody>()) {
                 sourceBody = source.get<PhysicsBody>().bodyID;
                 targetBody = target.get<PhysicsBody>().bodyID;
+                if (physicsSystem->is_static_block(targetBody)) {
+                    // Native Play has its own block layout and entity IDs.
+                    staticEdits[targetBody].push_back({target.id(), scene_hierarchy::World(source)});
+                    return;
+                }
             } else if (source.has<CompoundParent>() && target.has<CompoundParent>()) {
                 sourceBody = source.get<CompoundParent>().bodyID;
                 targetBody = target.get<CompoundParent>().bodyID;
@@ -514,6 +524,7 @@ namespace engine {
                 }
             }
         });
+        for (const auto& [body, edits] : staticEdits) physicsSystem->edit_static_block(body, edits);
         auto& particles = renderSystem->GetParticles();
         for (std::size_t i = 0; i < saved.editorResources.particles.size(); ++i) {
             const auto& original = saved.editorResources.particles[i];

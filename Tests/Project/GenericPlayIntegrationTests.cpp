@@ -1492,6 +1492,87 @@ void CheckLeedsPickups(NativeContext& context, flecs::entity bike) {
     std::cout << "[PASS] Scaled Leeds bike, six tanks, spring, horn, radio and optional newspaper" << std::endl;
 }
 
+void TestStaticCollisionBlocks() {
+    PhysicsSystem physics;
+    physics.Init();
+    SceneManager scene(&physics);
+    scene.Init();
+    EditorSceneAdapter editor(&scene);
+    EngineModel model;
+    model.materials.emplace_back();
+    auto& mesh = model.meshes.emplace_back();
+    mesh.positions = {{-1,0,-1}, {-1,0,1}, {1,0,1}, {1,0,-1}};
+    mesh.indices = {0,1,2, 0,2,3};
+    mesh.localAabbMin = {-1,0,-1};
+    mesh.localAabbMax = {1,0,1};
+    const auto pose = [](float x, float y) {
+        return glm::translate(glm::mat4(1.f), glm::vec3(x,y,4.f));
+    };
+    model.scenes.push_back({0, pose(4,2), "Floor"});
+    model.scenes.push_back({0, pose(4,6), "Roof"});
+    model.scenes.push_back({0, pose(9,2), "Neighbor"});
+    // Many copies of a single mesh, exceeding the old body limit. None are
+    // in the first block, so the three foreground parts can be removed in turn.
+    for (uint32_t i = 0; i < 65536; ++i)
+        model.scenes.push_back({0, glm::translate(glm::mat4(1.f),
+            glm::vec3(128.f + 2.f * (i % 256), 2.f, 2.f * (i / 256))), "Tile"});
+    auto floor = scene.load_static_model(model, 0, 0, RenderLayer::Default);
+    const auto count = physics.get_system()->GetNumBodies();
+    Require(count < 1024 && scene.get_world().count<PhysicsBody>() == model.scenes.size(),
+            "Large static import lost parts or created too many bodies");
+    auto pick = [&](float x, float y) { return scene.raycast_entity({x,y,4.15f}, {0,-1,0}, 20.f); };
+    auto roof = pick(4,10);
+    auto neighbor = pick(9,10);
+    Require(IsEntityAlive(roof) && IsEntityAlive(neighbor) && roof != floor && roof != neighbor &&
+            neighbor != floor && pick(4,5) == floor, "Ray selection lost subshape identity");
+    const auto id = floor.get<PhysicsBody>().bodyID;
+    Require(roof.get<PhysicsBody>().bodyID == id && neighbor.get<PhysicsBody>().bodyID == id,
+            "Local parts should share a block");
+    auto hits = physics.cast_ray_all_except({4,10,4.15f}, {4,0,4.15f}, JPH::BodyID::cInvalidBodyID);
+    Require(hits.size() == 2 && hits[0].entity != hits[1].entity &&
+            (hits[0].entity == floor.id() || hits[1].entity == floor.id()) &&
+            (hits[0].entity == roof.id() || hits[1].entity == roof.id()),
+            "Occlusion must find both overlapping parts but not their neighbor");
+    Require(physics.cast_ray_all_except({4,0,4.15f}, {4,10,4.15f}, JPH::BodyID::cInvalidBodyID).size() == 2,
+            "Occlusion lost the backs of one-sided triangles");
+    JPH::TransformedShape a, b;
+    Require(editor.TryGetDebugShape(roof.id(), a) && editor.TryGetDebugShape(floor.id(), b) &&
+            a.mShape == b.mShape && std::abs(a.GetWorldSpaceBounds().GetCenter().GetY() - 6.f) < .001f,
+            "Expected per-part debug bounds and shared triangle mesh");
+    Require(editor.SetTransform(roof.id(), glm::scale(pose(-42,5), glm::vec3(3,1,1))) &&
+            pick(-39.5f,10) == roof && pick(4,10) == floor && pick(9,10) == neighbor,
+            "A part edit moved or rescaled its siblings");
+    auto group = scene.get_world().entity().set<LocalTransform>({glm::mat4(1.f)}).set<WorldTransform>({glm::mat4(1.f)});
+    roof.child_of(group);
+    neighbor.child_of(group);
+    Require(editor.SetTransform(group.id(), glm::translate(glm::mat4(1.f), {4.f,0.f,0.f})) &&
+            pick(-38,10) == roof && pick(13,10) == neighbor && pick(4,10) == floor,
+            "Grouped edit did not propagate to each child collider");
+    scene.DestroyEntity(group);
+    Require(!IsEntityAlive(pick(-38,10)) && !IsEntityAlive(pick(13,10)) && pick(4,10) == floor &&
+            physics.get_system()->GetNumBodies() == count, "Deleting siblings invalidated the remaining collider");
+    auto sphere = physics.create_sphere_body({4,2.5f,4}, .5f);
+    auto& bodies = physics.get_body_interface();
+    bodies.DeactivateBody(sphere);
+    scene.DestroyEntity(floor);
+    Require(bodies.IsActive(sphere), "A sleeping prop stayed suspended when its support was deleted");
+    bodies.RemoveBody(sphere);
+    bodies.DestroyBody(sphere);
+    Require(!IsEntityAlive(pick(4,10)) && physics.get_system()->GetNumBodies() == count - 1 &&
+            !physics.is_static_block(id), "Last-part deletion left a body or mapping");
+    // Emit at least one complete block before encountering the invalid transform.
+    std::vector<StaticMeshInstance> invalid;
+    for (uint64_t i = 1; i <= 129; ++i) invalid.push_back({i, &mesh, pose(4,2)});
+    invalid.back().world = glm::mat4(0.f);
+    bool rejected = false;
+    try { physics.create_static_mesh_blocks(invalid); }
+    catch (const std::runtime_error&) { rejected = true; }
+    Require(rejected && physics.get_system()->GetNumBodies() == count - 1 && !IsEntityAlive(pick(4,10)),
+            "Failed batch left an orphaned collider");
+    std::cout << "[PASS] " << model.scenes.size() << " static parts in " << count
+              << " bodies, mesh reuse, selection, occlusion, edits and deletion\n";
+}
+
 void TestBikersLevel2(const fs::path& outputDirectory) {
     // Use the shipped catalog and assets, but keep both scene files and ImGui
     // preferences in a scratch project, even if the editor writes on shutdown.
@@ -1580,6 +1661,11 @@ void TestBikersLevel2(const fs::path& outputDirectory) {
             stage + " has the wrong set of Bikers actors or lights");
         Require(scene.get_world().count<SceneEntityIdentity>() >= static_cast<int>(entities.size()),
             stage + " lost authored Leeds entities");
+        const auto partCount = scene.get_world().count<PhysicsBody>();
+        const auto bodyCount = scene.get_physics_system()->get_system()->GetNumBodies();
+        Require(partCount > 50000 && bodyCount < partCount / 4, stage + " lost Leeds static collision batching");
+        std::cout << "[PASS] " << stage << " Leeds: " << partCount << " PhysicsBody components, "
+                  << bodyCount << " Jolt bodies including runtime actors" << std::endl;
     };
     Phase phase = Phase::Start;
     options.updateAudio = [&, update = options.updateAudio](AudioSystem& audio, const PlayerState& player, const FrameExecution& frame) {
@@ -1684,13 +1770,20 @@ void TestBikersLevel2(const fs::path& outputDirectory) {
 
 int main(int argc, char** argv) {
     try {
+        if (argc == 3 && std::string(argv[2]) == "--static-collision") {
+            TestStaticCollisionBlocks();
+            return 0;
+        }
         const bool level2Only = argc == 3 && std::string(argv[2]) == "--bikers-level2";
         Require(argc == 2 || level2Only || (argc == 3 && std::string(argv[2]) == "--multi-scene"),
-            "Usage: GenericPlayIntegrationTests.exe <output-directory> [--multi-scene | --bikers-level2]");
+            "Usage: GenericPlayIntegrationTests.exe <output-directory> [--multi-scene | --bikers-level2 | --static-collision]");
         const auto outputDirectory = fs::absolute(fs::u8path(argv[1]));
         fs::create_directories(outputDirectory);
         if (argc == 2) TestPlayAndDocumentReopen(outputDirectory);
-        if (level2Only) TestBikersLevel2(outputDirectory);
+        if (level2Only) {
+            TestStaticCollisionBlocks();
+            TestBikersLevel2(outputDirectory);
+        }
         else TestMultipleProjectScenes(outputDirectory);
         if (argc == 2) TestNativeBikersCompatibility(outputDirectory);
         std::cout << "Generic Play integration checks passed.\n";

@@ -511,6 +511,7 @@ void CheckGlossyChart(RenderSystem& renderer, SceneManager& scene, const fs::pat
 #include "RtgiTests.inl"
 #include "RtgiMemoryTests.inl"
 #include "RtgiStabilityTests.inl"
+#include "RtgiNightTests.inl"
 #include "HybridStabilityTests.inl"
 
 enum class SponzaSuite { Reflections, ReflectionChart, Skinned, Contacts, ContactChart, LocalChart, LocalDdgi, CharacterChart, Characters, GiLighting, Rtgi, RtgiStability, HybridStability, HybridChart };
@@ -587,6 +588,14 @@ int CheckSponzaQuality(const fs::path& output, SponzaSuite suite = SponzaSuite::
             RayQueryTestAccess::EnableCapture(renderer);
             if (suite == SponzaSuite::Rtgi) CheckRtgi(renderer, output, id);
             else CheckGiLighting(renderer, output, id);
+            if (cacheRtgi && suite == SponzaSuite::Rtgi && id == "main") {
+                // Keep the authored camera and add the unobstructed aisle from
+                // the high-gain test, still using the same unified GI preset.
+                const glm::vec3 eye(-15.1f, 3.8f, -.2f);
+                const auto view = glm::lookAt(eye, eye + glm::vec3(1,.13f,-.02f), glm::vec3(0,1,0));
+                SunTick(renderer, glm::inverse(view));
+                CheckRtgiCache(renderer, output / "aisle", "aisle");
+            }
         } else if (suite == SponzaSuite::Characters) {
             state.render.ssrEnabled = reflections;
             CheckCharacterSponza(renderer,output,id,camera,riderFile,timings);
@@ -624,11 +633,13 @@ int CheckSponzaQuality(const fs::path& output, SponzaSuite suite = SponzaSuite::
 
 enum class LiveMode { GgxHybrid, GgxFast, GgxRt, LegacyHybrid, Skinned, Fallback, Contacts, ContactFallback,
     DdgiOne, DdgiTwo, DdgiFallback, DdgiCorners, GiOne, GiTwo, GiFallback, RtgiOne, RtgiTwo, RtgiFallback, RtgiMemory,
-    HybridOne, HybridCourt, HybridTwo, HybridFallback };
+    HybridOne, HybridCourt, HybridTwo, HybridFallback, RtgiNight };
 
 int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = false,
                        bool characters = false, bool timings = true, CharacterReplaySettings profile = {}, bool orbit = false) {
-    const VkExtent2D extent = profile.height==1080 ? VkExtent2D{1920,1080} : VkExtent2D{1280,720};
+    const bool night = mode == LiveMode::RtgiNight;
+    const VkExtent2D extent = night ? VkExtent2D{800,512} :
+        profile.height==1080 ? VkExtent2D{1920,1080} : VkExtent2D{1280,720};
     const auto project = ProjectDescriptor::Load("Projects/Bikers/Bikers.steerproj");
     const bool ddgi = mode == LiveMode::DdgiOne || mode == LiveMode::DdgiTwo || mode == LiveMode::DdgiFallback;
     const bool liveRtgi = mode == LiveMode::RtgiOne || mode == LiveMode::RtgiTwo;
@@ -638,7 +649,7 @@ int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = f
     const bool rtgi = liveRtgi || mode == LiveMode::RtgiFallback || memory;
     const bool giLighting = rtgi || mode == LiveMode::GiOne || mode == LiveMode::GiTwo || mode == LiveMode::GiFallback;
     const bool leeds = mode == LiveMode::DdgiTwo || mode == LiveMode::GiTwo || mode == LiveMode::RtgiTwo ||
-        mode == LiveMode::HybridTwo || memory;
+        mode == LiveMode::HybridTwo || memory || night;
     const std::string level = leeds ? "level2" : "level1";
     auto options = bikers::CreateOptions(project, false, level);
     options.imguiIniPath = (output / "game-layout.ini").string();
@@ -677,6 +688,20 @@ int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = f
         if (!frame.runGameplay || !renderer->HasPresentedFrame() || complete) return;
         ++played;
         auto& state = RayQueryTestAccess::State(*renderer);
+        const auto leedsNightCamera = [] {
+            // Across the street from the clock tower, beside Coffee Rand.
+            const glm::vec3 eye(-322.2f, 38.15f, -854.3f);
+            return glm::inverse(glm::lookAt(eye, eye + glm::vec3(-.671f,.12f,-.741f), glm::vec3(0,1,0)));
+        };
+        if (night) {
+            if (played == 12) RayQueryTestAccess::EnableCapture(*renderer);
+            if (played == 140) {
+                CheckRtgiNight(*renderer, output, leedsNightCamera());
+                complete = true;
+                glfwSetWindowShouldClose(renderer->GetGLFWWindow(), GLFW_TRUE);
+            }
+            return;
+        }
         if (liveRtgi) motion.Record(*renderer, level, played, player);
         // Record an independent camera sweep on the moving bike. Keep the
         // normal follow run intact for the slow parallax comparison.
@@ -725,6 +750,19 @@ int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = f
                 compare(*renderer, output, "corner", false);
             }
             if (liveRtgi && guidedRtgi) CheckRtgiReplay(*renderer, output / level, replay);
+            if (cacheRtgi && mode == LiveMode::RtgiTwo) {
+                // After both ride replays, repeat the comparison at midnight.
+                // Only change the in-memory time and camera. Keep 720p and 1/1 gains.
+                const CameraSettings lens{.mode = CameraMode::Free, .automaticFov = false, .fov = 75.f};
+                Require(state.camera.ApplySettings(lens, leedsNightCamera(), PlayerState{}), "Missing night camera");
+                auto& sky = state.render.environment.atmosphere;
+                const auto original = sky;
+                sky.enabled = sky.useTimeOfDay = true;
+                sky.animateTime = false;
+                sky.timeHours = 0.f;
+                CheckRtgiCache(*renderer, output / "leeds-night", "leeds-night");
+                sky = original;
+            }
             complete = true;
             glfwSetWindowShouldClose(renderer->GetGLFWWindow(), GLFW_TRUE);
             return;
@@ -869,6 +907,14 @@ int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = f
     Require(renderer != nullptr, "Bikers renderer was not configured");
     const bool authoredReflections = RayQueryTestAccess::State(*renderer).render.ssrEnabled;
     ConfigureComparison(*renderer,extent);
+    if (night) {
+        auto& r = RayQueryTestAccess::State(*renderer).render;
+        ConfigureRtgiComparison(r, RtgiPath::Rtgi);
+        r.ssrEnabled = authoredReflections;
+        game.Run();
+        Require(complete, "Night RTGI gameplay capture interrupted");
+        return 0;
+    }
     if (hybrid || mode == LiveMode::HybridFallback) {
         auto& r = RayQueryTestAccess::State(*renderer).render;
         ConfigureHybridTest(r);

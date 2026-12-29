@@ -4,9 +4,12 @@
 layout(set = 0, binding = 0) uniform accelerationStructureEXT ddgiWorld;
 layout(std430, set = 0, binding = 5) readonly buffer DdgiTexels { uvec2 ddgiTexels[]; };
 
-// Keep the legacy rigid range even when a reflection or contact pass
-// requests skins. Only eligible casters shadow the light at a probe hit.
-uint ddgiCasterMask() { return 1u | (grid.skinMask & 0x28u); }
+// Keep standalone DDGI's rigid range. The cache follows RTGI's caster
+// bits so non-casters and blended surfaces cannot shadow a second bounce.
+uint ddgiCasterMask() {
+    uint rigid = rtgiCache() ? (4u | (hasCutouts(grid.cutouts) ? 16u : 0u)) : 1u;
+    return rigid | (grid.skinMask & 0x28u);
+}
 
 // Private to the current ray. The screen-space emitter pass never reads
 // this signal. The compiler can drop the custom-index query there.

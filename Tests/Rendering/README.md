@@ -32,12 +32,27 @@ for measurement scope and limitations.
 Build Release x64 with the shaders, Editor and Demo. Run these suites separately
 on the same GPU. The first compares DDGI, SSGI and classic RTGI. The second
 compares classic and variance-guided RTGI on the same frozen scenes and on
-recorded rider poses from the two playable Bikers levels.
+recorded rider poses from the two playable Bikers levels. The third toggles the
+DDGI world cache on the same guided RTGI preset across all five levels.
 
 ```powershell
 Tests/Rendering/run-ray-reflection-integration-tests.ps1 -Phase111
 Tests/Rendering/run-ray-reflection-integration-tests.ps1 -Phase114
+Tests/Rendering/run-ray-reflection-integration-tests.ps1 -RtgiCache
 ```
+
+The cache suite writes paired still and ride timings under
+`Intermediate/Diagnostics/rtgi/cache`. Its `gi_ms` sums the probe update and
+RTGI passes on each frame, with TLAS timing listed separately. Inspect
+`cache-only.png` at normal exposure, `cache-preview.png` at +4 EV, and the
+black controls `cache-cold.png` and `cache-reset.png` in each scene folder.
+The extra views cover the Sponza aisle, the wall joint in Bikers level 1 and
+the clock tower at midnight in level 2. The 16x16 block statistics in
+`images.csv` measure adjacent-frame changes in mean Rec.709 luma. The wall
+joint also has a second lit sequence after 320 additional warm-up frames.
+Compare `ride-delta.csv` with `ride-settled.csv` for the same 15 poses on
+consecutive trips. `summary-all.csv` keeps the two windows separate and
+reports the median and P95 of the combined GI cost.
 
 Look under `Intermediate/Diagnostics/rtgi/guided` for `summary-all.csv`,
 `stability-all.csv`, and `ride-all.csv`. The stability report uses 17 adjacent

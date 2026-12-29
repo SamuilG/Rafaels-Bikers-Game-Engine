@@ -34,6 +34,9 @@ void wireFormat() {
     bad[5]=4;
     assert(!RacketOnline::decode(bad,decoded));
     bad=RacketOnline::encode({});
+    bad[6]=0x45; // No shuttle in Racket Clash.
+    assert(!RacketOnline::decode(bad,decoded));
+    bad=RacketOnline::encode({});
     bad[0]=bad[1]=255;
     assert(!RacketOnline::decode(bad,decoded));
 }
@@ -59,7 +62,8 @@ void connectPair(RacketOnline& a,RacketOnline& b) {
 }
 
 void playOnline() {
-    RacketOnline host(true,"",0);
+    RacketOnline host(true,"",0,engine::net::ListenScope::Loopback);
+    assert(host.port()!=0);
     auto guest=std::make_unique<RacketOnline>(false,"127.0.0.1",host.port());
     connectPair(host,*guest);
     auto& h=host.match();
@@ -137,6 +141,75 @@ void retainInputDuringStall() {
         return guest.match().players[0].move==Move::Slip;
     });
     assert(a.action==Move::Ready && guest.match().players[1].move==Move::Ready);
+}
+
+void hostSpeed() {
+    RacketOnline host(true,"",0,engine::net::ListenScope::Loopback);
+    RacketOnline guest(false,"127.0.0.1",host.port());
+    connectPair(host,guest);
+    Input a,b;
+    for (int frame=0;frame<140;++frame) {
+        const auto target=host.match().clock+1;
+        const float seconds=frame?dt*2:dt;
+        const auto update=[&](float elapsed) {
+            host.poll();
+            guest.poll();
+            host.update(elapsed,a,badminton::InputWindow::Network,{2,8});
+            guest.update(elapsed,b,badminton::InputWindow::Network,{8,4});
+            assert(host.ready() && guest.ready());
+        };
+        update(seconds);
+        waitUntil([&] {
+            update(0);
+            return host.match().clock==target && guest.match().clock==target;
+        });
+        assert(host.rates().gameRate()==.5f && guest.rates().gameRate()==.5f);
+        assert(host.rates().shuttleRate()==1.f && host.match().digest()==guest.match().digest());
+    }
+}
+
+void localWindows() {
+    using badminton::InputWindow;
+    RacketOnline host(true,"",0,engine::net::ListenScope::Loopback);
+    RacketOnline guest(false,"127.0.0.1",host.port());
+    connectPair(host,guest);
+    host.match().stage=guest.match().stage=Stage::Fight;
+    Input a,b;
+    constexpr auto idle=InputWindow::Background, active=InputWindow::Foreground;
+    // Switching to the editor should never let two idle peers run ahead.
+    for (int i=0;i<20;++i) {
+        host.poll();
+        guest.poll();
+        assert(host.update(0,a,idle)==0 && guest.update(0,b,idle)==0);
+    }
+    assert(host.match().clock==0 && guest.match().clock==0);
+    for (int frame=0;frame<80;++frame) {
+        const auto target=(frame+1)*2;
+        host.poll();
+        guest.poll();
+        host.update(2*dt,a,idle);
+        guest.update(2*dt,b,idle);
+        waitUntil([&] {
+            host.poll();
+            guest.poll();
+            host.update(0,a,idle);
+            guest.update(0,b,idle);
+            assert(host.ready() && guest.ready());
+            return host.match().clock==target && guest.match().clock==target;
+        });
+        assert(host.match().digest()==guest.match().digest());
+    }
+    const auto before=host.match().clock;
+    a.action=Move::Slip;
+    waitUntil([&] {
+        host.poll();
+        host.update(dt,a,active);
+        guest.poll();
+        guest.update(2*dt,b,idle);
+        assert(host.ready() && guest.ready());
+        return guest.match().players[0].move==Move::Slip;
+    });
+    assert(host.match().clock-before<=8 && a.action==Move::Ready);
 }
 
 void mirroredExchange() {
@@ -220,6 +293,8 @@ int main() {
     playOnline();
     mirroredExchange();
     retainInputDuringStall();
+    hostSpeed();
+    localWindows();
     rejectSingles();
     detectDivergence();
     std::puts("Badminton racket online tests passed.");

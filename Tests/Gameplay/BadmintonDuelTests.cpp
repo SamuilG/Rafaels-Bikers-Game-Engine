@@ -12,8 +12,8 @@ void mirrored(glm::vec3 a, glm::vec3 b) {
 }
 
 // Check both views at every tick, including contact, point and serve changes.
-void advance(Duel& duel, Controls host={}, Controls guest={}) {
-    duel.step(host,guest);
+void advance(Duel& duel, Controls host={}, Controls guest={},float speed=1.f) {
+    duel.step(host,guest,speed);
     const auto& a=duel.view(0);
     const auto& b=duel.view(1);
     assert(a.hud.online && b.hud.online && a.hud.host && !b.hud.host);
@@ -42,6 +42,28 @@ void advance(Duel& duel, Controls host={}, Controls guest={}) {
         mirrored(p.velocity,q.velocity);
         assert(p.energy==q.energy && p.motion==q.motion && p.elapsed==q.elapsed && p.rate==q.rate);
     }
+}
+
+void liveShuttleSpeed() {
+    Duel duel(duelFixture());
+    const auto& host=duel.view(0);
+    const auto& guest=duel.view(1);
+    advance(duel,{.stroke=Shot::Clear});
+    for (int i=0;i<60 && !host.contacts;++i) advance(duel);
+    assert(host.hud.phase==Phase::Rally);
+    const glm::vec3 landing=host.hud.trajectory.back();
+    for (float multiplier:{.25f,2.f,.5f,1.f}) {
+        Flight expected=host.shuttle;
+        for (int i=0;i<7;++i) {
+            assert(step(expected,tick*multiplier)==Impact::None);
+            advance(duel,{},{},multiplier);
+            assert(host.hud.flightScale==multiplier && guest.hud.shuttleRate==multiplier);
+            assert(glm::distance(expected.pos,host.shuttle.pos)<.0001f);
+            assert(glm::distance(host.hud.trajectory.back(),landing)<.002f);
+            assert(glm::distance(host.hud.trajectory[host.hud.pathNext-1],host.shuttle.pos)<.001f);
+        }
+    }
+    assert(guest.hud.phase==Phase::Rally && host.contacts==1);
 }
 
 void manualServeAndMovement() {
@@ -129,6 +151,7 @@ void rallyAndFinish() {
 } // namespace
 
 int main() {
+    liveShuttleSpeed();
     manualServeAndMovement();
     guestMouseReturn();
     rallyAndFinish();

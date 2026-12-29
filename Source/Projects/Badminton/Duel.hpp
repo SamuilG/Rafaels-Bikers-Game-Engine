@@ -19,6 +19,7 @@ class Duel {
         opponent.velocity=opposite(opponent.velocity);
         opponent.dash.start=opposite(opponent.dash.start);
         opponent.dash.end=opposite(opponent.dash.end);
+        opponent.dash.chaseTarget=opposite(opponent.dash.chaseTarget);
     }
 
     static void mirrorShuttle(Match& dst,const Match& src) {
@@ -42,7 +43,7 @@ class Duel {
         mirrorShuttle(sides[1-server],sides[server]);
     }
 
-    void play(int active,const Controls* input) {
+    void play(int active,const Controls* input,bool rateChanged) {
         auto& ball=sides[active];
         auto& other=sides[1-active];
         const bool serving=ball.hud.phase==Phase::Serve;
@@ -66,7 +67,7 @@ class Duel {
             ball.hud.pathNext=other.hud.pathNext;
         } else if (!serving) {
             // A change to focus/jump resamples the receiver's remaining flight.
-            if (input[active].toggleFocus || input[active].space)
+            if (rateChanged || input[active].toggleFocus || input[active].space)
                 mirrorForecast(other,ball);
             other.hud.pathNext=ball.hud.pathNext;
             other.hud.flightScale=ball.hud.flightScale;
@@ -88,14 +89,15 @@ public:
     Match& view(int i) { return sides[i]; }
     const Match& view(int i) const { return sides[i]; }
 
-    void step(Controls host,Controls guest) {
+    void step(Controls host,Controls guest,float shuttleRate=1.f) {
         const auto& h=sides[0].hud;
         if (h.phase==Phase::Finished) return;
         Controls input[]{host,guest};
-        for (int i=0;i<2;++i) sides[i].beginFrame(input[i]);
+        const bool rateChanged=shuttleRate!=h.shuttleRate;
+        for (int i=0;i<2;++i) sides[i].beginFrame(input[i],shuttleRate);
         if (h.phase==Phase::Point) {
             if (sides[0].clock>=1.55f) ready();
-        } else play(h.phase==Phase::Serve ? h.server : h.receiver,input);
+        } else play(h.phase==Phase::Serve ? h.server : h.receiver,input,rateChanged);
         for (int i=0;i<2;++i) sides[i].endFrame(input[i]);
         for (int i=0;i<2;++i) mirrorAthlete(sides[i],sides[1-i]);
     }

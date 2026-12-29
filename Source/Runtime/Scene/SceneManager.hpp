@@ -48,6 +48,7 @@ namespace cfg
 
 namespace engine {
     class PhysicsSystem; // forward declare PhysicsSystem
+    struct StaticMeshInstance;
     class RenderSystem;
 
     struct CheckpointReplica {
@@ -191,6 +192,7 @@ namespace engine {
         // Used only when restoring a document to retain its persisted import ID.
         void SetModelImportIdentity(std::string previous, const std::string& restored);
         void DestroyEntity(flecs::entity entity);
+        void AttachStaticColliders(std::span<const StaticMeshInstance> parts);
 
         flecs::entity load_static_model(const EngineModel& model, uint32_t baseMeshIdx, uint32_t baseMatIdx, RenderLayer layer);
         flecs::entity load_dynamic_model(const EngineModel& model, float mass, uint32_t baseMeshIdx, uint32_t baseMatIdx, RenderLayer layer);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "RacketMatch.hpp"
+#include "OnlineClock.hpp"
 #include "Runtime/Network/Lockstep.hpp"
 #include <algorithm>
 #include <array>
@@ -14,9 +15,9 @@ namespace badminton::racket {
 // resolves both relative to the same host-first pair of fighters.
 class RacketOnline {
 public:
-    using Wire=std::array<std::uint8_t,6>;
+    using Wire=std::array<std::uint8_t,7>;
 
-    static Wire encode(const Input& input) {
+    static Wire encode(const Input& input,MatchSpeed speed={}) {
         Wire out{};
         // Big-endian fixed point. Zero and both endpoints round-trip exactly.
         const auto pack=[&](int at,float v) {
@@ -29,10 +30,12 @@ public:
         pack(2,input.direction.y);
         out[4]=std::uint8_t(int(input.action) | (int(input.guard)<<4) | (int(input.rematch)<<6));
         out[5]=std::uint8_t(int(input.free) | (int(input.sprint)<<1));
+        out[6]=speed.pack();
         return out;
     }
 
     static bool decode(const Wire& wire,Input& input) {
+        if (!MatchSpeed::unpack(wire[6]).valid(false)) return false;
         const int x=wire[0]*256+wire[1],y=wire[2]*256+wire[3];
         const auto guard=Guard((wire[4]>>4)&3);
         const auto action=Move(wire[4]&15);
@@ -52,16 +55,18 @@ private:
     using Session=engine::net::Lockstep<Wire{}.size()>;
     // Distinct from badminton singles even when sharing its lobby and port.
     // Bump when the wire format or simulation rules change.
-    static constexpr std::uint32_t version=0x52434c02; // RCL v2
+    static constexpr std::uint32_t version=0x52434c03; // RCL v3
     static constexpr float stepTime=1.f/hz;
     const int localSide;
     Match game;
     Session session;
-    float accumulator=0;
+    OnlineClock clock;
+    MatchSpeed speed;
 
 public:
-    RacketOnline(bool host,std::string_view address,std::uint16_t port)
-        : localSide(host?0:1),session(host,address,port,version,hz) {}
+    RacketOnline(bool host,std::string_view address,std::uint16_t port,
+                 engine::net::ListenScope scope=engine::net::ListenScope::Any)
+        : localSide(host?0:1),session(host,address,port,version,hz,scope) {}
 
     Match& match() { return game; }
     const Match& match() const { return game; }
@@ -83,32 +88,32 @@ public:
         }
     }
 
-    unsigned update(float dt,Input& pending) {
+    MatchSpeed rates() const { return speed; }
+    unsigned update(float dt,Input& pending,InputWindow window=InputWindow::Network,MatchSpeed requested={}) {
         if (!session.ready()) return 0;
-        if (std::isfinite(dt)) accumulator+=std::clamp(dt,0.f,.1f);
-        const unsigned capacity=session.capacity();
-        unsigned count=std::min(capacity,unsigned(accumulator/stepTime));
+        const auto [count,budget]=clock.plan(session,dt,stepTime,window,speed.gameRate());
         if (count) {
-            accumulator-=count*stepTime;
-            // Reduce input latency after a stall without consuming more wall time.
-            if (count<capacity && session.remoteLead()>int(count)+2) ++count;
+            if (localSide) requested={};
+            requested.shuttle=4;
             Input held=pending;
             held.action=Move::Ready;
             held.rematch=false;
             std::array<Wire,Session::maxLead> batch;
-            batch[0]=encode(pending);
-            std::fill_n(batch.begin()+1,count-1,encode(held));
+            batch[0]=encode(pending,requested);
+            std::fill_n(batch.begin()+1,count-1,encode(held,requested));
             if (!session.submit({batch.data(),count})) return 0;
             pending=held;
         }
-        // A full queue must not erase a pending edge, nor build up seconds of input.
-        accumulator=std::clamp(accumulator,0.f,stepTime);
-        return session.advance([this](const Wire& host,const Wire& guest) {
+        const auto played=session.advance([this](const Wire& host,const Wire& guest) {
             Input a,b;
             if (!decode(host,a) || !decode(guest,b)) return false;
+            if (guest[6]!=MatchSpeed{}.pack()) return false;
+            speed=MatchSpeed::unpack(host[6]);
             game.step(a,b);
             return true;
-        },[this]{ return game.digest(); });
+        },[this]{ return game.digest()^speed.pack(); },budget);
+        clock.finish(window,stepTime,budget,played);
+        return played;
     }
 };
 

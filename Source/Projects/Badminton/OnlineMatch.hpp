@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Duel.hpp"
+#include "OnlineClock.hpp"
 #include "Runtime/Network/Lockstep.hpp"
 
 namespace badminton {
@@ -12,8 +13,8 @@ struct CourtInput {
     Guard guard=Guard::Neutral;
     bool assisted=false,rematch=false;
 
-    using Wire=std::array<std::uint8_t,16>;
-    Wire encode() const {
+    using Wire=std::array<std::uint8_t,17>;
+    Wire encode(MatchSpeed speed={}) const {
         Wire out{};
         const auto& c=controls;
         out[0]=std::uint8_t(int(c.dash) | c.toggleStance<<1 | c.toggleFocus<<2 | c.space<<3 |
@@ -33,10 +34,12 @@ struct CourtInput {
         pack(10,c.aimDelta.x,8);
         pack(12,c.aimDelta.y,8);
         pack(14,c.powerSteps,256);
+        out[16]=speed.pack();
         return out;
     }
 
     static bool decode(const Wire& in,CourtInput& result) {
+        if (!MatchSpeed::unpack(in[16]).valid(true)) return false;
         if (in[1]>int(Guard::Right) || in[2]>1+int(Shot::Smash)) return false;
         result={};
         auto& c=result.controls;
@@ -68,12 +71,13 @@ struct CourtInput {
 class OnlineMatch {
     using Session=engine::net::Lockstep<CourtInput::Wire{}.size()>;
     // Change when the input format or the simulation rules change.
-    static constexpr std::uint32_t version=0x42444d02; // BDM, version 2
+    static constexpr std::uint32_t version=0x42444d04; // BDM, version 4
     const Profiles profiles;
     const int localSide;
     Duel duel;
     Session session;
-    float accumulator=0;
+    OnlineClock clock;
+    MatchSpeed speed;
 
     // Compare gameplay values in a fixed order, excluding padding, pointers,
     // local presentation and insignificant sub-millimetre differences.
@@ -97,6 +101,7 @@ class OnlineMatch {
         Digest hash;
         const auto& m=duel.view(0);
         hash.add(m.simulationStep);
+        hash.add(speed.pack());
         hash.add(m.contacts);
         hash.add(unsigned(m.hud.phase));
         hash.add(m.hud.server);
@@ -115,6 +120,11 @@ class OnlineMatch {
             hash.vector(p.pos);
             hash.vector(p.velocity);
             hash.add(p.dash.chain);
+            hash.add(unsigned(p.dash.chase));
+            if (p.dash.chase==Chase::Running) {
+                hash.add(unsigned(p.dash.chaseGuard));
+                hash.vector(p.dash.chaseTarget);
+            }
             hash.scalar(p.energy);
             hash.scalar(p.turn);
             hash.add(unsigned(p.motion));
@@ -126,6 +136,8 @@ class OnlineMatch {
     bool step(const CourtInput::Wire& host,const CourtInput::Wire& guest) {
         CourtInput frame[2];
         if (!CourtInput::decode(host,frame[0]) || !CourtInput::decode(guest,frame[1])) return false;
+        if (guest[16]!=MatchSpeed{}.pack()) return false;
+        speed=MatchSpeed::unpack(host[16]);
         if (local().hud.phase==Phase::Finished) {
             if (frame[0].rematch || frame[1].rematch) {
                 auto& h=local().hud;
@@ -143,14 +155,15 @@ class OnlineMatch {
             h.guard=frame[i].guard;
             h.assisted=frame[i].assisted;
         }
-        duel.step(frame[0].controls,frame[1].controls);
+        duel.step(frame[0].controls,frame[1].controls,speed.shuttleRate());
         return true;
     }
 
 public:
-    OnlineMatch(const Profiles& rig,bool host,std::string_view address,std::uint16_t port)
+    OnlineMatch(const Profiles& rig,bool host,std::string_view address,std::uint16_t port,
+                engine::net::ListenScope scope=engine::net::ListenScope::Any)
         : profiles(rig),localSide(host?0:1),duel(profiles),
-          session(host,address,port,version,rigId(profiles[0])) {}
+          session(host,address,port,version,rigId(profiles[0]),scope) {}
 
     Match& local() { return duel.view(localSide); }
     const Match& remote() const { return duel.view(1-localSide); }
@@ -173,30 +186,27 @@ public:
 
     // Keep an unsent press across sub-tick frames or backpressure. A stalled
     // peer can delay play, but cannot accumulate seconds of stale local input.
-    unsigned update(float dt,CourtInput& pending) {
+    MatchSpeed rates() const { return speed; }
+    unsigned update(float dt,CourtInput& pending,InputWindow window=InputWindow::Network,MatchSpeed requested={}) {
         if (!session.ready()) return 0;
-        accumulator+=std::clamp(dt,0.f,.1f);
-        unsigned count=std::min(session.capacity(),unsigned(accumulator/tick));
+        const auto [count,budget]=clock.plan(session,dt,tick,window,speed.gameRate());
         if (count) {
-            accumulator-=count*tick;
-            // A stall can leave the other player's button presses queued even
-            // after frame rates recover. Catch up one tick per render, leaving
-            // two ticks of slack for ordinary frame jitter and batching.
-            if (count<session.capacity() && session.remoteLead()>int(count)+2) ++count;
+            if (localSide) requested={};
             std::array<CourtInput::Wire,Session::maxLead> batch;
-            batch[0]=pending.encode();
+            batch[0]=pending.encode(requested);
             CourtInput held=pending;
             held.controls={};
             held.controls.direction=pending.controls.direction;
             held.controls.dashHeld=pending.controls.dashHeld;
             held.rematch=false;
-            std::fill_n(batch.begin()+1,count-1,held.encode());
+            std::fill_n(batch.begin()+1,count-1,held.encode(requested));
             if (!session.submit({batch.data(),count})) return 0;
             pending=held;
         }
-        accumulator=std::clamp(accumulator,0.f,tick);
-        return session.advance([this](const auto& a,const auto& b){return step(a,b);},
-                               [this]{return digest();});
+        const auto played=session.advance([this](const auto& a,const auto& b){return step(a,b);},
+                                          [this]{return digest();},budget);
+        clock.finish(window,tick,budget,played);
+        return played;
     }
 };
 

@@ -2,6 +2,7 @@
 #include "RecentProjects.hpp"
 #include "SceneWorkspace.hpp"
 #include "GamePackager.hpp"
+#include "LocalPlayWindows.hpp"
 #include "Runtime/Core/Application.hpp"
 #include "Runtime/Project/ProjectDescriptor.hpp"
 #include "Runtime/Project/EditorProjectActions.hpp"
@@ -46,15 +47,23 @@ engine::ApplicationOptions ProjectOptions(const engine::ProjectDescriptor& proje
     throw std::runtime_error("This editor has no registered content module: " + project.contentModule);
 }
 
+#ifdef _WIN32
+std::wstring DemoCommand(const fs::path& executable, const engine::ProjectDescriptor& project,
+    const std::string& editingScene) {
+    // No shell is involved; project paths are passed directly to the executable.
+    std::wstring command = L"\"" + executable.wstring() + L"\" --project \"" + project.filePath.wstring() + L"\"";
+    if (!project.scenes.empty() && (project.contentModule == "bikers" || project.runtimeModule == "badminton"))
+        command += L" --scene " + fs::path(project.Scene(editingScene).id).wstring();
+    return command;
+}
+#endif
+
 std::string RunProject(const fs::path& executable, const engine::ProjectDescriptor& project,
     const std::string& editingScene, engine::GameResolution resolution = {}) {
     if (!fs::is_regular_file(executable))
         return "Build the Demo target for this configuration before running the project.";
 #ifdef _WIN32
-    // No shell is involved; project paths are passed directly to the executable.
-    std::wstring command = L"\"" + executable.wstring() + L"\" --project \"" + project.filePath.wstring() + L"\"";
-    if (!project.scenes.empty() && (project.contentModule == "bikers" || project.runtimeModule == "badminton"))
-        command += L" --scene " + fs::path(project.Scene(editingScene).id).wstring();
+    auto command = DemoCommand(executable,project,editingScene);
     if (resolution.IsValid() && !resolution.IsAutomatic())
         command += L" --resolution " + std::to_wstring(resolution.width) + L"x" + std::to_wstring(resolution.height);
     STARTUPINFOW startup{};
@@ -99,6 +108,9 @@ int main(int argc, char** argv) try {
 
     for (;;) {
         engine::apps::SceneWorkspace next;
+#ifdef _WIN32
+        engine::apps::LocalPlayWindows localPlay;
+#endif
         bool closeProject = false;
         engine::ApplicationOptions options;
         if (currentProject) {
@@ -123,6 +135,18 @@ int main(int argc, char** argv) try {
             workspace.Configure(actions, renderer, next, fs::current_path() / "Assets", ProjectOptions);
 #ifdef _WIN32
             packager.Configure(actions, currentProject);
+            if (currentProject && currentProject->runtimeModule=="badminton" &&
+                (workspace.editingScene=="main" || workspace.editingScene=="level2")) {
+                actions.startLocalPlay = [&, window=renderer.GetGLFWWindow()] {
+                    int x=0,y=0,w=0,h=0;
+                    glfwGetWindowPos(window,&x,&y);
+                    glfwGetWindowSize(window,&w,&h);
+                    return localPlay.start(demoExecutable,
+                        DemoCommand(demoExecutable,*currentProject,workspace.editingScene),{x+w/2,y+h/2});
+                };
+                actions.stopLocalPlay = [&] { localPlay.stop(); };
+                actions.pollLocalPlay = [&] { return localPlay.poll(); };
+            }
 #endif
             if (fs::is_regular_file(exampleProject)) actions.exampleProjectFile = engine::ProjectPathText(exampleProject);
             actions.listRecentProjects = [&] { return history.Projects(); };
@@ -159,7 +183,14 @@ int main(int argc, char** argv) try {
             engine::Application app(std::move(options));
             if (currentProject) history.Record(currentProject->filePath);
             app.ShowMainWindow();
+#ifdef _WIN32
+            // Keep the tools responsive without drawing a third uncapped scene.
+            app.Run([&](bool focused) {
+                return localPlay.active() ? (focused ? 60u : 12u) : 0u;
+            });
+#else
             app.Run();
+#endif
         }
         if (!next.project && !closeProject) break;
         workspace = std::move(next);

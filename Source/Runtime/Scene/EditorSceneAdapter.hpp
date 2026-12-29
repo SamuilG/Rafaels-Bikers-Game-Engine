@@ -427,6 +427,7 @@ public:
         uint32_t bodyId = JPH::BodyID::cInvalidBodyID;
         PhysicsSystem* physics = mScene ? mScene->get_physics_system() : nullptr;
         if (!physics || !TryGetDebugBodyId(id, bodyId)) return false;
+        if (physics->is_static_block(bodyId)) return physics->get_static_part_shape(bodyId, id, outShape);
         outShape = physics->get_body_interface().GetTransformedShape(JPH::BodyID(bodyId));
         return true;
     }
@@ -451,10 +452,15 @@ private:
     void SyncPhysics(flecs::entity root, const std::unordered_map<flecs::entity_t, glm::mat4>& previous) {
         auto* physics = mScene->get_physics_system();
         if (!physics || !physics->get_system()) return;
+        std::unordered_map<uint32_t, std::vector<StaticMeshEdit>> edits;
         for (auto entity : scene_hierarchy::Subtree(root)) {
             if (!entity.has<PhysicsBody>()) continue;
             const auto bodyId = entity.get<PhysicsBody>().bodyID;
             const auto world = scene_hierarchy::World(entity);
+            if (physics->is_static_block(bodyId)) {
+                edits[bodyId].push_back({entity.id(), world});
+                continue;
+            }
             const auto pose = DecomposePhysicsTransform(world);
             if (!pose) continue;
             auto found = previous.find(entity.id());
@@ -474,6 +480,7 @@ private:
             } else physics->set_body_transform(bodyId, world);
             physics->get_body_interface().SetLinearAndAngularVelocity(JPH::BodyID(bodyId), JPH::Vec3::sZero(), JPH::Vec3::sZero());
         }
+        for (const auto& [body, changes] : edits) physics->edit_static_block(body, changes);
     }
     SceneManager* mScene = nullptr;
     flecs::entity_t mSelectedEntityId = 0;
