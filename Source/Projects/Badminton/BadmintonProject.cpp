@@ -167,6 +167,7 @@ private:
     int shoulderNode=-1, elbowNode=-1;
     int handNode=-1, socketNode=-1, headNode=-1, chestNode=-1;
     float cameraAdvance=0;
+    bool cameraAfterPose=false;
     float viewAspect = 16.f/9.f;
     bool previousPad[GLFW_GAMEPAD_BUTTON_LAST+1]{};
     bool refreshPad=false;
@@ -381,7 +382,8 @@ private:
         const auto forearm=glm::mix(joint(elbowNode),hand,.5f);
         auto& hud=match->hud;
         hud.guardAnchor=glm::mix(forearm,joint(shoulderNode),glm::smoothstep(0.f,1.f,hud.stanceBlend));
-        if (!hud.firstPerson && !hud.focused && !camera.inCloseUp()) return;
+        if (!cameraAfterPose) return;
+        cameraAfterPose=false;
         const FocusFrame frame{
             hand,
             glm::vec3(root*rig.globals[socketNode]*glm::vec4(bedCenter,1)),
@@ -853,10 +855,11 @@ private:
             shuttle*=glm::mat4_cast(glm::rotation(glm::vec3(0,1,0),featherAxis(m,velocity,contact!=nullptr)));
         scene->set_local_transform(roots[2],shuttle);
         // Local look remains responsive between lockstep ticks and in GM slow motion.
-        cameraAdvance=m.hud.firstPerson ? std::clamp(dt,0.f,.10f) : advance;
+        const bool eyes=m.hud.firstPerson || camera.blendingEyes();
+        cameraAdvance=eyes ? std::clamp(dt,0.f,.10f) : advance;
+        cameraAfterPose=eyes || m.hud.focused || camera.inCloseUp();
         reachMarkers.advance(m.hud,advance);
-        if (!m.hud.firstPerson && !m.hud.focused && !camera.inCloseUp())
-            presentCourtCamera(advance);
+        if (!cameraAfterPose) presentCourtCamera(advance);
     }
 
     void Shutdown() override {

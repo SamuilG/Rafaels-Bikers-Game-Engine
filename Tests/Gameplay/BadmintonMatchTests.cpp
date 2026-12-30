@@ -2774,8 +2774,23 @@ static void testFirstPersonCamera() {
         const auto base=m.players[0].pos;
         FocusFrame frame{base+glm::vec3(.40f,1.22f,-.73f),base+glm::vec3(.53f,1.54f,-.98f),
                          m.shuttle.pos,false,base+glm::vec3(0,1.39f,-.17f),base+glm::vec3(0,1.08f,0)};
+        auto pose=original;
+        const auto transition=[&](int count) {
+            for (int i=0;i<count;++i) {
+                const auto last=pose;
+                const float lens=camera.verticalFov();
+                pose=camera.update(m,tick,aspect,&frame);
+                assert(glm::distance(last[3],pose[3])<(shoulder?.16f:.55f));
+                assert(glm::dot(last[2],pose[2])>.99f && std::abs(camera.verticalFov()-lens)<2.5f);
+                assert(glm::distance(glm::vec3(pose[3]),frame.head+glm::vec3(0,.085f,0))>.12f);
+            }
+        };
         h.firstPerson=true;
-        auto pose=camera.update(m,tick,aspect,&frame);
+        transition(18);
+        h.firstPerson=false;
+        transition(9);
+        h.firstPerson=true;
+        transition(60);
         const auto eye=glm::vec3(pose[3]);
         assert(glm::distance(eye,frame.head)<.23f && eye.y>frame.head.y && camera.verticalFov()>70);
         const auto vp=projection(camera,aspect)*glm::inverse(pose);
@@ -2798,35 +2813,106 @@ static void testFirstPersonCamera() {
             }
             return -glm::vec3(pose[2]);
         };
-        assert(turn({600,0}).x>.98f);
-        assert(turn({600,0}).z>.98f);
+        m.players[0].turn=.35f;
+        pose=camera.update(m,tick,aspect,&frame);
+        const auto yaw=[&](float dx) {
+            const auto local=rotate(turn({dx,0}),-m.players[0].turn);
+            return glm::degrees(std::atan2(local.x,-local.z));
+        };
+        assert(std::abs(yaw(6000)-78)<.01f && std::abs(yaw(6000)-78)<.01f);
+        assert(std::abs(yaw(-10)-76.5f)<.01f);
+        assert(std::abs(yaw(-6000)+78)<.01f && std::abs(yaw(10)+76.5f)<.01f);
+        m.players[0].turn=0;
+        pose=camera.update(m,tick,aspect,&frame);
         const auto up=turn({0,-4000}),down=turn({0,4000});
         assert(up.y>.96f && up.y<.99f && down.y<-.94f && down.y>-.98f);
-        const auto saved=turn({-1000,-480});
+        const auto saved=turn({850,-480});
         assert(!m.simulationStep && !m.contacts && m.players[0].pos==base);
         h.guard=Guard::Up;
-        m.stepFrame({.toggleStance=true,.toggleFocus=true});
-        runTicks(m,48);
-        frame.head.y+=.20f;
-        turn({800,600});
-        assert(camera.focused() && pose[3].y>eye.y+.12f);
+        m.stepFrame({.toggleStance=true});
+        for (int i=0;i<48;++i) {
+            m.stepFrame({});
+            frame.head.y=base.y+1.39f+.20f*h.stanceBlend;
+            transition(1);
+        }
+        m.stepFrame({.toggleFocus=true});
+        frame.ball=base+glm::vec3(.18f,1.85f,-2.1f);
+        camera.mouseLook(h,{800,600});
+        transition(12);
+        h.focused=false;
+        transition(5);
+        h.focused=true;
+        transition(60);
+        CourtCamera reference;
+        h.firstPerson=false;
+        auto close=reference.update(m,0,aspect);
+        for (int i=0;i<60;++i) close=reference.update(m,tick,aspect,&frame);
+        h.firstPerson=true;
+        assert(camera.focused() && glm::distance(close[3],pose[3])<.001f);
+        assert(glm::distance(close[2],pose[2])<.001f && camera.verticalFov()==reference.verticalFov());
         const auto standing=pose[3].y;
+        const auto ready=frame;
         m.stepFrame({.aimDelta={80,50},.space=true});
         assert(h.focusAim.yaw>9 && h.focusAim.pitch==12 && h.jump.active());
         for (int n=1;n<=65;++n) {
-            frame.head.y=base.y+1.59f+h.jump.height();
+            frame.head.y=ready.head.y+h.jump.height();
+            frame.hand.y=ready.hand.y+h.jump.height();
+            frame.face.y=ready.face.y+h.jump.height();
+            frame.ball.y=ready.ball.y+h.jump.height();
             pose=camera.update(m,tick,aspect,&frame);
             m.stepFrame({});
         }
         assert(pose[3].y>standing+.26f);
         m.stepFrame({.toggleFocus=true});
-        assert(glm::distance(turn({}),saved)<.001f);
+        transition(60);
+        assert(glm::distance(-glm::vec3(pose[2]),saved)<.001f);
+        h.focused=true;
+        transition(40);
+        h.swinging=true;
+        transition(5);
+        h.focused=h.swinging=false;
+        frame.impact=true;
+        transition(1);
+        frame.impact=false;
+        transition(90);
+        assert(!camera.inCloseUp() && glm::distance(-glm::vec3(pose[2]),saved)<.001f);
         h.firstPerson=false;
+        transition(60);
+        assert(!camera.blendingEyes());
         runTicks(m,100);
         m.stepFrame({.toggleStance=true});
         runTicks(m,48);
         for (int i=0;i<240;++i) pose=camera.update(m,tick,aspect);
         assert(h.shoulderView==shoulder && glm::distance(pose[3],original[3])<.001f);
+    }
+
+    // At a steep downward pitch the lens must still go around the head,
+    // including when the opposite grip is selected during a turn.
+    for (int hz:{30,60,120}) for (float side:{-1.f,1.f}) {
+        Match m(manualFixture(),true);
+        m.hud.firstPerson=true;
+        m.hud.guard=side<0?Guard::Left:Guard::Right;
+        const auto base=m.players[0].pos;
+        FocusFrame frame{base+glm::vec3(side*.4f,1.2f,-.8f),base+glm::vec3(side*.7f,1.4f,-.95f),
+                         base+glm::vec3(side*.85f,1.4f,-2.f),false,
+                         base+glm::vec3(0,1.32f,-.2f),base+glm::vec3(0,1.11f,-.1f)};
+        CourtCamera camera;
+        camera.mouseLook(m.hud,{-520*side,420});
+        const auto start=camera.update(m,0,aspect,&frame);
+        auto pose=start;
+        for (bool focus:{true,false}) {
+            m.hud.focused=focus;
+            glm::vec3 velocity{};
+            for (int i=0;i<hz/2;++i) {
+                const auto last=pose;
+                pose=camera.update(m,1.f/hz,aspect,&frame);
+                assert(glm::distance(glm::vec3(pose[3]),frame.head+glm::vec3(0,.085f,0))>.12f);
+                const auto next=glm::vec3(pose[3]-last[3])*float(hz);
+                assert(glm::length(next)<13.f && glm::distance(velocity,next)*hz<180.f);
+                velocity=next;
+            }
+        }
+        assert(glm::distance(start[2],pose[2])<.001f);
     }
 
     Match game(manualFixture());
@@ -2840,11 +2926,12 @@ static void testFirstPersonCamera() {
     assert(game.contacts==1);
     for (int i=0;i<60;++i) camera.update(game,tick,aspect);
     const auto after=camera.update(game,tick,aspect);
-    assert(std::abs(after[2].x)<.001f);
+    assert(std::abs(rotate(glm::vec3(after[2]),-game.players[0].turn).x)<.001f);
     game.stepFrame({.direction={1,0},.dash=true});
     runTicks(game,10);
     const auto moved=camera.update(game,tick,aspect);
-    assert(glm::distance(glm::vec3(moved[3]-after[3]),game.players[0].pos-glm::vec3(1.03f,0,3.18f))<.001f);
+    const auto eyeMotion=glm::vec3(moved[3]-after[3])+.14f*glm::vec3(moved[2]-after[2]);
+    assert(glm::distance(eyeMotion,game.players[0].pos-glm::vec3(1.03f,0,3.18f))<.001f);
     game.restart();
     assert(game.hud.firstPerson && game.hud.serveDial());
 }

@@ -42,18 +42,29 @@ class CourtCamera {
     float focusBlend=0, focusSide=0, focusTilt=0, focusDistance=0;
     float crossHold=0, crossProgress=0;
     bool leftView=false, focusing=false, framingStroke=false;
-    struct Framing { glm::vec3 eye, aim; float degrees; };
+    struct Framing { glm::vec3 eye, aim; float degrees, eyeWeight; };
     Framing lastStroke{}, releaseFrom{};
     float displayedFov=fov;
     float releaseTime=0, releaseDuration=0, headroom=0;
 
     // Free look is local to this lens. Neither a grip close-up nor a serve
     // edits the direction to resume after the mouse returns to the camera.
+    static constexpr float yawLimit=78.f;
     glm::vec2 freeLook{0,-9}, gaze{};
     glm::vec3 headOffset{};
-    bool atEyes=false;
+    float eyeBlend=0, eyeRate=0, focusRate=0, passSide=0;
 
-    glm::mat4 eyeView(const Match& m,const FocusFrame* frame,float dt,float aspect,bool snap) {
+    // Carry the velocity through a reversal. The smoothstep on the resulting
+    // progress provides the ease at each end of an uninterrupted transition.
+    static void advanceBlend(float& progress,float& rate,bool enter,float duration,float dt) {
+        const float target=(enter?1.f:-1.f)/duration;
+        const float change=2.f*dt/(.11f*duration);
+        rate=progress==0 || progress==1 ? target : rate+std::clamp(target-rate,-change,change);
+        progress=std::clamp(progress+rate*dt,0.f,1.f);
+    }
+
+    void blendEyes(const Match& m,const FocusFrame* frame,float dt,float aspect,bool snap,
+                   float weight,glm::vec3& origin,glm::vec3& look) {
         const auto& h=m.hud;
         const auto base=m.players[0].pos;
         // Only damp motion relative to the feet. A world-space filter would
@@ -63,41 +74,43 @@ class CourtCamera {
             ? frame->head+glm::vec3(0,.085f,0)
             : base+glm::vec3(0,1.47f+.20f*h.stanceBlend+h.jump.height()-.08f*h.jump.load(),-.12f);
         const auto offset=head-base;
-        headOffset=glm::mix(headOffset,offset,snap || !atEyes?1.f:1-std::exp(-18.f*dt));
+        headOffset=glm::mix(headOffset,offset,snap?1.f:1-std::exp(-18.f*dt));
         const auto lag=headOffset-offset;
         headOffset=offset+lag*(.035f/std::max(.035f,glm::length(lag)));
         const auto pivot=base+headOffset;
 
         auto goal=freeLook;
-        if (h.ownServe()) {
-            goal={glm::degrees(std::atan2(-base.x,base.z+1.f)),-12.f};
-        } else if (focusing) {
-            // Frame the extended hand without inheriting head roll or
-            // chasing the racket through the high-speed part of the stroke.
-            if (atEyes && (h.swinging || frame->impact)) goal=gaze;
-            else {
-                const auto grip=glm::mix(frame->hand,frame->face,.55f)-pivot;
-                goal.x=std::clamp(glm::degrees(std::atan2(grip.x,std::max(.25f,-grip.z))),-47.f,47.f);
-                goal.y=std::clamp(glm::degrees(std::atan2(grip.y,std::max(.4f,std::hypot(grip.x,grip.z)))),-32.f,36.f);
-            }
-        }
-        if (!atEyes) gaze=goal;
+        const float turn=glm::degrees(m.players[0].turn);
+        if (h.ownServe())
+            goal={std::clamp(glm::degrees(std::atan2(-base.x,base.z+1.f))+turn,-yawLimit,yawLimit),-12.f};
+        if (snap) gaze=goal;
         else if (dt>0) {
-            auto delta=goal-gaze;
-            delta.x=std::remainder(delta.x,360.f);
-            const float speed=h.ownServe() || focusing ? 12.f : 38.f;
+            const auto delta=goal-gaze;
+            const float speed=h.ownServe()?12.f:38.f;
             gaze+=delta*std::min(1-std::exp(-speed*dt),620.f*dt/std::max(.001f,glm::length(delta)));
-            gaze.x=std::remainder(gaze.x,360.f);
         }
-        atEyes=true;
-        const auto angles=glm::radians(gaze);
+        if (weight==0 || weight==1) passSide=0;
+        if (weight<=0) return;
+        const auto angles=glm::radians(gaze-glm::vec2(turn,0));
         const glm::vec3 front(std::sin(angles.x)*std::cos(angles.y),std::sin(angles.y),
                              -std::cos(angles.x)*std::cos(angles.y));
-        // Keep the entire head behind the 5 cm near plane, even when looking
-        // backwards. Leave the local body, hands, racket and shadows intact.
         const auto eye=pivot+front*std::max(.14f,.125f+glm::dot(head-pivot,front));
-        displayedFov=std::clamp(86.f+20.f*(1.7f-aspect),84.f,100.f);
-        return glm::inverse(glm::lookAt(eye,eye+front,glm::vec3(0,1,0)));
+        displayedFov=glm::mix(displayedFov,std::clamp(86.f+20.f*(1.7f-aspect),84.f,100.f),weight);
+        const auto dir=glm::normalize(look-origin);
+        const float yaw=angles.x+(1-weight)*std::remainder(std::atan2(dir.x,-dir.z)-angles.x,glm::two_pi<float>());
+        const float pitch=glm::mix(std::atan2(dir.y,std::hypot(dir.x,dir.z)),angles.y,weight);
+
+        // Leave the eye tangentially, then draw back past the shoulder.
+        // A single quadratic arc avoids a corner directly above the head.
+        const glm::vec3 right(std::cos(angles.x),0,std::sin(angles.x));
+        const auto up=glm::cross(right,front);
+        // Keep the chosen side through reversals and changes of guard.
+        if (passSide==0 && weight<1)
+            passSide=glm::dot(origin-head,right)<0 ? -1.f : 1.f;
+        const auto bend=.14f*front+.72f*passSide*right+.24f*up;
+        const float travel=1-weight;
+        origin=glm::mix(eye,origin,travel*travel)+2.f*travel*weight*bend;
+        look=origin+glm::vec3(std::sin(yaw)*std::cos(pitch),std::sin(pitch),-std::cos(yaw)*std::cos(pitch));
     }
 
     static float ease(float t) { return t*t*t*(10.f+t*(6.f*t-15.f)); }
@@ -187,13 +200,16 @@ class CourtCamera {
         aimVelocity*=decay;
     }
 
-    void releaseStroke(glm::vec3& origin,glm::vec3& look,float dt) {
+    void releaseStroke(glm::vec3& origin,glm::vec3& look,float& eyeWeight,float dt) {
         releaseTime+=dt;
         if (releaseTime>=releaseDuration) return;
         // Orbit the last composition. Interpolating look-at points of
         // different lengths would front-load the pan into the impact.
-        const float u=ease(releaseTime/releaseDuration);
-        const auto& [strokeEye,strokeAim,strokeFov]=releaseFrom;
+        const float progress=std::clamp(ease(releaseTime/releaseDuration),0.f,1.f);
+        const float courtWeight=progress*(1-eyeWeight);
+        const auto& [strokeEye,strokeAim,strokeFov,strokeWeight]=releaseFrom;
+        eyeWeight=glm::mix(strokeWeight,eyeWeight,progress);
+        const float u=courtWeight>0 ? courtWeight/(courtWeight+(1-progress)*(1-strokeWeight)) : 0.f;
         displayedFov=glm::mix(strokeFov,displayedFov,u);
         const auto endBack=glm::normalize(origin-look);
         const auto startBack=glm::normalize(strokeEye-strokeAim);
@@ -211,10 +227,11 @@ public:
     float verticalFov() const { return displayedFov; }
     bool inCloseUp() const { return focusBlend>0 || releaseTime<releaseDuration; }
     bool focused() const { return focusing; }
+    bool blendingEyes() const { return eyeBlend>0; }
 
     void mouseLook(const HudView& h,glm::vec2 delta) {
         if (!h.firstPerson || h.ownServe() || h.focused || h.paused || h.needsFocus) return;
-        freeLook.x=std::remainder(freeLook.x+.15f*delta.x,360.f);
+        freeLook.x=std::clamp(freeLook.x+.15f*delta.x,-yawLimit,yawLimit);
         freeLook.y=std::clamp(freeLook.y-.15f*delta.y,-72.f,78.f);
     }
 
@@ -417,7 +434,12 @@ public:
         const float pitch=tilt.track(hold?tilt.value:target,pitchSpeed,dt,snap);
         const auto shoulderAim=eye+4.f*(front+glm::vec3(0,std::tan(pitch),0));
 
-        if (!initialized) blend=h.shoulderView?1.f:0.f;
+        if (!initialized) {
+            blend=h.shoulderView?1.f:0.f;
+            eyeBlend=h.firstPerson?1.f:0.f;
+        }
+        const bool startEyes=eyeBlend==0;
+        advanceBlend(eyeBlend,eyeRate,h.firstPerson,.46f,dt);
         initialized=true;
         blend=std::clamp(blend+(h.shoulderView?dt:-dt)/.55f,0.f,1.f);
         const float t=glm::smoothstep(0.f,1.f,blend);
@@ -446,27 +468,34 @@ public:
         if (dt>0 && focus && (focusing || (focusBlend>0 && !h.swinging)))
             trackFocus(*focus,h.swinging?h.swingGuard:h.readyGuard(),dt,aspect,
                        snap || release || focusBlend==0,stroke);
-        const float push=crossProgress>0?.16f:.24f;
-        focusBlend=std::clamp(focusBlend+(focusing?dt/push:-dt/.30f),0.f,1.f);
+        const float push=crossProgress>0?.16f:.30f;
+        const float duration=glm::mix(focusing ? push : .37f,.42f,eyeBlend);
+        advanceBlend(focusBlend,focusRate,focusing,duration,dt);
+        const float close=glm::smoothstep(0.f,1.f,focusBlend);
+        // Q overrides either ordinary view. Factor out the eye contribution
+        // so a push from first person never detours via the wide camera.
+        const float eyes=glm::smoothstep(0.f,1.f,eyeBlend);
+        float eyeWeight=(1-close)*eyes;
         if (focusBlend>0) {
-            const float weight=glm::smoothstep(0.f,1.f,focusBlend);
+            const float weight=close/(close+(1-close)*(1-eyes));
             displayedFov=glm::mix(displayedFov,fov,weight);
-            // Shorten the full-court sight line before blending. Otherwise
-            // the wide view dominates the pan until the very end of the push.
-            const float sight=4.5f/glm::mix(glm::clamp(aspect,.33f,1.f),1.f,t);
-            look=origin+sight*glm::normalize(look-origin);
+            // Match the sight lengths so the pan and dolly ease together.
+            look=origin+glm::distance(focusAim,focusEye)*glm::normalize(look-origin);
             origin=glm::mix(origin,focusEye,weight);
             look=glm::mix(look,focusAim,weight);
         }
-        if (releaseTime<releaseDuration) releaseStroke(origin,look,dt);
+        if (releaseTime<releaseDuration) releaseStroke(origin,look,eyeWeight,dt);
         if (dt>0) {
             framingStroke=stroke;
             // Save the actual displayed pose, including a partial Q push.
-            if (stroke) lastStroke={origin,look,displayedFov};
+            if (stroke) lastStroke={origin,look,displayedFov,eyeWeight};
         }
-        if (h.firstPerson) return eyeView(m,focus,dt,aspect,snap);
-        atEyes=false;
-        freeLook={0,-9};
+        if (eyeBlend>0 || eyeWeight>0)
+            blendEyes(m,focus,dt,aspect,snap || startEyes,eyeWeight,origin,look);
+        else {
+            passSide=0;
+            freeLook={0,-9};
+        }
         return glm::inverse(glm::lookAt(origin,look,glm::vec3(0,1,0)));
     }
 };
