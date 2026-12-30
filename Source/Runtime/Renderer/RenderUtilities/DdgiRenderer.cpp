@@ -97,7 +97,7 @@ auto Images(const DdgiRenderer::Inputs& in) {
     return std::array{in.depth, in.normal, in.mask, in.albedo, in.emission, in.scene, in.ao, in.material};
 }
 
-lut::Pipeline Compute(VkDevice device, VkPipelineLayout layout, const char* path, bool adaptive = false, bool enhanced = false) {
+lut::Pipeline Compute(VkDevice device, VkPipelineLayout layout, const char* path, bool adaptive = false, bool enhanced = false, bool stable = false) {
     const auto code = lut::load_file_u32(path);
     VkShaderModuleCreateInfo module{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     module.codeSize = code.size() * sizeof(std::uint32_t);
@@ -110,9 +110,10 @@ lut::Pipeline Compute(VkDevice device, VkPipelineLayout layout, const char* path
     compute.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
         VK_SHADER_STAGE_COMPUTE_BIT, shader, "main"};
     // Keep the legacy shader specialization independent of the adaptive loops.
-    const VkBool32 enabled[]{VK_TRUE, enhanced ? VK_TRUE : VK_FALSE};
-    const VkSpecializationMapEntry entries[]{{0, 0, sizeof(VkBool32)}, {1, sizeof(VkBool32), sizeof(VkBool32)}};
-    const VkSpecializationInfo specialization{2, entries, sizeof(enabled), enabled};
+    const VkBool32 enabled[]{VK_TRUE, enhanced ? VK_TRUE : VK_FALSE, stable ? VK_TRUE : VK_FALSE};
+    const VkSpecializationMapEntry entries[]{{0, 0, sizeof(VkBool32)}, {1, sizeof(VkBool32), sizeof(VkBool32)},
+        {2, 2 * sizeof(VkBool32), sizeof(VkBool32)}};
+    const VkSpecializationInfo specialization{3, entries, sizeof(enabled), enabled};
     if (adaptive) compute.stage.pSpecializationInfo = &specialization;
     VkPipeline pipeline{};
     Check(vkCreateComputePipelines(device, {}, 1, &compute, nullptr, &pipeline), "compute pipeline");
@@ -653,7 +654,7 @@ struct DirectLighting {
     void Prepare(const lut::VulkanWindow& window, const lut::Allocator& allocator, lut::PipelineLayout& layout,
         lut::Pipeline& pipeline, const DdgiSettings& settings, const glsl::SceneUniform& scene, VkExtent2D extent,
         const Composite& previous, const glm::mat4& previousVP, std::uint32_t step, bool reset,
-        Parameters& params, DdgiStatus& status, bool adaptive, bool enhanced) {
+        Parameters& params, DdgiStatus& status, bool adaptive, bool enhanced, bool stable) {
         const auto width = (extent.width + step - 1) / step;
         const auto height = (extent.height + step - 1) / step;
         // Three uvec4 planes per history. Address the extra allocation through
@@ -664,7 +665,7 @@ struct DirectLighting {
         if (!bytes || bytes > (64u << 20)) throw lut::Error("ReSTIR DI receiver budget exceeded");
         if (!pipeline.handle)
             pipeline = Compute(window.device, layout.handle, settings.restirV2 ?
-                "Assets/Shaders/spirv/ddgi_restir_v2.comp.spv" : "Assets/Shaders/spirv/ddgi_restir.comp.spv", adaptive, enhanced);
+                "Assets/Shaders/spirv/ddgi_restir_v2.comp.spv" : "Assets/Shaders/spirv/ddgi_restir.comp.spv", adaptive, enhanced, stable);
         if (!storage || storage->bytes != bytes) {
             auto next = std::make_shared<DiStorage>();
             next->buffer = lut::create_buffer(allocator, bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
@@ -728,7 +729,7 @@ struct Frame {
 struct Pipelines {
     lut::DescriptorSetLayout bindings;
     lut::PipelineLayout layout;
-    lut::Pipeline scroll, placement, trace, integrate, filter, emitters, restir, restirV2, restirAdaptive, restirEnhanced, composite, markers;
+    lut::Pipeline scroll, placement, trace, integrate, filter, emitters, restir, restirV2, restirAdaptive, restirEnhanced, restirStable, composite, markers;
     lut::Sampler sampler;
     lut::DescriptorPool pool;
     VkDeviceSize maxStorage{};
@@ -896,7 +897,7 @@ struct DdgiRenderer::Impl {
     DirectLighting di;
     VkExtent2D diFailedSize{};
     std::string diFailure;
-    bool diFailedV2{}, diFailedAdaptive{}, diFailedEnhanced{};
+    bool diFailedV2{}, diFailedAdaptive{}, diFailedEnhanced{}, diFailedStable{};
     glm::mat4 viewProjection{};
     glm::vec4 feedback{};
     std::uint64_t statsEpoch{};
@@ -923,7 +924,7 @@ void DdgiRenderer::Invalidate() {
 
 static void PrepareSampler(auto& state, const lut::VulkanWindow& window, const lut::Allocator& allocator,
     const DdgiSettings& settings, const glsl::SceneUniform& scene, VkExtent2D extent, std::uint32_t step,
-    bool resolveEmitters, bool changedIndex, Parameters& params, DdgiStatus& status, bool adaptive = false, bool enhanced = false) {
+    bool resolveEmitters, bool changedIndex, Parameters& params, DdgiStatus& status, bool adaptive = false, bool enhanced = false, bool stable = false) {
     auto& pipelines = *state.pipelines;
     auto& frame = pipelines.frames.at(state.slot);
     if (!settings.restirDi || !resolveEmitters) {
@@ -931,15 +932,16 @@ static void PrepareSampler(auto& state, const lut::VulkanWindow& window, const l
         state.diFailure.clear();
     } else {
         if (state.clear || state.diFailedV2 != settings.restirV2 || state.diFailedAdaptive != adaptive ||
-            state.diFailedEnhanced != enhanced ||
+            state.diFailedEnhanced != enhanced || state.diFailedStable != stable ||
             state.diFailedSize.width != extent.width || state.diFailedSize.height != extent.height)
             state.diFailure.clear();
         if (state.diFailure.empty()) {
             try {
-                auto& pipeline = enhanced ? pipelines.restirEnhanced : adaptive ? pipelines.restirAdaptive :
+                auto& pipeline = stable ? pipelines.restirStable : enhanced ? pipelines.restirEnhanced :
+                    adaptive ? pipelines.restirAdaptive :
                     settings.restirV2 ? pipelines.restirV2 : pipelines.restir;
                 state.di.Prepare(window, allocator, pipelines.layout, pipeline, settings, scene, extent,
-                    state.composite, state.viewProjection, step, state.clear || changedIndex, params, status, adaptive, enhanced);
+                    state.composite, state.viewProjection, step, state.clear || changedIndex, params, status, adaptive, enhanced, stable);
                 frame.diPipeline = pipeline.handle;
                 frame.di = state.di.storage;
             } catch (const std::exception& error) {
@@ -949,6 +951,7 @@ static void PrepareSampler(auto& state, const lut::VulkanWindow& window, const l
                 state.diFailedV2 = settings.restirV2;
                 state.diFailedAdaptive = adaptive;
                 state.diFailedEnhanced = enhanced;
+                state.diFailedStable = stable;
                 state.diFailedSize = extent;
                 state.diFailure = error.what();
             }
@@ -1627,12 +1630,13 @@ struct StaticEmitterRenderer::Impl {
     std::string diFailure;
     std::size_t slot{};
     std::uint32_t reset{};
-    bool diFailedV2{}, diFailedAdaptive{}, diFailedEnhanced{}, clear{}, maps{}, only{}, changed{}, recorded{};
+    bool diFailedV2{}, diFailedAdaptive{}, diFailedEnhanced{}, diFailedStable{}, clear{}, maps{}, only{}, changed{}, recorded{};
     std::array<GpuLight, MAX_LIGHTS> previousLocals{};
     std::uint32_t sampledMask{};
     float localShare{}, staticGain{};
     glm::vec4 adaptiveControls{}, emitterModel{};
-    glm::vec2 gloss{};
+    glm::vec4 gloss{};
+    bool stable{};
     float rangeCeiling{};
 };
 
@@ -1741,8 +1745,7 @@ bool StaticEmitterRenderer::Prepare(const lut::VulkanWindow& window, const lut::
         const bool only = render.emitterOnly;
         const float intensity = std::isfinite(render.emitterIntensity) ? std::clamp(render.emitterIntensity, 0.f, 4.f) : 1.f;
         const float share = std::isfinite(render.localLightShare) ? std::clamp(render.localLightShare, .1f, .9f) : .5f;
-        auto settings = render.ddgi;
-        if (render.unifiedDi) settings.restirDi = settings.restirV2 = true;
+        auto settings = render.IndependentEmitterSettings();
         state.only = only;
         state.recorded = false;
         state.composite.flags = {};
@@ -1751,8 +1754,11 @@ bool StaticEmitterRenderer::Prepare(const lut::VulkanWindow& window, const lut::
         const glm::vec4 modelControls = enhanced ? glm::vec4(range * range,
             safe(render.emitterDirection, 0.f, 1.f, .65f),
             1.f - .5f * safe(render.emitterCalibration, 0.f, 1.f, .5f), intensity) : glm::vec4(0.f);
-        const glm::vec2 gloss = enhanced ? glm::vec2(safe(render.emitterSpecular, 0.f, 2.f, .7f),
-            safe(render.emitterRoughness, .06f, .6f, .18f)) : glm::vec2(0.f);
+        const bool stable = enhanced && hasStatic && render.stableEmitterDi;
+        const glm::vec4 gloss = enhanced ? glm::vec4(safe(render.emitterSpecular, 0.f, 2.f, .7f),
+            safe(render.emitterRoughness, .06f, .6f, .18f),
+            stable ? safe(render.emitterSpecularImportance, 0.f, 1.f, .8f) : 0.f,
+            stable ? safe(render.emitterSpecularResponse, 0.f, 1.f, .8f) : 0.f) : glm::vec4(0.f);
         const bool modelChanged = state.emitterModel != modelControls;
         state.emitterModel = modelControls;
         Parameters params{};
@@ -1824,20 +1830,25 @@ bool StaticEmitterRenderer::Prepare(const lut::VulkanWindow& window, const lut::
             params.feedback = {
                 std::isfinite(render.diImportance) ? std::clamp(render.diImportance, 0.f, 1.f) : .85f,
                 std::isfinite(render.diStability) ? std::clamp(render.diStability, 0.f, 1.f) : .8f,
-                float(std::clamp(render.diVisibilityBudget, 1, 4)), 1.f};
+                float(std::clamp(render.diVisibilityBudget, 1, 4)),
+                stable ? float(std::clamp(render.emitterSpecularHistory, 1, 64)) : 1.f};
         }
-        const bool newDistribution = modelChanged || state.gloss != gloss ||
+        const bool newDistribution = modelChanged || state.gloss != gloss || state.stable != stable ||
             mask != previousMask || params.feedback != state.adaptiveControls ||
             (mask && (share != state.localShare || intensity != state.staticGain));
         PrepareSampler(state, window, allocator, settings, camera, extent, step, true,
-            changedIndex || newDistribution, params, status, adaptive, enhanced);
+            changedIndex || newDistribution, params, status, adaptive, enhanced, stable);
         state.gloss = gloss;
+        state.stable = stable;
         if (enhanced && hasStatic) {
             params.revision.y |= 1024u;
             params.basis = modelControls;
+            params.fine = gloss; // Direct pass has no probe cascade.
             if (specular && status.restirActive) {
-                params.fine = glm::vec4(gloss, 0.f, 0.f); // No probe cascade in the direct pass.
-                params.work.y = (1u + (params.diOptions.w & 1u)) * params.diCells;
+                // 12.5 reads all previous highlights during generation, then
+                // writes history during shading. The other plane is immutable
+                // fresh data for the spatial gather. 12.4 keeps ping-pong.
+                params.work.y = stable ? params.diCells : (1u + (params.diOptions.w & 1u)) * params.diCells;
                 params.work.z = 3u * params.diCells - params.work.y;
             }
         }

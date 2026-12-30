@@ -2503,13 +2503,14 @@ namespace engine {
                 ? mState->render.giLighting : GiLightingSettings{};
             const bool independent = bool(mEmitters.Table()) || mState->capabilities.emitters.unifiedActive;
             const auto& direct = independent ? mState->capabilities.emitters : mState->capabilities.ddgi;
-            const auto& sampler = independent ? mState->render.ddgi : probes;
+            const auto sampler = independent ? mState->render.IndependentEmitterSettings() : probes;
             const bool restirActive = (independent || ddgiActive) && direct.restirActive;
             // Reset temporal consumers when switching between probe hits and
             // explicit Legacy sampling too, even when neither path uses ReSTIR.
             const bool adaptiveDi = independent && restirActive && mState->render.unifiedDi && mState->render.adaptiveUnifiedDi;
             const bool enhancedDi = adaptiveDi && mState->render.enhancedEmitterDi;
-            const auto emitterPath = enhancedDi ? EmitterPath::Enhanced :
+            const bool stableDi = enhancedDi && mState->render.stableEmitterDi;
+            const auto emitterPath = stableDi ? EmitterPath::Stable : enhancedDi ? EmitterPath::Enhanced :
                 adaptiveDi ? EmitterPath::AdaptiveUnified :
                 independent && direct.unifiedActive ? EmitterPath::Unified :
                 restirActive ? (sampler.restirV2 ? EmitterPath::RestirV2 : EmitterPath::RestirV1) :
@@ -2816,6 +2817,11 @@ namespace engine {
                             configuration.Add(settings.emitterSpecular);
                             configuration.Add(settings.emitterRoughness);
                             configuration.Add(settings.emitterCalibration);
+                            if (stableDi) {
+                                configuration.Add(settings.emitterSpecularImportance);
+                                configuration.Add(settings.emitterSpecularHistory);
+                                configuration.Add(settings.emitterSpecularResponse);
+                            }
                         }
                     }
                     configuration.Add(emitterPath);
@@ -4765,7 +4771,7 @@ namespace engine {
         StaticEmitterRenderer mEmitters;
         bool mHadIndependentEmitters{}, mEmitterPreview{};
         float mEmitterIntensity{};
-        enum class EmitterPath { ProbeHits, Explicit, RestirV1, RestirV2, Unified, AdaptiveUnified, Enhanced };
+        enum class EmitterPath { ProbeHits, Explicit, RestirV1, RestirV2, Unified, AdaptiveUnified, Enhanced, Stable };
         EmitterPath mLastEmitterPath{};
         bool mDdgiWasActive{}, mHadDeferredSky{}, mDdgiHadNearGrid{};
         std::uint32_t mDdgiView{}, mDdgiMarkerMode{};

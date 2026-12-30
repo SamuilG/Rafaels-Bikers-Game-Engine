@@ -556,7 +556,8 @@ void CheckStaticEmitters(RenderSystem& renderer, SceneManager& scene, UserState&
     const auto off = capture("emitters-off");
     Require(status.emitterCount + 2 == count && MeanDelta(moved, off) < 0.25,
         "A moved or disabled light left illumination at its previous location");
-    auto greenPatch = [&](const Image& image, float xCenter, float zCenter, float halfSide) {
+    auto greenPatch = [&](const Image& image, float xCenter, float zCenter, float halfSide,
+                          const Image* previous = nullptr) {
         const auto receiver = center + glm::vec3(xCenter, 0, zCenter);
         const auto view = glm::inverse(camera) * glm::vec4(receiver, 1);
         const float fov = glm::radians(renderer.RenderCameraState().cameraFov);
@@ -568,7 +569,8 @@ void CheckStaticEmitters(RenderSystem& renderer, SceneManager& scene, UserState&
         double sum = 0;
         for (int y = cy-radius; y < cy+radius; ++y) for (int x = cx-radius; x < cx+radius; ++x) {
             const auto channel = 3 * (x + y * image.width) + 1;
-            sum += int(image.pixels[channel]);
+            const int value = image.pixels[channel];
+            sum += previous ? std::abs(value - int(previous->pixels[channel])) : value;
         }
         return sum / (4.0 * radius * radius);
     };
@@ -641,6 +643,7 @@ void CheckStaticEmitters(RenderSystem& renderer, SceneManager& scene, UserState&
         gi.intensity = 0.f;
         const auto unlit = capture("integrated-base");
         render.independentEmitters = true;
+        render.unifiedDi = false; // Compare Legacy against the integrated Legacy estimator.
         render.emitterIntensity = old.ddgi.intensity;
         const auto direct = capture("independent-zero-bounce");
         gi.intensity = old.ddgi.intensity;
@@ -667,7 +670,7 @@ void CheckStaticEmitters(RenderSystem& renderer, SceneManager& scene, UserState&
         gi.intensity = 0.f;
         gi.restirDi = gi.restirV2 = true;
         render.adaptiveUnifiedDi = false;
-        render.enhancedEmitterDi = false;
+        render.enhancedEmitterDi = render.stableEmitterDi = false;
         render.emitterIntensity = old.ddgi.intensity;
         render.localLightShare = .5f;
         const auto glow = lamps.get<MaterialComponent>().instance;
@@ -889,19 +892,88 @@ void CheckStaticEmitters(RenderSystem& renderer, SceneManager& scene, UserState&
         shutter.destruct();
         render.emitterRoughness = .6f;
         const auto broad = staticOnly("roughness-floor");
+        // Intersect the eye-to-mirrored-source ray with the floor.
+        // The source itself projects elsewhere, well outside this patch.
+        const auto highlight = [&](const Image& image, bool side, const Image* previous = nullptr) {
+            return greenPatch(image, side ? 1.6f : -1.6f, .2f, .12f, previous);
+        };
         for (bool side : {false, true}) {
-            // Intersect the eye-to-mirrored-source ray with the floor.
-            // The source itself projects elsewhere, well outside this patch.
-            const auto highlight = [&](const Image& image) {
-                return greenPatch(image, side ? 1.6f : -1.6f, .2f, .12f);
-            };
-            const double base = highlight(matte), peak = highlight(glossy) - base;
-            const double masked = highlight(shadow) - base, wide = highlight(broad) - base;
+            const double base = highlight(matte, side), peak = highlight(glossy, side) - base;
+            const double masked = highlight(shadow, side) - base, wide = highlight(broad, side) - base;
             std::cout << "Enhanced GGX base=" << base << " gain=" << peak << " blocked=" << masked
                 << " rough=" << wide << std::endl;
             Require(peak > 5. && wide < .95 * peak, "Missing static GGX highlight or ignored roughness floor");
             Require(side ? masked < .2 * peak : masked > .8 * peak, "Static GGX visibility failed on a metal receiver");
         }
+
+        // Use the exhaustive 12.4 result above as a brightness reference. One
+        // fresh visibility test now makes both lamps compete in one reservoir.
+        // Measure per-pixel changes so opposite flicker cannot cancel out.
+        render.emitterRoughness = .18f;
+        render.diVisibilityBudget = 1;
+        render.emitterSpecularHistory = 32;
+        render.emitterSpecularResponse = .8f;
+        auto measureGloss = [&](bool stable, float importance) {
+            render.stableEmitterDi = stable;
+            render.emitterSpecularImportance = importance;
+            tick();
+            Require(!di.restirHistoryValid && di.restirActive && !di.restirFallback,
+                "Changed GGX sampling distribution reused incompatible history");
+            for (int i = 0; i < 7; ++i) tick();
+            Require(di.restirHistoryValid && di.restirBytes && di.restirBytes <= (64ull << 20),
+                "GGX history failed to resume within the reservoir budget");
+            auto previousFrame = RayQueryTestAccess::ReadViewport(renderer);
+            double ratio[2]{}, noise = 0.;
+            constexpr int frames = 8;
+            for (int i = 0; i < frames; ++i) {
+                tick();
+                auto current = RayQueryTestAccess::ReadViewport(renderer);
+                for (bool side : {false, true}) {
+                    const double base = highlight(matte, side);
+                    ratio[side] += (highlight(current, side) - base) / (highlight(glossy, side) - base) / frames;
+                    noise += highlight(current, side, &previousFrame) / (2 * frames);
+                }
+                previousFrame = std::move(current);
+            }
+            std::cout << "GGX stable=" << stable << " importance=" << importance << " relative peaks="
+                << ratio[0] << "/" << ratio[1] << " temporal green MAE=" << noise << std::endl;
+            for (double value : ratio)
+                Require(value > .80 && value < 1.20, "Single visibility GGX changed highlight energy");
+            return noise;
+        };
+        const auto enhancedNoise = measureGloss(false, 0.f);
+        const auto uniformNoise = measureGloss(true, 0.f);
+        const auto stableNoise = measureGloss(true, .8f);
+        Require(stableNoise <= std::min(enhancedNoise, uniformNoise) * 1.25 + 1.,
+            "Specular importance increased stationary highlight flicker");
+
+        auto checkGlossFrame = [&](const Image& expected) {
+            tick();
+            const auto frame = RayQueryTestAccess::ReadViewport(renderer);
+            for (bool side : {false, true})
+                Require(std::abs(highlight(frame, side) - highlight(expected, side)) < .12 * highlight(glossy, side),
+                    "Static highlight was lost or left stale energy on the first frame");
+        };
+        scene.set_local_transform(lamps, at(80, 2));
+        checkGlossFrame(matte);
+        Require(!di.restirHistoryValid, "Moved lamp retained GGX history");
+        scene.set_local_transform(lamps, at(0, 2));
+        render.diVisibilityBudget = 2;
+        checkGlossFrame(glossy);
+        auto cover = add(2, at(2.3f, 1.5f));
+        checkGlossFrame(shadow);
+        cover.destruct();
+        checkGlossFrame(glossy);
+        render.emitterSpecular = 0.f;
+        checkGlossFrame(matte);
+        render.emitterSpecular = 1.f;
+        checkGlossFrame(glossy);
+        tick();
+        Require(di.restirHistoryValid, "GGX history did not recover after re-enabling highlights");
+        render.stableEmitterDi = false;
+        checkGlossFrame(glossy);
+        Require(!di.restirHistoryValid, "Switching back to 12.4 reused stable highlight history");
+        std::cout << "PASS stable GGX importance, temporal energy, moved lamps, visibility and 12.4 restore" << std::endl;
         floor.get_mut<MaterialComponent>().instance = floorMaterial;
         floor.modified<MaterialComponent>();
         render.enhancedEmitterDi = false;
@@ -1786,6 +1858,7 @@ void CheckDdgi(RenderSystem& renderer, SceneManager& scene, UserState& state, gl
                 {0, 1, 0}, 4.f, camera, 24.f);
             const auto reference = capture("local-raster");
             state.render.independentEmitters = state.render.unifiedDi = true;
+            state.render.adaptiveUnifiedDi = state.render.enhancedEmitterDi = state.render.stableEmitterDi = false;
             settings.restirDi = settings.restirV2 = true;
             const auto requested = capture("local-unavailable");
             const auto& di = state.capabilities.emitters;
@@ -1800,6 +1873,10 @@ void CheckDdgi(RenderSystem& renderer, SceneManager& scene, UserState& state, gl
             const auto enhanced = capture("local-enhanced-unavailable", 1);
             Require(!di.unifiedActive && !di.restirActive && !di.bytes && MeanDelta(reference, enhanced) < 1,
                 "Unavailable enhanced DI removed or changed raster point lighting");
+            state.render.stableEmitterDi = true;
+            const auto stable = capture("local-stable-unavailable", 1);
+            Require(!di.unifiedActive && !di.restirActive && !di.bytes && MeanDelta(reference, stable) < 1,
+                "Unavailable stable highlights removed or changed raster point lighting");
             light.destruct();
             state.render = saved;
             std::cout << "PASS unified DI raster fallback" << std::endl;

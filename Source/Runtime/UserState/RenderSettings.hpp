@@ -292,18 +292,24 @@ struct RenderSettings {
     ScreenSpaceGiSettings ssgi;
     DdgiSettings ddgi;
     bool independentEmitters = false;
-    bool unifiedDi = false;
+    // The independent sampler defaults to Stable highlights. Keep DDGI's
+    // integrated sampler separate so this preference costs nothing while off.
+    bool unifiedDi = true;
     float localLightShare = 0.5f;
-    bool adaptiveUnifiedDi = false;
+    bool adaptiveUnifiedDi = true;
     float diImportance = 0.85f;
     float diStability = 0.8f;
     int diVisibilityBudget = 2; // Fresh samples per receiver, excluding the final reuse test.
-    bool enhancedEmitterDi = false;
+    bool enhancedEmitterDi = true;
     float emitterRange = 1.35f;
     float emitterDirection = 0.65f;
     float emitterSpecular = 0.7f;
     float emitterRoughness = 0.18f;
     float emitterCalibration = 0.5f;
+    bool stableEmitterDi = true;
+    float emitterSpecularImportance = 0.8f;
+    int emitterSpecularHistory = 32;
+    float emitterSpecularResponse = 0.8f;
     float emitterIntensity = 1.f;
     bool emitterOnly = false; // Transient viewport diagnostic.
     RtgiSettings rtgi;
@@ -333,6 +339,11 @@ struct RenderSettings {
     float bloomExposure = 4.5f;      // 合成阶段曝光（传给 composite shader）。
     float bloomStrength = 3.63f;
     SceneScannerSettings sceneScanner;
+    DdgiSettings IndependentEmitterSettings() const {
+        auto sampler = ddgi;
+        if (unifiedDi) sampler.restirDi = sampler.restirV2 = true;
+        return sampler;
+    }
     bool operator==(const RenderSettings&) const = default;
 };
 struct ResolvedGiLighting {

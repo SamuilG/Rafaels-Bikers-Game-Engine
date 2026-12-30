@@ -84,8 +84,9 @@ even when **Enable GI** is unchecked. It defaults to off to preserve existing
 scenes. The old DDGI policy is retained and takes effect again when independent
 lighting is switched off. The two paths share the sampling method and tuning.
 
-* Choose **Legacy**, **ReSTIR DI (v1)** or **ReSTIR DI 2**. The reservoir
-  controls below apply to either integration. Start with DI 2 for dense scenes.
+* The independent path starts with **Stable highlights (12.5)**. Its menu
+  also offers **Legacy**, **ReSTIR DI (v1)**, **ReSTIR DI 2** and the three
+  earlier unified methods. Integrated DDGI retains its original three choices.
 * **Emitter intensity** scales the visible contribution from 0 to 4 (default
   1). Zero keeps indexed first hits excluded, skips the receiver dispatch
   and releases the active history. To return ownership to GI, turn off
@@ -265,6 +266,55 @@ optics. Screen and ray reflections retain their own hit logic.
 
 See the [rendering tests](../Tests/Rendering/README.md) for the five-scene
 comparison and the separate wet-road control with emitter specular at zero.
+
+### Stable highlights (Phase 12.5)
+
+In **GI & Sky → Direct emitter lighting**, enable **Independent emitters**.
+**Stable highlights (12.5)** is the default for a new selection. The master
+switch still starts off. The renderer resolves ReSTIR DI 2 for unified
+sampling without changing the integrated DDGI default. Turning the switch
+off and back on restores the selected method, including after saving.
+Existing scenes with an active sampler retain their method. In particular
+an older active 12.4 scene omitting `stableEmitterDi` still selects
+**Enhanced emitters (12.4)**. The bundled BackToLeeds scene explicitly
+selects 12.5. All 12.4 light and material controls remain available. The three additional settings affect static emitter sampling
+and the filter on its direct specular contribution.
+
+| Setting | Default | Effect |
+| --- | ---: | --- |
+| Specular importance | 0.80 | Increases the probability of selecting a disk near the GGX highlight. Zero restores the diffuse selection target and keeps the new filter. |
+| Specular history | 32 | Sets the maximum smoothing window in frames, from 1 to 64. One disables temporal blending. Disabling ReSTIR history also disables specular history. |
+| Highlight response | 0.80 | Higher values reject old highlights more quickly on motion and sustained darkening. Lower values favor smoothing. |
+
+The fresh reservoir retains the diffuse luminance floor. Each positive
+disk proposal can gain a bounded extra weight using the same projected
+disk, roughness and Smith visibility as the final GGX evaluation. The
+fresh estimator divides by the selected mixed target. Before merging
+into the diffuse reservoir it converts both the selected target and
+the weight sum back to diffuse density. This keeps the view-dependent
+factor out of the bounce estimator. Point and spot specular remain in
+Deferred. The independent highlight is excluded from the SSGI source.
+
+The first dispatch gathers compatible history over the diffuse
+reprojection footprint, with additional tests for view direction,
+normal rotation and roughness. The second dispatch filters current
+coefficients over the existing spatial taps. It gives stationary
+surfaces longer history and shortens the window for motion or lost
+support. An isolated zero sample does not immediately erase a highlight.
+Exhaustive, single-winner visibility groups use the current result
+directly. A sampler or tuning change invalidates history.
+
+The receiver allocation is identical to 12.4. During generation the
+output plane holds the reprojected history and the scratch plane holds
+fresh coefficients. After the compute barrier the spatial pass reads
+immutable scratch samples and writes the final history plane and diffuse
+output. No additional visibility rays, render passes or images are
+required. The cost is extra GGX evaluation and memory traffic. Blended
+highlights are still an approximation on layered receivers and thin or
+newly revealed highlights have little history.
+
+Run the [five-scene comparison](../Tests/Rendering/README.md) with
+`-StableDi -Scene all` for camera sweeps and separate wet-road metrics.
 
 ### Integrated DDGI static emitter sampling
 

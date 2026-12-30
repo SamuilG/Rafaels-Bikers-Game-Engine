@@ -120,6 +120,12 @@ void CheckPanel(Language language) {
     Require(!r.independentEmitters, "Independent emitters enabled without Ray Query");
     caps.rayQueryEnabled = true;
     frame();
+    edit("Independent emitters");
+    frame("Specular importance");
+    Require(r.independentEmitters && r.unifiedDi && r.adaptiveUnifiedDi && r.enhancedEmitterDi && r.stableEmitterDi &&
+        body->NavRectRel[0].GetHeight() > 0 && r.ddgi == authored.ddgi, "First activation must use Stable highlights");
+    edit("Independent emitters");
+    Require(r == authored, "Toggling default independent lighting changed the integrated sampler");
     edit("GI calibration", 1);
     Require(r.giLighting.mode == GiLightingMode::Unified, "Cannot select Unified");
     edit("GI quality", 2);
@@ -343,6 +349,10 @@ void CheckPanel(Language language) {
              "Unified ReSTIR DI", "Local light share", "Unified lighting only", "Unified DI active", "Unified DI inactive",
              "Adaptive unified DI (12.3)", "DI importance", "DI stability", "Visibility budget",
              "Enhanced emitters (12.4)", "Emitter range", "Emitter direction", "Emitter specular", "Emitter roughness", "Area calibration",
+             "Stable highlights (12.5)", "Specular importance", "Specular history", "Highlight response",
+             "Favor static emitters that are likely to produce a specular highlight.",
+             "Maximum history in frames for static emitter highlights.",
+             "Higher values discard history faster during motion or brightness changes.",
              "Scales the influence radius of static emitters only.",
              "Weights static emission by the geometric normal direction.",
              "Scales GGX highlights from static emitters. Zero disables them.",
@@ -367,7 +377,7 @@ void CheckPanel(Language language) {
     caps.emitters.emitterCount = 42;
     caps.emitters.restirBytes = 32u << 20;
     edit("Emitter intensity");
-    edit("Emitter lighting only");
+    edit("Unified lighting only");
     edit("##StaticEmitterSampling", 1);
     Require(r.emitterIntensity >= 0.f && r.emitterIntensity < 1.f && r.emitterOnly &&
         r.ddgi.restirDi && !r.ddgi.restirV2, "GI-off emitter controls did not respond");
@@ -420,6 +430,34 @@ void CheckPanel(Language language) {
     Require(r.emitterCalibration >= 0.f && r.emitterCalibration < 0.5f, "Area calibration slider");
     Require(r.localLightShare == share && r.ddgi == disabledDi, "Enhanced sliders changed unrelated settings");
     Require(body->ContentSize.x <= body->InnerRect.GetWidth() + 1.f, "Enhanced emitters overflowed narrow dock");
+    const char* stableLabels[]{"Specular importance", "Specular history", "Highlight response"};
+    auto requireStableHidden = [&] {
+        Require(!r.independentEmitters || !r.stableEmitterDi, "Older method retained stable highlights");
+        for (const auto* label : stableLabels) {
+            frame(label);
+            Require(body->NavRectRel[0].GetHeight() <= 0, "Older method exposed stable highlight controls");
+        }
+    };
+    requireStableHidden();
+    auto backToEnhanced = r;
+    edit("##StaticEmitterSampling", 6);
+    Require(!r.giEnabled && r.independentEmitters && r.unifiedDi && r.adaptiveUnifiedDi && r.enhancedEmitterDi &&
+        r.stableEmitterDi && r.ddgi.restirDi && r.ddgi.restirV2, "Stable highlights lost independent DI prerequisites");
+    for (const auto* label : enhancedLabels) {
+        frame(label);
+        Require(body->NavRectRel[0].GetHeight() > 0, label);
+    }
+    for (auto i = std::size(stableLabels); i > 0; --i) edit(stableLabels[i-1]);
+    Require(r.emitterSpecularImportance >= 0.f && r.emitterSpecularImportance < .8f, "Specular importance slider");
+    Require(r.emitterSpecularHistory >= 1 && r.emitterSpecularHistory < 32, "Specular history slider");
+    Require(r.emitterSpecularResponse >= 0.f && r.emitterSpecularResponse < .8f, "Highlight response slider");
+    Require(body->ContentSize.x <= body->InnerRect.GetWidth() + 1.f, "Stable highlights overflowed narrow dock");
+    backToEnhanced.emitterSpecularImportance = r.emitterSpecularImportance;
+    backToEnhanced.emitterSpecularHistory = r.emitterSpecularHistory;
+    backToEnhanced.emitterSpecularResponse = r.emitterSpecularResponse;
+    edit("##StaticEmitterSampling", 5);
+    Require(r == backToEnhanced, "Returning to 12.4 changed lighting settings or lost tuning");
+    requireStableHidden();
     auto backToAdaptive = r;
     backToAdaptive.enhancedEmitterDi = false;
     edit("##StaticEmitterSampling", 4);
@@ -450,6 +488,11 @@ void CheckPanel(Language language) {
         edit("##StaticEmitterSampling", method);
         Require(!r.unifiedDi && !r.adaptiveUnifiedDi && !r.enhancedEmitterDi &&
             r.ddgi.restirDi == (method != 0) && r.ddgi.restirV2 == (method == 2), "Old method retained enhanced emitters");
+        edit("##StaticEmitterSampling", 6);
+        edit("##StaticEmitterSampling", method);
+        Require(!r.unifiedDi && !r.adaptiveUnifiedDi && !r.enhancedEmitterDi &&
+            r.ddgi.restirDi == (method != 0) && r.ddgi.restirV2 == (method == 2), "Old method retained stable DI");
+        requireStableHidden();
         frame("Local light share");
         Require(body->NavRectRel[0].GetHeight() <= 0, "Old sampling method exposed local light share");
     }
@@ -466,9 +509,16 @@ void CheckPanel(Language language) {
     Require(r.ddgi == tunedDi, "Auto did not restore DI 2 tuning");
     edit("Independent emitters");
     edit("##StaticEmitterSampling", 5);
-    Require(r.enhancedEmitterDi, "Cannot enable enhanced emitters with GI on");
     edit("Independent emitters");
-    Require(!r.independentEmitters && !r.enhancedEmitterDi && r.ddgi == tunedDi, "Integrated DDGI retained enhanced emitters");
+    edit("Independent emitters");
+    Require(r.enhancedEmitterDi && !r.stableEmitterDi, "Toggling lost the explicit 12.4 choice");
+    edit("##StaticEmitterSampling", 6);
+    Require(r.stableEmitterDi && r.emitterSpecularImportance == backToEnhanced.emitterSpecularImportance &&
+        r.emitterSpecularHistory == backToEnhanced.emitterSpecularHistory &&
+        r.emitterSpecularResponse == backToEnhanced.emitterSpecularResponse, "Stable highlight tuning lost with GI on");
+    edit("Independent emitters");
+    Require(!r.independentEmitters && r.stableEmitterDi && r.ddgi == tunedDi, "Disabling direct lighting lost the selection");
+    requireStableHidden();
     for (const auto* label : enhancedLabels) {
         frame(label);
         Require(body->NavRectRel[0].GetHeight() <= 0, "Integrated DDGI exposed enhanced emitter controls");

@@ -149,6 +149,39 @@ These are final image measurements. Inspect the PNGs alongside the metrics,
 as the window may include lane markings, shadows or moving objects.
 Use `-Scene level2` to repeat both Leeds cameras.
 
+For Phase 12.5, compare stabilized highlights against Phase 12.4.
+
+```powershell
+Tests/Rendering/run-ray-reflection-integration-tests.ps1 -StableDi -Scene all
+```
+
+This run starts in Leeds, then checks the other four levels and the fallback.
+It uses the Phase 12.4 matrix and timing windows above. The new controls
+are fixed across scenes at 0.8 specular importance, 32 frames of specular
+history and 0.8 highlight response. Compare `enhanced` with `stable`, or the
+matching GI, rig and pan pairs, in
+`Intermediate/Diagnostics/stable-di/summary-all.csv`. Use `-Scene level2`
+for a repeat limited to noon and midnight.
+
+For each Leeds view, inspect the same asphalt window as in Phase 12.4.
+Static rows report `road_mean_rgb8` and `road_static_mae_rgb8` on nine
+successive transitions after warm-up. The mean uses the later frame in
+each transition. `road_static_p99_rgb8` is the 99th percentile of absolute
+channel changes averaged per pixel, pooled across the transitions.
+On pan rows, `road_pan_mae_rgb8` compares 12 matching outbound and return
+bearings. `road_settled_mae_rgb8` compares the restored view after 16
+frames with the last stationary capture. All readbacks are outside GPU
+timing windows.
+
+Check that lower temporal error preserves the reflected light. In each
+`stable-no-specular` row, compare `road_gain_rgb8` and `road_ggx_p99_rgb8`
+with `road_baseline_gain_rgb8` and `road_baseline_ggx_p99_rgb8`. These
+compare the stabilized and Phase 12.4 captures respectively against the
+same muted capture, using signed mean and P99 absolute RGB8 differences.
+Changes in sampling can also affect diffuse light. Inspect the three
+PNGs for highlight width and motion trails before interpreting lower
+error as a quality gain.
+
 Run the standalone DDGI static-emitter comparison after a Release build.
 
 ```powershell

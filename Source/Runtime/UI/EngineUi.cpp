@@ -2056,18 +2056,19 @@ namespace engine {
         using D = DdgiSettings;
         auto& ddgi = render.ddgi;
         const char* methods[]{_SL("Legacy"), _SL("ReSTIR DI (v1)"), _SL("ReSTIR DI 2"), _SL("Unified ReSTIR DI"),
-            _SL("Adaptive unified DI (12.3)"), _SL("Enhanced emitters (12.4)")};
+            _SL("Adaptive unified DI (12.3)"), _SL("Enhanced emitters (12.4)"), _SL("Stable highlights (12.5)")};
         int method = !ddgi.restirDi ? 0 : ddgi.restirV2 ? 2 : 1;
         if (render.independentEmitters && render.unifiedDi)
-            method = !render.adaptiveUnifiedDi ? 3 : render.enhancedEmitterDi ? 5 : 4;
+            method = !render.adaptiveUnifiedDi ? 3 : !render.enhancedEmitterDi ? 4 : render.stableEmitterDi ? 6 : 5;
         // Keep the version visible even in a narrow dock.
         ImGui::TextUnformatted(_SL("Emitter sampling method"));
         ImGui::SetNextItemWidth(-FLT_MIN);
-        if (ImGui::Combo("##StaticEmitterSampling", &method, methods, render.independentEmitters ? 6 : 3)) {
+        if (ImGui::Combo("##StaticEmitterSampling", &method, methods, render.independentEmitters ? IM_ARRAYSIZE(methods) : 3)) {
             if (render.independentEmitters) {
                 render.unifiedDi = method >= 3;
                 render.adaptiveUnifiedDi = method >= 4;
-                render.enhancedEmitterDi = method == 5;
+                render.enhancedEmitterDi = method >= 5;
+                render.stableEmitterDi = method == 6;
             }
             ddgi.restirDi = method != 0;
             ddgi.restirV2 = method >= 2;
@@ -2093,7 +2094,7 @@ namespace engine {
             numeric_edit::SliderInt(_SL("Visibility budget"), &render.diVisibilityBudget, 1, 4, "%d", clamp);
             ImGui::SetItemTooltip("%s", _SL("Maximum fresh sample visibility tests per receiver per frame, excluding the final reuse test."));
         }
-        if (method == 5) {
+        if (method >= 5) {
             auto slider = [&](const char* label, float& value, float low, float high, const char* tip) {
                 ImGui::SetNextItemWidth(RenderSettingWidth(label));
                 numeric_edit::SliderFloat(label, &value, low, high, "%.2f", clamp);
@@ -2109,6 +2110,15 @@ namespace engine {
                 _SL("Minimum roughness for static emitter highlights."));
             slider(_SL("Area calibration"), render.emitterCalibration, 0.f, 1.f,
                 _SL("Static emitter energy: 0 uses twice the geometric area as before, 1 uses the actual area."));
+            if (method == 6) {
+                slider(_SL("Specular importance"), render.emitterSpecularImportance, 0.f, 1.f,
+                    _SL("Favor static emitters that are likely to produce a specular highlight."));
+                ImGui::SetNextItemWidth(RenderSettingWidth(_SL("Specular history")));
+                numeric_edit::SliderInt(_SL("Specular history"), &render.emitterSpecularHistory, 1, 64, "%d", clamp);
+                ImGui::SetItemTooltip("%s", _SL("Maximum history in frames for static emitter highlights."));
+                slider(_SL("Highlight response"), render.emitterSpecularResponse, 0.f, 1.f,
+                    _SL("Higher values discard history faster during motion or brightness changes."));
+            }
         }
         ImGui::PushItemWidth(std::min({0.52f * ImGui::GetContentRegionAvail().x, RenderSettingWidth(_SL("ReSTIR candidates")),
             RenderSettingWidth(_SL("ReSTIR history")), RenderSettingWidth(_SL("Energy correction"))}));
@@ -2347,8 +2357,8 @@ namespace engine {
         if (!available) ImGui::TextWrapped("%s", _SL("Requires Deferred Default view and Ray Query."));
         ImGui::BeginDisabled(!available);
         if (ImGui::Checkbox(_SL("Independent emitters"), &render.independentEmitters) && !render.independentEmitters) {
+            // Keep the selected independent method for the next activation.
             render.emitterOnly = false;
-            render.enhancedEmitterDi = false;
         }
         if (render.independentEmitters) {
             ImGui::SetNextItemWidth(RenderSettingWidth(_SL("Emitter intensity")));
@@ -2370,7 +2380,7 @@ namespace engine {
         }
         if (!render.unifiedDi)
             ImGui::TextWrapped("%s", status.active ? _SL("Emitter lighting active") : _SL("Emitter lighting inactive"));
-        DrawEmitterStatus(render.ddgi, status, true);
+        DrawEmitterStatus(render.IndependentEmitterSettings(), status, true);
         if (!status.message.empty()) ImGui::TextWrapped("%s", _SL(status.message.c_str()));
     }
 

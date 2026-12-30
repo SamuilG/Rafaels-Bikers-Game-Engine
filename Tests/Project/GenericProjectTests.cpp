@@ -838,12 +838,41 @@ static void IndependentEmitterDocuments() {
     auto settings = DeserializeRenderSettings({{"giEnabled", false}, {"ddgi", {{"emitterPolicy", 2},
         {"restirDi", true}, {"restirV2", true}, {"restirHistory", 9}}}});
     Require(!settings.giEnabled && !settings.independentEmitters && settings.emitterIntensity == 1.f &&
-        !settings.unifiedDi && settings.localLightShare == 0.5f &&
-        !settings.adaptiveUnifiedDi && settings.diImportance == 0.85f && settings.diStability == 0.8f &&
-        settings.diVisibilityBudget == 2 && !settings.enhancedEmitterDi && settings.emitterRange == 1.35f &&
+        settings.unifiedDi && settings.localLightShare == 0.5f &&
+        settings.adaptiveUnifiedDi && settings.diImportance == 0.85f && settings.diStability == 0.8f &&
+        settings.diVisibilityBudget == 2 && settings.enhancedEmitterDi && settings.emitterRange == 1.35f &&
         settings.emitterDirection == 0.65f && settings.emitterSpecular == 0.7f &&
         settings.emitterRoughness == 0.18f && settings.emitterCalibration == 0.5f &&
-        !settings.emitterOnly && settings.ddgi.emitterPolicy == DdgiEmitterPolicy::Off, "Old scene changed emitter defaults");
+        settings.stableEmitterDi && settings.emitterSpecularImportance == .8f && settings.emitterSpecularHistory == 32 &&
+        settings.emitterSpecularResponse == .8f && !settings.emitterOnly &&
+        settings.ddgi.emitterPolicy == DdgiEmitterPolicy::Off, "Old scene changed emitter defaults");
+    const RenderSettings defaults;
+    const auto blank = SerializeRenderSettings(defaults);
+    Require(!blank.contains("independentEmitters") && !blank.contains("unifiedDi") &&
+        !blank.contains("adaptiveUnifiedDi") && !blank.contains("enhancedEmitterDi") && !blank.contains("stableEmitterDi") &&
+        !defaults.ddgi.restirDi && !defaults.ddgi.restirV2 && defaults.IndependentEmitterSettings().restirDi &&
+        defaults.IndependentEmitterSettings().restirV2 && DeserializeRenderSettings(blank) == defaults,
+        "New sampler modified integrated DDGI or lost the sparse default");
+    // Simulate pre-12.5 sparse files, including 12.4 with no stable flag.
+    for (int method = 0; method <= 6; ++method) {
+        Json scene = {{"independentEmitters", true}};
+        if (method >= 1) scene["ddgi"]["restirDi"] = true;
+        if (method >= 2) scene["ddgi"]["restirV2"] = true;
+        if (method >= 3) scene["unifiedDi"] = true;
+        if (method >= 4) scene["adaptiveUnifiedDi"] = true;
+        if (method >= 5) scene["enhancedEmitterDi"] = true;
+        if (method >= 6) scene["stableEmitterDi"] = true;
+        auto loaded = DeserializeRenderSettings(scene);
+        Require(loaded.unifiedDi == (method >= 3) && loaded.adaptiveUnifiedDi == (method >= 4) &&
+            loaded.enhancedEmitterDi == (method >= 5) && loaded.stableEmitterDi == (method == 6) &&
+            loaded.IndependentEmitterSettings().restirDi == (method > 0) &&
+            loaded.IndependentEmitterSettings().restirV2 == (method >= 2), "Saved emitter method overridden by default");
+        for (bool on : {true, false}) {
+            loaded.independentEmitters = on;
+            Require(DeserializeRenderSettings(SerializeRenderSettings(loaded)) == loaded, "Emitter choice lost on toggle/save");
+        }
+    }
+    settings.unifiedDi = settings.adaptiveUnifiedDi = settings.enhancedEmitterDi = settings.stableEmitterDi = false;
     for (bool enabled : {false, true}) {
         for (float intensity : {0.f, 1.f, 2.25f, 4.f}) {
             settings.independentEmitters = enabled;
@@ -877,7 +906,8 @@ static void IndependentEmitterDocuments() {
         Require(saved.contains("adaptiveUnifiedDi") == adaptive && DeserializeRenderSettings(saved) == settings,
             "Adaptive unified DI lost tuning on round trip");
         for (const auto* key : {"enhancedEmitterDi", "emitterRange", "emitterDirection", "emitterSpecular",
-             "emitterRoughness", "emitterCalibration"})
+             "emitterRoughness", "emitterCalibration", "stableEmitterDi", "emitterSpecularImportance",
+             "emitterSpecularHistory", "emitterSpecularResponse"})
             Require(!saved.contains(key), "Default enhanced emitter settings were not sparse");
     }
     auto enhanced = settings;
@@ -887,10 +917,14 @@ static void IndependentEmitterDocuments() {
     enhanced.emitterSpecular = 0.f;
     enhanced.emitterRoughness = 0.32f;
     enhanced.emitterCalibration = 0.8f;
+    enhanced.emitterSpecularImportance = 0.4f;
+    enhanced.emitterSpecularHistory = 46;
+    enhanced.emitterSpecularResponse = 0.6f;
     for (bool enabled : {true, false}) {
-        enhanced.enhancedEmitterDi = enabled;
+        enhanced.enhancedEmitterDi = enhanced.stableEmitterDi = enabled;
         const auto saved = SerializeRenderSettings(enhanced);
-        Require(saved.contains("enhancedEmitterDi") == enabled && DeserializeRenderSettings(saved) == enhanced,
+        Require(saved.contains("enhancedEmitterDi") == enabled && saved.contains("stableEmitterDi") == enabled &&
+            DeserializeRenderSettings(saved) == enhanced,
             "Enhanced emitter tuning lost on round trip");
     }
     auto checkBounds = [&](const char* key, float RenderSettings::*field, float low, float high) {
@@ -906,6 +940,14 @@ static void IndependentEmitterDocuments() {
     checkBounds("emitterSpecular", &RenderSettings::emitterSpecular, 0.f, 2.f);
     checkBounds("emitterRoughness", &RenderSettings::emitterRoughness, 0.06f, 0.6f);
     checkBounds("emitterCalibration", &RenderSettings::emitterCalibration, 0.f, 1.f);
+    checkBounds("emitterSpecularImportance", &RenderSettings::emitterSpecularImportance, 0.f, 1.f);
+    checkBounds("emitterSpecularResponse", &RenderSettings::emitterSpecularResponse, 0.f, 1.f);
+    for (int value : {0, 85}) {
+        enhanced.emitterSpecularHistory = value;
+        const int expected = value == 0 ? 1 : 64;
+        Require(DeserializeRenderSettings({{"emitterSpecularHistory", value}}).emitterSpecularHistory == expected &&
+            SerializeRenderSettings(enhanced).at("emitterSpecularHistory") == expected, "Specular history not clamped");
+    }
     for (bool upper : {false, true}) {
         settings.diImportance = upper ? 2.f : -1.f;
         settings.diStability = upper ? -1.f : 2.f;
@@ -927,7 +969,8 @@ static void IndependentEmitterDocuments() {
     for (const auto& invalid : {Json{{"independentEmitters", 1}}, Json{{"independentEmitters", "true"}},
          Json{{"unifiedDi", 1}}, Json{{"localLightShare", false}},
          Json{{"adaptiveUnifiedDi", 1}}, Json{{"diImportance", false}}, Json{{"diStability", "high"}},
-         Json{{"diVisibilityBudget", 2.5}},
+         Json{{"diVisibilityBudget", 2.5}}, Json{{"stableEmitterDi", 1}}, Json{{"emitterSpecularImportance", true}},
+         Json{{"emitterSpecularHistory", 4.5}}, Json{{"emitterSpecularResponse", "quick"}},
          Json{{"enhancedEmitterDi", 1}}, Json{{"emitterRange", false}}, Json{{"emitterDirection", "high"}},
          Json{{"emitterSpecular", true}}, Json{{"emitterRoughness", "low"}}, Json{{"emitterCalibration", false}},
          Json{{"emitterIntensity", false}}, Json{{"emitterIntensity", -0.01}}, Json{{"emitterIntensity", 4.01}}}) {

@@ -1855765,6 +1855765,7 @@
       "thickness": 1.0
     },
     "ssrEnabled": true,
+    "stableEmitterDi": true,
     "superResolution": 2,
     "taaEnabled": false,
     "taaHistoryWeight": 0.8999999761581421,

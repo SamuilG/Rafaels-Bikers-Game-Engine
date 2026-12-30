@@ -15,6 +15,7 @@ param(
     [switch] $UnifiedDi,
     [switch] $AdaptiveDi,
     [switch] $EnhancedDi,
+    [switch] $StableDi,
     [switch] $FunctionalOnly,
     [switch] $Continuous,
     [ValidateSet('720p','1080p')][string] $FixedResolution,
@@ -30,6 +31,7 @@ if ($HybridOrbit) {
     if ($Scene -eq 'all') { $Scene = 'bikers' }
     if ($Scene -notin 'bikers','level1','level2') { throw 'Use -HybridOrbit with bikers, level1 or level2.' }
 }
+if ($StableDi) { $EnhancedDi = $true }
 if ($EnhancedDi) { $AdaptiveDi = $true }
 if ($AdaptiveDi) { $UnifiedDi = $true }
 if ($UnifiedDi) { $IndependentEmitters = $true }
@@ -95,6 +97,7 @@ if ($Phase11) {
     if ($UnifiedDi) { $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/unified-di' }
     if ($AdaptiveDi) { $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/adaptive-di' }
     if ($EnhancedDi) { $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/enhanced-di' }
+    if ($StableDi) { $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/stable-di' }
 }
 if ($Phase111) {
     if ($Phase11 -or $Phase10 -or $Skinned -or $Quality -or $Contacts -or $LocalDdgi -or $Scene -eq 'chart') {
@@ -141,6 +144,7 @@ if ($IndependentEmitters) { $arguments += '/DSTEER_TEST_INDEPENDENT_EMITTERS' }
 if ($UnifiedDi) { $arguments += '/DSTEER_TEST_UNIFIED_DI' }
 if ($AdaptiveDi) { $arguments += '/DSTEER_TEST_ADAPTIVE_DI' }
 if ($EnhancedDi) { $arguments += '/DSTEER_TEST_ENHANCED_DI' }
+if ($StableDi) { $arguments += '/DSTEER_TEST_STABLE_DI' }
 foreach ($definition in $definitions.ClCompile.PreprocessorDefinitions.Split(';')) {
     if ($definition -and -not $definition.StartsWith('%(')) { $arguments += '/D' + $definition }
 }
@@ -239,6 +243,9 @@ try {
         if ($Scene -in 'all','sponza') { $modes += "$prefix-sponza" }
         if ($Scene -in 'all','bikers') { $modes += @("$prefix-level1","$prefix-level2","$prefix-fallback") }
         if ($Scene -in 'level1','level2','fallback') { $modes += "$prefix-$Scene" }
+        if ($StableDi -and $Scene -eq 'all') {
+            $modes = @("$prefix-level2","$prefix-sponza","$prefix-level1","$prefix-fallback")
+        }
     }
     if ($RtgiMemory) {
         $modes = @('rtgi-memory-level2') * $ColdStarts
@@ -303,13 +310,19 @@ if ($IndependentEmitters) {
                 # Check specular gain separately because the extra Leeds control deliberately sets it to zero.
                 $fields += @('emitter_range','emitter_direction','emitter_roughness','emitter_calibration')
             }
+            if ($StableDi) { $fields += @('specular_importance','specular_history','specular_response') }
             $settings = @($rows | Select-Object -Property $fields -Unique)
             if ($settings.Count -ne 1) { throw "Emitter preset changed during $id" }
             $key = $settings[0] | ConvertTo-Json -Compress
             if ($null -eq $preset) { $preset = $key }
             if ($key -ne $preset) { throw "Emitter preset changed across scenes at $id" }
             $lanes = @('off','legacy','restir','restir2','ddgi-original','ddgi','ssgi','rays','cascades','classic','guided','cache')
-            if ($EnhancedDi) {
+            if ($StableDi) {
+                $lanes = @('enhanced','stable','ddgi-enhanced','ddgi-stable','ssgi-enhanced','ssgi-stable','guided-enhanced','guided-stable','rig-enhanced','rig-stable')
+                if ($id -in 'level2','leeds-night') {
+                    $lanes += @('stable-no-specular','enhanced-pan','stable-pan','stable-no-specular-pan','rig-enhanced-pan','rig-stable-pan')
+                }
+            } elseif ($EnhancedDi) {
                 $lanes = @('adaptive','enhanced','ddgi-adaptive','ddgi-enhanced','ssgi-adaptive','ssgi-enhanced','guided-adaptive','guided-enhanced','rig-adaptive','rig-enhanced')
                 if ($id -in 'level2','leeds-night') {
                     $lanes += @('enhanced-no-specular','adaptive-pan','enhanced-pan','enhanced-no-specular-pan','rig-adaptive-pan','rig-enhanced-pan')
@@ -336,7 +349,7 @@ if ($IndependentEmitters) {
                 }
                 if ($AdaptiveDi) {
                     $expected = [int]($EnhancedDi -or $mode -match 'adaptive')
-                    $candidate = if ($EnhancedDi) { $mode -match 'enhanced' } else { $expected }
+                    $candidate = if ($StableDi) { $mode -match 'stable' } elseif ($EnhancedDi) { $mode -match 'enhanced' } else { $expected }
                     if (($samples.adaptive_di -ne "$expected").Count -or ($candidate -and !$image[0].paired_mae_rgb8)) {
                         throw "Wrong DI mode or missing paired image for $id $mode"
                     }
@@ -346,7 +359,7 @@ if ($IndependentEmitters) {
                 if ($EnhancedDi) {
                     $muted = $mode -match 'no-specular'
                     $gain = if ($muted) { '0' } else { '0.7' }
-                    if (($samples.enhanced_di -ne "$([int]$candidate)").Count -or ($samples.emitter_specular -ne $gain).Count) {
+                    if (($samples.enhanced_di -ne "$([int]($StableDi -or $candidate))").Count -or ($samples.emitter_specular -ne $gain).Count) {
                         throw "Unexpected enhanced mode or emitter specular gain in $id $mode"
                     }
                     foreach ($field in 'enhanced_di','emitter_range','emitter_direction','emitter_specular','emitter_roughness','emitter_calibration') {
@@ -355,6 +368,20 @@ if ($IndependentEmitters) {
                     foreach ($field in 'road_mae_rgb8','road_gain_rgb8','road_brighter_fraction') {
                         if ($muted -and !$image[0].$field) { throw "Missing $field in $id $mode" }
                         $stats[$field] = if (!$moving) { $image[0].$field }
+                    }
+                }
+                if ($StableDi) {
+                    if (($samples.stable_di -ne "$([int]$candidate)").Count) { throw "Wrong 12.5 flag in $id $mode" }
+                    foreach ($field in 'stable_di','specular_importance','specular_history','specular_response') {
+                        $stats[$field] = $samples[0].$field
+                    }
+                    foreach ($field in 'road_mean_rgb8','road_static_mae_rgb8','road_static_p99_rgb8','road_ggx_p99_rgb8',
+                        'road_baseline_gain_rgb8','road_baseline_ggx_p99_rgb8','road_pan_mae_rgb8','road_settled_mae_rgb8') {
+                        $panMetric = $field -match '^road_(pan|settled)_'
+                        $signalMetric = $field -match '^road_(ggx|baseline)_'
+                        $stats[$field] = if ($panMetric -eq $moving) { $image[0].$field }
+                        if ($id -in 'level2','leeds-night' -and $panMetric -eq $moving -and
+                            (!$signalMetric -or $muted) -and !$stats[$field]) { throw "Missing $field in $id $mode" }
                     }
                 }
                 # Take the median and p95 of per-frame totals. The original DDGI

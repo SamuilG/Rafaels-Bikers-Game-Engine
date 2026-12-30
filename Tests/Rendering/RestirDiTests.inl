@@ -2,7 +2,7 @@
 // Probe placement, GI gains, direct lights and display exposure stay fixed.
 void ConfigureRestirDi(RenderSettings& r, bool enabled) {
     ConfigureRtgiComparison(r, RtgiPath::Ddgi);
-    r.independentEmitters = r.unifiedDi = r.adaptiveUnifiedDi = r.enhancedEmitterDi = r.emitterOnly = false;
+    r.independentEmitters = r.unifiedDi = r.adaptiveUnifiedDi = r.enhancedEmitterDi = r.stableEmitterDi = r.emitterOnly = false;
     r.giLighting.multiBounce = true;
     r.ddgi.restirDi = enabled;
     r.ddgi.restirV2 = enabled;
@@ -29,7 +29,7 @@ void CheckRestirDi(RenderSystem& renderer, const fs::path& root, const std::stri
     };
     using Path = RtgiPath;
     using Screen = ScreenSpaceGiMethod;
-    enum Method { Legacy, V1, V2, Unified, Adaptive, Enhanced, EnhancedNoSpecular };
+    enum Method { Legacy, V1, V2, Unified, Adaptive, Enhanced, Stable, NoSpecular };
     struct Lane {
         const char* name;
         Path path;
@@ -37,11 +37,21 @@ void CheckRestirDi(RenderSystem& renderer, const fs::path& root, const std::stri
         bool independent = true, cache = false, classic = false;
         Screen screen = Screen::VisibilitySlices;
     };
-#if defined(STEER_TEST_ENHANCED_DI)
+#if defined(STEER_TEST_STABLE_DI)
+    constexpr Method tested = Stable;
+    constexpr Lane lanes[]{
+        {"enhanced",Path::Off,Enhanced}, {"stable",Path::Off,Stable},
+        {"stable-no-specular",Path::Off,NoSpecular},
+        {"ddgi-enhanced",Path::Ddgi,Enhanced}, {"ddgi-stable",Path::Ddgi,Stable},
+        {"ssgi-enhanced",Path::Ssgi,Enhanced}, {"ssgi-stable",Path::Ssgi,Stable},
+        {"guided-enhanced",Path::Rtgi,Enhanced}, {"guided-stable",Path::Rtgi,Stable},
+        {"rig-enhanced",Path::Off,Enhanced}, {"rig-stable",Path::Off,Stable}
+    };
+#elif defined(STEER_TEST_ENHANCED_DI)
     constexpr Method tested = Enhanced;
     constexpr Lane lanes[]{
         {"adaptive",Path::Off,Adaptive}, {"enhanced",Path::Off,Enhanced},
-        {"enhanced-no-specular",Path::Off,EnhancedNoSpecular},
+        {"enhanced-no-specular",Path::Off,NoSpecular},
         {"ddgi-adaptive",Path::Ddgi,Adaptive}, {"ddgi-enhanced",Path::Ddgi,Enhanced},
         {"ssgi-adaptive",Path::Ssgi,Adaptive}, {"ssgi-enhanced",Path::Ssgi,Enhanced},
         {"guided-adaptive",Path::Rtgi,Adaptive}, {"guided-enhanced",Path::Rtgi,Enhanced},
@@ -84,9 +94,13 @@ void CheckRestirDi(RenderSystem& renderer, const fs::path& root, const std::stri
         r.unifiedDi = lane.method >= Unified;
         r.adaptiveUnifiedDi = lane.method >= Adaptive;
         r.enhancedEmitterDi = lane.method >= Enhanced;
+        r.stableEmitterDi = tested == Stable && lane.method >= Stable;
+        r.emitterSpecularImportance = .8f;
+        r.emitterSpecularHistory = 32;
+        r.emitterSpecularResponse = .8f;
         r.emitterRange = 1.35f;
         r.emitterDirection = .65f;
-        r.emitterSpecular = lane.method == EnhancedNoSpecular ? 0.f : .7f;
+        r.emitterSpecular = lane.method == NoSpecular ? 0.f : .7f;
         r.emitterRoughness = .18f;
         r.emitterCalibration = .5f;
         r.diImportance = .85f;
@@ -120,7 +134,7 @@ void CheckRestirDi(RenderSystem& renderer, const fs::path& root, const std::stri
 
     const bool night = id == "leeds-night";
     const bool leeds = night || id == "level2";
-    const bool cityComparison = tested == Enhanced && leeds;
+    const bool cityComparison = tested >= Enhanced && leeds;
     // BackToLeeds may be saved at midnight. Pin the sky before recording
     // the comparison baseline and restore the authored settings on exit.
     if (cityComparison) {
@@ -140,9 +154,14 @@ void CheckRestirDi(RenderSystem& renderer, const fs::path& root, const std::stri
               "candidates,min_candidates,max_history,neighbors,radius,adaptive,correction,recovery,gain,sky_gain,di_gain,"
               "local_share,points,spots,unified,deferred_ms,surface_ms,adaptive_di,importance,stability,visibility_budget";
     images << "mode,mean_rgb8,mae_rgb8,drift_rgb8,paired_mae_rgb8,pan_mae_rgb8,settled_mae_rgb8";
-    if (tested == Enhanced) {
+    if (tested >= Enhanced) {
         frames << ",enhanced_di,emitter_range,emitter_direction,emitter_specular,emitter_roughness,emitter_calibration";
         images << ",road_mae_rgb8,road_gain_rgb8,road_brighter_fraction";
+    }
+    if (tested == Stable) {
+        frames << ",stable_di,specular_importance,specular_history,specular_response";
+        images << ",road_mean_rgb8,road_static_mae_rgb8,road_static_p99_rgb8,road_pan_mae_rgb8,road_settled_mae_rgb8,"
+                  "road_ggx_p99_rgb8,road_baseline_gain_rgb8,road_baseline_ggx_p99_rgb8";
     }
     frames << '\n';
     images << '\n';
@@ -171,9 +190,45 @@ void CheckRestirDi(RenderSystem& renderer, const fs::path& root, const std::stri
     // then test the same camera-relative pair in every loaded scene.
     auto& scene = RayQueryTestAccess::Scene(renderer);
     flecs::entity testPoint, testSpot;
+    // Use the same foreground rectangle for both legs at each bearing.
+    // The sidewalk occupies more of the frame in the daytime ride camera.
+    struct RoadSamples {
+        int right;
+        int bins[3*255+1]{};
+        int count{}, brighter{};
+        double light{}, absolute{}, gain{};
+
+        void add(const Capture& a, const Capture& b) {
+            for (int y=576; y<680; ++y) for (int x=320; x<right; ++x) {
+                int difference=0, change=0;
+                for (int c=0; c<3; ++c) {
+                    const int i=3*(y*1280+x)+c;
+                    const int value=int(a.rgb[i])-int(b.rgb[i]);
+                    light+=a.rgb[i];
+                    change+=std::abs(value);
+                    difference+=value;
+                }
+                ++bins[change];
+                ++count;
+                absolute+=change;
+                gain+=difference;
+                if (difference>=3) ++brighter;
+            }
+        }
+        double mae() const { return absolute/(3.*count); }
+        double delta() const { return gain/(3.*count); }
+        double p99() const {
+            int rank=(count*99+99)/100;
+            for (int i=0; i<=3*255; ++i)
+                if ((rank-=bins[i])<=0) return i/3.;
+            return 0.;
+        }
+    };
+    const int roadRight = night ? 853 : 720;
+    const bool trackRoad = tested == Stable && leeds;
     Capture baseline, original, natural;
     for (const auto& lane : lanes) {
-        const bool muted = lane.method == EnhancedNoSpecular;
+        const bool muted = lane.method == NoSpecular;
         if (muted && !cityComparison) continue;
         configure(lane);
         ++state.editor.ddgiResetSequence;
@@ -264,9 +319,12 @@ void CheckRestirDi(RenderSystem& renderer, const fs::path& root, const std::stri
                     << ',' << r.localLightShare << ',' << points << ',' << spots << ',' << di.unifiedActive
                     << ',' << deferred << ',' << deferred+resolve+composite << ',' << r.adaptiveUnifiedDi << ',' << r.diImportance
                     << ',' << r.diStability << ',' << r.diVisibilityBudget;
-                if (tested == Enhanced)
+                if (tested >= Enhanced)
                     frames << ',' << r.enhancedEmitterDi << ',' << r.emitterRange << ',' << r.emitterDirection
                            << ',' << r.emitterSpecular << ',' << r.emitterRoughness << ',' << r.emitterCalibration;
+                if (tested == Stable)
+                    frames << ',' << r.stableEmitterDi << ',' << r.emitterSpecularImportance << ','
+                           << r.emitterSpecularHistory << ',' << r.emitterSpecularResponse;
                 frames << '\n';
             }
             const auto& submitted=RayQueryTestAccess::SubmittedGraph(renderer);
@@ -282,12 +340,14 @@ void CheckRestirDi(RenderSystem& renderer, const fs::path& root, const std::stri
         const auto first=read(name);
         auto last=first;
         const int samples = night || cityComparison ? 10 : 3;
+        RoadSamples stationary{roadRight}, sweep{roadRight}, settled{roadRight};
         double delta=0, mean=0;
         for (int i=0;i<samples;++i) {
             if (i) {
                 tick();
                 auto next=read(name+"-"+std::to_string(i));
                 delta+=MeanDelta(last,next);
+                if (trackRoad) stationary.add(next,last);
                 last=std::move(next);
             }
             for (const auto c:last.rgb) mean+=c;
@@ -321,33 +381,37 @@ void CheckRestirDi(RenderSystem& renderer, const fs::path& root, const std::stri
                 tick();
                 auto pose=read(name+"-pan-"+std::to_string(i));
                 if (i<12) outbound.push_back(std::move(pose));
-                else if (i>12) repeat+=MeanDelta(outbound[24-i],pose);
+                else if (i>12) {
+                    repeat+=MeanDelta(outbound[24-i],pose);
+                    if (trackRoad) sweep.add(outbound[24-i],pose);
+                }
             }
             Require(state.camera.SetFreeTransform(camera.camera2world),"Cannot restore Leeds camera");
             for (int i=0;i<16;++i) tick();
-            images << ',' << repeat/12. << ',' << MeanDelta(last,read(name+"-settled"));
+            const auto returned = read(name+"-settled");
+            images << ',' << repeat/12. << ',' << MeanDelta(last,returned);
+            if (trackRoad) settled.add(last,returned);
         } else images << ",,";
+        RoadSamples highlights{roadRight};
         if (muted) {
-            // Keep the foreground window on asphalt. The ride camera
-            // includes the sidewalk from x=736 onward.
-            constexpr int x0=320, y0=576, y1=680;
-            const int x1 = night ? 853 : 720;
-            const double pixels=(x1-x0)*(y1-y0);
-            double absolute=0, gain=0, brighter=0;
-            for (int y=y0;y<y1;++y) for (int x=x0;x<x1;++x) {
-                int difference=0;
-                for (int c=0;c<3;++c) {
-                    const int i=3*(y*1280+x)+c;
-                    const int value=int(natural.rgb[i])-int(first.rgb[i]);
-                    absolute+=std::abs(value);
-                    difference+=value;
-                }
-                gain+=difference;
-                if (difference>=3) ++brighter;
-            }
-            images << ',' << absolute/(3*pixels) << ',' << gain/(3*pixels) << ',' << brighter/pixels;
-            std::cout << " road_gain_rgb8=" << gain/(3*pixels) << " road_brighter_fraction=" << brighter/pixels;
-        } else if (tested == Enhanced) images << ",,,";
+            highlights.add(natural,first);
+            const double fraction=double(highlights.brighter)/highlights.count;
+            images << ',' << highlights.mae() << ',' << highlights.delta() << ',' << fraction;
+            std::cout << " road_gain_rgb8=" << highlights.delta() << " road_brighter_fraction=" << fraction;
+        } else if (tested >= Enhanced) images << ",,,";
+        if (trackRoad) {
+            images << ',' << stationary.light/(3.*stationary.count) << ',' << stationary.mae() << ',' << stationary.p99();
+            if (pan) images << ',' << sweep.mae() << ',' << settled.mae();
+            else images << ",,";
+            if (muted) {
+                // Compare both normal captures against the same muted reference.
+                RoadSamples prior{roadRight};
+                prior.add(baseline,first);
+                images << ',' << highlights.p99() << ',' << prior.delta() << ',' << prior.p99();
+                Require(highlights.delta()>0 && highlights.brighter>0 && highlights.p99()>0,
+                    "No visible stable GGX signal on the wet road");
+            } else images << ",,,";
+        } else if (tested == Stable) images << ",,,,,,,,";
         images << '\n';
         std::cout << std::endl;
     }
@@ -377,7 +441,8 @@ void CheckRestirDi(RenderSystem& renderer, const fs::path& root, const std::stri
         r.emitterOnly=true;
         for (int i=0;i<20;++i) tick();
         Require(di.unifiedActive==locals && di.emitterCount==indexed, "DI preview lost light set");
-        read(tested==Enhanced ? "enhanced-isolated" : tested==Adaptive ? "adaptive-isolated" : "unified-isolated");
+        read(tested==Stable ? "stable-isolated" : tested==Enhanced ? "enhanced-isolated" :
+            tested==Adaptive ? "adaptive-isolated" : "unified-isolated");
         if (locals) {
             r.emitterIntensity=0.f;
             for (int i=0;i<20;++i) tick();

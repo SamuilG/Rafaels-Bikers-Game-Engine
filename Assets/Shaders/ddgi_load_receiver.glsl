@@ -16,7 +16,7 @@ bool loadReceiver(ivec2 cell, ivec2 size, ReceiverRows rows, int sx,
     vec3 n = nr.xyz;
 #ifdef DDGI_RESTIR_V2
     receiverRoughness = nr.w;
-    if ((grid.revision.y & 1024u) != 0u && grid.work.y != 0u) {
+    if ((grid.revision.y & 1024u) != 0u && (grid.work.y != 0u || stableDi)) {
         // Clearcoat stores AO instead of roughness in the normal texture
         // when deferred sky takeover is enabled. Match the SSR receiver.
         float code = texelFetch(receiverMaterial,pixel,0).r;

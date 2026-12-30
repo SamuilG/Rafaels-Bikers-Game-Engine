@@ -134,6 +134,12 @@ int reproject(History h, uint base, vec3 pos, vec3 n, ivec2 size, int stepSize, 
             float w = (1.0-abs(float(j)-fract(row))) * (1.0-abs(float(i)-fract(col)));
             int slot = y*int(pc.flags.w)+x;
             if (w<.002 || !compatible(h.data[base+uint(slot)],pos,n,tolerance)) continue;
+#ifdef DDGI_RESTIR_V2
+            if (stableDi && grid.work.y != 0u) {
+                vec3 prevN = normalize(unpackSnorm4x8(h.data[base+uint(slot)].w).xyz);
+                addGlossHistory(uint(slot),w,dot(n,prevN),normalize(grid.eye.xyz-pos));
+            }
+#endif
             uvec4 previous = h.data[base + 2u*grid.diCells + uint(slot)];
             if (w>best) {
                 selected = slot;

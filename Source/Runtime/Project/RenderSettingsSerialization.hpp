@@ -284,6 +284,12 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
         }
     }
     root.Boolean("independentEmitters", settings.independentEmitters);
+    // Old scenes wrote only true flags. Once an independent method was
+    // authored, missing flags mean false (notably 12.4 has no stable flag).
+    if (settings.independentEmitters || value.contains("unifiedDi") || value.contains("adaptiveUnifiedDi") ||
+        value.contains("enhancedEmitterDi") || value.contains("stableEmitterDi")) {
+        settings.unifiedDi = settings.adaptiveUnifiedDi = settings.enhancedEmitterDi = settings.stableEmitterDi = false;
+    }
     root.Boolean("unifiedDi", settings.unifiedDi);
     root.Number("localLightShare", settings.localLightShare);
     settings.localLightShare = std::clamp(settings.localLightShare, 0.1f, 0.9f);
@@ -305,6 +311,13 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
     settings.emitterSpecular = std::clamp(settings.emitterSpecular, 0.f, 2.f);
     settings.emitterRoughness = std::clamp(settings.emitterRoughness, 0.06f, 0.6f);
     settings.emitterCalibration = std::clamp(settings.emitterCalibration, 0.f, 1.f);
+    root.Boolean("stableEmitterDi", settings.stableEmitterDi);
+    root.Number("emitterSpecularImportance", settings.emitterSpecularImportance);
+    root.Number("emitterSpecularHistory", settings.emitterSpecularHistory);
+    root.Number("emitterSpecularResponse", settings.emitterSpecularResponse);
+    settings.emitterSpecularImportance = std::clamp(settings.emitterSpecularImportance, 0.f, 1.f);
+    settings.emitterSpecularHistory = std::clamp(settings.emitterSpecularHistory, 1, 64);
+    settings.emitterSpecularResponse = std::clamp(settings.emitterSpecularResponse, 0.f, 1.f);
     root.Number("emitterIntensity", settings.emitterIntensity, 0.f, 4.f);
     if (const auto ddgi = root.Object("ddgi")) {
         using D = DdgiSettings;
@@ -549,18 +562,30 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
     if (ddgi.skinnedResponse != DdgiSettings{}.skinnedResponse) value["ddgi"]["skinnedResponse"] = ddgi.skinnedResponse;
     if (ddgi.viewBias != 0.0f) value["ddgi"]["viewBias"] = ddgi.viewBias;
     if (settings.independentEmitters) value["independentEmitters"] = true;
-    if (settings.unifiedDi) value["unifiedDi"] = true;
+    // An untouched, disabled sampler stays sparse. Preserve a disabled
+    // Legacy/v1/v2 choice with explicit false so it survives a reload.
+    if (settings.independentEmitters || !settings.unifiedDi || !settings.adaptiveUnifiedDi ||
+        !settings.enhancedEmitterDi || !settings.stableEmitterDi) {
+        if (settings.unifiedDi || !settings.independentEmitters) value["unifiedDi"] = settings.unifiedDi;
+        if (settings.adaptiveUnifiedDi) value["adaptiveUnifiedDi"] = true;
+        if (settings.enhancedEmitterDi) value["enhancedEmitterDi"] = true;
+        if (settings.stableEmitterDi) value["stableEmitterDi"] = true;
+    }
     if (settings.localLightShare != 0.5f) value["localLightShare"] = std::clamp(settings.localLightShare, 0.1f, 0.9f);
-    if (settings.adaptiveUnifiedDi) value["adaptiveUnifiedDi"] = true;
     if (settings.diImportance != 0.85f) value["diImportance"] = std::clamp(settings.diImportance, 0.f, 1.f);
     if (settings.diStability != 0.8f) value["diStability"] = std::clamp(settings.diStability, 0.f, 1.f);
     if (settings.diVisibilityBudget != 2) value["diVisibilityBudget"] = std::clamp(settings.diVisibilityBudget, 1, 4);
-    if (settings.enhancedEmitterDi) value["enhancedEmitterDi"] = true;
     if (settings.emitterRange != 1.35f) value["emitterRange"] = std::clamp(settings.emitterRange, 0.5f, 2.f);
     if (settings.emitterDirection != 0.65f) value["emitterDirection"] = std::clamp(settings.emitterDirection, 0.f, 1.f);
     if (settings.emitterSpecular != 0.7f) value["emitterSpecular"] = std::clamp(settings.emitterSpecular, 0.f, 2.f);
     if (settings.emitterRoughness != 0.18f) value["emitterRoughness"] = std::clamp(settings.emitterRoughness, 0.06f, 0.6f);
     if (settings.emitterCalibration != 0.5f) value["emitterCalibration"] = std::clamp(settings.emitterCalibration, 0.f, 1.f);
+    if (settings.emitterSpecularImportance != 0.8f)
+        value["emitterSpecularImportance"] = std::clamp(settings.emitterSpecularImportance, 0.f, 1.f);
+    if (settings.emitterSpecularHistory != 32)
+        value["emitterSpecularHistory"] = std::clamp(settings.emitterSpecularHistory, 1, 64);
+    if (settings.emitterSpecularResponse != 0.8f)
+        value["emitterSpecularResponse"] = std::clamp(settings.emitterSpecularResponse, 0.f, 1.f);
     if (settings.emitterIntensity != 1.f) value["emitterIntensity"] = settings.emitterIntensity;
     if (ddgi.emitterPolicy != DdgiEmitterPolicy::Auto)
         value["ddgi"]["emitterPolicy"] = static_cast<std::uint32_t>(ddgi.emitterPolicy);

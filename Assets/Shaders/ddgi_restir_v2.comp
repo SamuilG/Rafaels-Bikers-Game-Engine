@@ -4,11 +4,13 @@
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_buffer_reference_uvec2 : require
 #define DDGI_RESTIR_V2
+layout(constant_id = 2) const bool stableDi = false;
+void addGlossHistory(uint slot, float weight, float alignment, vec3 view);
 #include "ddgi_reservoir.glsl"
 #include "pbr_common.glsl"
 
 // Only the independent 12.3 pipeline specializes this to true. The existing
-// probe feedback slot carries (local importance, stability, fresh ray cap, 1).
+// Feedback carries local importance, stability, fresh ray cap, gloss history.
 layout(constant_id = 0) const bool adaptiveDi = false;
 layout(constant_id = 1) const bool enhancedDi = false;
 
@@ -55,6 +57,101 @@ vec2 diskGgx(vec3 n, vec3 view, vec3 dir, float dist, float radius) {
     return vec2(1.0-f,f) * min(spec,128.0);
 }
 
+// A view-dependent score is used only while selecting fresh emitters.
+// Keep the diffuse target as a floor. A bounded GGX term lets grazing and
+// narrow highlights compete with the larger, dimmer emitters in a bucket.
+float highlightPriority(vec2 lobe) {
+    return 1.0 + grid.fine.z * min(20.0, .28*lobe.x + lobe.y);
+}
+
+// The reservoir address is discrete, but a moving highlight needs subpixel
+// reconstruction. Gather the two Fresnel coefficients independently over
+// the same four geometrically valid taps as diffuse reprojection.
+vec3 glossNormal = vec3(0), glossGrazing = vec3(0);
+vec2 glossAge = vec2(0);
+float glossMass = 0.0;
+void addGlossHistory(uint slot, float weight, float alignment, vec3 view) {
+    uvec4 old = receivers[grid.work.y + slot];
+    vec2 meta = unpackHalf2x16(old.z);
+    vec4 previous = unpackSnorm4x8(old.w);
+    float width = max(.035,pbrAlpha(max(grid.fine.y,receiverRoughness)));
+    // Rotating the normal moves the reflection twice as far. Allow for
+    // 8-bit direction quantization even on an almost perfect mirror.
+    vec3 delta = previous.xyz - view;
+    float turn2 = dot(delta,delta) + 8.0*max(0.0,1.0-alignment);
+    float gate = width * mix(2.25,1.0,grid.fine.w);
+    weight *= (1.0-smoothstep(.0625,1.0,turn2/(gate*gate))) *
+              (1.0-smoothstep(.02,.11,abs(meta.y-receiverRoughness)));
+    glossNormal += weight*unpackSignal(old.x);
+    glossGrazing += weight*unpackSignal(old.y);
+    glossAge += weight*vec2(meta.x,previous.w);
+    glossMass += weight;
+}
+
+// During generation the normal output slot is scratch for this receiver's
+// history. The previous final plane is read-only until the dispatch barrier.
+void stashGlossHistory(uint idx, int id) {
+    uvec4 data = uvec4(0);
+    if (id >= 0 && glossMass > .10) {
+        float inv = 1.0/glossMass;
+        vec2 meta = glossAge*inv;
+        meta.x *= smoothstep(.10,.83,glossMass);
+        data = uvec4(packSignal(glossNormal*inv),packSignal(glossGrazing*inv),
+                     packHalf2x16(meta),0u);
+    }
+    receivers[idx] = data;
+}
+
+// Fresh observations are never spatially fed back into other reservoirs.
+// Filter only like materials on the same plane. Keep narrow peaks local.
+struct SpecularEstimate {
+    vec3 normal;
+    vec3 grazing;
+    float mass;
+    float roughness;
+};
+
+void addGlossSample(inout SpecularEstimate sum, uint ref, float w, float alignment) {
+    uvec4 tap = receivers[grid.work.z + ref];
+    float dr = abs(unpackHalf2x16(tap.z).y-sum.roughness);
+    float width = max(.035,pbrAlpha(max(sum.roughness,grid.fine.y)));
+    w *= (1.0-smoothstep(.015,.09,dr)) *
+         (1.0-smoothstep(.08,1.0,8.0*max(0.0,1.0-alignment)/(width*width)));
+    sum.normal += w*unpackSignal(tap.x);
+    sum.grazing += w*unpackSignal(tap.y);
+    sum.mass += w;
+}
+
+void finishGloss(uint idx, SpecularEstimate sum, uvec4 current, float stationary) {
+    uvec4 old = receivers[idx];
+    vec2 prior = unpackHalf2x16(old.z);
+    vec3 first = unpackSignal(current.x), second = unpackSignal(current.y);
+    float roughness = max(sum.roughness,grid.fine.y);
+    float support = mix(.55,.92,smoothstep(.08,.38,roughness));
+    // Favor the center for still, sharp lobes. More support in motion,
+    // where the history is short and a single sample can otherwise flash.
+    float blend = mix(.95,support,stationary);
+    float inv = 1.0/(1.0+blend*sum.mass);
+    vec3 a = (first + blend*sum.normal)*inv;
+    vec3 b = (second + blend*sum.grazing)*inv;
+    vec3 prevA = unpackSignal(old.x), prevB = unpackSignal(old.y);
+    float now = target(a+b), then = target(prevA+prevB);
+    float contrast = abs(now-then)/max(now+then,.0005);
+    float response = grid.fine.w;
+    float cap = min(prior.x,max(0.0,grid.feedback.w-1.0));
+    float moving = mix(12.0,4.0,response);
+    moving *= 1.0-.65*response*smoothstep(.45,.98,contrast);
+    float age = mix(min(cap,moving),cap,stationary);
+    // A black stochastic sample alone is not a blocker. React to sustained
+    // darkness across the entire footprint. Exact visibility bypasses this.
+    float dark = now < 1e-7 ? min(1.0,prior.y+.125) : 0.0;
+    age *= 1.0-response*smoothstep(.25,1.0,dark);
+    float alpha = age/(age+1.0);
+    vec3 view = unpackSnorm4x8(current.w).xyz;
+    receivers[grid.work.y+idx] = uvec4(packSignal(mix(a,prevA,alpha)),packSignal(mix(b,prevB,alpha)),
+        packHalf2x16(vec2(age+1.0,sum.roughness)),packSnorm4x8(vec4(view,dark)));
+}
+
 // Geometry matching comes from DI reprojection. Additionally reject a
 // material edge or a view rotation larger than a glossy highlight.
 void storeGloss(uint idx, int id, vec3 view, vec3 normalTerm, vec3 grazingTerm, bool exact) {
@@ -79,14 +176,16 @@ void storeGloss(uint idx, int id, vec3 view, vec3 normalTerm, vec3 grazingTerm, 
 }
 
 vec3 resolveLight(Reservoir r, vec3 origin, vec3 n, uint tested, float known, out float visibility,
-                  vec3 view, bool fresh, out vec2 lobe) {
+                  vec3 view, bool fresh, out vec2 lobe, out float diffuseTarget) {
+    diffuseTarget = 0.0;
     lobe = vec2(0);
     visibility = 0.0;
     if (r.light == 0u) return vec3(0);
     vec3 dir;
     float dist, radius;
     vec3 value = diContribution(r.light, origin, n, dir, dist, radius);
-    if (target(value) <= 0.0) return vec3(0);
+    diffuseTarget = target(value);
+    if (diffuseTarget <= 0.0) return vec3(0);
     // A matching proposal has already been traced at this exact point
     // in this frame. Never reuse a previous-frame visibility test.
     if (r.light == tested) visibility = known;
@@ -197,6 +296,8 @@ void generate(History h, uint base, uint prev, uint idx, ivec2 cell, ivec2 size,
     int id = -1;
     if (grid.diHistory != 0u && count != 0u && !changed)
         id = reproject(h,prev,pos,n,size,stepSize,filtered);
+    bool stabilize = stableDi && grid.work.y != 0u;
+    if (stabilize) stashGlossHistory(idx,id);
     uint samples = proposalCount(count,filtered);
     Reservoir r = Reservoir(0u,0u,0.0,0.0);
     // The original DI 2 path takes up to four strata in motion and one
@@ -304,12 +405,16 @@ void generate(History h, uint base, uint prev, uint idx, ivec2 cell, ivec2 size,
             float dist, radius;
             float p = target(emitterContribution(light,origin,n,dir,dist,radius) *
                              (unifiedDi() ? grid.settings.x : 1.0));
-            if (p > 0.0) ++positive;
+            if (p > 0.0) {
+                ++positive;
+                if (stableDi && grid.fine.z > 0.0)
+                    p *= highlightPriority(diskGgx(n,view,dir,dist,radius));
+            }
             stream(part,light,p,p*invPdf,1u,seed);
         }
-        float visible;
+        float visible, diffuseTarget;
         vec2 lobe;
-        vec3 value = resolveLight(part,origin,n,0u,0.0,visible,view,true,lobe);
+        vec3 value = resolveLight(part,origin,n,0u,0.0,visible,view,true,lobe,diffuseTarget);
         vec3 estimate = value * (float(part.count)/float(samples));
         fresh += estimate;
         if (enhancedDi) {
@@ -317,12 +422,22 @@ void generate(History h, uint base, uint prev, uint idx, ivec2 cell, ivec2 size,
             grazingTerm += estimate*lobe.y;
         }
         float weight = visible > 0.0 ? part.weightSum : 0.0;
+        // The fresh estimate uses the mixed target. Convert the winning
+        // weight back to diffuse density before temporal/spatial reuse so
+        // a highlight cannot amplify the view-independent bounce source.
+        if (stableDi && weight > 0.0) {
+            weight *= diffuseTarget / part.selectedTarget;
+            part.selectedTarget = diffuseTarget;
+        }
         stream(r,part.light,part.selectedTarget,weight,part.count,seed);
         if (r.light == part.light) vis = visible;
         exact = exact && positive <= 1u;
         first = end;
     }
-    if (enhancedDi && grid.work.y != 0u) storeGloss(idx,id,view,normalTerm,grazingTerm,exact);
+    if (stabilize) {
+        receivers[grid.work.z+idx] = uvec4(packSignal(limitEnergy(normalTerm)),packSignal(limitEnergy(grazingTerm)),
+            packHalf2x16(vec2(1.0,receiverRoughness)),packSnorm4x8(vec4(view,0.0)));
+    } else if (enhancedDi && grid.work.y != 0u) storeGloss(idx,id,view,normalTerm,grazingTerm,exact);
     // Preserve unclipped energy until combining the estimates. Limit only
     // exceptional weights to a few times the HDR bound before FP16 storage.
     float peak = max(fresh.r,max(fresh.g,fresh.b));
@@ -366,9 +481,14 @@ void shade(History h, uint base, uint idx, ivec2 cell, ivec2 size, ReceiverRows 
     uvec4 self = h.data[base+plane+idx];
     uvec4 sampleData = h.data[6u*plane+idx];
     vec4 fresh = readIrradiance(sampleData.xy);
+    bool stabilize = stableDi && grid.work.y != 0u;
+    uvec4 current = uvec4(0);
+    if (stabilize) current = receivers[grid.work.z+idx];
+    SpecularEstimate gloss = SpecularEstimate(vec3(0),vec3(0),0.0,unpackHalf2x16(current.z).y);
     // All non-zero terms have been integrated with current visibility.
     // Skip the spatial loop, ray and history lag in sparse light sets.
     if (adaptiveDi && fresh.a < 0.0) {
+        if (stabilize) receivers[grid.work.y+idx] = current;
         vec3 value = limitEnergy(fresh.rgb);
         h.data[base+2u*plane+idx] = uvec4(packIrradiance(value,1.0),0u,packSignal(value));
         receivers[idx] = uvec4(packIrradiance(value,1),self.w,surface.w);
@@ -417,15 +537,21 @@ void shade(History h, uint base, uint idx, ivec2 cell, ivec2 size, ReceiverRows 
             float w = .64 * exp2(-2.0*dot(delta,delta)/(tolerance*tolerance));
             w *= 1.0 - smoothstep(.005,.05,abs(dot(n,delta)));
             if (adaptiveDi) w *= 1.0 + .5*grid.feedback.y;
+            if (stabilize) {
+                vec3 normal = normalize(unpackSnorm4x8(neighbor.w).xyz);
+                addGlossSample(gloss,ref,w,dot(normal,n));
+            }
             reference += w*readIrradiance(h.data[6u*plane+ref].xy).rgb;
             mass += w;
         }
     }
+    if (stabilize) finishGloss(idx,gloss,current,info.y);
     reference /= mass;
     float visibility = info.x;
     vec3 light = reference;
     vec2 unused;
-    if (reuse) light = resolveLight(r,origin,n,sampleData.z,info.x,visibility,vec3(0),false,unused);
+    float unusedTarget;
+    if (reuse) light = resolveLight(r,origin,n,sampleData.z,info.x,visibility,vec3(0),false,unused,unusedTarget);
     uint address = base+2u*plane+idx;
     uvec4 history = h.data[address];
     vec4 old = readIrradiance(history.xy);
