@@ -12,6 +12,12 @@ layout(buffer_reference, std430, buffer_reference_align=4) readonly buffer MaskU
 layout(buffer_reference, std430, buffer_reference_align=4) readonly buffer MaskAlpha { uint packed[]; };
 
 bool hasCutouts(uvec2 table) { return any(notEqual(table, uvec2(0))); }
+// GpuLight.params.w == 3 identifies a point with LocalShadowExclusion.
+// Replace the ordinary caster mask, never OR it back in: a linked actor
+// keeps its normal caster bits for all other lights and visibility rays.
+uint localCasterMask(float shadowMode, uvec2 table, uint ordinary) {
+    return shadowMode == 3.0 ? (hasCutouts(table) ? 0xc0u : 0x40u) : ordinary;
+}
 uint cutoutFlags(uvec2 table) { return hasCutouts(table) ? 0u : gl_RayFlagsOpaqueEXT; }
 
 vec2 maskCoord(MaskUv stream, uint vertex) {

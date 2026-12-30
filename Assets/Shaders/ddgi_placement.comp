@@ -134,7 +134,7 @@ void main() {
     float spacing = min(stepSize.x, min(stepSize.y, stepSize.z));
     float clearance = spacing * grid.feedback.y;
     bool blocked = false;
-    bool survey = largeScene() && fineProbe(id);
+    bool survey = surveyedLayer(fineProbe(id));
     uvec2 planes = uvec2(0);
     if (relocate || classify) {
         if (lane < 26u) distances[lane] = signedDistance(anchor, directionFor(lane), stepSize);

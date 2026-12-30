@@ -47,6 +47,59 @@ class CourtCamera {
     float displayedFov=fov;
     float releaseTime=0, releaseDuration=0, headroom=0;
 
+    // Free look is local to this lens. Neither a grip close-up nor a serve
+    // edits the direction to resume after the mouse returns to the camera.
+    glm::vec2 freeLook{0,-9}, gaze{};
+    glm::vec3 headOffset{};
+    bool atEyes=false;
+
+    glm::mat4 eyeView(const Match& m,const FocusFrame* frame,float dt,float aspect,bool snap) {
+        const auto& h=m.hud;
+        const auto base=m.players[0].pos;
+        // Only damp motion relative to the feet. A world-space filter would
+        // put the lens inside the skull during a fast forward lunge. The
+        // displayed head already includes crouch, jump and sub-tick IK.
+        const auto head=frame && frame->head.y>frame->chest.y
+            ? frame->head+glm::vec3(0,.085f,0)
+            : base+glm::vec3(0,1.47f+.20f*h.stanceBlend+h.jump.height()-.08f*h.jump.load(),-.12f);
+        const auto offset=head-base;
+        headOffset=glm::mix(headOffset,offset,snap || !atEyes?1.f:1-std::exp(-18.f*dt));
+        const auto lag=headOffset-offset;
+        headOffset=offset+lag*(.035f/std::max(.035f,glm::length(lag)));
+        const auto pivot=base+headOffset;
+
+        auto goal=freeLook;
+        if (h.ownServe()) {
+            goal={glm::degrees(std::atan2(-base.x,base.z+1.f)),-12.f};
+        } else if (focusing) {
+            // Frame the extended hand without inheriting head roll or
+            // chasing the racket through the high-speed part of the stroke.
+            if (atEyes && (h.swinging || frame->impact)) goal=gaze;
+            else {
+                const auto grip=glm::mix(frame->hand,frame->face,.55f)-pivot;
+                goal.x=std::clamp(glm::degrees(std::atan2(grip.x,std::max(.25f,-grip.z))),-47.f,47.f);
+                goal.y=std::clamp(glm::degrees(std::atan2(grip.y,std::max(.4f,std::hypot(grip.x,grip.z)))),-32.f,36.f);
+            }
+        }
+        if (!atEyes) gaze=goal;
+        else if (dt>0) {
+            auto delta=goal-gaze;
+            delta.x=std::remainder(delta.x,360.f);
+            const float speed=h.ownServe() || focusing ? 12.f : 38.f;
+            gaze+=delta*std::min(1-std::exp(-speed*dt),620.f*dt/std::max(.001f,glm::length(delta)));
+            gaze.x=std::remainder(gaze.x,360.f);
+        }
+        atEyes=true;
+        const auto angles=glm::radians(gaze);
+        const glm::vec3 front(std::sin(angles.x)*std::cos(angles.y),std::sin(angles.y),
+                             -std::cos(angles.x)*std::cos(angles.y));
+        // Keep the entire head behind the 5 cm near plane, even when looking
+        // backwards. Leave the local body, hands, racket and shadows intact.
+        const auto eye=pivot+front*std::max(.14f,.125f+glm::dot(head-pivot,front));
+        displayedFov=std::clamp(86.f+20.f*(1.7f-aspect),84.f,100.f);
+        return glm::inverse(glm::lookAt(eye,eye+front,glm::vec3(0,1,0)));
+    }
+
     static float ease(float t) { return t*t*t*(10.f+t*(6.f*t-15.f)); }
 
     void closeUp(const FocusFrame& frame,Guard guard,float dt,float aspect,bool snap) {
@@ -159,6 +212,12 @@ public:
     bool inCloseUp() const { return focusBlend>0 || releaseTime<releaseDuration; }
     bool focused() const { return focusing; }
 
+    void mouseLook(const HudView& h,glm::vec2 delta) {
+        if (!h.firstPerson || h.ownServe() || h.focused || h.paused || h.needsFocus) return;
+        freeLook.x=std::remainder(freeLook.x+.15f*delta.x,360.f);
+        freeLook.y=std::clamp(freeLook.y-.15f*delta.y,-72.f,78.f);
+    }
+
     glm::mat4 update(const Match& m,float dt,float aspect,const FocusFrame* focus=nullptr) {
         const auto& h=m.hud;
         const auto player=m.players[0].pos;
@@ -215,9 +274,13 @@ public:
         const float shoulderFov=lens.track(hold?lens.value:profile(55.f,44.f,fov),13.f,dt,snap);
         const float slope=std::tan(glm::radians(.5f*shoulderFov))/std::tan(glm::radians(.5f*fov));
         const float readyDistance=profile(1.48f,3.80f,2.40f);
-        const float readyHeight=profile(1.83f,2.18f,2.12f);
-        const float readySide=profile(.64f,.92f,.86f);
-        const float centre=std::atan2(-.75f*base.x-.62f,base.z+4.7f);
+        // Open the diagonal service box above the racket shoulder. Frame
+        // the court, not the moving marker, so fine adjustments stay steady.
+        const bool serving=h.ownServe();
+        const float readyHeight=serving ? glm::mix(2.14f,2.54f,stance) : profile(1.83f,2.18f,2.12f);
+        const float readySide=serving ? glm::mix(.78f,1.28f,stance) : profile(.64f,.92f,.86f);
+        const float centre=serving ? std::atan2(-base.x,base.z)-.055f :
+                                   std::atan2(-.75f*base.x-.62f,base.z+4.7f);
         const float bearing=std::atan2(aim.x-base.x,std::max(3.5f,base.z-aim.z+2.5f));
         const float pan=rally?std::clamp((bearing-centre)*(.56f-.20f*shortBall),-.21f,.21f):0.f;
         // The camera starts over the right shoulder. Turn slightly across
@@ -322,7 +385,7 @@ public:
 
         // A soft centre keeps low drives steady. The top and bottom margins
         // start a stronger tilt only when the shuttle approaches a frame edge.
-        const float rest=glm::radians(profile(-9.f,-13.5f,-11.5f)-3.f*net);
+        const float rest=glm::radians(serving ? -14.f : profile(-9.f,-13.5f,-11.5f)-3.f*net);
         float target=rest;
         if (rally) {
             const float angle=std::atan2(aim.y-eye.y,std::max(1.2f,depth(aim)+distance));
@@ -401,6 +464,9 @@ public:
             // Save the actual displayed pose, including a partial Q push.
             if (stroke) lastStroke={origin,look,displayedFov};
         }
+        if (h.firstPerson) return eyeView(m,focus,dt,aspect,snap);
+        atEyes=false;
+        freeLook={0,-9};
         return glm::inverse(glm::lookAt(origin,look,glm::vec3(0,1,0)));
     }
 };

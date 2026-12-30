@@ -1,5 +1,6 @@
 #pragma once
 #include "../Renderer/RenderUtilities/light.hpp"
+#include "LocalShadowExclusion.hpp"
 #include <array>
 #include <vector>
 #include <string>
@@ -12,6 +13,7 @@ struct SceneLightCandidate {
     glm::mat4 world;
     LightComponent light;
     bool visible = true;
+    LocalShadowExclusion exclusion{};
 };
 struct SceneLightingData {
     std::vector<GpuLight> lights;
@@ -21,6 +23,7 @@ struct SceneLightingData {
     bool primaryShadowEnabled = true;
     // Ray visibility follows the authored switch, including lights without a raster shadow slot.
     uint32_t localShadowMask{};
+    LocalShadowExclusion exclusion{};
 
     uint32_t LightMask(uint64_t entityId) const {
         const auto found = std::find(lightEntityIds.begin(), lightEntityIds.end(), entityId);
@@ -66,6 +69,13 @@ inline SceneLightingData BuildSceneLighting(std::vector<SceneLightCandidate> can
         }
         if (selected.light.type != LightType::Directional && selected.light.castsShadows)
             result.localShadowMask |= 1u << result.lights.size();
+        // A different group must fall back to normal shadows, never skip
+        // an unrelated actor. Stable ID ordering also fixes the first owner.
+        if (selected.light.type == LightType::Point && selected.light.castsShadows && selected.exclusion.owner &&
+            (!result.exclusion.owner || result.exclusion == selected.exclusion)) {
+            result.exclusion = selected.exclusion;
+            gpu.params.w = kLinkedPointShadow;
+        }
         result.lightEntityIds[result.lights.size()] = selected.id;
         result.lights.push_back(gpu);
     }

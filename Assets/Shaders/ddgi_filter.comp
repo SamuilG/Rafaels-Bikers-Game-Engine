@@ -5,12 +5,13 @@
 
 layout(local_size_x = 64) in;
 // Ray data has been consumed by integration. Reuse its first few bytes to
-// return one drift estimate per scheduled probe without an extra dispatch.
-layout(std430, set = 0, binding = 2) writeonly buffer DriftData { float drift[]; };
+// return one word per scheduled probe without an extra dispatch. Standalone
+// DDGI keeps float32 drift. The RTGI cache also returns mean incident light.
+layout(std430, set = 0, binding = 2) writeonly buffer DriftData { uint drift[]; };
 layout(std430, set = 0, binding = 3) buffer ProbeData { ProbeTexel probes[]; };
 shared uint neighbor[6];
 shared float confidence[6];
-shared vec2 variation[64];
+shared vec3 variation[64];
 
 vec2 difference(vec3 previous, vec3 current) {
     // Measure change in the same square-root space as the trilinear gather.
@@ -19,21 +20,27 @@ vec2 difference(vec3 previous, vec3 current) {
     vec3 b = sqrt(current + 0.001);
     return vec2(dot(abs(a - b), vec3(1)), dot(max(a, b), vec3(1)));
 }
-void measureDrift(uint lane, vec2 delta) {
-    variation[lane] = delta;
+void measureDrift(uint lane, vec2 delta, vec3 light) {
+    float luminance = rtgiCache() ? dot(light, vec3(0.2126, 0.7152, 0.0722)) : 0.0;
+    variation[lane] = vec3(delta, luminance);
     barrier();
     for (uint stepSize = 32u; stepSize > 0u; stepSize >>= 1u) {
         if (lane < stepSize) variation[lane] += variation[lane + stepSize];
         barrier();
     }
-    if (lane == 0u) drift[gl_WorkGroupID.x] = variation[0].x / variation[0].y;
+    if (lane == 0u) {
+        float change = variation[0].x / variation[0].y;
+        drift[gl_WorkGroupID.x] = rtgiCache()
+            ? packHalf2x16(vec2(change, clamp(variation[0].z / 64.0, 0.0, 65504.0)))
+            : floatBitsToUint(change);
+    }
 }
 
 // A wall between two cells must not turn the spatial filter into a light source.
 // Both endpoints must have observed the intervening free space.
 float freeSpace(uint id, vec3 dir, float distance) {
-    if (largeScene() && fineProbe(id) &&
-        any(lessThan(planeMargins(id, dir * distance, levelSpacing(true)), vec3(0)))) return 0.0;
+    if (surveyedLayer(fineProbe(id)) &&
+        any(lessThan(planeMargins(id, dir * distance, probeSpacing(id)), vec3(0)))) return 0.0;
     uvec2 q = uvec2(clamp((octEncode(dir) + 1.0) * 4.0, vec2(0), vec2(7)));
     vec2 m = probes[64u * id + 8u * q.y + q.x].moments;
     float sigma = sqrt(max(0.0, m.y - m.x * m.x));
@@ -44,7 +51,7 @@ void main() {
     uint id = updatedProbe(gl_WorkGroupID.x);
     uint lane = gl_LocalInvocationIndex;
     if (probeState(id) <= 0.0) {
-        if (grid.ring.w != 0 && lane == 0u) drift[gl_WorkGroupID.x] = -1.0;
+        if (grid.ring.w != 0 && lane == 0u) drift[gl_WorkGroupID.x] = floatBitsToUint(-1.0);
         return;
     }
     if (lane < 6u) {
@@ -86,6 +93,7 @@ void main() {
         }
         words[skyFiltered(address)] = packIrradiance(sky.rgb, sky.w);
     }
-    if (grid.ring.w != 0) measureDrift(lane, delta);
+    if (grid.ring.w != 0)
+        measureDrift(lane, delta, filtered + sky.rgb * (grid.environment.x * grid.environment.y * grid.sky.y));
     probes[address].filtered = packIrradiance(filtered, abs(value.a));
 }

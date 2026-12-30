@@ -22,7 +22,7 @@ struct LayerMapping {
 
 class LocalQueue {
     static constexpr std::uint8_t placement = 1, lighting = 2, selected = 4, recent = 8;
-    static constexpr std::uint8_t skin = 16, skinSurface = 32, rigid = 64;
+    static constexpr std::uint8_t skin = 16, skinSurface = 32, rigid = 64, light = 128;
     struct Pending { std::uint32_t id, age; };
     std::vector<std::uint8_t> flags;
     std::vector<Pending> pending;
@@ -39,6 +39,7 @@ public:
     static constexpr std::uint32_t kSkin = 1u << 26;
     static constexpr std::uint32_t kSkinSurface = 1u << 27;
     static constexpr std::uint32_t kRigid = 1u << 28;
+    static constexpr std::uint32_t kLight = 1u << 29;
 
     void Reset(std::uint32_t count, bool tagsOnly = false) {
         cyclic = tagsOnly;
@@ -61,7 +62,7 @@ public:
     }
 
     bool Mark(const LayerMapping& grid, const RenderBounds& box, float radius, std::uint32_t& remaining,
-              bool animated = false, bool primary = false) {
+              bool animated = false, bool primary = false, bool lightOnly = false) {
         const auto c = box.center, e = box.halfExtent;
         const auto a = grid.axis, b = glm::abs(a);
         const glm::vec3 center(a.x*c.x + a.y*c.z, c.y, a.x*c.z - a.y*c.x);
@@ -107,6 +108,7 @@ public:
         };
         // A pose must never relocate or classify a probe. Preserve any
         // independently queued rigid check when both affect the same cell.
+        if (lightOnly) return mark(glm::vec3(radius), lighting | light);
         if (animated) return mark(glm::vec3(radius), lighting | skin | (primary ? skinSurface : 0));
         return mark(reach + 0.45f, placement) && mark(glm::vec3(radius), lighting | rigid);
     }
@@ -129,8 +131,10 @@ public:
     template<class Order, class Write>
     std::uint32_t Schedule(std::span<std::uint8_t> samples, std::uint32_t& valid, std::uint32_t& cursor,
                            std::uint32_t budget, float fraction, std::uint32_t base,
-                           Order order, Write write, DdgiStatus& status, bool fixedDirections = false) {
+                           Order order, Write write, DdgiStatus& status, bool fixedDirections = false,
+                           std::span<const std::uint32_t> preferred = {}) {
         const auto n = static_cast<std::uint32_t>(samples.size());
+        if (valid < n) preferred = {}; // A final cold slot could also be in the preferred set.
         std::uint32_t written = 0, advanced = 0;
         auto take = [&](std::uint32_t id, bool priority) {
             auto& phase = samples[id];
@@ -142,6 +146,7 @@ public:
             if (flags[id] & skin) { entry |= kSkin; ++status.skinnedUpdated; }
             if (flags[id] & skinSurface) entry |= kSkinSurface;
             if (flags[id] & rigid) entry |= kRigid;
+            if (flags[id] & light) entry |= kLight;
             if (priority) { entry |= kPriority; ++status.prioritized; }
             flags[id] = priority ? selected : 0;
             write(written++, entry);
@@ -170,7 +175,17 @@ public:
                 ++used;
             }
         }
+        // Warm cache cells get a small, bounded share after object/lighting
+        // changes. Never consume the final cyclic slot or reissue a dirty cell.
+        if (!preferred.empty()) {
+            const auto ceiling = std::min(budget - 1u, written + budget / 6u);
+            for (auto id : preferred) {
+                if (written >= ceiling) break;
+                if (!(flags[id] & (lighting | recent | selected))) take(id, true);
+            }
+        }
         while (written < budget) regular();
+        for (auto id : preferred) flags[id] &= ~selected;
         for (auto id : lastUpdates) flags[id] &= ~recent;
         lastUpdates.clear();
         std::size_t kept = 0;

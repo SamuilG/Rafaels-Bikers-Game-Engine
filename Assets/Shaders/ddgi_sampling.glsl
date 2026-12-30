@@ -71,7 +71,7 @@ vec4 gatherLevel(vec3 world, vec3 n, vec3 towardEye, vec3 cells, bool detail, ou
     float initialized = 0.0;
     float ready = 0.0;
     float available = 0.0;
-    bool localSurvey = largeScene() && detail;
+    bool localSurvey = surveyedLayer(detail);
     for (uint i = 0u; i < 8u; ++i) {
         uvec3 corner = (uvec3(i) >> uvec3(0,1,2)) & 1u;
         uvec3 coord = uvec3(lo) + corner;
@@ -91,13 +91,18 @@ vec4 gatherLevel(vec3 world, vec3 n, vec3 towardEye, vec3 cells, bool detail, ou
         // Reject probes across the receiver plane before the moment test.
         // Wide variance at windows would otherwise admit exterior sunlight.
         float facing = dot(probe - world, n);
-        float side = smoothstep(-0.06, 0.08, facing / normalStep);
+        // A cache hit has a geometric normal. A probe just behind a thin
+        // partition must not survive normalization as the sole contributor.
+        float side = smoothstep(rtgiCache() ? 0.0 : -0.06, 0.08, facing / normalStep);
         float cosine = max(0.0, -dot(dir, n));
         float w = weight * side * (0.12 + cosine * cosine);
         if (w < 0.00001) continue;
         float joint = 0.0;
         if (localSurvey) {
-            w *= planeVisibility(planeMargins(id, delta, spacing), joint);
+            // Test the actual cache hit against the surveyed wall. On a
+            // sparse city grid the normal bias alone can span several walls.
+            vec3 endpoint = rtgiCache() ? world - probe : delta;
+            w *= planeVisibility(planeMargins(id, endpoint, spacing), joint);
             if (w < 1e-6) continue;
         }
         available += w;

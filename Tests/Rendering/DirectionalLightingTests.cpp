@@ -155,6 +155,32 @@ static void TestSkyCaptureThresholds() {
     std::puts("PASS sky capture thresholds for daylight, twilight, clouds, camera altitude and scattering");
 }
 
+static void TestLinkedPointShadow() {
+    const LocalShadowExclusion bike{42, 5};
+    const glm::mat4 pose(1);
+    LightComponent fill, spot;
+    fill.specularMultiplier = 0.f;
+    spot.type = LightType::Spot;
+    auto frame = BuildSceneLighting({{4, "Head", pose, spot}, {1, "Fill", pose, fill, true, bike},
+        {2, "Street", pose, fill}, {3, "Other", pose, fill, true, {43, 6}}});
+    Require(frame.exclusion == bike && frame.localShadowMask == 15 &&
+        frame.lights[0].params.w == kLinkedPointShadow && frame.lights[1].params.w == 0 &&
+        frame.lights[2].params.w == 0 && frame.lights[3].params.w == 2,
+        "only the linked point filters its owner, preserving other light slots");
+    Require(bike.CasterBits(5, 42, 0, UINT32_MAX) == 5 && bike.CasterBits(5, 9, 0, 5) == 5 &&
+        bike.CasterBits(10, 7, 42, UINT32_MAX) == 10 && bike.CasterBits(34, 7, 42, UINT32_MAX) == 34,
+        "owner, compound and rider retain conventional shadows only");
+    Require(bike.CasterBits(5, 9, 0, UINT32_MAX) == 0x45 &&
+        bike.CasterBits(17, 9, 0, 6) == 0x91 && bike.CasterBits(10, 7, 43, UINT32_MAX) == 0x4a &&
+        bike.CasterBits(1, 9, 0, UINT32_MAX) == 1 && LocalShadowExclusion{}.CasterBits(5, 9, 0, 5) == 5,
+        "walls, cutouts, other riders and non-casters keep their visibility policy");
+    fill.castsShadows = false;
+    frame = BuildSceneLighting({{1, "Fill", pose, fill, true, bike}});
+    Require(!frame.exclusion.owner && !frame.localShadowMask && frame.lights.front().params.w == 0,
+        "disabling point shadows removes the exclusion");
+    std::puts("PASS linked point shadows preserve external casters and ordinary masks");
+}
+
 static void TestAtmosphereSun() {
     LightComponent primary, fill, spot;
     primary.type = fill.type = LightType::Directional;
@@ -249,6 +275,7 @@ int main() {
     TestAtmosphereClock();
     TestCycleSpeed();
     TestSkyCaptureThresholds();
+    TestLinkedPointShadow();
     TestAtmosphereSun();
     TestDirectionalCasterVolume();
     LightComponent sun;

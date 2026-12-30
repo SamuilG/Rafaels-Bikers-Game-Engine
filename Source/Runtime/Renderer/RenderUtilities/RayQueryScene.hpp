@@ -3,6 +3,7 @@
 #include "RayQueryCutouts.hpp"
 #include "RayQueryGeometry.hpp"
 #include "../../Scene/RenderBatch.hpp"
+#include "../../Scene/LocalShadowExclusion.hpp"
 #include "../../UserState/RayQuerySettings.hpp"
 #include <glm/glm.hpp>
 #include <memory>
@@ -36,7 +37,7 @@ public:
         std::size_t frameCount, std::span<const RayQueryGeometry>, std::span<const RenderBatch>,
         std::span<const EngineMaterial>, VkExtent2D, RayQueryView, const glm::mat4& viewProjection, glm::vec3 eye, RayQueryStatistics&,
         bool forLighting, const RigidBatchChanges&, std::uint64_t geometryRevision, const Skins&,
-        bool alphaTest, std::span<const RayAlphaSource> alphaMaps);
+        bool alphaTest, std::span<const RayAlphaSource> alphaMaps, LocalShadowExclusion exclusion = {});
     struct Inputs {
         VkAccelerationStructureKHR world;
         VkBuffer meshes;

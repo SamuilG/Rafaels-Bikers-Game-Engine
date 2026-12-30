@@ -46,6 +46,7 @@ public:
     bool HistoryReset() const;
     // Counts the distributed walk only. Local priority visits do not advance it.
     float FixedSweepProgress() const;
+    std::uint32_t CacheRelightSweeps() const;
     // A read-only view of this slot's published atlas, grid and placement data.
     std::array<VkDescriptorBufferInfo, 3> ReflectionProbes() const;
     void RecordProbes(VkCommandBuffer, const glm::mat4& viewProjection, FrameGraph*);
@@ -71,6 +72,7 @@ public:
     bool Only() const;
     bool Enabled() const;
     std::uint32_t SampledDiffuseMask() const;
+    void CancelLocalVisibility(const labut2::Allocator&, bool emitterOnly);
     void Record(VkCommandBuffer, const glm::mat4& viewProjection, const ImageAndView& output, bool backdrop, FrameGraph*,
         bool source = false);
 private:

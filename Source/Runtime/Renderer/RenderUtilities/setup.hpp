@@ -98,7 +98,9 @@ namespace glsl {
         glm::vec4 sunDisk{}; // angular radius, disk, halo, lens flare
         glm::vec4 sunLens{}; // ghosts, streak, background gain, temporal resolve mode
         uint32_t sampledDiffuseMask{}; // Main Deferred view only. One bit per light.
-        uint32_t padding[3]{};
+        uint32_t localVisibilityMask{}; // Low 16 light slots, high 16 penumbra settings
+        float localVisibilityDistance{};
+        uint32_t localVisibilityQuality{}; // UNORM16 reuse + UNORM16 light radius
 	};
     static_assert(offsetof(SceneUniform, environment) == 1568 && offsetof(SceneUniform, directionalShadow) == 1600 &&
         offsetof(SceneUniform, checkpointWave) == 1632 && offsetof(SceneUniform, checkpointDust) == 1664 &&
@@ -106,7 +108,9 @@ namespace glsl {
         offsetof(SceneUniform, occlusionTargetAndRadius) == 2208 && offsetof(SceneUniform, atmosphere) == 2224 &&
         offsetof(SceneUniform, lightPos) == 1232 && offsetof(SceneUniform, lightColor) == 1248 &&
         offsetof(SceneUniform, sunDisk) == 2288 && offsetof(SceneUniform, sunLens) == 2304 &&
-        offsetof(SceneUniform, sampledDiffuseMask) == 2320 && sizeof(SceneUniform) == 2336);
+        offsetof(SceneUniform, sampledDiffuseMask) == 2320 && offsetof(SceneUniform, localVisibilityMask) == 2324 &&
+        offsetof(SceneUniform, localVisibilityDistance) == 2328 &&
+        offsetof(SceneUniform, localVisibilityQuality) == 2332 && sizeof(SceneUniform) == 2336);
 }
 
 namespace cfg
@@ -257,10 +261,10 @@ lut::DescriptorSetLayout create_restricted_view_snapshot_layout(lut::VulkanConte
 lut::Pipeline create_triangle_pipeline( lut::VulkanWindow const&, VkPipelineLayout, VkFormat = VK_FORMAT_B8G8R8A8_SRGB, VkSampleCountFlagBits = VK_SAMPLE_COUNT_1_BIT );
 lut::Pipeline create_instanced_triangle_pipeline(lut::VulkanWindow const&, VkPipelineLayout, VkFormat,
 	VkSampleCountFlagBits = VK_SAMPLE_COUNT_1_BIT);
-lut::Pipeline create_gbuffer_pipeline(lut::VulkanWindow const&, VkPipelineLayout);
-lut::Pipeline create_instanced_gbuffer_pipeline(lut::VulkanWindow const&, VkPipelineLayout);
-lut::Pipeline create_gbuffer_skinned_pipeline(lut::VulkanWindow const&, VkPipelineLayout);
-lut::Pipeline create_gbuffer_checkpoint_pipeline(lut::VulkanWindow const&, VkPipelineLayout);
+lut::Pipeline create_gbuffer_pipeline(lut::VulkanWindow const&, VkPipelineLayout, bool local = false);
+lut::Pipeline create_instanced_gbuffer_pipeline(lut::VulkanWindow const&, VkPipelineLayout, bool local = false);
+lut::Pipeline create_gbuffer_skinned_pipeline(lut::VulkanWindow const&, VkPipelineLayout, bool local = false);
+lut::Pipeline create_gbuffer_checkpoint_pipeline(lut::VulkanWindow const&, VkPipelineLayout, bool local = false);
 lut::Pipeline create_transparent_pipeline(lut::VulkanWindow const&, VkPipelineLayout);
 lut::Pipeline create_transparent_skinned_pipeline(lut::VulkanWindow const&, VkPipelineLayout);
 lut::Pipeline create_portal_surface_pipeline( lut::VulkanWindow const&, VkPipelineLayout, VkFormat = VK_FORMAT_B8G8R8A8_SRGB, VkSampleCountFlagBits = VK_SAMPLE_COUNT_1_BIT );

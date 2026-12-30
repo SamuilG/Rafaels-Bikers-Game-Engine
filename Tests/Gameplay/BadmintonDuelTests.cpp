@@ -90,6 +90,50 @@ void manualServeAndMovement() {
     assert(host.contacts==1 && host.points==1 && host.hud.winner==0);
 }
 
+void precisionServeRotation() {
+    Duel duel(duelFixture());
+    const Controls confirm{.swing=Swing{Guard::Right,Swing::Button::Precision}};
+    for (int point=0;point<5;++point) {
+        const int server=point<3?0:1;
+        const auto& serving=duel.view(server);
+        const auto& receiving=duel.view(1-server);
+        const auto& h=serving.hud;
+        const float sign=h.score[0]%2?-1.f:1.f;
+        assert(h.serveDial() && !h.serveLocked && !h.queued && h.servePreview==Verdict::In);
+        assert(h.serveAim.yaw*sign<0 && h.aim.x*sign<0 && h.aim.z<-1.98f);
+        assert(!receiving.hud.serveDial() && !receiving.hud.showAim);
+        Controls c[2];
+        c[1-server]=confirm;
+        c[1-server].aimDelta={400,-300};
+        c[1-server].powerSteps=9;
+        const auto predicted=h.aim;
+        advance(duel,c[0],c[1]);
+        assert(h.aim==predicted && !h.queued && !receiving.hud.queued);
+        // Give the guest service by landing on the wrong half of the court.
+        const bool fault=point==2;
+        c[server]=confirm;
+        if (fault) c[server].aimDelta.x=-h.serveAim.yaw/.12f;
+        advance(duel,c[0],c[1]);
+        assert(h.serveLocked && h.servePreview==(fault?Verdict::ServiceFault:Verdict::In));
+        const auto landing=h.aim;
+        const auto velocity=precisionVelocity(h.serveAim);
+        const auto hit=serving.shuttle.pos-glm::vec3(0,.21f,0);
+        for (int i=0;i<22;++i) {
+            assert(serving.contacts==point && h.phase==Phase::Serve);
+            advance(duel);
+        }
+        assert(serving.contacts==point+1 && !h.serveDial() && !h.serveLocked);
+        assert(glm::distance(serving.shuttle.pos,hit)<.00001f && serving.shuttle.vel==velocity);
+        assert(glm::distance(h.trajectory.back(),landing)<.0001f);
+        mirrored(landing,receiving.hud.trajectory.back());
+        for (int i=0;i<400 && h.phase==Phase::Rally;++i) advance(duel);
+        assert(h.phase==Phase::Point && h.winner==int(fault));
+        assert(h.verdict==(fault?Verdict::ServiceFault:Verdict::In));
+        for (int i=0;i<200 && h.phase==Phase::Point;++i) advance(duel);
+        assert(h.phase==Phase::Serve && !h.serveLocked && !h.queued && h.verdict==Verdict::None);
+    }
+}
+
 void guestMouseReturn() {
     Duel duel(duelFixture());
     // Both receivers rely on automatic positioning while waiting for the cue.
@@ -153,6 +197,7 @@ void rallyAndFinish() {
 int main() {
     liveShuttleSpeed();
     manualServeAndMovement();
+    precisionServeRotation();
     guestMouseReturn();
     rallyAndFinish();
     std::puts("Badminton duel tests passed.");

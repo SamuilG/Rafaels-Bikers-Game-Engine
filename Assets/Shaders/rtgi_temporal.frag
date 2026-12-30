@@ -17,7 +17,8 @@ layout(location=2) out vec4 moments;  // E[L], E[L^2], history age, work + chara
 // A single frame of binary visibility cannot bound a converged estimate.
 float reproject(ivec2 pixel, vec4 motion, out vec4 light, out vec4 stats) {
     light = stats = vec4(0);
-    if ((ssgi.flags & ssgiHistoryValid) == 0u || !(motion.w >= 0.5 && motion.z > 0.0)) return 0.0;
+    if ((ssgi.flags & ssgiHistoryValid) == 0u || ssgi.viewAxes[1].w <= 0.0 ||
+        !(motion.w >= 0.5 && motion.z > 0.0)) return 0.0;
     vec2 size = vec2(ssgiSize());
     vec2 p = vec2(pixel) + motion.xy * size;
     if (!all(greaterThanEqual(p, vec2(-0.5))) || !all(lessThan(p, size - 0.5))) return 0.0;
@@ -38,10 +39,17 @@ float reproject(ivec2 pixel, vec4 motion, out vec4 light, out vec4 stats) {
         light += w * texelFetch(oldLight, tap, 0);
         support += w;
     }
+    // At speed a small surviving corner is weak evidence for the whole
+    // footprint. Keep jitter and adaptive reuse below the transition.
+    float moving = smoothstep(4.0, 144.0, motionPixelsSquared(motion)) * ssgi.viewAxes[1].x;
+    if (support <= 0.04 * moving) {
+        light = stats = vec4(0);
+        return 0.0;
+    }
     float inv = 1.0 / max(support, 1e-5);
     stats *= inv;
     light *= inv;
-    return smoothstep(0.0, 0.35, support);
+    return smoothstep(0.04 * moving, 0.35 + 0.06 * moving, support);
 }
 
 void accumulate() {
@@ -100,12 +108,14 @@ void accumulate() {
     float age = min(stats.z, 48.0);
     float base = ssgi.viewAxes[1].w;
     float speed2 = confidence > 0.0 ? motionPixelsSquared(motion) : 0.0;
-    float stationary = (1.0 - smoothstep(3.0, 196.0, speed2)) * ssgi.viewAxes[1].x;
+    // Geometry and support already guard the silhouette. Keep the extra
+    // samples for well-matched motion until reprojection becomes too long.
+    float stationary = (1.0 - smoothstep(64.0, 4096.0, speed2)) * ssgi.viewAxes[1].x;
     // A small extension on stable receivers. Zero history remains zero
     // and the first frames use a running mean instead of a long tail.
     float extension = min(0.036, min(0.2 * base, 0.6 * (1.0 - base)));
     float weight = min(min(0.98, base + extension * stationary), age / (age + 1.0));
-    weight = min(weight, 1.0 - 0.07 * smoothstep(4.0, 625.0, speed2));
+    weight = min(weight, 1.0 - 0.07 * smoothstep(144.0, 4096.0, speed2));
     float heat = max(character / total, stats.w * 0.75);
     // A stationary wall's motion vector cannot describe the moving rider
     // in front of a lamp. Shorten history locally, including after departure.
@@ -113,6 +123,14 @@ void accumulate() {
     // A coherent lighting step on a low-variance surface should respond
     // faster. Keep the Monte Carlo tail on sparsely lit receivers.
     float l = rtgiLuma(current.rgb);
+    // A discontinuous lamp change forces fresh samples everywhere. Only
+    // restart the two colour filters where that change is visible. An old
+    // bright history on a now black surface can otherwise last for seconds.
+    if ((ssgi.flags & (1u << 25u)) != 0u &&
+        length(current.rgb - old.rgb) > max(.0001, .5 * length(old.rgb))) {
+        age = 0.0;
+        weight = 0.0;
+    }
     float sigma = sqrt(rtgiVariance(stats.xy) + max(0.0, m2 - l*l));
     float change = abs(l - stats.x) / (0.01 + sigma);
     float stepResponse = smoothstep(1.5, 4.0, change) * smoothstep(2.0, 5.0, total) * ssgi.viewAxes[1].x;
@@ -122,9 +140,13 @@ void accumulate() {
     m2 *= scale * scale;
     resolved = mix(current, old, weight);
     moments.xy = vec2(rtgiLuma(resolved.rgb), mix(m2, stats.y, weight));
-    moments.z = min(48.0, 1.0 + confidence * age * (1.0 - stepResponse));
+    // A partial footprint should not immediately qualify for adaptive
+    // skipping. Full support keeps the original sample count at any base.
+    float retainedAge = min(confidence * age, confidence / max(0.001, 1.0 - confidence));
+    moments.z = min(48.0, 1.0 + retainedAge * (1.0 - stepResponse));
     // Preserve work flags separately from the continuous history data.
     moments.w = (center.a < 0.0 ? 0.0 : center.a >= 4.0 ? 6.0 : 2.0) + heat;
+    if (center.a >= 8.0) moments.w = 8.0 * floor(center.a / 8.0) + heat;
     if (center.a >= 0.0 && mod(center.a, 4.0) >= 2.0) moments.w = -moments.w;
 }
 

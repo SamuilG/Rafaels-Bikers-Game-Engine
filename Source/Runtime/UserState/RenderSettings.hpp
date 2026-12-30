@@ -106,7 +106,7 @@ enum class SsgiSkyMode : uint32_t { LegacyIbl, Ssgi };
 
 enum class GiLightingMode : uint32_t { Legacy, Unified };
 enum class GiQuality : uint32_t { Low, Balanced, High };
-enum class RtgiTechnique : uint32_t { Classic, VarianceGuided };
+enum class RtgiTechnique : uint32_t { Classic, VarianceGuided, RestirGi };
 enum class RtgiDebug : uint32_t { Off, Sun, LocalLights, Emission, Variance, History, Sampling, Characters };
 
 // Trace one diffuse segment, optionally continuing at the hit via probes.
@@ -144,7 +144,8 @@ struct RtgiSettings {
     RtgiDebug debug = RtgiDebug::Off; // Viewport only, never serialized.
     static constexpr int kMaxCandidates = 8;
     static constexpr float kMinNoise = .01f, kMaxNoise = .5f;
-    bool Guided() const { return technique == RtgiTechnique::VarianceGuided; }
+    bool Restir() const { return technique == RtgiTechnique::RestirGi; }
+    bool Guided() const { return technique == RtgiTechnique::VarianceGuided || Restir(); }
     bool UsesSkins() const { return Guided() && skinnedOcclusion; }
     bool Inspecting() const { return Guided() && debug != RtgiDebug::Off; }
     bool UnitlessView() const { return Guided() && debug >= RtgiDebug::Variance; }
@@ -160,6 +161,7 @@ struct RtgiStatus {
     bool emitterFallback{};
     DdgiStatus cache; // Separate from the standalone DDGI compositing path.
     std::string message;
+    uint64_t reservoirBytes{}; // Both GI reservoir planes, excluding direct lighting.
 };
 
 struct GiLightingSettings {
@@ -312,6 +314,17 @@ struct RenderSettings {
     float emitterSpecularResponse = 0.8f;
     float emitterIntensity = 1.f;
     bool emitterOnly = false; // Transient viewport diagnostic.
+    // Active only for the independent Stable highlights sampler.
+    static constexpr int kDefaultLocalVisibilityMode = 3;
+    bool localSpecularVisibility = true;
+    float localVisibilityDistance = 32.f;
+    int localVisibilityBudget = 2;
+    int localVisibilityMode = kDefaultLocalVisibilityMode; // 0: per pixel, 1: adaptive, 2: finite light disk, 3: adaptive penumbra
+    float localVisibilityReuse = .85f;
+    float localLightRadius = .08f; // metres, applies to selected local shadow casters
+    float localPenumbraAngle = .6f; // angular radius in degrees below which a pair can screen the disk
+    bool localPenumbraRefine = true; // refine mixed coverage from four to eight taps
+    bool localVisibilityOnly = false; // Transient viewport diagnostic.
     RtgiSettings rtgi;
     GiLightingSettings giLighting;
     VolumetricLightingSettings volumetricLighting;

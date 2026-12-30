@@ -2,6 +2,16 @@
 #define STEER_PBR_LIGHTING_GLSL
 #include "shadow_sampling.glsl"
 #include "pbr_specular_ibl.glsl"
+#ifdef PBR_LAYER_VISIBILITY
+#include "packed_radiance.glsl"
+#endif
+#if defined(PBR_LAYER_VISIBILITY) || defined(PBR_LOCAL_VISIBILITY)
+// Fade into the original shadow for negligible HDR highlights. In these
+// pixels ReSTIR still traces its own diffuse visibility when required.
+float visibilityWeight(vec3 radiance) {
+    return smoothstep(0.0018, 0.004, max(radiance.r,max(radiance.g,radiance.b)));
+}
+#endif
 #ifdef PBR_GI_SOURCE
 vec3 giSource = vec3(0.0);
 #endif
@@ -23,6 +33,7 @@ vec3 evaluatePbr(vec3 baseColor, float metalness, float roughness, float ao, vec
         GpuLight light = uScene.lights[i];
         vec3 L_dir;
         float attenuation = 1.0;
+        float spotShadow = 1.0;
 
         if (light.position.w == 0.0)
         {
@@ -49,7 +60,6 @@ vec3 evaluatePbr(vec3 baseColor, float metalness, float roughness, float ao, vec
             float epsilon = light.params.x - light.params.y;
             float spotAtten = clamp((theta - light.params.y) / max(epsilon, 0.00001), 0.0, 1.0);
 
-            float spotShadow = 1.0;
             vec4 lightSpacePos = uScene.lightVP[3] * vec4(v2fPos, 1.0);
             vec3 projCoords = lightSpacePos.xyz / lightSpacePos.w;
             projCoords.xy = projCoords.xy * 0.5 + 0.5;
@@ -63,7 +73,7 @@ vec3 evaluatePbr(vec3 baseColor, float metalness, float roughness, float ao, vec
                 spotShadow = texture(uShadowMap, vec4(projCoords.xy, 3.0, projCoords.z - s_bias));
             }
 
-            attenuation = distAtten * spotAtten * spotShadow;
+            attenuation = distAtten * spotAtten;
         }
 
         vec3 L = normalize(L_dir);
@@ -83,7 +93,13 @@ vec3 evaluatePbr(vec3 baseColor, float metalness, float roughness, float ao, vec
 #endif
         if (i == 0u && light.position.w == 0.0 && uScene.atmosphere.sun.w > 0.0)
             currentShadow *= cloudSunVisibility(uScene.atmosphere, v2fPos);
+#if defined(PBR_LAYER_VISIBILITY) || defined(PBR_LOCAL_VISIBILITY)
+        vec3 incident = light.color.rgb * light.color.a * attenuation * currentShadow;
+        vec3 Li = incident * spotShadow;
+#else
+        attenuation *= spotShadow;
         vec3 Li = light.color.rgb * light.color.a * attenuation * currentShadow;
+#endif
 
         // --- 物理 BRDF ---
 
@@ -92,7 +108,7 @@ vec3 evaluatePbr(vec3 baseColor, float metalness, float roughness, float ao, vec
 
         vec3 kD = (vec3(1.0) - kS) * (1.0 - metalness);
         // Only the main Deferred receiver transfers its diffuse lobe to DI.
-        // Keep GGX at pixel rate, including the original spotlight shadow.
+        // Keep GGX at pixel rate, including its per-light visibility.
         bool sampledDiffuse = false;
 #if defined(PBR_DEFERRED_LIGHTING) || defined(PBR_GBUFFER)
         sampledDiffuse = (uScene.sampledDiffuseMask & (1u << i)) != 0u;
@@ -110,6 +126,22 @@ vec3 evaluatePbr(vec3 baseColor, float metalness, float roughness, float ao, vec
         if (uMaterial.fibers.w > 0.5) {
             totalLo += directLayers(N, V, L, H, Li, fresnel, energyCompensation,
                 disneyDiffuse, metalness, alphaBRDF, light.params.z, sampledDiffuse);
+#ifdef PBR_LAYER_VISIBILITY
+            // Evaluate the full material only here. Send just the selected
+            // unshadowed share forward, in the same slot order as the DI mask.
+            vec3 gloss = localLayerResponse * incident;
+            float share = 0.0;
+            if ((uScene.localVisibilityMask & (1u << i)) != 0u) {
+                float radius = uScene.localVisibilityDistance;
+                float fade = 1.0 - smoothstep(0.85*radius,radius,length(uScene.cameraPos.xyz-v2fPos));
+                share = fade * visibilityWeight(gloss);
+                if (share > 0.0) {
+                    int lane = bitCount(uScene.localVisibilityMask & ((1u << i)-1u));
+                    oLayerGloss[lane] = packSignal(max(gloss * share,vec3(0.0)));
+                }
+            }
+            totalLo += gloss * ((1.0 - share) * spotShadow);
+#endif
             continue;
         }
 #endif
@@ -122,10 +154,14 @@ vec3 evaluatePbr(vec3 baseColor, float metalness, float roughness, float ao, vec
         float specMultiplier = light.params.z;
         Lspecular *= specMultiplier; // 瞬间抹除或减弱特定光源的高光！
 
-        // =========================================================
-        // 【新增防闪烁 1】：防止微平面高光除以极小值导致数值爆炸
-        // =========================================================
-     //   Lspecular = min(Lspecular, vec3(20.0));
+#ifdef PBR_LOCAL_VISIBILITY
+        if ((pc.local.x & (1u << i)) != 0u && localFade > 0.0 && NdotL > 0.0) {
+            float share = localFade * visibilityWeight(Lspecular * incident * NdotL);
+            // Replace just the queried share of the shadow, never multiply two shadows.
+            if (share > 0.0)
+                Li = incident * mix(spotShadow, traceLocalLight(i, light.position.xyz), share);
+        }
+#endif
         totalLo += (kD * disneyDiffuse + Lspecular) * Li * NdotL;
 #ifdef PBR_GI_SOURCE
         // A Lambertian source is independent of the main camera's view direction.

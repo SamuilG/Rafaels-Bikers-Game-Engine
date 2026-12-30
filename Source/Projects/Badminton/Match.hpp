@@ -267,9 +267,8 @@ struct FocusRate {
 // The middle button sets the initial velocity itself. No target fitting,
 // net clearance correction or player turn should change these angles.
 inline glm::vec3 precisionVelocity(FocusAim aim) {
-    constexpr float maxSpeed=36.f; // m/s
     const float yaw=glm::radians(aim.yaw), pitch=glm::radians(aim.pitch);
-    const float speed=aim.power*maxSpeed;
+    const float speed=aim.power*aim.maxSpeed;
     const float horizontal=speed*std::cos(pitch);
     return {horizontal*std::sin(yaw),speed*std::sin(pitch),-horizontal*std::cos(yaw)};
 }
@@ -407,13 +406,14 @@ public:
     void restart() {
         const bool assist = hud.assisted;
         const auto speed=hud.focusSpeed;
-        const bool path=hud.showTrajectory, zones=hud.showZones, shoulder=hud.shoulderView;
+        const bool path=hud.showTrajectory, zones=hud.showZones, shoulder=hud.shoulderView, eyes=hud.firstPerson;
         *this = Match(rig,hud.gm);
         hud.assisted = assist;
         hud.focusSpeed=speed;
         hud.showTrajectory=path;
         hud.showZones=zones;
         hud.shoulderView=shoulder;
+        hud.firstPerson=eyes;
     }
 
     void resetPractice() {
@@ -602,12 +602,7 @@ private:
         if (hud.focused) {
             players[0].velocity={};
             players[0].dash={};
-            if (!hud.swinging) {
-                auto& aim=hud.focusAim;
-                aim.yaw=std::clamp(aim.yaw+.12f*input.aimDelta.x,-aim.maxYaw,aim.maxYaw);
-                aim.pitch=std::clamp(aim.pitch-.12f*input.aimDelta.y,aim.minPitch,aim.maxPitch);
-                aim.power=std::clamp(aim.power+.05f*input.powerSteps,aim.minPower,1.f);
-            }
+            if (!hud.swinging && !hud.ownServe()) hud.focusAim.adjust(input.aimDelta,input.powerSteps);
         }
         const bool overhead=hud.focused && hud.highStance && hud.readyGuard()==Guard::Up;
         const bool launchJump=input.space && hud.canFocusJump() && !players[0].striking();
@@ -676,6 +671,8 @@ private:
     void clearSelection() {
         pending.reset();
         committed = missed = leaveOut = false;
+        hud.serveLocked=false;
+        hud.servePreview=Verdict::None;
         hud.queued = hud.showAim = hud.showLanding = hud.showIntercept = false;
         hud.shot = "";
         hud.timeToHit = 0;
@@ -780,7 +777,7 @@ private:
     void startSwing(Swing input) {
         // A mouse press has its own clock. Never steal an opponent's wind-up
         // or turn an early practice swing into a queued return.
-        if (hud.phase==Phase::Serve && hud.server==0 && committed) return;
+        if (hud.ownServe() && (committed || input.button==Swing::Button::Precision)) return;
         if (input.button==Swing::Button::Precision && (!hud.focused || hud.swinging)) return;
         if (input.button==Swing::Button::Join && hud.swinging) {
             joinSwing();
@@ -958,7 +955,26 @@ private:
         hud.shuttle = shuttle.pos;
         hud.stamina = players[0].energy;
         reaction = 1.25f;
-        if (!s) setAim(Shot::ShortServe);
+        hud.serveAim={};
+        if (!s) {
+            // Solve only the initial diagonal. The marker is off-centre, so
+            // swapping sides is not just a sign change on the yaw dial.
+            setAim(Shot::ShortServe);
+            const auto v=launch(serveContact,hud.aim,Shot::ShortServe).vel;
+            hud.serveAim={glm::degrees(std::atan2(v.x,-v.z)),
+                          glm::degrees(std::atan2(v.y,std::hypot(v.x,v.z))),
+                          glm::length(v)/FocusAim::maxSpeed};
+            previewServe();
+        }
+    }
+
+    void previewServe() {
+        // Probe a copy from the future string bed, not the elevated toss.
+        // step subdivides at 120 Hz and stops at the first real obstruction.
+        Flight probe{window.center,precisionVelocity(hud.serveAim)};
+        const auto event=step(probe,10.f);
+        hud.aim=probe.pos;
+        hud.servePreview=event==Impact::Net ? Verdict::Net : judge(probe.pos,1,true,serviceSide);
     }
 
     void setAim(Shot shot) {
@@ -977,6 +993,26 @@ private:
     void select(const Controls& input) {
         if (hud.swinging || hud.recoveryLeft>0) return;
         const bool atServe = hud.phase==Phase::Serve;
+        if (atServe && hud.serveLocked) return;
+        if (atServe && !committed) {
+            if (input.aimDelta!=glm::vec2{} || input.powerSteps!=0) {
+                hud.serveAim.adjust(input.aimDelta,input.powerSteps);
+                previewServe();
+            }
+            // Consume the same fixed-step middle edge as Q, including its
+            // final mouse delta, without starting a return or a second clock.
+            if (input.swing && input.swing->button==Swing::Button::Precision) {
+                const auto shot=hud.aim.z<-4.34f ? Shot::LongServe : Shot::ShortServe;
+                if (!affordable(shotCost(shot))) return;
+                precisionLaunch=precisionVelocity(hud.serveAim);
+                pending=shot;
+                selectedAt=clock;
+                hud.serveLocked=hud.queued=true;
+                hud.swingLabel="";
+                hud.shot="精准发球";
+                return;
+            }
+        }
         if (input.stroke && !committed) {
             const auto shot=atServe ? (*input.stroke==Shot::Clear ? Shot::LongServe : Shot::ShortServe) : *input.stroke;
             if (!affordable(shotCost(shot))) return;
@@ -1000,7 +1036,7 @@ private:
         }
         if (pending || atServe) {
             if (glm::length(input.direction)>.17f) stick = input.direction;
-            setAim(pending.value_or(Shot::ShortServe));
+            if (pending) setAim(*pending);
         }
     }
 
@@ -1016,8 +1052,11 @@ private:
         }
         if (!players[0].striking()) players[0].energy=std::min(1.f,players[0].energy+tick*.105f);
         if (!committed) return;
-        const float left = window.time-clock;
-        const float u = std::clamp(left/clip(s,Motion::Serve).hit,0.f,1.f);
+        // The player can wait indefinitely. Use the animation's short clock
+        // rather than subtracting two large rally times at contact.
+        const float marker=clip(s,Motion::Serve).hit;
+        const float left=marker-players[s].elapsed;
+        const float u = std::clamp(left/marker,0.f,1.f);
         shuttle.pos = window.center + glm::vec3(0,.21f*u*(2-u),0);
         if (left<=.0001f) strike(s);
     }
@@ -1749,7 +1788,7 @@ private:
             target.z += (2*random()-1)*spread;
             if (i) p.energy=std::max(0.f,p.energy-shotCost(shot));
         }
-        shuttle = launch(window.center,target,shot);
+        shuttle = hud.serveLocked ? Flight{window.center,precisionLaunch} : launch(window.center,target,shot);
         if (!serve && quality<.36f && (shot==Shot::Drive || shot==Shot::Drop))
             shuttle.vel.y -= (.36f-quality)*3.8f;
         clearSelection();

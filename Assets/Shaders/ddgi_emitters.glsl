@@ -19,10 +19,10 @@ void noteCaster(rayQueryEXT shadow) {
         animatedHit = true;
 }
 
-bool ddgiOccluded(vec3 point, vec3 toLight, float distance) {
+bool ddgiOccluded(vec3 point, vec3 toLight, float distance, float shadowMode) {
     rayQueryEXT shadow;
     rayQueryInitializeEXT(shadow, ddgiWorld, cutoutFlags(grid.cutouts) | gl_RayFlagsTerminateOnFirstHitEXT,
-        ddgiCasterMask(), point, 0.001, toLight, distance);
+        localCasterMask(shadowMode, grid.cutouts, ddgiCasterMask()), point, 0.001, toLight, distance);
     traverseMasked(shadow, grid.cutouts);
     if (rayQueryGetIntersectionTypeEXT(shadow, true) == gl_RayQueryCommittedIntersectionNoneEXT) return false;
     noteCaster(shadow);

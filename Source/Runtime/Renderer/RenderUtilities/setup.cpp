@@ -105,6 +105,31 @@ lut::PipelineLayout create_composite_pipeline_layout(lut::VulkanContext const& a
 namespace {
 enum class RigidVertices { Mesh, Instanced, Checkpoint };
 
+struct GBufferVariant {
+	const char* fragment;
+	uint32_t attachments;
+};
+
+constexpr GBufferVariant gbuffer_variant(bool local) {
+	return local ? GBufferVariant{"Assets/Shaders/spirv/gbuffer_local.frag.spv", 5}
+	             : GBufferVariant{"Assets/Shaders/spirv/gbuffer.frag.spv", 4};
+}
+
+// Rigid and skinned draws must agree on every active attachment. Only
+// local visibility uses the last target for four packed layered GGX terms.
+struct PbrAttachments {
+	VkPipelineColorBlendAttachmentState blends[5]{};
+	VkFormat formats[5];
+
+	explicit PbrAttachments(VkFormat color)
+		: formats{color, color, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT,
+		          VK_FORMAT_R32G32B32A32_UINT} {
+		for (auto& blend : blends)
+			blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+				VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+	}
+};
+
 // The depth pass consumes positions and UVs. PBR also consumes normals.
 // An optional per-instance matrix occupies the next binding and four locations.
 struct RigidVertexInputs {
@@ -224,53 +249,22 @@ static lut::Pipeline create_pbr_pipeline(lut::VulkanWindow const& aWindow, VkPip
 	samplingInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
 	samplingInfo.rasterizationSamples = samples;
 
-	// Define blend state
-	// We define one blend state per color attachment - this example uses a single color attachment, so we only
-	// need one. Right now, we don't do any blending, so we can ignore most of the members.
-	// Define blend state
-	// =================================================================
-	// 【修复】：不透明物体管线 (Triangle) 绝对不能开启混合！
-	// =================================================================
-	VkPipelineColorBlendAttachmentState blendStates[4]{};
-
-	// 0: Scene Color (实心物体直接覆盖)
-	blendStates[0].blendEnable = VK_FALSE;
-	blendStates[0].colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-
-	// 1: Bright Color (Bloom 亮度提取)
-	blendStates[1] = blendStates[0];
-
-	// 2: Normal & Roughness (G-Buffer 法线粗糙度)
-	blendStates[2] = blendStates[0];
-	blendStates[3] = blendStates[0];
+	PbrAttachments attachments(aColorFormat);
 
 	VkPipelineColorBlendStateCreateInfo blendInfo{};
 	blendInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
 	blendInfo.logicOpEnable = VK_FALSE;
 	blendInfo.attachmentCount = attachmentCount;
-	blendInfo.pAttachments = blendStates;
-	// 4. 【关键修复】渲染信息 (Dynamic Rendering)
-	// 定义格式数组，确保在创建 Pipeline 时内存有效
-	//VkFormat colorFormats[] = {
-	//	VK_FORMAT_R16G16B16A16_SFLOAT,                    // Location 0: 正常颜色 (通常是 Swapchain 格式)
-	//	VK_FORMAT_R16G16B16A16_SFLOAT        // Location 1: Bloom 亮度图 (必须是 HDR 格式)
-	//};
-
-	VkFormat colorFormats[4] = {
-		aColorFormat,                    // 0: Scene Color
-		aColorFormat,                    // 1: Bright Color
-		VK_FORMAT_R16G16B16A16_SFLOAT,   // 2: Normal Buffer (G-buffer: emissive/metallic)
-		VK_FORMAT_R16G16B16A16_SFLOAT
-	};
+	blendInfo.pAttachments = attachments.blends;
 	VkPipelineRenderingCreateInfo renderingInfo{};
 	renderingInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
 	renderingInfo.colorAttachmentCount = attachmentCount;
-	renderingInfo.pColorAttachmentFormats = colorFormats;
+	renderingInfo.pColorAttachmentFormats = attachments.formats;
 	const TransparencyAttachments transparency;
 	if (transparent) {
-		std::copy(transparency.blends.begin(), transparency.blends.end(), blendStates);
-		std::copy(transparency.formats.begin(), transparency.formats.end(), colorFormats);
-	} // 指向数组首地址
+		std::copy(transparency.blends.begin(), transparency.blends.end(), attachments.blends);
+		std::copy(transparency.formats.begin(), transparency.formats.end(), attachments.formats);
+	}
 	renderingInfo.depthAttachmentFormat = cfg::kDepthFormat;
 	// Define depth stencil state
 	VkPipelineDepthStencilStateCreateInfo depthInfo{};
@@ -348,17 +342,20 @@ lut::Pipeline create_checkpoint_surface_pipeline(lut::VulkanWindow const& window
 		RigidVertices::Checkpoint);
 }
 
-lut::Pipeline create_gbuffer_pipeline(lut::VulkanWindow const& window, VkPipelineLayout layout) {
+lut::Pipeline create_gbuffer_pipeline(lut::VulkanWindow const& window, VkPipelineLayout layout, bool local) {
+	const auto variant = gbuffer_variant(local);
 	return create_pbr_pipeline(window, layout, VK_FORMAT_R16G16B16A16_SFLOAT, VK_SAMPLE_COUNT_1_BIT,
-		RigidVertices::Mesh, "Assets/Shaders/spirv/gbuffer.frag.spv", 4);
+		RigidVertices::Mesh, variant.fragment, variant.attachments);
 }
-lut::Pipeline create_instanced_gbuffer_pipeline(lut::VulkanWindow const& window, VkPipelineLayout layout) {
+lut::Pipeline create_instanced_gbuffer_pipeline(lut::VulkanWindow const& window, VkPipelineLayout layout, bool local) {
+	const auto variant = gbuffer_variant(local);
 	return create_pbr_pipeline(window, layout, VK_FORMAT_R16G16B16A16_SFLOAT, VK_SAMPLE_COUNT_1_BIT,
-		RigidVertices::Instanced, "Assets/Shaders/spirv/gbuffer.frag.spv", 4);
+		RigidVertices::Instanced, variant.fragment, variant.attachments);
 }
-lut::Pipeline create_gbuffer_checkpoint_pipeline(lut::VulkanWindow const& window, VkPipelineLayout layout) {
+lut::Pipeline create_gbuffer_checkpoint_pipeline(lut::VulkanWindow const& window, VkPipelineLayout layout, bool local) {
+	const auto variant = gbuffer_variant(local);
 	return create_pbr_pipeline(window, layout, VK_FORMAT_R16G16B16A16_SFLOAT, VK_SAMPLE_COUNT_1_BIT,
-		RigidVertices::Checkpoint, "Assets/Shaders/spirv/gbuffer.frag.spv", 4);
+		RigidVertices::Checkpoint, variant.fragment, variant.attachments);
 }
 
 lut::Pipeline create_portal_surface_pipeline(lut::VulkanWindow const& aWindow, VkPipelineLayout aPipelineLayout, VkFormat aColorFormat, VkSampleCountFlagBits samples)
@@ -3497,15 +3494,8 @@ static lut::Pipeline make_skinned_pipeline(
 	ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
 	ms.rasterizationSamples = samples;
 
-	// =================================================================
-	// 【修改 2】：提升到 3 个 Blend 附件
-	// =================================================================
-	VkPipelineColorBlendAttachmentState blendAtt[4]{};
-	blendAtt[0].colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-	blendAtt[1].colorWriteMask = blendAtt[0].colorWriteMask;
-	blendAtt[2].colorWriteMask = blendAtt[0].colorWriteMask;
-	for (auto& attachment : blendAtt) attachment.colorWriteMask = 15;
-	blendAtt[2].blendEnable = VK_FALSE; // 法线贴图不混合
+	PbrAttachments attachments(aColorFormat);
+	auto& blendAtt = attachments.blends;
 
 	if (alphaBlend) {
 		blendAtt[0].blendEnable = VK_TRUE;
@@ -3521,27 +3511,17 @@ static lut::Pipeline make_skinned_pipeline(
 
 	VkPipelineColorBlendStateCreateInfo blendInfo{};
 	blendInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-	blendInfo.attachmentCount = attachmentCount; // <--- 必须为 3
+	blendInfo.attachmentCount = attachmentCount;
 	blendInfo.pAttachments = blendAtt;
-
-	// =================================================================
-	// 【修改 3】：格式数组增加为 3 个，其中最后一个固定为法线格式
-	// =================================================================
-	VkFormat colorFmts[4] = {
-		aColorFormat,                  // 0: Scene
-		aColorFormat,                  // 1: Bloom
-		VK_FORMAT_R16G16B16A16_SFLOAT, // 2: Normal
-		VK_FORMAT_R16G16B16A16_SFLOAT
-	};
 
 	VkPipelineRenderingCreateInfo renderInfo{};
 	renderInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
-	renderInfo.colorAttachmentCount = attachmentCount; // <--- 必须为 3
-	renderInfo.pColorAttachmentFormats = colorFmts;
+	renderInfo.colorAttachmentCount = attachmentCount;
+	renderInfo.pColorAttachmentFormats = attachments.formats;
 	const TransparencyAttachments transparency;
 	if (transparent) {
 		std::copy(transparency.blends.begin(), transparency.blends.end(), blendAtt);
-		std::copy(transparency.formats.begin(), transparency.formats.end(), colorFmts);
+		std::copy(transparency.formats.begin(), transparency.formats.end(), attachments.formats);
 	}
 	renderInfo.depthAttachmentFormat = cfg::kDepthFormat;
 
@@ -3595,9 +3575,10 @@ lut::Pipeline create_skinned_alpha_pipeline(lut::VulkanWindow const& aWindow,
 	return make_skinned_pipeline(aWindow, aPipelineLayout, true, aColorFormat, VK_SAMPLE_COUNT_1_BIT);
 }
 
-lut::Pipeline create_gbuffer_skinned_pipeline(lut::VulkanWindow const& window, VkPipelineLayout layout) {
+lut::Pipeline create_gbuffer_skinned_pipeline(lut::VulkanWindow const& window, VkPipelineLayout layout, bool local) {
+    const auto variant = gbuffer_variant(local);
     return make_skinned_pipeline(window, layout, false, VK_FORMAT_R16G16B16A16_SFLOAT, VK_SAMPLE_COUNT_1_BIT,
-        "Assets/Shaders/spirv/gbuffer.frag.spv", 4);
+        variant.fragment, variant.attachments);
 }
 lut::Pipeline create_transparent_pipeline(lut::VulkanWindow const& window, VkPipelineLayout layout) {
     return create_pbr_pipeline(window, layout, VK_FORMAT_R16G16B16A16_SFLOAT, VK_SAMPLE_COUNT_1_BIT,

@@ -9,6 +9,8 @@ import numpy as np
 from mathutils import Matrix, Vector, Quaternion
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import depot_lighting
 PROJECT = ROOT / "Projects/Badminton"
 PACKAGE = PROJECT / "Badminton.steer"
 TEMP = ROOT / "Intermediate/Badminton"
@@ -25,7 +27,7 @@ scene.frame_start, scene.frame_end = 0, 95
 scene.world = bpy.data.worlds.new('Slate')
 scene.world.color = (.024, .037, .066)
 scene.render.engine = 'CYCLES'
-scene.render.resolution_x, scene.render.resolution_y = 2160, 1350
+scene.render.resolution_x, scene.render.resolution_y = 2304, 1296
 scene.render.resolution_percentage = 55 if DRAFT else 100
 scene.render.image_settings.file_format = 'PNG'
 scene.render.image_settings.color_mode = 'RGB'
@@ -193,20 +195,7 @@ def aim(data, pos, target):
     return ob
 
 
-def panel(name, pos, target, size, watts, tint):
-    lamp = bpy.data.lights.new(name, 'AREA')
-    lamp.shape = 'RECTANGLE'
-    lamp.size, lamp.size_y = size
-    lamp.energy, lamp.color = watts, tint
-    return aim(lamp, pos, target)
-
-
-panel('Court left',(-3.6,1,6.8),(-1,0,.5),(1.05,7.5),1340,(1,.94,.84))
-panel('Court right',(3.3,-1,7.3),(1,0,.5),(.9,7.5),1150,(.77,.90,1))
-panel('Bounce',(1,-6,4.8),(0,-1,1),(4.5,4),440,(.86,.94,1))
-panel('Kicker',(-2,7,4.4),(0,2,0),(5,.68),990,(.79,.90,1))
-panel('Strip',(-5,-3,3.8),(-.5,-1,1),(2.1,.46),570,(1,.96,.89))
-panel('Reflection',(5.2,-3.8,3.4),(3,0,1.4),(.48,2.1),190,(1,.93,.86))
+depot_lighting.light_depot(scene,studio)
 
 
 def camera(name, pos, target, mm, stop=None):
@@ -220,8 +209,8 @@ def camera(name, pos, target, mm, stop=None):
     return aim(lens, pos, target)
 
 
-wide = camera('Court', (12.6,-9,12.6), (.34,-.86,-1.60), 28.2)
-play = camera('Rally', (8.85,-4.3,4.08), (.1,-.06,.73), 37)
+depot_lighting.views()
+wide, play = bpy.data.objects['Court'], bpy.data.objects['Rally']
 net = camera('Net', (3.83,-.91,2.135), (2.946,0,1.31), 48, 7.1)
 hem = camera('Weave', (-2.822,-.224,1.583),(-3.009,0,1.507),59, 19)
 floor = camera('PVC', (2.29,-2.41,.145), (2.471,-2.07,.017),68,15)
@@ -272,6 +261,8 @@ elif 'save-only' not in ARGS:
     shoot(play, 24)
     shoot(wide, 34)
 if not {'save-only', 'frames', 'rally-only'}.intersection(ARGS):
+    shoot(bpy.data.objects['Service'],24)
+    shoot(bpy.data.objects['Sideline'],24)
     for name in rigs:
         bpy.data.collections[name].hide_render = True
     shoot(net, 24)

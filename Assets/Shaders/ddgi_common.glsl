@@ -52,7 +52,7 @@ layout(std430, set=DDGI_PROBE_SET, binding=17) readonly buffer PlacementData {
 #endif
     uvec4 stats;       // relocated, inactive, primary rays, placement rays
     // Two words per placement, optional sky history and filtered sky, then
-    // one word per automatic near-grid survey and optional sky ray scratch.
+    // one word per surveyed cell and optional sky ray scratch.
     uvec2 words[];
 };
 vec3 probeOffset(uint id) { return uintBitsToFloat(uvec3(words[id*2u], words[id*2u+1u].x)); }
@@ -78,8 +78,12 @@ uint skyFiltered(uint address) { return 66u * probeCount() + address; }
 bool fineProbe(uint id) { return id >= gridSize(); }
 bool largeScene() { return grid.basis.w > 0.0; }
 uint surveyBase() { return (traceSky() ? 130u : 2u) * probeCount(); }
-uint planeIndex(uint id) { return surveyBase() + (id - gridSize()); }
-uint skyRay(uint index) { return surveyBase() + (largeScene() ? gridSize() : 0u) + index; }
+bool surveyedLayer(bool detail) { return rtgiCache() || (largeScene() && detail); }
+uint planeIndex(uint id) { return surveyBase() + (rtgiCache() ? id : id - gridSize()); }
+uint skyRay(uint index) {
+    uint surveys = rtgiCache() ? probeCount() : (largeScene() ? gridSize() : 0u);
+    return surveyBase() + surveys + index;
+}
 vec3 levelSpacing(bool detail) {
     if (!detail) return grid.spacing.xyz;
     vec3 base = largeScene() ? min(grid.spacing.xyz, vec3(grid.basis.w)) : grid.spacing.xyz;
@@ -94,6 +98,7 @@ const uint DDGI_PRIORITY = 1u << 25u;
 const uint DDGI_SKIN = 1u << 26u;
 const uint DDGI_SKIN_SURFACE = 1u << 27u;
 const uint DDGI_RIGID = 1u << 28u;
+const uint DDGI_LIGHT = 1u << 29u;
 bool localSchedule() { return grid.work.y == 0u; }
 uint updateTask(uint slot) {
     return grid.workList[slot >> 2u][slot & 3u];
@@ -129,8 +134,8 @@ vec3 gridVector(vec3 p) {
 const float kPlaneScale = 512.0;
 const float kPlaneFade = 0.018; // in cells
 
-// Only the automatic near grid has survey storage. Each signed axis
-// has a 10-bit distance in units of 1/512 cell. Zero means unconfirmed.
+// Each surveyed axis has a signed pair of 10-bit distances in units
+// of 1/512 cell. Zero means unconfirmed.
 vec3 planeMargins(uint id, vec3 delta, vec3 spacing) {
     uvec2 planes = words[planeIndex(id)];
     if ((planes.x | planes.y) == 0u) return vec3(1.0);

@@ -319,6 +319,27 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
     settings.emitterSpecularHistory = std::clamp(settings.emitterSpecularHistory, 1, 64);
     settings.emitterSpecularResponse = std::clamp(settings.emitterSpecularResponse, 0.f, 1.f);
     root.Number("emitterIntensity", settings.emitterIntensity, 0.f, 4.f);
+    // Earlier sparse saves omitted mode 0 and an unchecked visibility box.
+    // A lone true flag meant 12.6, a lone mode meant a disabled preference.
+    // No saved selection at all inherits the current application default.
+    if (value.contains("localSpecularVisibility") || value.contains("localVisibilityMode")) {
+        settings.localSpecularVisibility = false;
+        settings.localVisibilityMode = 0;
+    }
+    root.Boolean("localSpecularVisibility", settings.localSpecularVisibility);
+    root.Number("localVisibilityDistance", settings.localVisibilityDistance);
+    root.Number("localVisibilityBudget", settings.localVisibilityBudget);
+    root.Number("localVisibilityMode", settings.localVisibilityMode);
+    root.Number("localVisibilityReuse", settings.localVisibilityReuse);
+    root.Number("localLightRadius", settings.localLightRadius);
+    root.Number("localPenumbraAngle", settings.localPenumbraAngle);
+    root.Boolean("localPenumbraRefine", settings.localPenumbraRefine);
+    settings.localPenumbraAngle = std::clamp(settings.localPenumbraAngle, 0.f, 3.f);
+    settings.localVisibilityMode = std::clamp(settings.localVisibilityMode, 0, 3);
+    settings.localVisibilityReuse = std::clamp(settings.localVisibilityReuse, 0.f, 1.f);
+    settings.localLightRadius = std::clamp(settings.localLightRadius, 0.f, 1.f);
+    settings.localVisibilityDistance = std::clamp(settings.localVisibilityDistance, 1.f, 150.f);
+    settings.localVisibilityBudget = std::clamp(settings.localVisibilityBudget, 1, 4);
     if (const auto ddgi = root.Object("ddgi")) {
         using D = DdgiSettings;
         auto& probes = settings.ddgi;
@@ -387,7 +408,7 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
         block->Number("normalBias", rtgi.normalBias, R::kMinBias, R::kMaxBias);
         block->Number("radianceClamp", rtgi.radianceClamp, R::kMinClamp, R::kMaxClamp);
         block->Number("historyWeight", rtgi.historyWeight, 0.f, R::kMaxHistoryWeight);
-        block->Choice("technique", rtgi.technique, RtgiTechnique::VarianceGuided);
+        block->Choice("technique", rtgi.technique, RtgiTechnique::RestirGi);
         block->Number("varianceStrength", rtgi.varianceStrength, 0.f, 1.f);
         block->Boolean("sampleEmitters", rtgi.sampleEmitters);
         block->Number("emitterCandidates", rtgi.emitterCandidates, 1, R::kMaxCandidates);
@@ -587,6 +608,24 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
     if (settings.emitterSpecularResponse != 0.8f)
         value["emitterSpecularResponse"] = std::clamp(settings.emitterSpecularResponse, 0.f, 1.f);
     if (settings.emitterIntensity != 1.f) value["emitterIntensity"] = settings.emitterIntensity;
+    // Persist the pair for overrides so explicit hard shadows and disabling
+    // visibility survive a round trip even when the other field is default.
+    if (!settings.localSpecularVisibility || settings.localVisibilityMode != RenderSettings::kDefaultLocalVisibilityMode) {
+        value["localSpecularVisibility"] = settings.localSpecularVisibility;
+        value["localVisibilityMode"] = std::clamp(settings.localVisibilityMode, 0, 3);
+    }
+    if (settings.localVisibilityDistance != 32.f)
+        value["localVisibilityDistance"] = std::clamp(settings.localVisibilityDistance, 1.f, 150.f);
+    if (settings.localVisibilityReuse != .85f)
+        value["localVisibilityReuse"] = std::clamp(settings.localVisibilityReuse, 0.f, 1.f);
+    if (settings.localLightRadius != .08f)
+        value["localLightRadius"] = std::clamp(settings.localLightRadius, 0.f, 1.f);
+    if (settings.localPenumbraAngle != .6f)
+        value["localPenumbraAngle"] = std::clamp(settings.localPenumbraAngle, 0.f, 3.f);
+    if (!settings.localPenumbraRefine)
+        value["localPenumbraRefine"] = false;
+    if (settings.localVisibilityBudget != 2)
+        value["localVisibilityBudget"] = std::clamp(settings.localVisibilityBudget, 1, 4);
     if (ddgi.emitterPolicy != DdgiEmitterPolicy::Auto)
         value["ddgi"]["emitterPolicy"] = static_cast<std::uint32_t>(ddgi.emitterPolicy);
     if (ddgi.restirDi) value["ddgi"]["restirDi"] = true;

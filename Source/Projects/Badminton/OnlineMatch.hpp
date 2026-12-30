@@ -71,7 +71,7 @@ struct CourtInput {
 class OnlineMatch {
     using Session=engine::net::Lockstep<CourtInput::Wire{}.size()>;
     // Change when the input format or the simulation rules change.
-    static constexpr std::uint32_t version=0x42444d04; // BDM, version 4
+    static constexpr std::uint32_t version=0x42444d05; // BDM, version 5
     const Profiles profiles;
     const int localSide;
     Duel duel;
@@ -116,6 +116,16 @@ class OnlineMatch {
             hash.add(unsigned(player.hud.readyGuard()));
             hash.add(player.hud.assisted);
             hash.add(player.hud.focused);
+            if (player.hud.ownServe()) {
+                const auto& h=player.hud;
+                hash.add(h.queued);
+                hash.add(h.serveLocked);
+                if (h.serveDial()) {
+                    hash.scalar(h.serveAim.yaw);
+                    hash.scalar(h.serveAim.pitch);
+                    hash.scalar(h.serveAim.power);
+                } else hash.vector(h.aim);
+            }
             hash.scalar(player.hud.stanceBlend);
             hash.vector(p.pos);
             hash.vector(p.velocity);
@@ -141,11 +151,12 @@ class OnlineMatch {
         if (local().hud.phase==Phase::Finished) {
             if (frame[0].rematch || frame[1].rematch) {
                 auto& h=local().hud;
-                const bool path=h.showTrajectory,zones=h.showZones,shoulder=h.shoulderView,pad=h.gamepad;
+                const bool path=h.showTrajectory,zones=h.showZones,shoulder=h.shoulderView,eyes=h.firstPerson,pad=h.gamepad;
                 duel=Duel(profiles);
                 h.showTrajectory=path;
                 h.showZones=zones;
                 h.shoulderView=shoulder;
+                h.firstPerson=eyes;
                 h.gamepad=pad;
             }
             return true;

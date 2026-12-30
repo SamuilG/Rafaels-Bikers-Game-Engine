@@ -7,6 +7,7 @@
 #include "Runtime/Scene/model_loader/stb_image_write.h"
 #include "Runtime/UserState/UserState.hpp"
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -974,6 +975,218 @@ void CheckStaticEmitters(RenderSystem& renderer, SceneManager& scene, UserState&
         checkGlossFrame(glossy);
         Require(!di.restirHistoryValid, "Switching back to 12.4 reused stable highlight history");
         std::cout << "PASS stable GGX importance, temporal energy, moved lamps, visibility and 12.4 restore" << std::endl;
+
+        // 12.6 uses the same Deferred GGX response as 12.5. Isolate two
+        // non-overlapping local highlights well below display saturation.
+        render.stableEmitterDi = true;
+        render.localSpecularVisibility = render.localVisibilityOnly = false;
+        render.localVisibilityMode = 0;
+        render.localVisibilityReuse = .85f;
+        render.localLightRadius = .08f;
+        render.localVisibilityBudget = 2;
+        render.localVisibilityDistance = 32.f;
+        scene.set_local_transform(lamps, at(80, 2)); // Preserve the stable static emitter path.
+        metal.roughnessFactor = .36f;
+        floor.get_mut<MaterialComponent>().instance = metal;
+        floor.modified<MaterialComponent>();
+        point = local(false);
+        spot = local(true);
+        for (auto light : {point, spot}) {
+            auto& settings = light.get_mut<LightComponent>();
+            settings.castsShadows = true;
+            settings.specularMultiplier = 1.f;
+            settings.intensity = .15f;
+            light.modified<LightComponent>();
+        }
+        // Eye (0,8,1), mirrored sources (+/-3.25,-3,1.25).
+        const auto localPeak = [&](const Image& image, bool side, const Image* previous = nullptr) {
+            return greenPatch(image, (side ? 26.f : -26.f) / 11.f, 13.f / 11.f, .12f, previous);
+        };
+        const auto localFrame = [&] {
+            tick();
+            Require(di.unifiedActive && di.restirActive && !di.restirFallback &&
+                di.pointCount == 1 && di.spotCount == 1 && graph.warnings.empty(),
+                "Local GGX test lost a light or left unified DI");
+            return RayQueryTestAccess::ReadViewport(renderer);
+        };
+        auto rasterGloss = localFrame();
+        Require(di.emitterCount == count, "Moving emitters disabled the 12.5 reference");
+        for (bool side : {false, true}) {
+            const double peak = localPeak(rasterGloss, side);
+            std::cout << "Local GGX " << (side ? "spot" : "point") << " 12.5=" << peak << std::endl;
+            Require(peak > 12. && peak < 185., "Missing or clipped local GGX reference");
+        }
+        auto checkLocal = [&](const char* step, bool pointBlocked, bool spotBlocked) {
+            auto frame = localFrame();
+            std::cout << "Local GGX " << step << " point=" << localPeak(frame, false)
+                << " spot=" << localPeak(frame, true) << std::endl;
+            for (bool side : {false, true}) {
+                const double expected = localPeak(rasterGloss, side), actual = localPeak(frame, side);
+                if (side ? spotBlocked : pointBlocked)
+                    Require(actual < .15 * expected, "Local GGX leaked through a blocker");
+                else
+                    Require(std::abs(actual - expected) < .06 * expected + 1.,
+                        "Local visibility lost or duplicated unoccluded Deferred GGX");
+            }
+            return frame;
+        };
+        render.localSpecularVisibility = true;
+        checkLocal("clear", false, false);
+        // Keep the little shutters inside the spot shadow map's 10 cm
+        // near plane and clear of both camera rays. Only RT can see them.
+        auto shutterTransform = [&](float x) { return glm::scale(localAt(x, 2.93f), glm::vec3(.25f)); };
+        auto shutterAt = [&](float x) { return add(2, shutterTransform(x)); };
+        auto pointCover = shutterAt(-3.25f);
+        checkLocal("point covered", true, false);
+        auto spotCover = shutterAt(3.25f);
+        checkLocal("both covered", true, true);
+        render.localVisibilityBudget = 1;
+        checkLocal("spot priority", false, true);
+        render.localVisibilityBudget = 2;
+        render.localVisibilityDistance = 5.f; // Source is 3 m away, eye is over 8 m away.
+        checkLocal("outside camera range", false, false);
+        render.localVisibilityDistance = 32.f;
+        point.get_mut<LightComponent>().castsShadows = false;
+        point.modified<LightComponent>();
+        checkLocal("point shadows disabled", false, true);
+        point.get_mut<LightComponent>().castsShadows = true;
+        point.modified<LightComponent>();
+        render.localSpecularVisibility = false;
+        checkLocal("back to 12.5", false, false);
+        render.localSpecularVisibility = true;
+        checkLocal("re-enabled", true, true);
+
+        // Both shutters have a 16.25 cm half-width, enough to hide the
+        // entire 8 cm source. Exercise motion without changing object IDs,
+        // then remove and add casters. Read the first frame after each edit.
+        const auto checkLocalModes = [&](const char* surface) {
+            const auto exercise = [&](int mode) {
+                render.localVisibilityMode = mode;
+                std::cout << "Local GGX " << surface << " 12." << 6 + mode << std::endl;
+                checkLocal("both covered on entry", true, true);
+                for (int i = 0; i < 6; ++i) tick();
+                scene.set_local_transform(pointCover, shutterTransform(-5.f));
+                checkLocal("point shutter moved aside", false, true);
+                scene.set_local_transform(spotCover, shutterTransform(5.f));
+                checkLocal("spot shutter moved aside", false, false);
+                for (int i = 0; i < 6; ++i) tick();
+                const auto clear = checkLocal("settled clear", false, false);
+                scene.set_local_transform(spotCover, shutterTransform(3.25f));
+                checkLocal("spot shutter returned", false, true);
+                scene.set_local_transform(pointCover, shutterTransform(-3.25f));
+                checkLocal("point shutter returned", true, true);
+                spotCover.destruct();
+                checkLocal("spot shutter removed", true, false);
+                pointCover.destruct();
+                checkLocal("point shutter removed", false, false);
+                pointCover = shutterAt(-3.25f);
+                checkLocal("point shutter added", true, false);
+                spotCover = shutterAt(3.25f);
+                checkLocal("spot shutter added", true, true);
+                return clear;
+            };
+            const auto adaptiveClear = exercise(1);
+            // An 8 cm light seen from these highlights subtends about 1.46
+            // degrees in radius. Force the reduced initial budget during
+            // the moving-blocker checks, including clear and fully dark frames.
+            render.localPenumbraAngle = 3.f;
+            render.localPenumbraRefine = true;
+            exercise(3);
+            exercise(2);
+            // At shutter height the central rays cross x = +/-3.229 m.
+            // The inner edges at +/-3.2175 m block those rays but expose
+            // part of each disk. Average over pixels and sampling phases.
+            scene.set_local_transform(pointCover, shutterTransform(-3.38f));
+            scene.set_local_transform(spotCover, shutterTransform(3.38f));
+            const auto measureEdge = [&](const char* label) {
+                std::array<double, 2> gain{};
+                constexpr int samples = 4;
+                for (int i = 0; i < samples; ++i) {
+                    const auto edge = localFrame();
+                    for (bool side : {false, true})
+                        gain[side] += localPeak(edge, side) / (samples * localPeak(adaptiveClear, side));
+                }
+                std::cout << "Local GGX " << label << " point=" << gain[0] << " spot=" << gain[1] << std::endl;
+                return gain;
+            };
+            const auto penumbra = measureEdge("penumbra");
+            for (double gain : penumbra)
+                Require(gain > .05 && gain < .95, "12.8 did not resolve a partially obscured light disk");
+
+            render.localVisibilityMode = 3;
+            const auto checkEdge = [&](const char* label, float angle, bool refine, double tolerance) {
+                render.localPenumbraAngle = angle;
+                render.localPenumbraRefine = refine;
+                const auto budget = measureEdge(label);
+                for (bool side : {false, true}) {
+                    Require(budget[side] > .05 && budget[side] < .95,
+                        "12.9 collapsed a penumbra to a hard shadow");
+                    Require(std::abs(budget[side] - penumbra[side]) < tolerance,
+                        "12.9 changed the partially occluded highlight too far from 12.8");
+                }
+            };
+            // The default and zero thresholds should retain the 12.8 disk
+            // on this near receiver. Allow a coarser estimate under pressure.
+            checkEdge("12.9 default", .6f, true, .10);
+            checkEdge("12.9 full budget", 0.f, true, .10);
+            checkEdge("12.9 reduced", 3.f, true, .20);
+            checkEdge("12.9 reduced without refinement", 3.f, false, .25);
+            render.localPenumbraAngle = .6f;
+            render.localPenumbraRefine = true;
+            render.localLightRadius = 0.f;
+            checkLocal("12.9 zero radius at the same edge", true, true);
+            render.localVisibilityMode = 2;
+            checkLocal("zero radius at the same edge", true, true);
+            scene.set_local_transform(pointCover, shutterTransform(-5.f));
+            scene.set_local_transform(spotCover, shutterTransform(5.f));
+            const auto zeroClear = checkLocal("zero radius clear", false, false);
+            for (bool side : {false, true})
+                Require(localPeak(zeroClear, side, &adaptiveClear) < 2.,
+                    "Zero-radius 12.8 changed the 12.7 highlight profile");
+            render.localVisibilityMode = 3;
+            const auto budgetZero = checkLocal("12.9 zero radius clear", false, false);
+            for (bool side : {false, true})
+                Require(localPeak(budgetZero, side, &adaptiveClear) < 2.,
+                    "Zero-radius 12.9 changed the 12.7 highlight profile");
+            render.localLightRadius = .08f;
+            render.localVisibilityMode = 0;
+            checkLocal("back to 12.6 clear", false, false);
+            scene.set_local_transform(pointCover, shutterTransform(-3.25f));
+            scene.set_local_transform(spotCover, shutterTransform(3.25f));
+            checkLocal("back to 12.6 covered", true, true);
+            std::cout << "PASS " << surface << " 12.7/12.8 shutter motion, energy and 12.6 restore" << std::endl;
+            std::cout << "PASS " << surface << " 12.9 adaptive penumbra, refinement, shutter motion and zero radius" << std::endl;
+        };
+        checkLocalModes("metal");
+        // Wet surfaces pre-evaluate their coat and base lobes in the G-buffer.
+        // Prove both are shadowed and that resolving them preserves energy.
+        metal.properties.clearcoatFactor = 1.f;
+        metal.properties.clearcoatRoughness = .32f;
+        floor.get_mut<MaterialComponent>().instance = metal;
+        floor.modified<MaterialComponent>();
+        render.localSpecularVisibility = false;
+        rasterGloss = localFrame();
+        Require(localPeak(rasterGloss, false) > 12. && localPeak(rasterGloss, true) > 12.,
+            "Missing clearcoat GGX reference");
+        render.localSpecularVisibility = true;
+        checkLocal("clearcoat covered", true, true);
+        checkLocalModes("clearcoat");
+        lamps.get_mut<MaterialComponent>().instance = dark;
+        lamps.modified<MaterialComponent>();
+        checkLocal("no static emitters", true, true);
+        Require(!di.emitterCount, "Local-only visibility test retained static lights");
+        spotCover.destruct();
+        checkLocal("spot uncovered", true, false);
+        pointCover.destruct();
+        checkLocal("clearcoat uncovered", false, false);
+        point.destruct();
+        spot.destruct();
+        render.localSpecularVisibility = render.stableEmitterDi = false;
+        lamps.get_mut<MaterialComponent>().instance = glow;
+        lamps.modified<MaterialComponent>();
+        scene.set_local_transform(lamps, at(0, 2));
+        std::cout << "PASS local GGX visibility, energy, budget, camera range and 12.5 restore" << std::endl;
+
         floor.get_mut<MaterialComponent>().instance = floorMaterial;
         floor.modified<MaterialComponent>();
         render.enhancedEmitterDi = false;
@@ -1877,6 +2090,14 @@ void CheckDdgi(RenderSystem& renderer, SceneManager& scene, UserState& state, gl
             const auto stable = capture("local-stable-unavailable", 1);
             Require(!di.unifiedActive && !di.restirActive && !di.bytes && MeanDelta(reference, stable) < 1,
                 "Unavailable stable highlights removed or changed raster point lighting");
+            state.render.localSpecularVisibility = true;
+            for (bool debug : {false, true}) {
+                state.render.localVisibilityOnly = debug;
+                const auto image = capture(debug ? "local-debug-unavailable" : "local-visibility-unavailable", 1);
+                Require(!di.unifiedActive && !di.restirActive && !di.bytes && !as.bytes &&
+                    MeanDelta(reference, image) < 1,
+                    "Unavailable local visibility or its debug view replaced raster point lighting");
+            }
             light.destruct();
             state.render = saved;
             std::cout << "PASS unified DI raster fallback" << std::endl;

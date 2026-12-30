@@ -1961,7 +1961,11 @@ namespace engine {
             const bool requestDdgi = ddgiSelected && mState->editor.rayQueryView == RayQueryView::Off;
             // The diagnostic ray view pauses lighting but still needs the
             // selected character geometry for inspection.
-            const bool useRaySkins = (requestContacts && contacts.skinned) ||
+            const auto& localDi = mState->render;
+            const bool localCasters = deferredRays && lighting.localShadowMask && localDi.independentEmitters &&
+                localDi.unifiedDi && localDi.adaptiveUnifiedDi && localDi.enhancedEmitterDi &&
+                localDi.stableEmitterDi && localDi.localSpecularVisibility;
+            const bool useRaySkins = localCasters || (requestContacts && contacts.skinned) ||
                 (deferredRays && ddgiSelected && probes.skinnedOcclusion) ||
                 (deferredRays && rtgiSelected && mState->render.rtgi.UsesSkins()) ||
                 (deferredRays && reflections.skinned && mState->render.ssrEnabled && reflections.mode != ReflectionMode::Ssr);
@@ -2142,7 +2146,7 @@ namespace engine {
                     mCmdBuffers.size(), mRayQueryGeometry, rigidCandidates, mModel.materials,
                     dlssActive ? mDlss.OutputExtent() : mSceneExtent, rayView,
                     profileProjection * lightingUniforms.camera, camPosWorld, mState->capabilities.rayQuery, requestRayLighting,
-                    rigidChanges, mRayQueryGeneration, skinInputs, mState->render.rayAlphaTest, mRayAlphaMaps);
+                    rigidChanges, mRayQueryGeneration, skinInputs, mState->render.rayAlphaTest, mRayAlphaMaps, lighting.exclusion);
                 auto& caps = mState->capabilities;
                 DdgiRenderer::Inputs ddgiInputs{};
                 if ((requestDdgi || requestEmitters || requestRtgi) && rayQueryActive) {
@@ -2167,7 +2171,8 @@ namespace engine {
                 ddgiInputs.emitters = mEmitters.Table();
                 rtgiActive = mRtgi.Prepare(mWindow, mAllocator, mFrameIndex, mCmdBuffers.size(), requestRtgi,
                     requestRtgi && rayQueryActive ? &mRayQueryScene : nullptr, render.rtgi,
-                    {mDepthBuffer.view, mNormalImage.view, mBrightImage.view, mSceneLayout.handle, ddgiInputs.emitters},
+                    {mDepthBuffer.view, mNormalImage.view, mBrightImage.view, mSceneLayout.handle, ddgiInputs.emitters,
+                        lighting.localShadowMask, {lightingUniforms.lights, lightingUniforms.lightCount}},
                     mSceneExtent, mRayQueryGeometry, mModel, mDdgiTextures, caps.rtgi);
                 const bool requestCache = rtgiActive && cacheSettings.enabled;
                 const bool cacheReady = requestCache &&
@@ -2443,12 +2448,29 @@ namespace engine {
                 }
             }
             auto& contactStatus = mState->capabilities.contactShadows;
-            const auto contactRays = requestContacts && rayQueryActive
+            const bool reflectionDebug = reflectionsActive && mRayReflections.Diagnostic();
+            auto& emitterStatus = mState->capabilities.emitters;
+            const auto localMask = !reflectionDebug && emittersActive ? emitterStatus.localVisibilityMask : 0u;
+            const auto contactRays = (requestContacts || localMask) && rayQueryActive
                 ? mRayQueryScene.LightingInputs() : RayQueryScene::Inputs{};
             mDeferred.PrepareContacts(mWindow, mAllocator, mSceneLayout.handle, mFrameIndex, mCmdBuffers.size(),
-                contactRays.world, contactRays.cutouts, screenActive, contacts, contactStatus);
+                requestContacts ? contactRays.world : VK_NULL_HANDLE, contactRays.cutouts, screenActive, contacts, contactStatus);
+            const float localDistance = std::isfinite(localDi.localVisibilityDistance)
+                ? std::clamp(localDi.localVisibilityDistance, 1.f, 150.f) : 32.f;
+            if (!mDeferred.PrepareLocalVisibility(mWindow, mAllocator, mSceneLayout.handle, mFrameIndex, mCmdBuffers.size(),
+                contactRays.world, contactRays.cutouts, screenActive, localMask, localDistance,
+                emitterStatus.localVisibilityQuality, emitterStatus.message)) {
+                if (localMask) mEmitters.CancelLocalVisibility(mAllocator, localDi.emitterOnly);
+                emitterStatus.localVisibilityMask = emitterStatus.localVisibilityQuality = emitterStatus.localPenumbra = 0u;
+            }
             if (requestContacts && !rayQueryActive)
                 contactStatus.message = mState->capabilities.rayQuery.message;
+            // The scene has 16 light slots. Keep the high half for the disk
+            // sampling policy only in the UBO, never in a CPU / push-constant mask.
+            static_assert(MAX_LIGHTS <= 16);
+            sceneUniforms.localVisibilityMask = emitterStatus.localVisibilityMask | (emitterStatus.localPenumbra << 16);
+            sceneUniforms.localVisibilityDistance = localDistance;
+            sceneUniforms.localVisibilityQuality = emitterStatus.localVisibilityQuality;
             const auto contactState = contactStatus.active ? contacts : ContactShadowSettings{};
             const bool probeSky = ddgiActive && probes.skyMode == DdgiSkyMode::Ddgi && probes.skyContribution > 0.f;
             const bool screenSky = giEnabled && screenGi.SkyActive() && !screenGi.CascadeDebugActive() &&
@@ -2471,7 +2493,6 @@ namespace engine {
                 mDlssCameraMode = mode;
                 mDlssCrossingSequence = crossing;
             }
-            const bool reflectionDebug = reflectionsActive && mRayReflections.Diagnostic();
             const bool emitterPreview = emittersActive && mEmitters.Only();
             const bool indirectOnly = reflectionDebug || emitterPreview || (ddgiActive ? mDdgi.IndirectOnly() : giEnabled && screenGi.DebugOnly());
             // This frame slot's fence has signalled. Never change a descriptor
@@ -2534,6 +2555,9 @@ namespace engine {
             const unsigned rayVisibility = (mState->render.rayAlphaTest ? 1u : 0u) |
                 (ddgiActive && probes.skinnedOcclusion ? (probes.skinnedBounce ? 4u : 2u) : 0u);
             if (changedGi || rayVisibility != mLastRayVisibility ||
+                sceneUniforms.localVisibilityMask != mLastLocalVisibility ||
+                emitterStatus.localVisibilityQuality != mLastLocalQuality ||
+                (emitterStatus.localVisibilityMask && localDistance != mLastLocalDistance) ||
                 contactState != mLastContactShadows || reflectionState != mLastReflections || ddgiActive != mDdgiWasActive ||
                 probeMarkers != mDdgiMarkerMode || nearGrid != mDdgiHadNearGrid ||
                 probeView != mDdgiView || skyTakeover != mHadDeferredSky) {
@@ -2541,6 +2565,9 @@ namespace engine {
                 mRayReflections.ResetHistory();
                 mLastRayVisibility = rayVisibility;
                 mLastContactShadows = contactState;
+                mLastLocalVisibility = sceneUniforms.localVisibilityMask;
+                mLastLocalQuality = emitterStatus.localVisibilityQuality;
+                mLastLocalDistance = localDistance;
                 mLastReflections = reflectionState;
                 mDdgiWasActive = ddgiActive;
                 mDdgiView = probeView;
@@ -2821,6 +2848,13 @@ namespace engine {
                                 configuration.Add(settings.emitterSpecularImportance);
                                 configuration.Add(settings.emitterSpecularHistory);
                                 configuration.Add(settings.emitterSpecularResponse);
+                                configuration.Add(emitterStatus.localVisibilityMask);
+                                if (emitterStatus.localVisibilityMask) {
+                                    configuration.Add(localDistance);
+                                    configuration.Add(emitterStatus.localVisibilityQuality);
+                                    configuration.Add(emitterStatus.localPenumbra);
+                                    configuration.Add(settings.localVisibilityOnly);
+                                }
                             }
                         }
                     }
@@ -4767,6 +4801,8 @@ namespace engine {
         unsigned mLastRayVisibility{};
         ReflectionSettings mLastReflections = kNoRayReflections;
         ContactShadowSettings mLastContactShadows;
+        uint32_t mLastLocalVisibility{}, mLastLocalQuality{};
+        float mLastLocalDistance{};
         DdgiRenderer mDdgi;
         StaticEmitterRenderer mEmitters;
         bool mHadIndependentEmitters{}, mEmitterPreview{};

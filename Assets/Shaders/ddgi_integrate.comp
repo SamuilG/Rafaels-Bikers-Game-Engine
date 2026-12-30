@@ -75,6 +75,7 @@ void main() {
     // A rigid light update can overlap a pose without requesting a
     // placement survey. Its response must not depend on skin coverage.
     bool rigid = (localFlags & DDGI_RIGID) != 0u;
+    bool lamp = (localFlags & DDGI_LIGHT) != 0u;
     bool skinSurface = (localFlags & DDGI_SKIN_SURFACE) != 0u;
     bool localMotion = rigid || (skinSurface && affected);
     bool changedScene = localMotion || (grid.revision.y & 7u) != 0u;
@@ -120,12 +121,15 @@ void main() {
         if (old.w > 0.0 && motion > 0.5) atomicOr(movedLobes, 1u);
         barrier();
     }
-    if ((skin || changedScene || grid.shift.w > 0) && old.w > 0.0) {
+    if ((lamp || skin || changedScene || grid.shift.w > 0) && old.w > 0.0) {
         // Include hue changes at constant brightness. The floor limits noise
         // amplification in dark corners. Lighting edits leave visibility alone.
         float scale = largest(max(incoming, old.rgb)) + 0.005;
         float change = smoothstep(0.20, 0.65, largest(abs(incoming - old.rgb)) / scale);
         float response = (grid.revision.y & 1u) != 0u ? change : change * motion;
+        // Moving lamps can change radiance without moving any geometry.
+        // Retain the distance moments and the independently sampled sky.
+        if (lamp) response = max(response, change * 0.85);
         // A hand can cover a lamp without changing the probe's primary
         // depth. Respond only to significant radiance changes on dirty cells.
         if (skin) response = max(response, change * grid.skinResponse);

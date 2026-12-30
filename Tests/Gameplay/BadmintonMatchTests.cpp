@@ -2675,8 +2675,178 @@ static void testPrecisionShot() {
     }
 }
 
+static void testPrecisionServe() {
+    auto profiles=manualFixture();
+    auto& clip=profiles[0][int(Motion::Serve)];
+    clip.hit=17*tick; // Prove the serve uses the rig's marker, not a fixed timeout.
+    Match ready(profiles);
+    const auto& h=ready.hud;
+    const auto start=ready.players[0].pos+rotate(clip.center,ready.players[0].turn);
+    const Controls press{.swing=Swing{Guard::Neutral,Swing::Button::Precision}};
+    assert(h.serveDial() && !h.serveLocked && !h.focused && h.showAim && h.servePreview==Verdict::In);
+    assert(glm::distance(h.aim,glm::vec3(-1.29f,flight_detail::radius,-2.51f))<.005f);
+    const auto initial=h.serveAim;
+    const auto held=ready.shuttle.pos;
+    ready.hud.paused=true;
+    ready.stepFrame(press);
+    ready.hud.paused=false;
+    runTicks(ready,360);
+    assert(!ready.contacts && !h.queued && ready.shuttle.pos==held && ready.players[0].energy==1);
+    auto tired=ready;
+    tired.players[0].energy=0;
+    tired.stepFrame(press);
+    assert(tired.hud.tiredLife>0 && !tired.hud.queued && !tired.hud.serveLocked);
+    runTicks(tired,60);
+    tired.stepFrame(press);
+    assert(tired.hud.serveLocked);
+
+    auto dial=ready;
+    dial.stepFrame({.toggleFocus=true,.aimDelta={3000,-3000},.powerSteps=100});
+    const auto& a=dial.hud.serveAim;
+    assert(a.yaw==50 && a.pitch==65 && a.power==1 && dial.hud.focused);
+    dial.stepFrame({.aimDelta={-3000,3000},.powerSteps=-100});
+    assert(a.yaw==-50 && a.pitch==-30 && a.power==.05f);
+    assert(!dial.hud.queued && !dial.players[0].striking() && dial.shuttle.pos==held);
+    assert(dial.hud.focusAim.yaw==0 && dial.hud.focusAim.pitch==18 && dial.hud.focusAim.power==.35f);
+    dial.stepFrame(press);
+    assert(dial.hud.serveLocked && !dial.hud.swinging && !dial.swingId);
+
+    const auto serve=[&](FocusAim target,Verdict verdict) {
+        auto m=ready;
+        auto c=press;
+        c.aimDelta={(target.yaw-initial.yaw)/.12f,(initial.pitch-target.pitch)/.12f};
+        c.powerSteps=(target.power-initial.power)/.05f;
+        m.stepFrame(c);
+        const auto& view=m.hud;
+        const auto predicted=view.aim;
+        assert(view.servePreview==verdict && view.serveLocked && view.queued && view.serveDial());
+        assert(m.players[0].motion==Motion::Serve && !m.players[0].elapsed && m.shuttle.pos==held);
+        assert(std::abs(m.players[0].energy-.965f)<.00001f);
+        const auto velocity=precisionVelocity(target);
+        for (int i=1;i<=17;++i) {
+            m.stepFrame({.direction={1,1},.stroke=Shot::Clear,.swing=press.swing,.aimDelta={500,300},.powerSteps=8});
+            if (i<17) {
+                assert(!m.contacts && view.phase==Phase::Serve && view.aim==predicted);
+                assert(view.serveLocked && m.shuttle.vel==glm::vec3{} && m.shuttle.pos.y>start.y);
+            }
+        }
+        assert(m.contacts==1 && !m.swingId && !view.serveDial() && !view.serveLocked && !view.showAim);
+        assert(view.phase==Phase::Rally && view.recoveryLeft>0 && view.verdict==Verdict::None);
+        assert(m.shuttle.pos==start && glm::distance(m.shuttle.vel,velocity)<.0001f);
+        assert(view.trajectory.front()==start && glm::distance(view.trajectory.back(),predicted)<.0001f);
+        assert(view.pathNet==(verdict==Verdict::Net));
+        if (verdict==Verdict::In) return;
+        for (int n=0;n<600 && !m.points;++n) m.stepFrame({});
+        assert(m.points==1 && view.winner==1 && view.verdict==verdict && m.contacts==1);
+        runTicks(m,190);
+        assert(view.phase==Phase::Serve && view.server==1 && !view.serveDial() && !view.showAim);
+        // The receiver's middle edge cannot consume or retarget the CPU serve.
+        auto cpu=m;
+        m.stepFrame(c);
+        cpu.stepFrame({});
+        for (int n=0;n<210 && m.contacts==1;++n) { m.stepFrame({}); cpu.stepFrame({}); }
+        assert(m.contacts==2 && m.lastHitter==1 && m.shuttle.pos==cpu.shuttle.pos && m.shuttle.vel==cpu.shuttle.vel);
+    };
+    serve(initial,Verdict::In);
+    serve({0,0,.5f},Verdict::Net);
+    serve({0,initial.pitch,initial.power},Verdict::ServiceFault);
+    serve({-20,30,1},Verdict::Out);
+
+    Match gm(profiles,true);
+    gm.stepFrame({.feed=1,.swing=press.swing,.aimDelta={100,100},.powerSteps=2});
+    assert(!gm.hud.serveDial() && !gm.hud.queued && gm.hud.phase==Phase::Feeding);
+    runTicks(gm,25);
+    assert(gm.contacts==1 && gm.lastHitter==1 && gm.lastShot==Shot::ShortServe);
+}
+
 static glm::mat4 projection(const CourtCamera& camera,float ratio) {
     return glm::perspectiveRH_ZO(glm::radians(camera.verticalFov()),ratio,.05f,100.f);
+}
+
+static void testFirstPersonCamera() {
+    constexpr float aspect=16.f/9;
+    for (bool shoulder:{false,true}) {
+        Match m(manualFixture(),true);
+        auto& h=m.hud;
+        h.shoulderView=shoulder;
+        CourtCamera camera;
+        const auto original=camera.update(m,0,aspect);
+        const auto base=m.players[0].pos;
+        FocusFrame frame{base+glm::vec3(.40f,1.22f,-.73f),base+glm::vec3(.53f,1.54f,-.98f),
+                         m.shuttle.pos,false,base+glm::vec3(0,1.39f,-.17f),base+glm::vec3(0,1.08f,0)};
+        h.firstPerson=true;
+        auto pose=camera.update(m,tick,aspect,&frame);
+        const auto eye=glm::vec3(pose[3]);
+        assert(glm::distance(eye,frame.head)<.23f && eye.y>frame.head.y && camera.verticalFov()>70);
+        const auto vp=projection(camera,aspect)*glm::inverse(pose);
+        for (auto p:{frame.hand,frame.face}) {
+            const auto clip=vp*glm::vec4(p,1);
+            assert(clip.w>.05f && std::abs(clip.x)<clip.w && std::abs(clip.y)<clip.w);
+        }
+        frame.head.y+=.024f;
+        pose=camera.update(m,tick,aspect,&frame);
+        assert(pose[3].y>eye.y && pose[3].y<eye.y+.01f);
+        frame.head.y-=.024f;
+        const auto turn=[&](glm::vec2 delta) {
+            camera.mouseLook(h,delta);
+            for (int i=0;i<80;++i) {
+                const auto last=pose;
+                pose=camera.update(m,tick,aspect,&frame);
+                assert(glm::dot(pose[2],last[2])>.99f && std::abs(pose[0].y)<.0001f);
+                const auto centre=frame.head+glm::vec3(0,.085f,0);
+                assert(glm::dot(glm::vec3(pose[2]),centre-glm::vec3(pose[3]))>.12f);
+            }
+            return -glm::vec3(pose[2]);
+        };
+        assert(turn({600,0}).x>.98f);
+        assert(turn({600,0}).z>.98f);
+        const auto up=turn({0,-4000}),down=turn({0,4000});
+        assert(up.y>.96f && up.y<.99f && down.y<-.94f && down.y>-.98f);
+        const auto saved=turn({-1000,-480});
+        assert(!m.simulationStep && !m.contacts && m.players[0].pos==base);
+        h.guard=Guard::Up;
+        m.stepFrame({.toggleStance=true,.toggleFocus=true});
+        runTicks(m,48);
+        frame.head.y+=.20f;
+        turn({800,600});
+        assert(camera.focused() && pose[3].y>eye.y+.12f);
+        const auto standing=pose[3].y;
+        m.stepFrame({.aimDelta={80,50},.space=true});
+        assert(h.focusAim.yaw>9 && h.focusAim.pitch==12 && h.jump.active());
+        for (int n=1;n<=65;++n) {
+            frame.head.y=base.y+1.59f+h.jump.height();
+            pose=camera.update(m,tick,aspect,&frame);
+            m.stepFrame({});
+        }
+        assert(pose[3].y>standing+.26f);
+        m.stepFrame({.toggleFocus=true});
+        assert(glm::distance(turn({}),saved)<.001f);
+        h.firstPerson=false;
+        runTicks(m,100);
+        m.stepFrame({.toggleStance=true});
+        runTicks(m,48);
+        for (int i=0;i<240;++i) pose=camera.update(m,tick,aspect);
+        assert(h.shoulderView==shoulder && glm::distance(pose[3],original[3])<.001f);
+    }
+
+    Match game(manualFixture());
+    game.hud.firstPerson=true;
+    CourtCamera camera;
+    const auto pose=camera.update(game,tick,aspect);
+    camera.mouseLook(game.hud,{500,-100});
+    assert(camera.update(game,tick,aspect)==pose);
+    game.stepFrame({.swing=Swing{Guard::Neutral,Swing::Button::Precision}});
+    runTicks(game,22);
+    assert(game.contacts==1);
+    for (int i=0;i<60;++i) camera.update(game,tick,aspect);
+    const auto after=camera.update(game,tick,aspect);
+    assert(std::abs(after[2].x)<.001f);
+    game.stepFrame({.direction={1,0},.dash=true});
+    runTicks(game,10);
+    const auto moved=camera.update(game,tick,aspect);
+    assert(glm::distance(glm::vec3(moved[3]-after[3]),game.players[0].pos-glm::vec3(1.03f,0,3.18f))<.001f);
+    game.restart();
+    assert(game.hud.firstPerson && game.hud.serveDial());
 }
 
 static void testFocusReacquire() {
@@ -3129,6 +3299,8 @@ int main() {
     testFocusButtons();
     testFocusVolume();
     testPrecisionShot();
+    testPrecisionServe();
+    testFirstPersonCamera();
     testFocusReacquire();
     testFocusSwingCamera();
     testStanceCamera();

@@ -41,22 +41,69 @@ struct Materials {
     uint32_t emitterCount{};
     bool emitterFallback{};
 };
+struct ReservoirPlanes {
+    static constexpr VkDeviceSize bytesPerCell = 2 * 32; // Two std430 GiReservoir records.
+    lut::Buffer storage;
+    VkDeviceAddress address{};
+    VkDeviceSize bytes{};
+    std::vector<GpuLight> lights;
+
+    ReservoirPlanes(const lut::VulkanWindow& window, const lut::Allocator& allocator, VkDeviceSize cells) {
+        VkPhysicalDeviceFeatures features{};
+        vkGetPhysicalDeviceFeatures(window.physicalDevice, &features);
+        if (!features.fragmentStoresAndAtomics)
+            throw lut::Error("ReSTIR GI requires fragment shader storage writes");
+        // Two frame planes of two 16-byte vectors per cell (rtgi_reservoir.glsl).
+        // Device addresses avoid spending extra descriptor slots in the cache variant.
+        bytes = cells * bytesPerCell;
+        storage = lut::create_buffer(allocator, bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+            VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, 0, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
+        VkBufferDeviceAddressInfo info{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
+        info.buffer = storage.buffer;
+        address = vkGetBufferDeviceAddress(window.device, &info);
+        if (!address) throw lut::Error("ReSTIR GI reservoir address unavailable");
+        address += storage.offset;
+    }
+
+    bool UpdateLights(std::span<const GpuLight> current) {
+        // Drop stale bounce radiance on discontinuities. Small continuous
+        // motions instead rely on the short, bounded reservoir lifetime.
+        bool changed = current.size() != lights.size();
+        for (size_t i = 0; !changed && i < current.size(); ++i) {
+            const auto& a = current[i];
+            const auto& b = lights[i];
+            const float range = std::max(.5f, .15f * a.direction.w);
+            const glm::vec3 previous = glm::vec3(b.color) * b.color.w;
+            changed = a.position.w != b.position.w || (a.color.w > 0.f) != (b.color.w > 0.f) ||
+                glm::distance(a.position, b.position) > (a.position.w == 0.f ? .1f : range) ||
+                glm::distance(a.direction, b.direction) > .25f || a.params.w != b.params.w ||
+                (a.position.w == 2.f && glm::distance(glm::vec2(a.params), glm::vec2(b.params)) > .02f) ||
+                glm::distance(glm::vec3(a.color) * a.color.w, previous) > .15f * std::max(.01f, glm::length(previous));
+        }
+        // Compare consecutive submissions, not the accumulated travel of a headlight.
+        lights.assign(current.begin(), current.end());
+        return changed;
+    }
+};
 struct Slot {
     VkDescriptorSet set{}, cacheSet{};
     std::shared_ptr<const Materials> retained;
+    std::shared_ptr<const ReservoirPlanes> reservoirs;
 };
 }
 
 struct RtgiTrace::Impl {
     lut::DescriptorSetLayout setLayout, historyLayout, probeLayout;
     lut::PipelineLayout layout, cacheLayout;
-    lut::Pipeline pipeline, guided, cached, cachedGuided;
+    lut::Pipeline pipeline, guided, restir, cached, cachedGuided, cachedRestir;
     std::string cacheFailure;
     lut::Sampler sampler;
     lut::DescriptorPool pool;
     std::vector<Slot> slots;
     std::shared_ptr<const Materials> materials;
+    std::shared_ptr<ReservoirPlanes> reservoirs;
     VkDeviceSize limit{};
+    VkExtent2D failedExtent{};
     bool reset{}, supportsCache{}, sharedEmitters{};
     Dispatch dispatch{};
 
@@ -148,6 +195,7 @@ void RtgiTrace::Invalidate() {
     mFailure.clear();
     if (mImpl) {
         mImpl->materials.reset();
+        mImpl->reservoirs.reset();
         mImpl->cacheFailure.clear();
     }
 }
@@ -165,7 +213,10 @@ bool RtgiTrace::Prepare(const lut::VulkanWindow& window, const lut::Allocator& a
     status = {};
     // Only this frame slot is retired. Other slots may still trace against a
     // previous material table, even if the user just changed the GI method.
-    if (mImpl && slot < mImpl->slots.size()) mImpl->slots[slot].retained.reset();
+    if (mImpl && slot < mImpl->slots.size()) {
+        mImpl->slots[slot].retained.reset();
+        mImpl->slots[slot].reservoirs.reset();
+    }
     if (!requested || !scene || !extent.width || !extent.height) {
         Invalidate();
         if (requested) status.message = "RTGI ray scene unavailable";
@@ -180,8 +231,10 @@ bool RtgiTrace::Prepare(const lut::VulkanWindow& window, const lut::Allocator& a
         const bool emitters = !inputs.emitters && settings.Guided() && settings.sampleEmitters;
         // Do not recompile a broken pipeline or upload the same oversized
         // material table every fallback frame. Toggling RTGI also retries.
+        const bool resized = mImpl && (mImpl->failedExtent.width != extent.width ||
+            mImpl->failedExtent.height != extent.height);
         if (!mFailure.empty() && !rays.layoutChanged && !rays.materialsChanged &&
-            mFailedSettings == settings) {
+            mFailedSettings == settings && !(settings.Restir() && resized)) {
             status.message = mFailure;
             return false;
         }
@@ -191,7 +244,18 @@ bool RtgiTrace::Prepare(const lut::VulkanWindow& window, const lut::Allocator& a
             mImpl = std::make_unique<Impl>(window, inputs.sceneLayout, uint32_t(frameCount));
         auto& rt = *mImpl;
         auto& frame = rt.slots.at(slot);
-        if (settings.Guided() && !rt.guided.handle)
+        const auto width = settings.halfResolution ? (extent.width + 1) / 2 : extent.width;
+        const auto height = settings.halfResolution ? (extent.height + 1) / 2 : extent.height;
+        const uint64_t cells = uint64_t(width) * height;
+        const bool newPlanes = settings.Restir() && (!rt.reservoirs || rt.reservoirs->bytes != cells * ReservoirPlanes::bytesPerCell);
+        if (!settings.Restir()) rt.reservoirs.reset();
+        else {
+            if (newPlanes) rt.reservoirs = std::make_shared<ReservoirPlanes>(window, allocator, cells);
+            if (!rt.restir.handle)
+                rt.restir = CreateFullscreenEffectPipeline(window, rt.layout.handle,
+                    "Assets/Shaders/spirv/rtgi_guided_restir.frag.spv", VK_FORMAT_R16G16B16A16_SFLOAT);
+        }
+        if (settings.Guided() && !settings.Restir() && !rt.guided.handle)
             rt.guided = CreateFullscreenEffectPipeline(window, rt.layout.handle, "Assets/Shaders/spirv/rtgi_guided.frag.spv",
                 VK_FORMAT_R16G16B16A16_SFLOAT);
         auto last = rt.dispatch.settings;
@@ -205,7 +269,8 @@ bool RtgiTrace::Prepare(const lut::VulkanWindow& window, const lut::Allocator& a
             (last.UsesSkins() && last.skinnedBounce) != surfaces ||
             (last.Guided() && last.sampleEmitters) != emitters ||
             (emitters && (rays.rigidCutoutsChanged || MovedDdgiEmitter(rigid.moved, model)));
-        rt.reset = rebuild || last != settings || poses.skinnedCount != rt.dispatch.skinnedCount ||
+        rt.reset = newPlanes || rebuild || last != settings || poses.skinnedCount != rt.dispatch.skinnedCount ||
+            inputs.localShadowMask != rt.dispatch.localShadowMask ||
             poses.layoutChanged || rays.rigidCutoutsChanged ||
             bool(rays.cutouts) != bool(rt.dispatch.cutouts);
         rt.sharedEmitters = bool(inputs.emitters);
@@ -234,12 +299,20 @@ bool RtgiTrace::Prepare(const lut::VulkanWindow& window, const lut::Allocator& a
         }
         rt.Bind(window.device, frame, inputs, rays);
         const uint32_t guidedCount = rt.materials ? rt.materials->emitterCount : 0u;
-        rt.dispatch = {settings.Guided() ? rt.guided.handle : rt.pipeline.handle, rt.layout.handle, frame.set,
+        rt.dispatch = {settings.Restir() ? rt.restir.handle : settings.Guided() ? rt.guided.handle : rt.pipeline.handle,
+            rt.layout.handle, frame.set,
             rays.cutouts, settings, uint32_t(rigid.batches.size()), poses.skinnedCount, guidedCount,
             poses.changedPoses};
-        status.width = settings.halfResolution ? (extent.width + 1) / 2 : extent.width;
-        status.height = settings.halfResolution ? (extent.height + 1) / 2 : extent.height;
-        const uint64_t cells = uint64_t(status.width) * status.height;
+        rt.dispatch.localShadowMask = inputs.localShadowMask;
+        status.width = width;
+        status.height = height;
+        if (rt.reservoirs) {
+            frame.reservoirs = rt.reservoirs;
+            rt.dispatch.reservoirs = rt.reservoirs->address;
+            rt.dispatch.reservoirBuffer = rt.reservoirs->storage.buffer;
+            rt.dispatch.reservoirBytes = status.reservoirBytes = rt.reservoirs->bytes;
+            rt.dispatch.relight = rt.reservoirs->UpdateLights(inputs.lights);
+        }
         status.rayBudget = cells * std::clamp(settings.samples, 1, RtgiSettings::kMaxSamples);
         status.skinnedCount = poses.skinnedCount;
         status.emitterCount = guidedCount;
@@ -252,6 +325,7 @@ bool RtgiTrace::Prepare(const lut::VulkanWindow& window, const lut::Allocator& a
         return true;
     } catch (const std::exception& ex) {
         Invalidate();
+        if (mImpl) mImpl->failedExtent = extent;
         mFailedSettings = settings;
         mFailure = status.message = ex.what();
         return false;
@@ -286,9 +360,11 @@ bool RtgiTrace::PrepareCache(const lut::VulkanWindow& window, VkDescriptorSetLay
             rt.cacheLayout = lut::PipelineLayout(window.device, layout);
         }
         const bool guided = rt.dispatch.settings.Guided();
-        auto& pipeline = guided ? rt.cachedGuided : rt.cached;
+        const bool restir = rt.dispatch.settings.Restir();
+        auto& pipeline = restir ? rt.cachedRestir : guided ? rt.cachedGuided : rt.cached;
         if (!pipeline.handle)
             pipeline = CreateFullscreenEffectPipeline(window, rt.cacheLayout.handle,
+                restir ? "Assets/Shaders/spirv/rtgi_guided_restir_cache.frag.spv" :
                 guided ? "Assets/Shaders/spirv/rtgi_guided_cache.frag.spv" : "Assets/Shaders/spirv/rtgi_trace_cache.frag.spv",
                 VK_FORMAT_R16G16B16A16_SFLOAT);
         auto& frame = rt.slots.at(slot);
@@ -314,12 +390,19 @@ void RtgiTrace::BindCache(VkDevice device, size_t slot, const DdgiRenderer& ddgi
     const float progress = ddgi.FixedSweepProgress();
     const float ramp = glm::smoothstep(1.f, 1.2f, progress) * (1.f - glm::smoothstep(2.f, 3.f, progress));
     dispatch.cacheHistoryLimit = 1.f - .18f * ramp * glm::smoothstep(0.f, .4f, dispatch.settings.cacheStrength);
+    // After a light switches, do not integrate the previous illumination
+    // over another long image-space history on top of the probe history.
+    // Release the cap gradually as the new energy reaches the higher
+    // bounces. Continuous lamp motion only affects the local probe queue.
+    if (const auto remaining = ddgi.CacheRelightSweeps())
+        dispatch.cacheHistoryLimit = std::min(dispatch.cacheHistoryLimit, .84f - .08f * float(remaining));
     std::array<VkWriteDescriptorSet, std::size(probeBindings)> writes{};
     for (size_t i = 0; i < writes.size(); ++i)
         writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dispatch.cacheSet, probeBindings[i].binding,
             0, 1, probeBindings[i].descriptorType, nullptr, &buffers[i], nullptr};
     vkUpdateDescriptorSets(device, uint32_t(writes.size()), writes.data(), 0, nullptr);
     dispatch.layout = rt.cacheLayout.handle;
-    dispatch.pipeline = dispatch.settings.Guided() ? rt.cachedGuided.handle : rt.cached.handle;
+    dispatch.pipeline = dispatch.settings.Restir() ? rt.cachedRestir.handle :
+        dispatch.settings.Guided() ? rt.cachedGuided.handle : rt.cached.handle;
 }
 } // namespace engine

@@ -176,6 +176,49 @@ def scene():
     return dict(schemaVersion=1, entities=items, models=models, particles=[], renderSettings=settings)
 
 
+def singles_venue(document):
+    """Swap only the singles floor and rig. Leave both player graphs intact."""
+    from math import atan2, degrees, hypot
+
+    asset = "Assets/Models/Depot02.glb"
+    with (PACKAGE / asset).open("rb") as f:
+        size = struct.unpack("<4sIII4s", f.read(20))[3]
+        depot = json.loads(f.read(size))
+    model = next(m for m in document["models"] if m["id"] in ("Court","Depot02"))
+    model.update(id="Depot02",asset=asset,transform=IDENTITY)
+    items = [entity("Depot02","Depot 02 | Singles")]
+    for i,(name,matrix) in enumerate(parts(depot)):
+        items.append(entity(f"Depot02-{i}", name, matrix, "Depot02",
+                            model=dict(instance="Depot02",part=i)))
+    old = ("Court","Depot02")
+    items.extend(e for e in document["entities"] if e["id"] not in old and e["parent"] not in old)
+    document["entities"] = items
+    by_id = {e["id"]:e for e in items}
+    key = by_id["key"]["light"]
+    key.update(direction=unit([1,-.65,.48]),intensity=7.4,color=[1.,.671,.339],specularMultiplier=.95)
+    key["shadow"].update(firstSplit=8.,secondSplit=23.,distance=42.,filterRadius=1.56,
+                         strength=1.,casterPadding=22.)
+    by_id["key"]["name"] = "Sun through west windows"
+    by_id["fill"]["light"].update(color=[.71,.79,1.],intensity=.75)
+    by_id["rim"]["light"].update(direction=unit([.24,-.36,-1]),color=[1.,.76,.55],
+                                  intensity=1.22,specularMultiplier=.49)
+    for name in ("top-Near","top-Far"):
+        by_id[name]["light"].update(color=[1.,.88,.71],intensity=4.1,outerCutOff=54.)
+    settings = document["renderSettings"]
+    settings.update(shadowMapResolution=4096,bloomStrength=.079,bloomExposure=1.29,
+                    ssaoRadius=.41,ssaoStrength=.91,ssaoPower=3.)
+    settings["environment"].update(intensity=1.45,diffuseIntensity=1.16,specularIntensity=1.96)
+    settings["volumetricLighting"].update(enabled=True,density=.012,anisotropy=.43,
+                                           maxDistance=37.,scatteringStrength=.29,stepCount=32)
+    cam = by_id["camera"]
+    eye = (3.24,3.45,13.37)
+    dx,dy,dz = eye[0]+.61,eye[1]-1.45,eye[2]+.72
+    mat = pose(*eye,degrees(atan2(dx,dz)),degrees(atan2(-dy,hypot(dx,dz))))
+    cam["transform"] = cam["camera"]["freeTransform"] = mat
+    cam["camera"]["settings"].update(Fov=44.,FarPlane=120.)
+    return document
+
+
 def racket_level(document):
     """Keep the floor, players and their animation graphs. Add removable stands."""
     from copy import deepcopy
@@ -199,6 +242,11 @@ def racket_level(document):
 if __name__ == "__main__":
     path = PACKAGE / "Scenes/Main.scene.json"
     clash = path.with_name("RacketClash.scene.json")
+    if "--venue-only" in sys.argv:
+        document = singles_venue(json.loads(path.read_text(encoding="utf-8")))
+        path.write_bytes((json.dumps(document,indent=2,ensure_ascii=False,allow_nan=False)+"\n").encode())
+        print(f"Updated singles venue in {path}")
+        sys.exit(0)
     if "--animations-only" in sys.argv:
         # Preserve camera, transforms and editor settings in a saved workspace.
         document = json.loads(path.read_text(encoding="utf-8"))
@@ -206,13 +254,11 @@ if __name__ == "__main__":
         for model in document["models"]:
             if model["id"] in graphs:
                 model.setdefault("animator", {}).update(graphs[model["id"]])
-    elif "--level2-only" in sys.argv:
-        document = json.loads(path.read_text(encoding="utf-8"))
     else:
         document = scene()
-        copy_runtime_files()
-        studio_environment()
-        collect_assets(ROOT, PACKAGE / "Assets", "scene", "main", document)
+        if "--level2-only" not in sys.argv:
+            copy_runtime_files()
+            studio_environment()
     path.parent.mkdir(parents=True, exist_ok=True)
     if "--animations-only" in sys.argv and clash.is_file():
         second = json.loads(clash.read_text(encoding="utf-8"))
@@ -220,7 +266,10 @@ if __name__ == "__main__":
             if model["id"] in graphs:
                 model.setdefault("animator", {}).update(graphs[model["id"]])
     else:
-        second = racket_level(document)
+        second = racket_level(scene() if "--animations-only" in sys.argv else document)
+        if "--level2-only" not in sys.argv and "--animations-only" not in sys.argv:
+            singles_venue(document)
+            collect_assets(ROOT, PACKAGE / "Assets", "scene", "main", document)
     for dest, data in ((path, document), (clash, second)):
         if dest == path and "--level2-only" in sys.argv:
             continue

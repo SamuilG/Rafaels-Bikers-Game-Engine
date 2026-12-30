@@ -1,3 +1,5 @@
+#include "RtgiCacheResponse.inl"
+
 // Compare exactly the same guided solver with and without the world cache.
 // Scene lighting is authored. All GI knobs, resolution and exposure policy
 // are set by ConfigureRtgiComparison, independent of the scene name.

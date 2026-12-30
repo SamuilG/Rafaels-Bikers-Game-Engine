@@ -845,14 +845,79 @@ static void IndependentEmitterDocuments() {
         settings.emitterRoughness == 0.18f && settings.emitterCalibration == 0.5f &&
         settings.stableEmitterDi && settings.emitterSpecularImportance == .8f && settings.emitterSpecularHistory == 32 &&
         settings.emitterSpecularResponse == .8f && !settings.emitterOnly &&
+        settings.localSpecularVisibility && settings.localVisibilityDistance == 32.f &&
+        settings.localVisibilityBudget == 2 && !settings.localVisibilityOnly &&
+        settings.localVisibilityMode == 3 && settings.localVisibilityReuse == .85f && settings.localLightRadius == .08f &&
+        settings.localPenumbraAngle == .6f && settings.localPenumbraRefine &&
         settings.ddgi.emitterPolicy == DdgiEmitterPolicy::Off, "Old scene changed emitter defaults");
     const RenderSettings defaults;
     const auto blank = SerializeRenderSettings(defaults);
     Require(!blank.contains("independentEmitters") && !blank.contains("unifiedDi") &&
+        !blank.contains("localSpecularVisibility") && !blank.contains("localVisibilityDistance") &&
+        !blank.contains("localVisibilityBudget") && !blank.contains("localVisibilityOnly") &&
+        !blank.contains("localVisibilityMode") && !blank.contains("localVisibilityReuse") && !blank.contains("localLightRadius") &&
+        !blank.contains("localPenumbraAngle") && !blank.contains("localPenumbraRefine") &&
         !blank.contains("adaptiveUnifiedDi") && !blank.contains("enhancedEmitterDi") && !blank.contains("stableEmitterDi") &&
         !defaults.ddgi.restirDi && !defaults.ddgi.restirV2 && defaults.IndependentEmitterSettings().restirDi &&
         defaults.IndependentEmitterSettings().restirV2 && DeserializeRenderSettings(blank) == defaults,
         "New sampler modified integrated DDGI or lost the sparse default");
+    for (bool enabled : {false, true}) {
+        auto local = defaults;
+        local.localSpecularVisibility = enabled;
+        local.localVisibilityDistance = 48.5f;
+        local.localVisibilityBudget = 3;
+        local.localVisibilityMode = enabled ? 2 : 1;
+        local.localVisibilityReuse = .5f;
+        local.localLightRadius = .25f;
+        local.localVisibilityOnly = true;
+        auto saved = SerializeRenderSettings(local);
+        Require(saved.at("localSpecularVisibility") == enabled && !saved.contains("localVisibilityOnly") &&
+            saved.at("localVisibilityDistance") == 48.5f && saved.at("localVisibilityBudget") == 3,
+            "Local visibility settings were not sparse");
+        saved["localVisibilityOnly"] = true;
+        local.localVisibilityOnly = false;
+        Require(DeserializeRenderSettings(saved) == local, "Local visibility round trip changed settings");
+    }
+    const auto hard = DeserializeRenderSettings({{"localSpecularVisibility",true}});
+    Require(hard.localSpecularVisibility && hard.localVisibilityMode == 0, "Lost legacy 12.6 selection");
+    const auto parked = DeserializeRenderSettings({{"localVisibilityMode",2}});
+    Require(!parked.localSpecularVisibility && parked.localVisibilityMode == 2, "Re-enabled disabled 12.8 shadows");
+    for (int mode = 0; mode <= 3; ++mode) {
+        for (bool visible : {false,true}) {
+            auto preset = defaults;
+            preset.localSpecularVisibility = visible;
+            preset.localVisibilityMode = mode;
+            const auto saved = SerializeRenderSettings(preset);
+            const bool overrideSaved = !visible || mode != 3;
+            Require(saved.contains("localSpecularVisibility") == overrideSaved &&
+                saved.contains("localVisibilityMode") == overrideSaved &&
+                DeserializeRenderSettings(saved) == preset, "Local shadow selection lost on save");
+        }
+    }
+    auto budget = defaults;
+    budget.localPenumbraAngle = 1.25f;
+    budget.localPenumbraRefine = false;
+    Require(DeserializeRenderSettings(SerializeRenderSettings(budget)) == budget, "Penumbra budget round trip");
+    for (bool upper : {false, true}) {
+        auto local = defaults;
+        local.localVisibilityDistance = upper ? 151.f : 0.f;
+        local.localVisibilityBudget = upper ? 5 : 0;
+        local.localVisibilityMode = upper ? 4 : -1;
+        local.localPenumbraAngle = upper ? 3.5f : -1.f;
+        local.localVisibilityReuse = local.localLightRadius = upper ? 2.f : -1.f;
+        const auto loaded = DeserializeRenderSettings({{"localVisibilityDistance", local.localVisibilityDistance},
+            {"localVisibilityMode",local.localVisibilityMode},{"localVisibilityReuse",local.localVisibilityReuse},
+            {"localLightRadius",local.localLightRadius},{"localPenumbraAngle",local.localPenumbraAngle},
+            {"localVisibilityBudget", local.localVisibilityBudget}});
+        const auto saved = SerializeRenderSettings(local);
+        Require(loaded.localVisibilityDistance == (upper ? 150.f : 1.f) && loaded.localVisibilityBudget == (upper ? 4 : 1) &&
+            saved.at("localVisibilityDistance") == loaded.localVisibilityDistance &&
+            loaded.localPenumbraAngle == (upper ? 3.f : 0.f) && saved.at("localPenumbraAngle") == loaded.localPenumbraAngle &&
+            loaded.localVisibilityMode == (upper ? 3 : 0) && loaded.localLightRadius == (upper ? 1.f : 0.f) &&
+            loaded.localVisibilityReuse == loaded.localLightRadius && saved.at("localVisibilityMode") == loaded.localVisibilityMode &&
+            saved.at("localLightRadius") == loaded.localLightRadius && saved.at("localVisibilityReuse") == loaded.localVisibilityReuse &&
+            saved.at("localVisibilityBudget") == loaded.localVisibilityBudget, "Local visibility bounds not enforced");
+    }
     // Simulate pre-12.5 sparse files, including 12.4 with no stable flag.
     for (int method = 0; method <= 6; ++method) {
         Json scene = {{"independentEmitters", true}};
@@ -863,6 +928,8 @@ static void IndependentEmitterDocuments() {
         if (method >= 5) scene["enhancedEmitterDi"] = true;
         if (method >= 6) scene["stableEmitterDi"] = true;
         auto loaded = DeserializeRenderSettings(scene);
+        Require(loaded.localSpecularVisibility && loaded.localVisibilityMode == 3,
+            "Unspecified local shadows should use adaptive penumbra");
         Require(loaded.unifiedDi == (method >= 3) && loaded.adaptiveUnifiedDi == (method >= 4) &&
             loaded.enhancedEmitterDi == (method >= 5) && loaded.stableEmitterDi == (method == 6) &&
             loaded.IndependentEmitterSettings().restirDi == (method > 0) &&
@@ -971,6 +1038,10 @@ static void IndependentEmitterDocuments() {
          Json{{"adaptiveUnifiedDi", 1}}, Json{{"diImportance", false}}, Json{{"diStability", "high"}},
          Json{{"diVisibilityBudget", 2.5}}, Json{{"stableEmitterDi", 1}}, Json{{"emitterSpecularImportance", true}},
          Json{{"emitterSpecularHistory", 4.5}}, Json{{"emitterSpecularResponse", "quick"}},
+         Json{{"localVisibilityMode", 1.5}}, Json{{"localVisibilityReuse", false}}, Json{{"localLightRadius", "large"}},
+         Json{{"localPenumbraAngle", "wide"}}, Json{{"localPenumbraRefine", 1}},
+         Json{{"localSpecularVisibility", 1}}, Json{{"localVisibilityDistance", "32"}},
+         Json{{"localVisibilityDistance", std::numeric_limits<double>::infinity()}}, Json{{"localVisibilityBudget", 2.5}},
          Json{{"enhancedEmitterDi", 1}}, Json{{"emitterRange", false}}, Json{{"emitterDirection", "high"}},
          Json{{"emitterSpecular", true}}, Json{{"emitterRoughness", "low"}}, Json{{"emitterCalibration", false}},
          Json{{"emitterIntensity", false}}, Json{{"emitterIntensity", -0.01}}, Json{{"emitterIntensity", 4.01}}}) {
@@ -1159,13 +1230,17 @@ static void RtgiDocuments() {
         const auto disabled = DeserializeRenderSettings(SerializeRenderSettings(restored));
         Require(disabled == restored && UsesDdgi(disabled) && UsesScreenSpaceGi(disabled) == settings.ssgi.enabled &&
             ResolveGiLighting(disabled).ddgi == legacy.ddgi, "disabling RTGI lost settings or changed legacy GI");
+        rt.technique = RtgiTechnique::RestirGi;
+        const auto reused = SerializeRenderSettings(settings);
+        Require(reused.at("rtgi").at("technique") == 2 && DeserializeRenderSettings(reused) == settings,
+            "ReSTIR GI did not preserve guided and cache settings");
     }
     for (const auto& invalid : {Json(false), Json{{"enabled", 1}}, Json{{"fallback", "true"}},
          Json{{"halfResolution", 0}}, Json{{"sunShadows", nullptr}}, Json{{"samples", 1.5}},
          Json{{"samples", 0}}, Json{{"samples", 5}}, Json{{"maxDistance", 0.99}}, Json{{"maxDistance", 501}},
          Json{{"normalBias", 0.0009}}, Json{{"normalBias", 0.201}}, Json{{"radianceClamp", 0.09}},
          Json{{"radianceClamp", 50.1}}, Json{{"historyWeight", -0.01}}, Json{{"historyWeight", 0.99}},
-         Json{{"technique", 2}}, Json{{"sampleEmitters", 1}}, Json{{"emitterCandidates", 9}},
+         Json{{"technique", 3}}, Json{{"sampleEmitters", 1}}, Json{{"emitterCandidates", 9}},
          Json{{"emitterRate", 0}}, Json{{"emitterRate", 5}}, Json{{"varianceStrength", 1.1}},
          Json{{"skinnedOcclusion", 1}}, Json{{"skinnedBounce", 0}}, Json{{"poseResponse", -0.1}},
          Json{{"adaptive", 1}}, Json{{"stableRate", 5}}, Json{{"noiseThreshold", .009}},

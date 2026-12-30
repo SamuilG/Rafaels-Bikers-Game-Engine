@@ -41,6 +41,38 @@ Tests/Rendering/run-ray-reflection-integration-tests.ps1 -Phase114
 Tests/Rendering/run-ray-reflection-integration-tests.ps1 -RtgiCache
 ```
 
+Two focused tests cover [RTGI motion and cache response](../../Docs/RtgiMotionCache.md).
+The sweep replays one BackToLeeds recording for 1, 2 and 4 SPP at two gains,
+with and without Hybrid reflections. The cache test checks a point-light
+pulse and closed rooms separated by a 4 cm wall and a 4 cm floor.
+
+```powershell
+Tests/Rendering/run-ray-reflection-integration-tests.ps1 -RtgiSweep
+Tests/Rendering/run-ray-reflection-integration-tests.ps1 -RtgiCacheCheck
+```
+
+Run `Tests/Rendering/run-ray-reflection-integration-tests.ps1 -RestirGi`
+for the closed-room switches, the three-way BackToLeeds replay and the forced
+SSGI fallback. The comparison uses the same camera, bike and skin poses for
+all three solvers. It writes the 1,080 timing rows, 90 pose pairs, static
+image metrics, work counts and PNGs under
+`Intermediate/Diagnostics/rtgi/guided/restir-gi/phase111-level2/level2`.
+The fixed-pose follow-up measures ReSTIR GI alone and with DDGI feedback
+set to zero and 0.5. Each path gets 96 warm-up frames and 24 timed frames.
+`restir-cache-summary.csv` reports separate probe and RTGI costs and the
+median of their per-frame sum. Set `STEER_RESTIR_GI_RIDE` to an absolute
+filename in an existing directory to save the initial 61 poses and replay
+them on subsequent runs. This fixture restores the camera, bike and rider
+matrices. Other gameplay state may still differ between launches.
+See [ReSTIR GI](../../Docs/RestirGi.md) for the measurement protocol.
+
+Run `Tests/Rendering/run-ray-reflection-integration-tests.ps1 -RtgiLighting`
+to check local-light visibility at secondary hits, mixed lights, the shadow
+switch and tiny emissive triangles. The two charts write per-case GPU trace
+timings and image measurements under `Intermediate/Diagnostics/rtgi/guided/lighting`.
+See [RTGI lighting and path reuse](../../Docs/RtgiLighting.md) for the separate
+CPU experiment and its assumptions.
+
 Run the Phase 12 direct-light comparison after a Release x64 build.
 
 ```powershell
@@ -181,6 +213,80 @@ same muted capture, using signed mean and P99 absolute RGB8 differences.
 Changes in sampling can also affect diffuse light. Inspect the three
 PNGs for highlight width and motion trails before interpreting lower
 error as a quality gain.
+
+Run the Phase 12.6 local light visibility comparison after a Release build.
+
+```powershell
+Tests/Rendering/run-ray-reflection-integration-tests.ps1 -LocalVisibility -Scene all
+```
+
+The `stable` and `visibility` rows use the same Phase 12.5 preset with GI
+off. Only the latter enables local ray visibility, with a 32 m limit from
+camera to receiver and a budget of two lights. Both keep the scene lights.
+The `rig-stable` and `rig-visibility` pair adds a shadow-casting point light
+and spotlight with specular gain 1. The spotlight aims across the foreground
+and both lights stay fixed in world space throughout the camera sweep.
+
+See `Intermediate/Diagnostics/local-visibility/summary-all.csv` for 36 rows
+of 120 GPU samples across five levels, including separate stationary and
+pan rows for Leeds at noon and midnight. The no-ray-query fallback runs
+separately. Compare `combined_ms` and `p95_combined_ms` for per-frame
+totals of deferred geometry, deferred lighting, emitter resolve and
+composition. The older `surface_ms` excludes the G-buffer. Compare `frame_ms`
+and `p95_frame_ms` for the full GPU frame. The Leeds road window and
+temporal metrics match Phase 12.5. On stationary visibility rows,
+`road_gain_rgb8` measures the signed change against the matching stable
+capture. Use `-Scene level2` for a Leeds-only run.
+
+In Leeds the test checks that the live bike spotlight is powered, has
+specular gain and is included in the scene shadow mask. The midnight
+tower view may be far from the bike. Check `headlight_distance` in metres
+and inspect the extra midnight ride-camera images in
+`phase11-level2/level2/headlight-*.png`, taken before adding test lights.
+Use the `headlight-*` rows for the stationary and panning midnight bike
+timings. The occlusion view checks for both visible and blocked receivers.
+All diagnostic captures are outside timing windows.
+
+Compare Phase 12.6, 12.7 and 12.8 under the same light and camera settings.
+
+```powershell
+Tests/Rendering/run-ray-reflection-integration-tests.ps1 -AdaptiveVisibility -Scene all
+```
+
+The `full` rows use Phase 12.6 (mode 0), `adaptive` uses Phase 12.7 (mode 1)
+and `soft` uses Phase 12.8 (mode 2) for soft shadows. Local ray visibility
+stays on in all three modes. Each uses the same 32 m camera-to-receiver
+limit, two-light budget, 0.85 reuse setting and 0.08 m light radius.
+The runner checks these settings in every timed frame.
+
+`Intermediate/Diagnostics/adaptive-visibility/summary-all.csv` contains
+54 rows of 120 GPU samples, 18 rows per mode. Compare `combined_ms`,
+`p95_combined_ms`, `frame_ms` and `p95_frame_ms` for the same scene,
+light set and camera motion. The `headlight-` and `rig-` prefixes retain
+the midnight bike and added light setups above. The `-pan` suffix marks
+camera motion. On stationary rows both `adaptive` and `soft` report
+`paired_mae_rgb8` against the matching `full` capture. Leeds road changes
+use that same reference. Inspect the separate `*-occlusion.png` views
+for shadow edges and partially covered receivers. Use `-Scene level2`
+to replay the 30 Leeds rows only.
+
+Compare the adaptive penumbra budget against the Phase 12.8 disk.
+
+```powershell
+Tests/Rendering/run-ray-reflection-integration-tests.ps1 -PenumbraBudget -Scene all
+```
+
+The `soft` rows use Phase 12.8 (mode 2) as the reference for `budget`
+(Phase 12.9, mode 3). Both replay the five levels with GI off and the
+same local visibility settings as above, a 0.6 degree angular threshold
+and refinement enabled. Only mode 3 uses the new budget controls.
+`Intermediate/Diagnostics/penumbra-budget/summary-all.csv` has 36 rows of
+120 GPU samples each. Use `-Scene level2` for the 20 Leeds rows only.
+Compare `deferred_ms`, `combined_ms` and their P95 values separately
+for each light set and camera motion. The stationary `budget` rows
+report `paired_mae_rgb8` and Leeds road differences against the matching
+`soft` image. Compare the `*-occlusion.png` captures for shadowed receivers
+and the `-pan` rows for wet-road stability during camera sweeps.
 
 Run the standalone DDGI static-emitter comparison after a Release build.
 

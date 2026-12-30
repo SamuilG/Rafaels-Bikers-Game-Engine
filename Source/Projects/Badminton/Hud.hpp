@@ -106,7 +106,7 @@ struct Canvas {
         // put. In short viewports it fits under the camera controls instead.
         const float rowHeight=compact?20.f:23.f;
         const bool right=bottom+61+28+5*rowHeight>height-pad-40;
-        const float x=right?width-pad-w:pad, top=right?pad+183:bottom+61;
+        const float x=right?width-pad-w:pad, top=right?pad+208:bottom+61;
         const float step=(std::min)(rowHeight,(height-pad-40-top-28)/5);
         const int rows=h.contactMeasured?5:h.attempt?2:0;
         panel(x,top,w,28+rows*step);
@@ -200,7 +200,7 @@ struct Canvas {
             key(x+w-41-keyWidth,pad+63,h.gamepad?"START":"Esc",keyWidth);
             text(x+w-9,pad+63,"暂停",14,ivory,1);
         }
-        panel(x,pad+86,w,57);
+        panel(x,pad+86,w,82);
         key(x+9,pad+101,"F8",26,h.showTrajectory?gold:0);
 #ifdef STEER_PLAYER_ONLY
         text(x+40,pad+101,"显示球路",14,ivory,0);
@@ -214,6 +214,8 @@ struct Canvas {
         text(x+40,pad+127,h.shoulderView?"越肩":"全场",14,ivory,0);
         key(x+w-77,pad+127,"F10",34);
         text(x+w-9,pad+127,h.online?"离开":"联机",14,h.online?ivory:mint,1);
+        key(x+9,pad+152,"C",26,h.firstPerson?gold:0);
+        text(x+40,pad+152,h.firstPerson?(h.ownServe()?"第一人称 · 发球":"第一人称 · 鼠标环视"):"第一人称",14,h.firstPerson?gold:ivory,0);
     }
 
     // The result banner keeps the played shot. Return the controls to
@@ -248,21 +250,31 @@ struct Canvas {
     float mouseY() const { return height-footerRow()*2.18f; }
 
     void focusShots(const HudView& h,float top,const std::optional<ImVec2>& head) const {
-        const auto& aim=h.focusAim;
+        const bool serve=h.serveDial();
+        const auto& aim=serve?h.serveAim:h.focusAim;
         const float row=footerRow(), edge=compact?18.f:34.f;
         const auto screen=[&](float x,float y){return glm::vec2(origin.x+x*scale,origin.y+y*scale);};
         const InstrumentPanel instruments{draw};
         const float radius=(std::min)(.091f*width,(std::max)(68.f,.139f*height));
-        const float cx=h.readyGuard()==Guard::Left ? (std::max)(width*.348f,width*.5f-height*.112f) : width*.296f;
+        const float cx=serve ? (std::max)(width*.22f,(h.online?220.f:scoreWidth(false)+32.f)+radius) :
+                       h.readyGuard()==Guard::Left ? (std::max)(width*.348f,width*.5f-height*.112f) : width*.296f;
         const float cy=(std::max)(height*.29f,top+radius+40.f);
         const float thick=(std::max)(21.f,(std::min)(width*.025f,height*.038f));
         // Keep the overhead grip visible when the camera tilts up.
-        const bool up=h.readyGuard()==Guard::Up;
+        const bool up=!serve && h.readyGuard()==Guard::Up;
         const float right=width*.949f, left=width*(up?.565f:.483f);
         const float lower=(std::min)(height*.778f,height-3.74f*row-1.76f*thick);
-        const float upper=(std::max)(height*.26f,top+(compact?83.f:101.f)+.52f*thick);
+        const float upper=serve ? (std::min)(lower-2.4f*thick,(std::max)(height*.30f,top+185.f)) :
+                          (std::max)(height*.26f,top+(compact?83.f:101.f)+.52f*thick);
         // Let the hand come back into view as a missed shuttle drops below
         // the reach volume. Keep both scales available on the way in.
+        if (serve) {
+            // Keep the controls legible over the sunlit end of the floor.
+            const auto shade=IM_COL32(9,15,22,182);
+            const auto y=height-row*3.5f;
+            draw->AddRectFilledMultiColor(point(0,y-1.3f*row),point(width,y),0,0,shade,shade);
+            rect(0,y,width,height-y,shade);
+        }
         float visibility=1.f;
         if (head && h.receiver==0 && h.inRange==Guard::Neutral && h.tailCount>0 &&
             h.tail[(std::min)(int(h.tail.size()),h.tailCount)-1].y>h.shuttle.y) {
@@ -296,6 +308,19 @@ struct Canvas {
         const float font=compact?16.f:20.f, y=height-row*3.f;
         const float inset=edge+row*.86f;
         lamp(edge,y,.46f*row);
+        if (serve) {
+            const float sub=compact?14.f:18.f;
+            legend(inset,y,h.serveLocked?"已锁定 · 等待触球":"中键   确认发球",font,0,h.serveLocked?gold:ivory);
+            line(inset,y+.57f*row,inset+font*9.8f,y+.57f*row,ivory);
+            legend(inset,y+1.2f*row,"鼠标左右调方向，上下调仰角",sub,0);
+            legend(inset,y+2.16f*row,"滚轮调整力度",sub,0);
+            if (!h.serveLocked) {
+                legend(width-edge,y,h.gamepad?"X   长发球     A   短发球":"J   长发球     K   短发球",font,1);
+                legend(width-edge,y+1.2f*row,h.gamepad?"左杆调整快捷发球落点":"WASD 调整快捷发球落点",sub,1);
+                legend(width-edge,y+2.16f*row,"左 / 右键试挥",sub,1);
+            }
+            return;
+        }
         legend(inset,y,"中键",font,0);
         legend(inset+font*3.28f,y,"精确击球",font,0,h.windingUp() && h.swingPrecision?gold:ivory);
         const float sub=compact?14.f:18.f;
@@ -372,7 +397,7 @@ struct Canvas {
             focusLegend(h,pad,y);
             return;
         }
-        const float w=compact?170.f:184.f, x=width-pad-w, top=pad+149;
+        const float w=compact?170.f:184.f, x=width-pad-w, top=pad+174;
         panel(x,top,w,28);
         key(x+9,top+14,"Q",26);
         text(x+40,top+14,"聚焦",14,ivory,0);
@@ -585,6 +610,11 @@ struct Canvas {
                 case Verdict::ServiceFault: detail="发球违例"; break;
                 default: break;
             }
+        } else if (h.serveDial()) {
+            title=h.serveLocked?"发球已锁定":h.score[0]%2?"左区发球":"右区发球";
+            detail=h.servePreview==Verdict::Net?"预计下网":h.servePreview==Verdict::Out?"预计出界":
+                   h.servePreview==Verdict::ServiceFault?"预计发球违例":"预计落入对角区";
+            accent=h.servePreview==Verdict::In?mint:ember;
         } else if (h.queued && h.shot && *h.shot) {
             title=h.shot;
             detail=h.gamepad?"左杆瞄准":"WASD 瞄准";
@@ -1051,9 +1081,10 @@ struct Canvas {
                 text(x,y,label,14,color);
             }
         };
-        if (trace && h.pathNet) {
+        const bool serveNet=h.serveDial() && h.servePreview==Verdict::Net;
+        if (serveNet || (trace && h.pathNet)) {
             ImVec2 hit;
-            if (project(h.trajectory.back(),hit)) {
+            if (project(serveNet?h.aim:h.trajectory.back(),hit)) {
                 const float x=(hit.x-origin.x)/scale, y=(hit.y-origin.y)/scale;
                 for (float d:{-5.f,5.f}) {
                     line(x-d,y-5,x+d,y+5,shadow,4.f);
@@ -1068,15 +1099,20 @@ struct Canvas {
         else if (h.assisted && h.showLanding) marker(h.landing,h.landingRadius,gold,16,nullptr);
         if (h.assisted && h.showIntercept && !h.focused)
             marker(h.intercept,h.interceptRadius,mint,4,showBeats(h)?nullptr:"站位");
-        if (h.showAim) marker(h.aim,.29f,ivory,1,"瞄准");
+        if (h.showAim && !serveNet) {
+            const auto color=h.serveDial() ? (h.servePreview==Verdict::In?mint:ember) : ivory;
+            marker(h.aim,.29f,color,1,h.serveDial()?"落点":"瞄准");
+        }
         // Draw the guard and notes over court markers but under the shuttle.
         ImVec2 badge, ball;
-        if (!h.paused && !h.needsFocus && h.phase!=Phase::Finished && h.phase!=Phase::Point &&
-            (h.focused || project(h.guardAnchor,badge))) {
+        if (!h.paused && !h.needsFocus && !h.serveDial() && h.phase!=Phase::Finished && h.phase!=Phase::Point &&
+            (h.focused || h.firstPerson || project(h.guardAnchor,badge))) {
             // Q locks one direction and has its own timing indicator.
             const float unit=guardUnit();
             if (h.focused) focusMouse(h);
             else {
+                // The forearm can be behind the near plane while looking around.
+                if (h.firstPerson) badge=point(width*.5f,height-112.f);
                 const bool rhythm=showBeats(h);
                 const auto gap=[&](Guard g) {
                     const auto& beat=h.beats[int(g)];
@@ -1147,11 +1183,11 @@ inline void drawHud(const HudView& h, ImVec2 origin, ImVec2 size,hud_detail::Rea
     if (!h.focused) {
         c.scoreboard(h,pad,y);
         c.stamina(h,pad);
-        if (!h.paused && h.phase!=Phase::Finished) c.controls(h,pad);
+        if (!h.paused && !h.serveDial() && h.phase!=Phase::Finished) c.controls(h,pad);
     }
     if (h.phase!=Phase::Finished) {
-        c.focusControls(h,pad,y);
-        if (h.focused && !h.gamepad && !h.paused) c.focusShots(h,y,head);
+        if (!h.serveDial() || h.focused) c.focusControls(h,pad,y);
+        if (!h.paused && (h.serveDial() || (h.focused && !h.gamepad && !h.ownServe()))) c.focusShots(h,y,head);
     }
     c.status(h,embedded && size.x<1080 ? y : pad);
     if (head && foreground) c.cork(*head);

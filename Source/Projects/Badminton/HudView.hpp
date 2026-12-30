@@ -19,7 +19,14 @@ struct Beat {
 // Angles in court space, in degrees. Zero points horizontally down court.
 struct FocusAim {
     static constexpr float maxYaw=50.f, minPitch=-30.f, maxPitch=65.f, minPower=.05f;
+    static constexpr float maxSpeed=36.f; // m/s at full power
     float yaw=0, pitch=18, power=.35f;
+
+    void adjust(glm::vec2 delta,float steps) {
+        yaw=glm::clamp(yaw+.12f*delta.x,-maxYaw,maxYaw);
+        pitch=glm::clamp(pitch-.12f*delta.y,minPitch,maxPitch);
+        power=glm::clamp(power+.05f*steps,minPower,1.f);
+    }
 };
 
 // Fixed-step clock shared by movement, the reach sweep, cue and pose.
@@ -64,6 +71,11 @@ struct HudView {
     bool focused = false;
     bool precisionAiming = false; // mouse movement during this playable interval
     FocusAim focusAim{};
+    FocusAim serveAim{};
+    Verdict servePreview=Verdict::None;
+    bool serveLocked=false; // middle-button serve, through RacketContact
+    bool ownServe() const { return !gm && phase==Phase::Serve && server==0; }
+    bool serveDial() const { return ownServe() && (!queued || serveLocked); }
     float focusSpeed = .5f, flightScale = 1, shuttleRate = 1; // Q factor, actual and base shuttle rates
     glm::vec3 focusOffset{}; // current reach extension in player space
     FocusJump jump{};
@@ -87,7 +99,7 @@ struct HudView {
     bool peakHit = false;
     float contactHeight = 0; // last mouse contact, metres above the court
     glm::vec3 rawNormal{}, returnDirection{}; // GM F6, world directions at trajectory.front()
-    bool showTrajectory = true, showZones = false, shoulderView = true;
+    bool showTrajectory = true, showZones = false, shoulderView = true, firstPerson = false;
     // Current flight at simulation rate. Last sample is the first impact.
     std::vector<glm::vec3> trajectory;
     int pathNext = 0;

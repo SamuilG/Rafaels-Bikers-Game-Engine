@@ -190,7 +190,7 @@ void RayQueryScene::Impl::PrepareSkins(VkDevice device, const lut::Allocator& al
             dirty = true;
         }
         instance.instanceCustomIndex = index;
-        dirty |= UpdateMask(instance, draw, materials);
+        dirty |= UpdateMask(instance, draw, materials, exclusion);
         const auto bit = std::uint64_t{1} << i;
         if (instance.mask & 0x08u) skinCasters |= bit;
         if (instance.mask & 0x20u) maskedSkinCasters |= bit;

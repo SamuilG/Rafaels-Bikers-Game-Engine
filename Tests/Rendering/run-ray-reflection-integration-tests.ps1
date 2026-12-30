@@ -10,12 +10,19 @@ param(
     [switch] $Phase111,
     [switch] $Phase114,
     [switch] $RtgiCache,
+    [switch] $RtgiSweep,
+    [switch] $RtgiCacheCheck,
+    [switch] $RtgiLighting,
+    [switch] $RestirGi,
     [switch] $RestirDi,
     [switch] $IndependentEmitters,
     [switch] $UnifiedDi,
     [switch] $AdaptiveDi,
     [switch] $EnhancedDi,
     [switch] $StableDi,
+    [switch] $LocalVisibility,
+    [switch] $AdaptiveVisibility,
+    [switch] $PenumbraBudget,
     [switch] $FunctionalOnly,
     [switch] $Continuous,
     [ValidateSet('720p','1080p')][string] $FixedResolution,
@@ -26,11 +33,20 @@ param(
     [ValidateRange(1, 24)][int] $ColdStarts = 1
 )
 $ErrorActionPreference = 'Stop'
+if ($RtgiSweep -or $RtgiCacheCheck -or $RtgiLighting -or $RestirGi) {
+    if ($PSBoundParameters.Count -ne 1) { throw 'Use -RtgiSweep, -RtgiCacheCheck, -RtgiLighting or -RestirGi independently.' }
+    if ($RtgiSweep -or $RestirGi) { $Phase114 = $true; $Scene = 'level2' }
+    elseif ($RtgiLighting) { $Phase114 = $true; $Scene = 'sponza' }
+    else { $RtgiCache = $true; $Scene = 'sponza' }
+}
 if ($HybridOrbit) {
     $HybridStability = $true
     if ($Scene -eq 'all') { $Scene = 'bikers' }
     if ($Scene -notin 'bikers','level1','level2') { throw 'Use -HybridOrbit with bikers, level1 or level2.' }
 }
+if ($PenumbraBudget) { $AdaptiveVisibility = $true }
+if ($AdaptiveVisibility) { $LocalVisibility = $true }
+if ($LocalVisibility) { $StableDi = $true }
 if ($StableDi) { $EnhancedDi = $true }
 if ($EnhancedDi) { $AdaptiveDi = $true }
 if ($AdaptiveDi) { $UnifiedDi = $true }
@@ -98,6 +114,9 @@ if ($Phase11) {
     if ($AdaptiveDi) { $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/adaptive-di' }
     if ($EnhancedDi) { $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/enhanced-di' }
     if ($StableDi) { $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/stable-di' }
+    if ($LocalVisibility) { $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/local-visibility' }
+    if ($AdaptiveVisibility) { $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/adaptive-visibility' }
+    if ($PenumbraBudget) { $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/penumbra-budget' }
 }
 if ($Phase111) {
     if ($Phase11 -or $Phase10 -or $Skinned -or $Quality -or $Contacts -or $LocalDdgi -or $Scene -eq 'chart') {
@@ -117,6 +136,10 @@ if ($RtgiStability) {
 }
 if ($Phase114) { $outputDirectory = Join-Path $outputDirectory 'guided' }
 if ($RtgiCache) { $outputDirectory = Join-Path $outputDirectory 'cache' }
+if ($RtgiSweep) { $outputDirectory = Join-Path $outputDirectory 'sweep' }
+if ($RtgiCacheCheck) { $outputDirectory = Join-Path $outputDirectory 'response' }
+if ($RtgiLighting) { $outputDirectory = Join-Path $outputDirectory 'lighting' }
+if ($RestirGi) { $outputDirectory = Join-Path $outputDirectory 'restir-gi' }
 if ($HybridStability) {
     if ($Quality -or $Skinned -or $Contacts -or $LocalDdgi -or $Phase10 -or $Phase11 -or $Phase111 -or $RtgiMemory -or $RtgiStability -or $Continuous) {
         throw 'Use -HybridStability independently.'
@@ -145,6 +168,9 @@ if ($UnifiedDi) { $arguments += '/DSTEER_TEST_UNIFIED_DI' }
 if ($AdaptiveDi) { $arguments += '/DSTEER_TEST_ADAPTIVE_DI' }
 if ($EnhancedDi) { $arguments += '/DSTEER_TEST_ENHANCED_DI' }
 if ($StableDi) { $arguments += '/DSTEER_TEST_STABLE_DI' }
+if ($LocalVisibility) { $arguments += '/DSTEER_TEST_LOCAL_VISIBILITY' }
+if ($AdaptiveVisibility) { $arguments += '/DSTEER_TEST_ADAPTIVE_VISIBILITY' }
+if ($PenumbraBudget) { $arguments += '/DSTEER_TEST_PENUMBRA_BUDGET' }
 foreach ($definition in $definitions.ClCompile.PreprocessorDefinitions.Split(';')) {
     if ($definition -and -not $definition.StartsWith('%(')) { $arguments += '/D' + $definition }
 }
@@ -251,6 +277,9 @@ try {
         $modes = @('rtgi-memory-level2') * $ColdStarts
         $launches = @()
     }
+    if ($RtgiCacheCheck) { $modes = @('rtgi-cache-check') }
+    if ($RtgiLighting) { $modes = @('rtgi-local-hits','rtgi-tiny-emitters') }
+    if ($RestirGi) { $modes = @('restir-gi-check','phase111-level2','phase111-fallback') }
     foreach ($mode in $modes) {
         $env:STEER_DISABLE_RAY_QUERY = if ($mode.EndsWith('fallback')) { '1' } else { $null }
         $output = Join-Path $outputDirectory $mode
@@ -266,7 +295,9 @@ try {
         if ($FixedResolution) { $testArguments += " $FixedResolution" }
         if ($HybridOrbit) { $testArguments += ' orbit' }
         if ($Continuous) { $testArguments += ' continuous' }
-        if ($Phase114) { $testArguments += ' guided' }
+        if ($RestirGi) { $testArguments += ' restir-gi' }
+        elseif ($RtgiSweep) { $testArguments += ' sweep' }
+        elseif ($Phase114) { $testArguments += ' guided' }
         if ($RtgiCache) { $testArguments += ' cache' }
         if ($RestirDi) { $testArguments += ' restir' }
         $process = Start-Process -FilePath $executable -ArgumentList $testArguments `
@@ -292,6 +323,86 @@ finally {
 }
 
 # Compare frame totals, never a sum of percentiles for independent passes.
+if ($RtgiCacheCheck) { return }
+if ($RestirGi) {
+    $folder = Join-Path $outputDirectory 'phase111-level2/level2'
+    $frames = @(Import-Csv -LiteralPath (Join-Path $folder 'restir-gi-frames.csv'))
+    $pairs = @(Import-Csv -LiteralPath (Join-Path $folder 'restir-gi-pairs.csv'))
+    $static = @(Import-Csv -LiteralPath (Join-Path $folder 'restir-gi-static.csv'))
+    $summary = foreach ($name in 'classic','guided','restir') {
+        $rows = @($frames | Where-Object mode -eq $name)
+        $motion = @($pairs | Where-Object { $_.mode -eq $name -and $_.view -eq 'indirect' })
+        if ($rows.Count -ne 360 -or $motion.Count -ne 15 -or $pairs.Count -ne 90 -or $static.Count -ne 6) {
+            throw "Incomplete ReSTIR GI measurements in $folder"
+        }
+        $item = [ordered]@{ mode=$name }
+        foreach ($field in 'frame_ms','gi_ms','trace_ms') {
+            [double[]]$values = $rows.$field
+            [array]::Sort($values)
+            $item["median_$field"] = ($values[179] + $values[180]) * .5
+            $item["p95_$field"] = $values[341]
+        }
+        $item['indirect_pair_mae_rgb8'] = ($motion | Measure-Object mae_rgb8 -Average).Average
+        [pscustomobject]$item
+    }
+    $summary | Export-Csv -NoTypeInformation -LiteralPath (Join-Path $folder 'restir-gi-summary.csv')
+    $summary | Format-Table
+    $static | Format-Table mode,view,mean_rgb8,temporal_rms_rgb8,mean_image_mae_rgb8
+    # The stationary cache comparison has its own no-cache control. Keep
+    # its timings separate from the moving-camera track above.
+    $cacheFrames = @(Import-Csv -LiteralPath (Join-Path $folder 'restir-cache-frames.csv'))
+    $cacheImages = @(Import-Csv -LiteralPath (Join-Path $folder 'restir-cache-images.csv'))
+    $cacheSummary = foreach ($name in 'off','gather','feedback') {
+        $rows = @($cacheFrames | Where-Object mode -eq $name)
+        $signal = @($cacheImages | Where-Object { $_.mode -eq $name -and $_.view -eq 'indirect' })
+        if ($rows.Count -ne 24 -or $signal.Count -ne 1 -or $cacheImages.Count -ne 8) {
+            throw "Incomplete ReSTIR GI cache measurements in $folder"
+        }
+        $item = [ordered]@{ mode=$name }
+        foreach ($field in 'gi_ms','rtgi_ms','ddgi_ms') {
+            [double[]]$values = $rows.$field
+            [array]::Sort($values)
+            $item["median_$field"] = ($values[11] + $values[12]) * .5
+        }
+        $item['cache_bytes'] = $rows[0].cache_bytes
+        $item['indirect_mean_rgb8'] = $signal[0].mean_rgb8
+        [pscustomobject]$item
+    }
+    $cacheSummary | Export-Csv -NoTypeInformation -LiteralPath (Join-Path $folder 'restir-cache-summary.csv')
+    $cacheSummary | Format-Table
+    return
+}
+if ($RtgiLighting) {
+    $local = @(Import-Csv -LiteralPath (Join-Path $outputDirectory 'rtgi-local-hits/local-lights.csv'))
+    $tiny = @(Import-Csv -LiteralPath (Join-Path $outputDirectory 'rtgi-tiny-emitters/tiny-emitters.csv'))
+    if ($local.Count -ne 12 -or $tiny.Count -ne 5) { throw "Incomplete RTGI lighting measurements in $outputDirectory" }
+    $local | Format-Table case,luma_rgb8,frame_mae_rgb8,trace_ms,p95_trace_ms
+    $tiny | Format-Table mode,mean_linear,temporal_rms_linear,primary_rays,emitter_rays,trace_ms,p95_trace_ms
+    return
+}
+if ($RtgiSweep) {
+    $rideFolder = Join-Path $outputDirectory 'phase111-level2/level2'
+    $times = @(Import-Csv -LiteralPath (Join-Path $rideFolder 'sweep-summary.csv'))
+    $pairs = @(Import-Csv -LiteralPath (Join-Path $rideFolder 'sweep-stability.csv'))
+    $frames = @(Import-Csv -LiteralPath (Join-Path $rideFolder 'sweep-frames.csv'))
+    if ($times.Count -ne 12 -or $pairs.Count -ne 108 -or $frames.Count -ne 1440) {
+        throw "Incomplete RTGI sweep in $rideFolder"
+    }
+    $means = foreach ($group in ($pairs | Group-Object spp,gain,pose_stride)) {
+        $row = $group.Group[0]
+        $expected = if ($row.pose_stride -eq '0') { 8 } else { 5 }
+        if ($group.Count -ne $expected) { throw "Incomplete RTGI stability group $($group.Name)" }
+        [pscustomobject]@{
+            spp = $row.spp; gain = $row.gain; pose_stride = $row.pose_stride; pairs = $group.Count
+            mae_rgb8 = ($group.Group | Measure-Object mae_rgb8 -Average).Average
+            dark_mean_y8 = ($group.Group | Measure-Object dark_mean_y8 -Average).Average
+            dark_mae_y8 = ($group.Group | Measure-Object dark_mae_y8 -Average).Average
+        }
+    }
+    $means | Export-Csv -LiteralPath (Join-Path $rideFolder 'sweep-noise.csv') -NoTypeInformation -Encoding utf8
+    $times | Format-Table spp,gain,hybrid,frame_ms,p95_frame_ms,gi_ms,trace_ms,reflections_ms,tlas_ms
+    $means | Format-Table spp,gain,pose_stride,pairs,mae_rgb8,dark_mean_y8,dark_mae_y8
+}
 if ($IndependentEmitters) {
     $cases = @{
         'phase11-sponza' = @('main','pbr-studio','color-room')
@@ -311,13 +422,29 @@ if ($IndependentEmitters) {
                 $fields += @('emitter_range','emitter_direction','emitter_roughness','emitter_calibration')
             }
             if ($StableDi) { $fields += @('specular_importance','specular_history','specular_response') }
+            if ($LocalVisibility) { $fields += @('local_distance','local_budget','local_only') }
+            if ($AdaptiveVisibility) { $fields += @('local_reuse','local_light_radius') }
+            if ($PenumbraBudget) { $fields += @('local_penumbra_angle','local_penumbra_refine') }
             $settings = @($rows | Select-Object -Property $fields -Unique)
             if ($settings.Count -ne 1) { throw "Emitter preset changed during $id" }
             $key = $settings[0] | ConvertTo-Json -Compress
             if ($null -eq $preset) { $preset = $key }
             if ($key -ne $preset) { throw "Emitter preset changed across scenes at $id" }
             $lanes = @('off','legacy','restir','restir2','ddgi-original','ddgi','ssgi','rays','cascades','classic','guided','cache')
-            if ($StableDi) {
+            if ($AdaptiveVisibility) {
+                $visibilityModes = if ($PenumbraBudget) { @('soft','budget') } else { @('full','adaptive','soft') }
+                $lanes = foreach ($lightPrefix in '','headlight-','rig-') {
+                    if ($lightPrefix -eq 'headlight-' -and $id -ne 'level2') { continue }
+                    foreach ($variant in $visibilityModes) { "$lightPrefix$variant" }
+                    if ($id -in 'level2','leeds-night') {
+                        foreach ($variant in $visibilityModes) { "$lightPrefix$variant-pan" }
+                    }
+                }
+            } elseif ($LocalVisibility) {
+                $lanes = @('stable','visibility','rig-stable','rig-visibility')
+                if ($id -eq 'level2') { $lanes += @('headlight-stable','headlight-visibility','headlight-stable-pan','headlight-visibility-pan') }
+                if ($id -in 'level2','leeds-night') { $lanes += @('stable-pan','visibility-pan','rig-stable-pan','rig-visibility-pan') }
+            } elseif ($StableDi) {
                 $lanes = @('enhanced','stable','ddgi-enhanced','ddgi-stable','ssgi-enhanced','ssgi-stable','guided-enhanced','guided-stable','rig-enhanced','rig-stable')
                 if ($id -in 'level2','leeds-night') {
                     $lanes += @('stable-no-specular','enhanced-pan','stable-pan','stable-no-specular-pan','rig-enhanced-pan','rig-stable-pan')
@@ -349,7 +476,11 @@ if ($IndependentEmitters) {
                 }
                 if ($AdaptiveDi) {
                     $expected = [int]($EnhancedDi -or $mode -match 'adaptive')
-                    $candidate = if ($StableDi) { $mode -match 'stable' } elseif ($EnhancedDi) { $mode -match 'enhanced' } else { $expected }
+                    $candidate = if ($AdaptiveVisibility) {
+                        $variant = $mode -replace '^(headlight|rig)-','' -replace '-pan$',''
+                        $localMode = @{full=0; adaptive=1; soft=2; budget=3}[$variant]
+                        $variant -ne $visibilityModes[0]
+                    } elseif ($LocalVisibility) { $mode -match 'visibility' } elseif ($StableDi) { $mode -match 'stable' } elseif ($EnhancedDi) { $mode -match 'enhanced' } else { $expected }
                     if (($samples.adaptive_di -ne "$expected").Count -or ($candidate -and !$image[0].paired_mae_rgb8)) {
                         throw "Wrong DI mode or missing paired image for $id $mode"
                     }
@@ -366,12 +497,14 @@ if ($IndependentEmitters) {
                         $stats[$field] = $samples[0].$field
                     }
                     foreach ($field in 'road_mae_rgb8','road_gain_rgb8','road_brighter_fraction') {
-                        if ($muted -and !$image[0].$field) { throw "Missing $field in $id $mode" }
+                        if (($muted -or ($LocalVisibility -and $candidate -and $id -in 'level2','leeds-night')) -and !$image[0].$field) {
+                            throw "Missing $field in $id $mode"
+                        }
                         $stats[$field] = if (!$moving) { $image[0].$field }
                     }
                 }
                 if ($StableDi) {
-                    if (($samples.stable_di -ne "$([int]$candidate)").Count) { throw "Wrong 12.5 flag in $id $mode" }
+                    if (($samples.stable_di -ne "$([int]($LocalVisibility -or $candidate))").Count) { throw "Wrong 12.5 flag in $id $mode" }
                     foreach ($field in 'stable_di','specular_importance','specular_history','specular_response') {
                         $stats[$field] = $samples[0].$field
                     }
@@ -384,9 +517,33 @@ if ($IndependentEmitters) {
                             (!$signalMetric -or $muted) -and !$stats[$field]) { throw "Missing $field in $id $mode" }
                     }
                 }
+                if ($LocalVisibility) {
+                    if (($samples.local_visibility -ne "$([int]($AdaptiveVisibility -or $candidate))").Count -or ($samples.local_only -ne '0').Count -or
+                        ($samples.local_distance -ne '32').Count -or ($samples.local_budget -ne '2').Count) {
+                        throw "Wrong local visibility settings in $id $mode"
+                    }
+                    foreach ($field in 'local_visibility','local_distance','local_budget','local_only','headlight','headlight_distance','local_slots') {
+                        $stats[$field] = $samples[0].$field
+                    }
+                    if ($AdaptiveVisibility) {
+                        if (($samples.local_mode -ne "$localMode").Count -or ($samples.local_reuse -ne '0.85').Count -or
+                            ($samples.local_light_radius -ne '0.08').Count) {
+                            throw "Wrong local visibility mode, reuse or radius in $id $mode"
+                        }
+                        foreach ($field in 'local_mode','local_reuse','local_light_radius') { $stats[$field] = $samples[0].$field }
+                    }
+                    if ($PenumbraBudget) {
+                        if (($samples.local_penumbra_angle -ne '0.6').Count -or ($samples.local_penumbra_refine -ne '1').Count) {
+                            throw "Wrong penumbra budget settings in $id $mode"
+                        }
+                        foreach ($field in 'local_penumbra_angle','local_penumbra_refine') { $stats[$field] = $samples[0].$field }
+                    }
+                }
                 # Take the median and p95 of per-frame totals. The original DDGI
                 # implementation includes the composite in gi_ms.
-                foreach ($metric in 'direct_ms','frame_ms','gi_ms','emitters_ms','composite_ms','deferred_ms','surface_ms') {
+                $metrics = @('direct_ms','frame_ms','gi_ms','emitters_ms','composite_ms','deferred_ms','surface_ms')
+                if ($LocalVisibility) { $metrics += @('geometry_ms','combined_ms') }
+                foreach ($metric in $metrics) {
                     [double[]]$values = $samples.$metric
                     [array]::Sort($values)
                     $middle = [int]($count / 2)
@@ -411,7 +568,13 @@ if ($IndependentEmitters) {
     }
     if ($summary) {
         $summary | Export-Csv -LiteralPath (Join-Path $outputDirectory "summary-$Scene.csv") -NoTypeInformation -Encoding utf8
-        $summary | Format-Table scene,mode,lights,direct_ms,p95_direct_ms,frame_ms,mae_rgb8
+        if ($AdaptiveVisibility) {
+            $summary | Format-Table scene,mode,combined_ms,p95_combined_ms,frame_ms,p95_frame_ms,paired_mae_rgb8
+        } elseif ($LocalVisibility) {
+            $summary | Format-Table scene,mode,surface_ms,p95_surface_ms,frame_ms,p95_frame_ms,paired_mae_rgb8
+        } else {
+            $summary | Format-Table scene,mode,lights,direct_ms,p95_direct_ms,frame_ms,mae_rgb8
+        }
     }
     return
 }

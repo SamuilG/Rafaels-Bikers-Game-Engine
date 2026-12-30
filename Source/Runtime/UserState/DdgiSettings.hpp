@@ -121,6 +121,9 @@ struct DdgiStatus {
     std::uint32_t emitterCount{};
     std::uint32_t pointCount{}, spotCount{};
     bool unifiedActive{};
+    std::uint32_t localVisibilityMask{}; // Original main-view light slots selected for shared RT visibility.
+    std::uint32_t localVisibilityQuality{}; // Same packed reuse / radius as the main view.
+    std::uint32_t localPenumbra{}; // Packed budget, zero for the original disk.
     bool restirActive{}, restirFallback{}, restirHistoryValid{};
     std::uint64_t restirBytes{};
     std::array<float, 3> spacing{}, nearSpacing{};

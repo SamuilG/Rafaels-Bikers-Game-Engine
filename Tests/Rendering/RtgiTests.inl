@@ -2,6 +2,9 @@ enum class RtgiPath { Ddgi, Ssgi, Rtgi, Off };
 
 void ConfigureRtgiComparison(RenderSettings& r, RtgiPath requested) {
     r.giEnabled = true;
+    // The independent DI sampler owns the light index when enabled. Keep
+    // this comparison on the RTGI emitter path even in newer Leeds saves.
+    r.independentEmitters = false;
     r.eyeAdaptation.enabled = false;
     r.giLighting = {};
     r.giLighting.mode = GiLightingMode::Unified;
@@ -262,7 +265,8 @@ void CheckRtgi(RenderSystem& renderer, const fs::path& root, const std::string& 
             probes ? "unified-ddgi" : traced ? "unified-rtgi" : "unified-ssgi";
         r = saved;
         ConfigureRtgiComparison(r, requested);
-        if (!guided) r.rtgi.technique = RtgiTechnique::Classic;
+        if (fallback && restirGiTest) r.rtgi.technique = RtgiTechnique::RestirGi;
+        else if (!guided) r.rtgi.technique = RtgiTechnique::Classic;
         if (probes) ++state.editor.ddgiResetSequence;
         const auto d = ResolveGiLighting(r).ddgi;
         warm(80);
@@ -528,9 +532,14 @@ void CheckRtgi(RenderSystem& renderer, const fs::path& root, const std::string& 
     std::cout << "PASS paired RTGI comparison " << id << (fallback ? " SSGI fallback" : "") << std::endl;
 }
 
+#include "RtgiRideSweep.inl"
+#include "RestirGiCacheComparison.inl"
+#include "RestirGiReplay.inl"
+
 // Alternate solver order while replaying an identical ride. Frame timings
 // are retired with the corresponding graph before running the readback test.
 void CheckRtgiReplay(RenderSystem& renderer, const fs::path& output, const RiderReplay& ride) {
+    if (restirGiTest) return CheckRestirGiReplay(renderer, output, ride);
     Require(ride.frames.size() == 61 && ride.frames.front().bones != ride.frames.back().bones,
         "No skeletal motion in the recorded RTGI ride");
     auto& state = RayQueryTestAccess::State(renderer);
@@ -619,4 +628,31 @@ void CheckRtgiReplay(RenderSystem& renderer, const fs::path& output, const Rider
     }
     r = saved;
     std::cout << "PASS paired RTGI rider replay and matched frames" << std::endl;
+    if (sweepRtgi) CheckRtgiRideSweep(renderer, output, submit);
 }
+
+// Retire the matching flight slot before storing its next graph. Image
+// readbacks run outside this window and never enter the trace timings.
+static std::pair<double,double> MeasureLightingTrace(RenderSystem& renderer, const auto& submit) {
+    const int lag = RayQueryTestAccess::FlightCount(renderer);
+    Require(lag > 0, "RTGI timing requires a flight slot");
+    std::vector<FrameGraph> pending(lag);
+    FrameGraphProfiling timing;
+    constexpr int samples = 40;
+    std::array<double,samples> trace{};
+    for (int i=0; i<samples+lag; ++i) {
+        submit();
+        auto& graph = pending[i % lag];
+        if (i >= lag) trace[i-lag] = RtgiTimes(graph, timing, renderer, RtgiPath::Rtgi).trace;
+        const auto& latest = RayQueryTestAccess::SubmittedGraph(renderer);
+        graph.frame = latest.frame;
+        graph.passes = latest.passes;
+        graph.profileContext = latest.profileContext;
+    }
+    std::sort(trace.begin(), trace.end());
+    return {0.5*(trace[19]+trace[20]), trace[37]};
+}
+
+#include "RtgiLocalLightTests.inl"
+#include "RtgiTinyEmitterTests.inl"
+#include "RestirGiChecks.inl"

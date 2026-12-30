@@ -141,6 +141,66 @@ void heldDash(bool chase) {
     assert(!player.dash.active() && std::abs(player.pos.z-start-3.10f)<.001f);
 }
 
+void precisionServeOnline() {
+    OnlineMatch host(duelFixture(),true,"",0,engine::net::ListenScope::Loopback);
+    OnlineMatch guest(duelFixture(),false,"127.0.0.1",host.port());
+    connectPair(host,guest);
+    CourtInput a,b;
+    const auto& h=host.local();
+    const auto& g=guest.local();
+    host.local().hud.firstPerson=true;
+    const auto batch=[&](int count) {
+        const auto goal=h.simulationStep+count;
+        host.update(count*tick,a);
+        for (int i=0;i<count;++i) guest.update(tick,b);
+        waitUntil([&] {
+            host.poll(); guest.poll();
+            host.update(0,a); guest.update(0,b);
+            assert(host.ready() && guest.ready());
+            return h.simulationStep==goal && g.simulationStep==goal;
+        });
+        assert(h.shuttle.pos==guest.remote().shuttle.pos && h.shuttle.vel==guest.remote().shuttle.vel);
+        assert(g.shuttle.pos==host.remote().shuttle.pos && g.shuttle.vel==host.remote().shuttle.vel);
+        assert(h.hud.firstPerson && !guest.remote().hud.firstPerson && !g.hud.firstPerson);
+    };
+    const auto initial=h.hud.serveAim;
+    a.controls.aimDelta={16.27f,-8.11f};
+    a.controls.powerSteps=1.25f;
+    batch(4);
+    const auto& aim=h.hud.serveAim;
+    assert(std::abs(aim.yaw-initial.yaw-.12f*16.25f)<.0001f);
+    assert(std::abs(aim.pitch-initial.pitch-.12f*8.125f)<.0001f);
+    assert(std::abs(aim.power-initial.power-.0625f)<.0001f);
+    assert(a.controls.aimDelta==glm::vec2{} && !a.controls.powerSteps);
+    for (int i=0;i<28;++i) batch(4);
+    assert(!h.contacts && !g.hud.serveDial() && !g.hud.showAim);
+    // Cross a checksum boundary while locked; each peer sees the same
+    // last adjustment and exactly one middle press in the four-tick batch.
+    a.controls={.swing=Swing{Guard::Neutral,Swing::Button::Precision},
+                .aimDelta={-5.75f,aim.pitch/.12f},.powerSteps=3};
+    batch(4);
+    assert(h.hud.serveLocked && guest.remote().hud.serveLocked && !a.controls.swing);
+    assert(h.hud.servePreview==Verdict::Net && h.hud.aim==guest.remote().hud.aim);
+    const auto v=precisionVelocity(aim);
+    a.controls={.stroke=Shot::Clear,.aimDelta={100,-300},.powerSteps=6};
+    for (int i=0;i<4;++i) batch(4);
+    batch(2);
+    assert(!h.contacts && !g.contacts && h.hud.serveLocked);
+    batch(1);
+    assert(h.contacts==1 && g.contacts==1 && h.shuttle.vel==v && g.hud.pathNet);
+    assert(!h.hud.serveLocked && !h.hud.serveDial() && g.hud.pathNext==1);
+    for (int i=0;i<60 && !g.hud.serveDial();++i) batch(4);
+    assert(g.points==1 && g.hud.server==0 && g.hud.serveDial() && !h.hud.serveDial());
+    assert(g.hud.servePreview==Verdict::In && g.hud.serveAim.yaw>0);
+    b.controls={.swing=Swing{Guard::Left,Swing::Button::Precision},.aimDelta={1.25f,-2},.powerSteps=.25f};
+    batch(4);
+    const auto reply=precisionVelocity(g.hud.serveAim);
+    assert(g.hud.serveLocked && host.remote().hud.serveLocked && !h.hud.showAim);
+    for (int i=0;i<4;++i) batch(4);
+    batch(3);
+    assert(g.contacts==2 && g.shuttle.vel==reply && h.hud.receiver==0 && h.hud.showLanding);
+}
+
 void playOnline() {
     OnlineMatch host(duelFixture(),true,"",0);
     auto guest=std::make_unique<OnlineMatch>(duelFixture(),false,"127.0.0.1",host.port());
@@ -197,6 +257,7 @@ void playOnline() {
     assert(h.hud.score[1]==11 && g.hud.score[0]==11 && h.contacts==12 && g.contacts==12);
     assert(h.simulationStep==g.simulationStep && h.hud.winner==1 && g.hud.winner==0);
     host.local().hud.showTrajectory=false;
+    host.local().hud.firstPerson=true;
     b.rematch=true;
     waitUntil([&] {
         render();
@@ -204,6 +265,7 @@ void playOnline() {
     });
     assert(!b.rematch && !h.points && !g.contacts && h.hud.server==0 && g.hud.server==1);
     assert(!h.hud.showTrajectory && g.hud.showTrajectory);
+    assert(h.hud.firstPerson && !g.hud.firstPerson && h.hud.serveDial() && !h.hud.serveLocked);
     guest.reset();
     waitUntil([&] {host.poll(); return host.error()!=nullptr;});
     assert(!host.ready());
@@ -383,6 +445,7 @@ int main() {
     wireFormat();
     heldDash(false);
     heldDash(true);
+    precisionServeOnline();
     playOnline();
     hostSpeeds();
     stableLocalCadence();

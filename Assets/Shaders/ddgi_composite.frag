@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "ddgi_common.glsl"
+#include "local_shadow_common.glsl"
 #include "pbr_common.glsl"
 #include "environment.glsl"
 #include "deferred_screen_effects.glsl"
@@ -88,6 +89,19 @@ void main() {
     bool isolated = direct || pc.flags.x != 0u;
     if (texelFetch(maskMap, pixel, 0).a > 1.5 || (pc.flags.y != 0u && color.a < 0.0001)) {
         if (isolated) color.rgb = vec3(0);
+        return;
+    }
+    if (direct && (grid.revision.y & 4096u) != 0u && pc.flags.x == 0u) {
+        // Green = clear light, red = occluded, black = no local RT test.
+        vec2 data = texelFetch(maskMap,pixel,0).gb;
+        float tested = 0.0, visible = 0.0;
+        for (uint i = 0u; i < 4u; ++i) {
+            float value = readLocalVisibility(data,1u << i);
+            if (value < 0.0) continue;
+            visible += value;
+            tested += 1.0;
+        }
+        color = vec4(vec3(tested-visible,visible,0.0) / max(1.0,tested),0.0);
         return;
     }
     vec3 indirect = vec3(0);

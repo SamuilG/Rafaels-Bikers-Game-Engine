@@ -7,24 +7,36 @@ struct DeferredRendering::ContactPass {
     };
     struct Slot {
         VkDescriptorSet set{};
-        std::shared_ptr<Mask> retained;
+        std::shared_ptr<Mask> retained, retainedGloss;
     };
     lut::DescriptorSetLayout bindings;
     lut::PipelineLayout layout;
     lut::Pipeline trace, lighting[2], display;
+    lut::Pipeline localLighting[2][2][2]; // Sun mask, SSGI source, adaptive reuse
+    bool quadSupported{}, useQuad{};
+    VkDescriptorSet localSet{};
+    glm::uvec4 localParams{};
     VkFormat displayFormat{};
     lut::DescriptorPool pool;
     std::vector<Slot> slots;
-    std::shared_ptr<Mask> target;
+    std::shared_ptr<Mask> target, layerGloss;
     VkDescriptorSet set{};
     ContactShadowSettings settings;
     VkDeviceAddress cutouts{};
 
     ContactPass(const lut::VulkanWindow& window, VkDescriptorSetLayout scene, VkDescriptorSetLayout gbuffer,
                 uint32_t frames) {
+        VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
+        VkPhysicalDeviceProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &subgroup};
+        vkGetPhysicalDeviceProperties2(window.physicalDevice, &props);
+        constexpr auto ops = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_BALLOT_BIT |
+            VK_SUBGROUP_FEATURE_SHUFFLE_BIT | VK_SUBGROUP_FEATURE_QUAD_BIT;
+        quadSupported = (subgroup.supportedStages & VK_SHADER_STAGE_FRAGMENT_BIT) &&
+            (subgroup.supportedOperations & ops) == ops && subgroup.subgroupSize >= 4;
         const VkDescriptorSetLayoutBinding entries[]{
             {0, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, VK_SHADER_STAGE_FRAGMENT_BIT},
-            {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT}
+            {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT},
+            {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT}
         };
         VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         info.bindingCount = std::size(entries);
@@ -33,7 +45,7 @@ struct DeferredRendering::ContactPass {
         Check(vkCreateDescriptorSetLayout(window.device, &info, nullptr, &raw), "Contact shadow bindings");
         bindings = lut::DescriptorSetLayout(window.device, raw);
         const VkDescriptorSetLayout sets[]{scene, gbuffer, raw};
-        const VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 80};
+        const VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 96};
         VkPipelineLayoutCreateInfo create{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         create.setLayoutCount = std::size(sets);
         create.pSetLayouts = sets;
@@ -42,11 +54,9 @@ struct DeferredRendering::ContactPass {
         VkPipelineLayout handle{};
         Check(vkCreatePipelineLayout(window.device, &create, nullptr, &handle), "Contact shadow layout");
         layout = lut::PipelineLayout(window.device, handle);
-        trace = CreateFullscreenEffectPipeline(window, handle, "Assets/Shaders/spirv/contact_shadow.frag.spv",
-            VK_FORMAT_R8_UNORM, VK_COLOR_COMPONENT_R_BIT);
         const VkDescriptorPoolSize counts[]{
             {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, frames},
-            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, frames}
+            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2u * frames}
         };
         VkDescriptorPoolCreateInfo sizes{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         sizes.maxSets = frames;
@@ -130,6 +140,9 @@ void DeferredRendering::PrepareContacts(const lut::VulkanWindow& window, const l
         if (!mContacts || mContacts->slots.size() != frameCount)
             mContacts = std::make_unique<ContactPass>(window, sceneLayout, mSetLayout.handle, uint32_t(frameCount));
         auto& pass = *mContacts;
+        if (!pass.trace.handle)
+            pass.trace = CreateFullscreenEffectPipeline(window, pass.layout.handle, "Assets/Shaders/spirv/contact_shadow.frag.spv",
+                VK_FORMAT_R8_UNORM, VK_COLOR_COMPONENT_R_BIT);
         auto& lighting = pass.lighting[giSource ? 1 : 0];
         if (!lighting.handle) lighting = LightingPipeline(window, pass.layout.handle, giSource, true);
         if (settings.showMask && (!pass.display.handle || pass.displayFormat != window.swapchainFormat)) {
@@ -167,6 +180,92 @@ void DeferredRendering::PrepareContacts(const lut::VulkanWindow& window, const l
         mContactFailure = std::string("Using CSM. ") + e.what();
         status.message = mContactFailure;
     }
+}
+
+bool DeferredRendering::PrepareLocalVisibility(const lut::VulkanWindow& window, const lut::Allocator& allocator, VkDescriptorSetLayout sceneLayout,
+    std::size_t slot, std::size_t frameCount, VkAccelerationStructureKHR world, VkDeviceAddress cutouts,
+    bool giSource, uint32_t mask, float distance, uint32_t quality, std::string& message) {
+    mUseLocal = false;
+    if (mContacts) {
+        mContacts->localSet = VK_NULL_HANDLE;
+        if (slot < mContacts->slots.size()) mContacts->slots[slot].retainedGloss.reset();
+    }
+    if (!mask || !world) {
+        mLocalFailure.clear();
+        if (mContacts) mContacts->layerGloss.reset();
+        return false;
+    }
+    if (mLocalFailure.empty()) try {
+        if (!mContacts || mContacts->slots.size() != frameCount)
+            mContacts = std::make_unique<ContactPass>(window, sceneLayout, mSetLayout.handle, uint32_t(frameCount));
+        auto& pass = *mContacts;
+        // A layered G-buffer already evaluates the coat, sheen and tangent
+        // frame. Hand off just the selected specular lobes, not the whole
+        // layered material. Each lane is one unsigned packed HDR triplet.
+        constexpr auto format = VK_FORMAT_R32G32B32A32_UINT;
+        if (!mLocalGeometry[0].handle) {
+            VkPhysicalDeviceProperties props{};
+            VkFormatProperties support{};
+            vkGetPhysicalDeviceProperties(window.physicalDevice, &props);
+            vkGetPhysicalDeviceFormatProperties(window.physicalDevice, format, &support);
+            constexpr auto required = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
+            if (props.limits.maxColorAttachments < 5 || props.limits.maxFragmentOutputAttachments < 5 ||
+                (support.optimalTilingFeatures & required) != required)
+                throw lut::Error("No fifth HDR G-buffer attachment");
+            mLocalGeometry = {create_gbuffer_pipeline(window,mGeometryLayout,true),
+                create_instanced_gbuffer_pipeline(window,mGeometryLayout,true),
+                create_gbuffer_skinned_pipeline(window,mSkinLayout,true),
+                create_gbuffer_checkpoint_pipeline(window,mSkinLayout,true)};
+        }
+        if (!pass.layerGloss || pass.layerGloss->size.width != mExtent.width || pass.layerGloss->size.height != mExtent.height) {
+            if (VkDeviceSize(mExtent.width)*mExtent.height*16 > (128u << 20))
+                throw lut::Error("Local highlight target exceeds memory budget");
+            auto target = std::make_shared<ContactPass::Mask>();
+            target->size = mExtent;
+            target->mask = create_offscreen_buffer(window, allocator, mExtent, 0, format);
+            pass.layerGloss = std::move(target);
+        }
+        const bool sun = pass.set != VK_NULL_HANDLE;
+        pass.useQuad = pass.quadSupported && (quality & 65535u);
+        if (pass.useQuad) {
+            auto& adaptive = pass.localLighting[sun][giSource][1];
+            if (!adaptive.handle) try {
+                adaptive = LightingPipeline(window, pass.layout.handle, giSource, sun, true, true);
+            } catch (const std::exception&) {
+                // Missing optional variants still allow per-pixel disk sampling.
+                pass.useQuad = pass.quadSupported = false;
+            }
+        }
+        if (!pass.useQuad) {
+            auto& lighting = pass.localLighting[sun][giSource][0];
+            if (!lighting.handle) lighting = LightingPipeline(window, pass.layout.handle, giSource, sun, true);
+            if (quality & 65535u) message = "Adaptive visibility unavailable. Using per-pixel shadows.";
+        }
+        auto& frame = pass.slots.at(slot);
+        if (!sun) {
+            // This variant never reads binding 1. No contact image is needed at night.
+            VkWriteDescriptorSetAccelerationStructureKHR top{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
+            top.accelerationStructureCount = 1;
+            top.pAccelerationStructures = &world;
+            const VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, &top, frame.set,
+                0, 0, 1, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR};
+            vkUpdateDescriptorSets(window.device, 1, &write, 0, nullptr);
+        }
+        const VkDescriptorImageInfo gloss{mSampler.handle, pass.layerGloss->mask.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        const VkWriteDescriptorSet glossWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.set,
+            2, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &gloss};
+        vkUpdateDescriptorSets(window.device, 1, &glossWrite, 0, nullptr);
+        frame.retainedGloss = pass.layerGloss;
+        mUseLocal = true;
+        pass.localParams = {mask, glm::floatBitsToUint(distance), uint32_t(cutouts), uint32_t(cutouts >> 32)};
+        pass.localSet = frame.set;
+        return true;
+    } catch (const std::exception& e) {
+        if (mContacts) mContacts->layerGloss.reset();
+        mLocalFailure = std::string("Using raster local highlights. ") + e.what();
+    }
+    message = mLocalFailure;
+    return false;
 }
 
 void DeferredRendering::DisplayContacts(VkCommandBuffer cmd, const ImageAndView& output, VkExtent2D extent,

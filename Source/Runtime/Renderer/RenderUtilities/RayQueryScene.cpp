@@ -97,7 +97,7 @@ bool Masked(const EngineMaterial& m) {
 // to be shared by draws with different material overrides. Legacy queries
 // force opaque traversal and leave foliage to the alpha-tested CSM.
 bool UpdateMask(VkAccelerationStructureInstanceKHR& instance, const RenderBatch& batch,
-                std::span<const EngineMaterial> materials) {
+                std::span<const EngineMaterial> materials, const LocalShadowExclusion& exclusion) {
     const uint32_t base = batch.isSkinned ? 0x02u : 0x01u;
     uint32_t mask = base, flags = 0;
     if (batch.materialIndex < materials.size()) {
@@ -108,6 +108,7 @@ bool UpdateMask(VkAccelerationStructureInstanceKHR& instance, const RenderBatch&
         if (batch.castShadow && !batch.mainViewOnly && !glass && !m.alphaBlend)
             mask |= base << (m.alphaMaskTexture >= 0 ? 4 : 2);
     }
+    mask = exclusion.CasterBits(mask, batch.entityId, batch.attachedEntityId, batch.compoundBodyID);
     if (instance.mask == mask && instance.flags == flags) return false;
     instance.mask = mask;
     instance.flags = flags;
@@ -330,6 +331,7 @@ struct RayQueryScene::Impl {
     std::uint64_t sequence{}, geometryRevision{};
     std::span<const EngineMaterial> materials;
     bool layoutChanged{}, materialsChanged{}, maskChanged{}, rigidRefitFailed{};
+    LocalShadowExclusion exclusion{};
     std::size_t slot{};
     std::vector<const RenderBatch*> batches, moved;
     glm::uvec4 movedRigidHits{};
@@ -344,7 +346,7 @@ struct RayQueryScene::Impl {
 
     void Initialize(const lut::VulkanWindow&, std::size_t count);
     void UpdateInstances(std::span<const RayQueryGeometry>, std::span<const RenderBatch>,
-        const RigidBatchChanges&, std::uint64_t revision);
+        const RigidBatchChanges&, std::uint64_t revision, LocalShadowExclusion nextExclusion);
     std::shared_ptr<MeshTable> CreateMeshTable(VkDevice, const lut::Allocator&, std::span<const RayQueryGeometry>, Build&);
     void PrepareSkins(VkDevice, const lut::Allocator&, Frame&, const Skins&, std::span<const RayQueryGeometry>,
         std::shared_ptr<const MeshTable>, RayQueryStatistics&);
@@ -416,7 +418,7 @@ void RayQueryScene::Impl::Initialize(const lut::VulkanWindow& window, std::size_
 }
 
 void RayQueryScene::Impl::UpdateInstances(std::span<const RayQueryGeometry> geometry,
-    std::span<const RenderBatch> candidates, const RigidBatchChanges& changes, std::uint64_t revision) {
+    std::span<const RenderBatch> candidates, const RigidBatchChanges& changes, std::uint64_t revision, LocalShadowExclusion nextExclusion) {
     layoutChanged = !current || changes.layoutChanged || !changes.sequence || sequence + 1 != changes.sequence ||
         revision != geometryRevision || source != candidates.data() || candidates.size() != instanceIndices.size();
     source = candidates.data();
@@ -443,12 +445,14 @@ void RayQueryScene::Impl::UpdateInstances(std::span<const RayQueryGeometry> geom
             moved.push_back(&batch);
         }
     }
+    const bool relink = exclusion != nextExclusion;
+    exclusion = nextExclusion;
     materialsChanged = layoutChanged || changes.materialsChanged;
     maskChanged = false;
     if (!layoutChanged) {
         // A material override can change opacity without moving a single vertex.
-        if (materialsChanged) for (size_t i = 0; i < batches.size(); ++i) {
-            if (UpdateMask(instances[i], *batches[i], materials)) {
+        if (materialsChanged || relink) for (size_t i = 0; i < batches.size(); ++i) {
+            if (UpdateMask(instances[i], *batches[i], materials, exclusion)) {
                 maskChanged = true;
                 instanceUpdates.Mark(static_cast<std::uint32_t>(i), sequence);
             }
@@ -507,7 +511,7 @@ std::shared_ptr<MeshTable> RayQueryScene::Impl::CreateMeshTable(VkDevice device,
         VkAccelerationStructureInstanceKHR instance{};
         instance.transform = InstanceTransform(batch->transform);
         instance.instanceCustomIndex = static_cast<std::uint32_t>(meshes.size());
-        UpdateMask(instance, *batch, materials);
+        UpdateMask(instance, *batch, materials, exclusion);
         instance.accelerationStructureReference = bottom->address;
         instances.push_back(instance);
         meshes.push_back({input.positions, input.indices, batch->entityId, batch->materialIndex, 0});
@@ -617,7 +621,7 @@ bool RayQueryScene::Prepare(const lut::VulkanWindow& window, const lut::Allocato
     std::span<const RenderBatch> candidates, std::span<const EngineMaterial> materials, VkExtent2D extent, RayQueryView mode,
     const glm::mat4& viewProjection, glm::vec3 eye, RayQueryStatistics& stats, bool forLighting,
     const RigidBatchChanges& changes, std::uint64_t geometryRevision, const Skins& skins,
-    bool alphaTest, std::span<const RayAlphaSource> alphaMaps) {
+    bool alphaTest, std::span<const RayAlphaSource> alphaMaps, LocalShadowExclusion exclusion) {
     const auto releaseSlot = [&] {
         if (!mImpl || slot >= mImpl->frames.size()) return;
         auto& frame = mImpl->frames[slot];
@@ -660,7 +664,7 @@ bool RayQueryScene::Prepare(const lut::VulkanWindow& window, const lut::Allocato
         impl.slot = slot;
         auto& frame = impl.frames.at(slot);
         impl.materials = materials;
-        impl.UpdateInstances(geometry, candidates, changes, geometryRevision);
+        impl.UpdateInstances(geometry, candidates, changes, geometryRevision, exclusion);
         stats.skippedCount = static_cast<std::uint32_t>(candidates.size() - impl.batches.size());
         const bool rigidDirty = impl.layoutChanged || !impl.moved.empty();
         const bool hadSkins = impl.current && impl.current->animated;

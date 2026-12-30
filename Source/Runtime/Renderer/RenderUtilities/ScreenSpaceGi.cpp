@@ -301,6 +301,7 @@ void ScreenSpaceGi::Record(VkCommandBuffer cmd, const ImageAndView& output, cons
             (samples << 8) | (rt.settings.sunShadows ? 1u << 16 : 0u);
         const bool cacheOnly = rt.cacheSet && rt.settings.cacheOnly;
         if (cacheOnly) samplingFlags |= 1u << 24;
+        if (rt.relight) samplingFlags |= 1u << 25;
         if (mInputs.guided) {
             const auto& r = rt.settings;
             samplingFlags |= (1u << 17) | (rt.skinnedCount ? 1u << 18 : 0u) |
@@ -348,13 +349,20 @@ void ScreenSpaceGi::Record(VkCommandBuffer cmd, const ImageAndView& output, cons
             std::min(Limits::kMaxHistoryWeight, rt.cacheHistoryLimit));
         parameters.viewAxes[2].w = std::clamp(rt.settings.radianceClamp, Limits::kMinClamp, Limits::kMaxClamp);
         std::memcpy(&parameters.viewAxes[0].x, &rt.cutouts, sizeof(rt.cutouts));
+        // The RTGI trace reconstructs positions from the scene descriptor.
+        // This unused off-diagonal lane stores all 16 authored caster bits
+        // numerically, independent of raster slots and direct-light sampling.
+        static_assert(MAX_LIGHTS <= 16);
+        parameters.projection[0].y = float(rt.localShadowMask & 0xffffu);
+        parameters.viewAxes[0].z = float(rt.rigidCount);
         if (mInputs.guided) {
             const auto& r = rt.settings;
             // In RTGI the trace reconstructs positions with uScene. The filter
             // only needs projection[2..3].zw, leaving two words for the mask
             // of poses changed since the last submission (not the flight slot).
             std::memcpy(&parameters.projection[0].z, &rt.changedPoses, sizeof(rt.changedPoses));
-            parameters.viewAxes[0].z = float(rt.rigidCount);
+            if (rt.reservoirs)
+                std::memcpy(&parameters.projection[1].z, &rt.reservoirs, sizeof(rt.reservoirs));
             parameters.viewAxes[1].x = std::clamp(r.varianceStrength, 0.f, 1.f);
             parameters.viewAxes[1].y = std::clamp(r.noiseThreshold, Limits::kMinNoise, Limits::kMaxNoise);
             parameters.viewAxes[1].z = std::clamp(r.poseResponse, 0.f, 1.f);
@@ -425,18 +433,29 @@ void ScreenSpaceGi::Record(VkCommandBuffer cmd, const ImageAndView& output, cons
     for (auto guide : guides) graph.Use(guide, Access::Sample);
     if (cascaded) graph.Use(mCascades[resolveLevel].intervals.image, Access::Sample);
     else if (!trace) graph.Use(mSource.image, Access::Sample);
-    if (historyValid && (samplingFlags & kAdaptiveSteps) != 0u) {
+    if (historyValid && ((samplingFlags & kAdaptiveSteps) != 0u || rt.reservoirs)) {
         graph.Use(mInputs.motion.image, Access::Sample);
         graph.Use(previous.signal.image, Access::Sample);
         graph.Use(previous.guide.image, Access::Sample);
         if (mInputs.guided) graph.Use(previous.moments.image, Access::Sample);
     }
     graph.Use(raw.image, Access::Color);
+    if (rt.reservoirs) {
+        // The previous write becomes a read and the previous read becomes
+        // a write. Both halves alternate by history frame, not flight slot.
+        constexpr auto stage = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        constexpr auto access = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+        lut::buffer_barrier(cmd, rt.reservoirBuffer, stage, access, stage, access);
+    }
     Transition(cmd, raw.image, trace ? kSampled : VK_IMAGE_LAYOUT_UNDEFINED, kColor);
-    if (trace)
-        Draw(cmd, rt.pipeline, rt.set, mTraceExtent, std::array{View(raw)}, &parameters, sceneSet, rt.layout,
+    if (trace) {
+        // A discontinuous light change invalidates paths and skipped work.
+        // Retain the denoiser's separate, locally reactive colour history.
+        auto traceParameters = parameters;
+        if (rt.relight) traceParameters.flags &= ~1u;
+        Draw(cmd, rt.pipeline, rt.set, mTraceExtent, std::array{View(raw)}, &traceParameters, sceneSet, rt.layout,
             mInputs.guided ? current.temporal : VK_NULL_HANDLE, rt.cacheSet);
-    else Draw(cmd, cascaded ? mRcResolve.handle : mTrace.handle, cascaded ? mCascades[resolveLevel].resolve : current.trace,
+    } else Draw(cmd, cascaded ? mRcResolve.handle : mTrace.handle, cascaded ? mCascades[resolveLevel].resolve : current.trace,
         mTraceExtent, std::array{View(raw)}, &parameters);
     Transition(cmd, raw.image, kColor, kSampled);
 

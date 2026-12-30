@@ -515,9 +515,10 @@ void CheckGlossyChart(RenderSystem& renderer, SceneManager& scene, const fs::pat
 #include "RtgiNightTests.inl"
 #include "HybridStabilityTests.inl"
 
-enum class SponzaSuite { Reflections, ReflectionChart, Skinned, Contacts, ContactChart, LocalChart, LocalDdgi, CharacterChart, Characters, GiLighting, Rtgi, RtgiStability, HybridStability, HybridChart };
+enum class SponzaSuite { Reflections, ReflectionChart, Skinned, Contacts, ContactChart, LocalChart, LocalDdgi, CharacterChart, Characters, GiLighting, Rtgi, CacheResponse, RtgiStability, HybridStability, HybridChart, LocalHits, TinyEmitters, RestirGi };
 
-int CheckSponzaQuality(const fs::path& output, SponzaSuite suite = SponzaSuite::Reflections, bool timings = true) {
+int CheckSponzaQuality(const fs::path& output, SponzaSuite suite = SponzaSuite::Reflections, bool timings = true,
+                      bool baseline = false) {
     const auto riderFile = fs::absolute("Assets/Models/character.glb").string();
     const auto project = ProjectDescriptor::Load("Projects/Sponza/Sponza.steerproj");
     fs::current_path(project.assetRoot.parent_path());
@@ -536,7 +537,8 @@ int CheckSponzaQuality(const fs::path& output, SponzaSuite suite = SponzaSuite::
     ImGui::GetIO().IniFilename = nullptr;
     for (const std::string id : {"main", "pbr-studio", "color-room"}) {
         if (suite == SponzaSuite::ReflectionChart || suite == SponzaSuite::HybridChart || suite == SponzaSuite::ContactChart ||
-            suite == SponzaSuite::LocalChart || suite == SponzaSuite::CharacterChart) break;
+            suite == SponzaSuite::LocalChart || suite == SponzaSuite::CharacterChart || suite == SponzaSuite::CacheResponse ||
+            suite == SponzaSuite::LocalHits || suite == SponzaSuite::TinyEmitters || suite == SponzaSuite::RestirGi) break;
         if (id != "main") {
             renderer.ClearSceneTransientResources();
             scene.Shutdown();
@@ -623,6 +625,10 @@ int CheckSponzaQuality(const fs::path& output, SponzaSuite suite = SponzaSuite::
         renderer.SetActiveScene(&scene, nullptr);
         CheckRiderLight(renderer,scene,output,riderFile);
     }
+    if (suite == SponzaSuite::CacheResponse) CheckCacheResponse(renderer, output);
+    if (suite == SponzaSuite::RestirGi) CheckRestirGi(renderer, output);
+    if (suite == SponzaSuite::LocalHits) CheckRtgiLocalLights(renderer, output, baseline);
+    if (suite == SponzaSuite::TinyEmitters) CheckRtgiTinyEmitters(renderer, output, baseline);
     if (suite == SponzaSuite::LocalChart) CheckLocalChart(renderer, scene, output);
     if (suite == SponzaSuite::ContactChart) CheckContactChart(renderer, scene, output);
     if (suite == SponzaSuite::Reflections || suite == SponzaSuite::ReflectionChart)
@@ -752,6 +758,7 @@ int CheckBikersQuality(const fs::path& output, LiveMode mode, bool rigidOnly = f
             if (liveRtgi) motion.Finish();
             const auto compare = rtgi ? CheckRtgi : restirTest ? CheckRestirDi : CheckGiLighting;
             if (memory) residency.Finish(*renderer);
+            else if (restirGiTest && liveRtgi) RayQueryTestAccess::EnableCapture(*renderer);
             else compare(*renderer, output, level, mode == LiveMode::GiFallback || mode == LiveMode::RtgiFallback);
             if (!restirTest && (mode == LiveMode::GiOne || mode == LiveMode::RtgiOne)) {
                 const auto wall = glm::inverse(glm::lookAt(glm::vec3(151,4,152), glm::vec3(158.044f,.84f,152), glm::vec3(0,1,0)));

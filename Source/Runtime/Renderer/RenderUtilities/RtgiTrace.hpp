@@ -15,6 +15,8 @@ public:
         VkImageView depth, normal, mask;
         VkDescriptorSetLayout sceneLayout;
         EmitterTable emitters{};
+        uint32_t localShadowMask{};
+        std::span<const GpuLight> lights{};
     };
     RtgiTrace();
     ~RtgiTrace();
@@ -39,6 +41,11 @@ public:
         uint64_t changedPoses{};
         VkDescriptorSet cacheSet{};
         float cacheHistoryLimit = 1.f;
+        uint32_t localShadowMask{};
+        VkDeviceAddress reservoirs{};
+        VkBuffer reservoirBuffer{};
+        VkDeviceSize reservoirBytes{};
+        bool relight{};
     };
     Dispatch Current() const;
 private:

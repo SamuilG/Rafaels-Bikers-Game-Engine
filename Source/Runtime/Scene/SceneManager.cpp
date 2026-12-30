@@ -845,6 +845,8 @@ namespace engine {
         m_world->query<const WorldTransform, const LightComponent, const EntityStatus>()
             .each([&](flecs::entity entity, const WorldTransform& wt, const LightComponent& light, const EntityStatus& status) {
                 candidates.push_back({entity.id(), entity.name().c_str() ? entity.name().c_str() : "", wt.matrix, light, scene_hierarchy::Visible(entity)});
+                if (entity.has<LocalShadowExclusion>())
+                    candidates.back().exclusion = entity.get<LocalShadowExclusion>();
             });
         return BuildSceneLighting(std::move(candidates), requiredSpotId);
     }
@@ -904,7 +906,8 @@ namespace engine {
                 changes.layoutChanged |= batch.entityId != id || batch.meshIndex != mesh.meshIndex ||
                     batch.materialIndex != material.materialIndex;
                 // The DDGI surface table also classifies stationary emitters.
-                changes.materialsChanged |= materialChanged || retagged || batch.castShadow != casts;
+                changes.materialsChanged |= materialChanged || retagged || batch.castShadow != casts ||
+                    batch.compoundBodyID != bodyId;
                 if (moved && !changes.layoutChanged) changes.moved.push_back(static_cast<uint32_t>(slot));
                 // Fade and HLOD changes affect only this frame's selection.
                 staticChanged |= retagged || (staticTable && (moved || materialChanged));

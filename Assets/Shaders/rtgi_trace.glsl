@@ -54,15 +54,19 @@ uvec2 cutouts() { return floatBitsToUint(ssgi.viewAxes[0].xy); }
 uint surfaceMask() { return 1u; }
 #endif
 
-bool sunBlocked(vec3 origin, vec3 dir) {
-    rayQueryEXT shadow;
+uint rtgiCasterMask() {
     // Only solid shadow casters and alpha-tested casters with a mask table.
     uint casters = 4u | (hasCutouts(cutouts()) ? 16u : 0u);
 #ifdef RTGI_GUIDED
     if (surfaceMask() == 3u) casters |= 8u | (hasCutouts(cutouts()) ? 32u : 0u);
 #endif
+    return casters;
+}
+
+bool rtgiBlocked(vec3 origin, vec3 dir, float distanceToLight, uint casters) {
+    rayQueryEXT shadow;
     rayQueryInitializeEXT(shadow, world, cutoutFlags(cutouts()) | gl_RayFlagsTerminateOnFirstHitEXT,
-        casters, origin, 0.001, dir, 5000.0);
+        casters, origin, 0.001, dir, distanceToLight);
     traverseMasked(shadow, cutouts());
     bool blocked = rayQueryGetIntersectionTypeEXT(shadow, true) != gl_RayQueryCommittedIntersectionNoneEXT;
 #ifdef RTGI_GUIDED
@@ -71,9 +75,12 @@ bool sunBlocked(vec3 origin, vec3 dir) {
     return blocked;
 }
 
-// One diffuse bounce. Only the primary sun casts a secondary shadow so the
-// worst case is two queries per sample even with all local lights enabled.
-vec3 outgoing(vec3 point, vec3 n, vec3 diffuse, vec3 emission) {
+#include "rtgi_local.glsl"
+#ifdef RTGI_RESTIR
+#include "rtgi_reservoir.glsl"
+#endif
+
+vec3 outgoing(vec3 point, vec3 n, vec3 diffuse, vec3 emission, uint index) {
     vec3 radiance = emission;
     if (!any(greaterThan(diffuse, vec3(0.0)))) return radiance;
 #ifdef RTGI_CACHE
@@ -82,6 +89,10 @@ vec3 outgoing(vec3 point, vec3 n, vec3 diffuse, vec3 emission) {
         radiance += cachedBounce(point, n, diffuse);
     if (cacheOnly()) return radiance;
 #endif
+    LocalBounce best = LocalBounce(vec3(0), 0u, 0.0);
+    LocalBounce tail = best;
+    float total = 0.0;
+    uint shadowMask = uint(ssgi.projection[0].y);
     for (uint i = 0u; i < uScene.lightCount; ++i) {
         GpuLight light = uScene.lights[i];
         bool sun = light.position.w == 0.0;
@@ -100,15 +111,26 @@ vec3 outgoing(vec3 point, vec3 n, vec3 diffuse, vec3 emission) {
             factor *= clamp((angle - light.params.y) / max(0.00001, light.params.x - light.params.y), 0.0, 1.0);
         }
         if (sun && i == 0u) {
-            if ((ssgi.flags & 0x10000u) != 0u && sunBlocked(point + n * 0.002, l)) continue;
+            if ((ssgi.flags & 0x10000u) != 0u && rtgiBlocked(point + n * 0.002, l, 5000.0, rtgiCasterMask())) continue;
             factor *= cloudSunVisibility(uScene.atmosphere, point);
         }
-        radiance += light.color.rgb * diffuse * (factor * 0.318309886);
+        vec3 value = light.color.rgb * diffuse * (factor * 0.318309886);
+        if (!sun && (shadowMask & (1u << i)) != 0u)
+            offerLocal(best, tail, total, value, i, index);
+        else
+            radiance += value;
+    }
+    if (best.weight > 0.0) {
+        float magnitude = max(abs(point.x), max(abs(point.y), abs(point.z)));
+        vec3 origin = point + n * max(0.002, magnitude * 4.76837158e-7);
+        radiance += visibleLocal(best, origin);
+        // Condition on this hit. The tail probability is weight / total.
+        if (tail.weight > 0.0) radiance += visibleLocal(tail, origin) * (total / tail.weight);
     }
     return radiance;
 }
 
-vec4 traceBounce(vec3 origin, vec3 dir, float emissionWeight) {
+vec4 traceBounce(vec3 origin, vec3 dir, float emissionWeight, uint sampleIndex) {
     rayQueryEXT ray;
     rayQueryInitializeEXT(ray, world, cutoutFlags(cutouts()), surfaceMask(),
         origin, 0.0005, dir, ssgi.radius);
@@ -139,7 +161,9 @@ vec4 traceBounce(vec3 origin, vec3 dir, float emissionWeight) {
     // DI already connects the camera surface to this indexed light.
     // Reflected light at this same hit and further cache hits remain valid.
     if (ddgiMaterials[id].emission.w < 0.0) emission = vec3(0);
-    vec3 point = origin + dir * rayQueryGetIntersectionTEXT(ray, true);
+    // Retire the primary query before outgoing() starts any shadow queries.
+    float distanceToHit = rayQueryGetIntersectionTEXT(ray, true);
+    vec3 point = origin + dir * distanceToHit;
 #ifdef RTGI_CACHE
     if (cacheOnly()) emission = vec3(0);
 #endif
@@ -147,10 +171,14 @@ vec4 traceBounce(vec3 origin, vec3 dir, float emissionWeight) {
     // Keep emission and the reflected term separate: only emission has a
     // second estimator. The emitter sample never changes visibility or sky.
     vec3 glow = (rtgiDebug() == 1u || rtgiDebug() == 2u) ? vec3(0) : limited(emission);
-    vec3 bounce = rtgiDebug() == 3u ? vec3(0) : outgoing(point, n, diffuse, vec3(0));
-    return vec4(glow * emissionWeight + min(limited(bounce), max(vec3(0), ssgi.viewAxes[2].w - glow)), 1);
+    vec3 bounce = rtgiDebug() == 3u ? vec3(0) : outgoing(point, n, diffuse, vec3(0), sampleIndex);
+    vec3 reflected = min(limited(bounce), max(vec3(0), ssgi.viewAxes[2].w - glow));
+#ifdef RTGI_RESTIR
+    giOffer(point, n, dir, distanceToHit, id, index/3u, uv, reflected, sampleIndex);
+#endif
+    return vec4(glow * emissionWeight + reflected, 1);
 #else
-    vec3 value = outgoing(point, n, diffuse, emission);
+    vec3 value = outgoing(point, n, diffuse, emission, sampleIndex);
     float peak = max(value.r, max(value.g, value.b));
     float limit = ssgi.viewAxes[2].w;
     return vec4(value * (limit / max(limit, peak)), 1.0);
@@ -183,7 +211,12 @@ void main() {
     mat3 toWorld = transpose(mat3(uScene.camera));
     vec3 geom = toWorld * cross(dFdx(v), dFdy(v));
     indirect = vec4(0);
-    if (guide.w <= 0.0) return;
+    if (guide.w <= 0.0) {
+#ifdef RTGI_RESTIR
+        giStore(giEmpty());
+#endif
+        return;
+    }
     vec3 n = guide.xyz;
     geom = dot(geom, geom) > 1e-20 ? normalize(geom) : n;
     if (dot(geom, n) < 0.0) geom = -geom;
@@ -192,10 +225,16 @@ void main() {
     uint sampleFrame = ssgi.frame;
 #ifdef RTGI_GUIDED
     if (reuseSurface(pixel, guide, sampleFrame)) {
+#ifdef RTGI_RESTIR
+        giCarry(pixel, guide);
+#endif
         indirect.a = -1.0;
         return;
     }
     uint seed = hashPixel(pixelId() + ssgi.frame * 0x85ebca6bu);
+#ifdef RTGI_RESTIR
+    giStart(n, seed);
+#endif
     vec4 proposal = ssgi.strength > 0.0 ? chooseEmitter(origin, n, seed) : vec4(0);
 #endif
     // Keep the basis well conditioned on axis-aligned walls and floors.
@@ -213,13 +252,18 @@ void main() {
         vec3 dir = sqrt(xi.x) * (cos(phi)*tangent + sin(phi)*bitangent) + sqrt(1.0-xi.x)*n;
         float emissionWeight = 1.0;
 #ifdef RTGI_GUIDED
-        emissionWeight = cosineWeight(max(dot(n, dir), 0.0), count, proposal, dir);
+        emissionWeight = cosineWeight(max(dot(n, dir), 0.0), count, dir);
 #endif
-        indirect += traceBounce(origin, dir, emissionWeight);
+        indirect += traceBounce(origin, dir, emissionWeight, index);
     }
     indirect /= float(count);
+#ifdef RTGI_RESTIR
+    indirect.rgb += giCorrection(origin, pixel, guide);
+    // The work view alone passes the source through the raw alpha channel.
+    if (rtgiDebug() == 6u) indirect.a += 8.0 * float(giSource);
+#endif
 #ifdef RTGI_GUIDED
-    indirect.rgb += sampleEmission(origin, n, proposal, count, seed);
+    indirect.rgb += sampleEmission(origin, n, proposal, count);
     // Flags only travel across the raw pass. History stores unencoded sky.
     indirect.a += (animatedHit ? 2.0 : 0.0) + (emitterRay ? 4.0 : 0.0);
 #endif

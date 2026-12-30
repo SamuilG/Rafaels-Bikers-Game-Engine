@@ -29,7 +29,7 @@ void CheckRestirDi(RenderSystem& renderer, const fs::path& root, const std::stri
     };
     using Path = RtgiPath;
     using Screen = ScreenSpaceGiMethod;
-    enum Method { Legacy, V1, V2, Unified, Adaptive, Enhanced, Stable, NoSpecular };
+    enum Method { Legacy, V1, V2, Unified, Adaptive, Enhanced, Stable, Visibility, AdaptiveVisibility, SoftVisibility, PenumbraBudget, NoSpecular };
     struct Lane {
         const char* name;
         Path path;
@@ -37,7 +37,28 @@ void CheckRestirDi(RenderSystem& renderer, const fs::path& root, const std::stri
         bool independent = true, cache = false, classic = false;
         Screen screen = Screen::VisibilitySlices;
     };
-#if defined(STEER_TEST_STABLE_DI)
+#if defined(STEER_TEST_PENUMBRA_BUDGET)
+    constexpr Method tested = PenumbraBudget;
+    constexpr Lane lanes[]{
+        {"soft",Path::Off,SoftVisibility}, {"budget",Path::Off,PenumbraBudget},
+        {"headlight-soft",Path::Off,SoftVisibility}, {"headlight-budget",Path::Off,PenumbraBudget},
+        {"rig-soft",Path::Off,SoftVisibility}, {"rig-budget",Path::Off,PenumbraBudget}
+    };
+#elif defined(STEER_TEST_ADAPTIVE_VISIBILITY)
+    constexpr Method tested = SoftVisibility;
+    constexpr Lane lanes[]{
+        {"full",Path::Off,Visibility}, {"adaptive",Path::Off,AdaptiveVisibility}, {"soft",Path::Off,SoftVisibility},
+        {"headlight-full",Path::Off,Visibility}, {"headlight-adaptive",Path::Off,AdaptiveVisibility}, {"headlight-soft",Path::Off,SoftVisibility},
+        {"rig-full",Path::Off,Visibility}, {"rig-adaptive",Path::Off,AdaptiveVisibility}, {"rig-soft",Path::Off,SoftVisibility}
+    };
+#elif defined(STEER_TEST_LOCAL_VISIBILITY)
+    constexpr Method tested = Visibility;
+    constexpr Lane lanes[]{
+        {"stable",Path::Off,Stable}, {"visibility",Path::Off,Visibility},
+        {"headlight-stable",Path::Off,Stable}, {"headlight-visibility",Path::Off,Visibility},
+        {"rig-stable",Path::Off,Stable}, {"rig-visibility",Path::Off,Visibility}
+    };
+#elif defined(STEER_TEST_STABLE_DI)
     constexpr Method tested = Stable;
     constexpr Lane lanes[]{
         {"enhanced",Path::Off,Enhanced}, {"stable",Path::Off,Stable},
@@ -86,6 +107,12 @@ void CheckRestirDi(RenderSystem& renderer, const fs::path& root, const std::stri
     };
 #endif
     constexpr bool paired = tested >= Unified;
+    constexpr bool localComparison = tested >= Visibility;
+    constexpr bool compareBudget = tested == PenumbraBudget;
+    constexpr bool compareLocalModes = tested == SoftVisibility || compareBudget;
+    constexpr auto localMode = [](Method method) {
+        return method == PenumbraBudget ? 3 : method == SoftVisibility ? 2 : method == AdaptiveVisibility ? 1 : 0;
+    };
     const auto configure = [&](const Lane& lane) {
         ConfigureRtgiComparison(r,lane.path);
         r.giEnabled = lane.path != Path::Off;
@@ -94,7 +121,18 @@ void CheckRestirDi(RenderSystem& renderer, const fs::path& root, const std::stri
         r.unifiedDi = lane.method >= Unified;
         r.adaptiveUnifiedDi = lane.method >= Adaptive;
         r.enhancedEmitterDi = lane.method >= Enhanced;
-        r.stableEmitterDi = tested == Stable && lane.method >= Stable;
+        r.stableEmitterDi = tested >= Stable && lane.method >= Stable;
+        r.localSpecularVisibility = localComparison && lane.method >= Visibility;
+        r.localVisibilityMode = localMode(lane.method);
+        r.localVisibilityReuse = .85f;
+        r.localLightRadius = .08f;
+        if (compareBudget) {
+            r.localPenumbraAngle = .6f;
+            r.localPenumbraRefine = true;
+        }
+        r.localVisibilityDistance = 32.f;
+        r.localVisibilityBudget = 2;
+        r.localVisibilityOnly = false;
         r.emitterSpecularImportance = .8f;
         r.emitterSpecularHistory = 32;
         r.emitterSpecularResponse = .8f;
@@ -144,7 +182,7 @@ void CheckRestirDi(RenderSystem& renderer, const fs::path& root, const std::stri
         sky.timeHours = night ? 0.f : 12.f;
         std::cout << id << " fixed sky hour=" << sky.timeHours << std::endl;
     }
-    const auto expectedEnvironment = r.environment;
+    auto expectedEnvironment = r.environment;
     const int lag = RayQueryTestAccess::FlightCount(renderer);
     Require(lag>0,"Missing timestamp slots");
     std::vector<FrameGraph> pending(lag);
@@ -158,11 +196,15 @@ void CheckRestirDi(RenderSystem& renderer, const fs::path& root, const std::stri
         frames << ",enhanced_di,emitter_range,emitter_direction,emitter_specular,emitter_roughness,emitter_calibration";
         images << ",road_mae_rgb8,road_gain_rgb8,road_brighter_fraction";
     }
-    if (tested == Stable) {
+    if (tested >= Stable) {
         frames << ",stable_di,specular_importance,specular_history,specular_response";
         images << ",road_mean_rgb8,road_static_mae_rgb8,road_static_p99_rgb8,road_pan_mae_rgb8,road_settled_mae_rgb8,"
                   "road_ggx_p99_rgb8,road_baseline_gain_rgb8,road_baseline_ggx_p99_rgb8";
     }
+    if (localComparison)
+        frames << ",local_visibility,local_distance,local_budget,local_only,headlight,headlight_distance,local_slots,geometry_ms,combined_ms";
+    if (compareLocalModes) frames << ",local_mode,local_reuse,local_light_radius";
+    if (compareBudget) frames << ",local_penumbra_angle,local_penumbra_refine";
     frames << '\n';
     images << '\n';
     const auto read = [&](const std::string& name) {
@@ -190,6 +232,21 @@ void CheckRestirDi(RenderSystem& renderer, const fs::path& root, const std::stri
     // then test the same camera-relative pair in every loaded scene.
     auto& scene = RayQueryTestAccess::Scene(renderer);
     flecs::entity testPoint, testSpot;
+    bool headlight = false;
+    float headlightDistance = -1.f;
+    if (localComparison && leeds) {
+        const auto bikeLamp = scene.find_entity("Bike_0::headlight").id();
+        for (size_t i=0; i<sceneLights.lights.size(); ++i) {
+            if (!bikeLamp || sceneLights.lightEntityIds[i]!=bikeLamp) continue;
+            const auto& light = sceneLights.lights[i];
+            headlight = light.position.w==float(LightType::Spot) && light.color.a>0 && light.params.z>0 &&
+                std::max({light.color.r,light.color.g,light.color.b})>0 && (sceneLights.localShadowMask & (1u<<i));
+            headlightDistance = glm::distance(glm::vec3(light.position),glm::vec3(camera.camera2world[3]));
+            std::cout << id << " bike headlight=" << headlight << " distance=" << headlightDistance
+                      << " range=" << light.direction.w << " intensity=" << light.color.a << std::endl;
+        }
+        Require(headlight,"Leeds bike headlight missing, disabled or excluded from local shadows");
+    }
     // Use the same foreground rectangle for both legs at each bearing.
     // The sidewalk occupies more of the frame in the daytime ride camera.
     struct RoadSamples {
@@ -225,25 +282,47 @@ void CheckRestirDi(RenderSystem& renderer, const fs::path& root, const std::stri
         }
     };
     const int roadRight = night ? 853 : 720;
-    const bool trackRoad = tested == Stable && leeds;
-    Capture baseline, original, natural;
+    const bool trackRoad = tested >= Stable && leeds;
+    Capture baseline, original, naturalByMode[4];
     for (const auto& lane : lanes) {
         const bool muted = lane.method == NoSpecular;
         if (muted && !cityComparison) continue;
+        const std::string name = lane.name;
+        const bool rideAtNight = name.starts_with("headlight-");
+        if (rideAtNight && id != "level2") continue;
+        // Photograph and time the real bike at midnight before adding test
+        // lights. The tower camera is too far away to exercise this source.
+        if (localComparison && id == "level2") {
+            expectedEnvironment.atmosphere.timeHours = rideAtNight ? 0.f : 12.f;
+            r.environment.atmosphere.timeHours = expectedEnvironment.atmosphere.timeHours;
+        }
         configure(lane);
         ++state.editor.ddgiResetSequence;
-        const std::string name = lane.name;
         const bool integrated = !lane.independent && lane.path == Path::Ddgi;
         const bool rig = name.starts_with("rig-");
-        const bool reference = lane.method < tested;
+        // The first mode in each light set supplies its reference image.
+        // For the penumbra budget comparison this is the 12.8 soft disk.
+        const bool reference = compareLocalModes ? lane.method == lanes[0].method : lane.method < tested;
+        auto& natural = naturalByMode[localMode(lane.method)];
         if (rig && reference) {
-            testPoint = scene.create_light_entity("Phase122TestPoint", LightType::Point, {1,.62f,.31f}, .75f,
-                glm::translate(camera.camera2world, glm::vec3(-.7f,.35f,-.2f)), 24.f);
-            testSpot = scene.create_light_entity("Phase122TestSpot", LightType::Spot, {.32f,.65f,1}, 1.4f,
-                glm::translate(camera.camera2world, glm::vec3(.7f,.35f,-.2f)), 30.f, {.08f,-.25f,-1.f}, 13, 25);
+            // Place the 12.6 lights off-axis and aim the spot down and across
+            // the foreground. Keep both world transforms fixed during the pan.
+            const bool shadows = localComparison;
+            testPoint = scene.create_light_entity("Phase122TestPoint", LightType::Point, {1,.62f,.31f}, shadows ? 4.f : .75f,
+                glm::translate(camera.camera2world, shadows ? glm::vec3(-1.8f,.2f,-3.6f) : glm::vec3(-.7f,.35f,-.2f)), 24.f);
+            testSpot = scene.create_light_entity("Phase122TestSpot", LightType::Spot, {.32f,.65f,1}, shadows ? 9.f : 1.4f,
+                glm::translate(camera.camera2world, shadows ? glm::vec3(1.8f,.4f,-2.f) : glm::vec3(.7f,.35f,-.2f)), 30.f,
+                shadows ? glm::vec3(-.5f,-.7f,-1.f) : glm::vec3(.08f,-.25f,-1.f), 13, 25);
             for (auto e : {testPoint,testSpot}) {
-                e.get_mut<LightComponent>().specularMultiplier = 0.f;
+                auto& light = e.get_mut<LightComponent>();
+                light.specularMultiplier = shadows ? 1.f : 0.f;
+                light.castsShadows = true;
                 e.modified<LightComponent>();
+            }
+            if (shadows) {
+                const auto lights = scene.GetLightingData();
+                for (auto e : {testPoint,testSpot})
+                    Require((lights.localShadowMask & lights.LightMask(e.id()))!=0,"Missing shadow-casting test light");
             }
             ++points;
             ++spots;
@@ -264,6 +343,10 @@ void CheckRestirDi(RenderSystem& renderer, const fs::path& root, const std::stri
         const auto check = [&] {
             CheckRtgiPath(renderer,id,lane.path);
             const auto& g=RayQueryTestAccess::SubmittedGraph(renderer);
+            if (localComparison && (rig || (leeds && !night))) {
+                Require((di.localVisibilityMask!=0)==(lane.method>=Visibility),
+                    "Local visibility silently fell back or survived a switch back to 12.5");
+            }
             Require(di.unifiedActive == takeover && (!takeover || (di.pointCount==points && di.spotCount==spots)),
                 "Unexpected point or spot ownership");
             Require(di.active == active && di.emitterCount == (lane.independent ? indexed : 0u) &&
@@ -301,12 +384,13 @@ void CheckRestirDi(RenderSystem& renderer, const fs::path& root, const std::stri
                 timing.Complete(g, RayQueryTestAccess::CompletedTiming(renderer));
                 Require(g.timingState==FrameGraph::TimingState::Ready && g.gpu.milliseconds.value_or(0)>0,
                     "Missing independent emitter GPU timings");
-                double lighting=0, resolve=0, composite=0, deferred=0;
+                double lighting=0, resolve=0, composite=0, deferred=0, geometry=0;
                 for (const auto& pass:g.passes) {
                     const auto t=pass.gpu.milliseconds.value_or(0);
                     if (pass.name=="Static emitters" || pass.name=="DDGI emitters") resolve+=t;
                     else if (pass.name=="Static emitter composite" || pass.name=="Static emitter bounce source") composite+=t;
                     else if (pass.category=="Deferred lighting") deferred+=t;
+                    else if (pass.category=="Deferred geometry") geometry+=t;
                     else if (pass.category=="DDGI" || pass.category=="RTGI" || pass.category=="Screen-space GI") lighting+=t;
                 }
                 const bool moving = i-lag >= count;
@@ -322,9 +406,17 @@ void CheckRestirDi(RenderSystem& renderer, const fs::path& root, const std::stri
                 if (tested >= Enhanced)
                     frames << ',' << r.enhancedEmitterDi << ',' << r.emitterRange << ',' << r.emitterDirection
                            << ',' << r.emitterSpecular << ',' << r.emitterRoughness << ',' << r.emitterCalibration;
-                if (tested == Stable)
+                if (tested >= Stable)
                     frames << ',' << r.stableEmitterDi << ',' << r.emitterSpecularImportance << ','
                            << r.emitterSpecularHistory << ',' << r.emitterSpecularResponse;
+                if (localComparison)
+                    frames << ',' << r.localSpecularVisibility << ',' << r.localVisibilityDistance << ','
+                           << r.localVisibilityBudget << ',' << r.localVisibilityOnly << ',' << headlight << ',' << headlightDistance
+                           << ',' << di.localVisibilityMask << ',' << geometry << ',' << geometry+deferred+resolve+composite;
+                if (compareLocalModes)
+                    frames << ',' << r.localVisibilityMode << ',' << r.localVisibilityReuse << ',' << r.localLightRadius;
+                if (compareBudget)
+                    frames << ',' << r.localPenumbraAngle << ',' << r.localPenumbraRefine;
                 frames << '\n';
             }
             const auto& submitted=RayQueryTestAccess::SubmittedGraph(renderer);
@@ -356,8 +448,8 @@ void CheckRestirDi(RenderSystem& renderer, const fs::path& root, const std::stri
                << ',' << MeanDelta(first,last) << ',';
         std::cout << id << " " << name << " lights=" << status.emitterCount << " bytes=" << status.restirBytes;
         if (paired) {
-            if (!reference && !muted && lane.path==Path::Off && !rig) natural=first;
-            if (!reference && rig) {
+            if ((!reference || compareLocalModes) && !muted && lane.path==Path::Off && !rig && !rideAtNight) natural=first;
+            if ((!reference || compareLocalModes) && rig) {
                 const double signal = MeanDelta(natural,first);
                 Require(signal > .01, "Extra local lights did not reach the test camera");
                 std::cout << " rig_delta=" << signal;
@@ -371,7 +463,7 @@ void CheckRestirDi(RenderSystem& renderer, const fs::path& root, const std::stri
             if (name=="ddgi") std::cout << " original_mae=" << MeanDelta(original,first);
             if (name=="restir2") std::cout << " vs_off_mae=" << MeanDelta(baseline,first);
         }
-        // Compare the same bearing on the outbound and return leg. Both
+        // Compare the same bearing on the outbound and return leg. All
         // solvers use the normal lit output and the same starting camera.
         if (pan) {
             std::vector<Capture> outbound;
@@ -393,8 +485,8 @@ void CheckRestirDi(RenderSystem& renderer, const fs::path& root, const std::stri
             if (trackRoad) settled.add(last,returned);
         } else images << ",,";
         RoadSamples highlights{roadRight};
-        if (muted) {
-            highlights.add(natural,first);
+        if (muted || (localComparison && !reference && trackRoad)) {
+            highlights.add(muted ? natural : first,muted ? first : baseline);
             const double fraction=double(highlights.brighter)/highlights.count;
             images << ',' << highlights.mae() << ',' << highlights.delta() << ',' << fraction;
             std::cout << " road_gain_rgb8=" << highlights.delta() << " road_brighter_fraction=" << fraction;
@@ -411,15 +503,43 @@ void CheckRestirDi(RenderSystem& renderer, const fs::path& root, const std::stri
                 Require(highlights.delta()>0 && highlights.brighter>0 && highlights.p99()>0,
                     "No visible stable GGX signal on the wet road");
             } else images << ",,,";
-        } else if (tested == Stable) images << ",,,,,,,,";
+        } else if (tested >= Stable) images << ",,,,,,,,";
         images << '\n';
         std::cout << std::endl;
+        if (localComparison && lane.method >= Visibility && (locals || indexed)) {
+            r.localVisibilityOnly = true;
+            for (int i=0;i<5;++i) tick();
+            const auto mask = read(name+"-occlusion");
+            if (!locals) {
+                Require(!di.localVisibilityMask &&
+                    std::count_if(mask.rgb.begin(), mask.rgb.end(), [](auto c){return c > 8;}) < 128,
+                    "Static emitters leaked into the empty local visibility diagnostic");
+            }
+            if (rideAtNight) {
+                // Soft penumbrae can contribute to both channels.
+                int covered = 0, clear = 0;
+                for (std::size_t j=0; j+2<mask.rgb.size(); j+=3) {
+                    covered += mask.rgb[j] > 80 && mask.rgb[j+2] < 32;
+                    clear += mask.rgb[j+1] > 80 && mask.rgb[j+2] < 32;
+                }
+                std::cout << "Midnight headlight covered=" << covered << " clear=" << clear << std::endl;
+                Require(covered > 10 && clear > 128, "Empty bike headlight or missing blockers");
+            }
+            r.localVisibilityOnly = false;
+        }
     }
     if (paired) {
         testPoint.destruct();
         testSpot.destruct();
         --points;
         --spots;
+    }
+    if (localComparison) {
+        Require(frames.good() && images.good(),"Local visibility metrics failed");
+        if (leeds && !night) state.camera = savedCamera;
+        r=saved;
+        std::cout << "PASS local visibility " << id << std::endl;
+        return;
     }
     const bool locals = points + spots > 0;
     // Isolate DI and return to the same camera after a slow pan. A static

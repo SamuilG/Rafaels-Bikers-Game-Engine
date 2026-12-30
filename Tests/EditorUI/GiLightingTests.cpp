@@ -261,6 +261,10 @@ void CheckPanel(Language language) {
     Require(!rt.sampleEmitters && !rt.skinnedBounce && !rt.UsesSkins() && !rt.adaptive,
         "Guided RTGI switches did not update");
     const auto modified = rt;
+    edit("RTGI technique", 2);
+    auto reused = modified;
+    reused.technique = RtgiTechnique::RestirGi;
+    Require(rt == reused && rt.Restir() && rt.Guided(), "ReSTIR GI lost guided options");
     edit("RTGI technique", 0);
     Require(!rt.Guided() && !rt.Inspecting() && !rt.UsesSkins(), "Classic path retained guided work");
     edit("RTGI technique", 1);
@@ -350,6 +354,18 @@ void CheckPanel(Language language) {
              "Adaptive unified DI (12.3)", "DI importance", "DI stability", "Visibility budget",
              "Enhanced emitters (12.4)", "Emitter range", "Emitter direction", "Emitter specular", "Emitter roughness", "Area calibration",
              "Stable highlights (12.5)", "Specular importance", "Specular history", "Highlight response",
+             "Local RT visibility (12.6)", "Local RT distance", "Local RT budget", "Local occlusion only",
+             "Local shadow mode", "Per-pixel hard shadows (12.6)", "Adaptive hard shadows (12.7)", "Soft shadows (12.8)",
+             "Adaptive penumbra (12.9)", "Angle cutoff (deg)", "Refine penumbra",
+             "Lights below this angular radius use fewer initial samples. Raise it to save work. Zero keeps all initial samples.",
+             "Use up to 8 samples for partial shadows. Turning this off limits sampling to 4.",
+             "Visibility reuse", "Local light radius (m)",
+             "Higher values allow wider reuse of visibility results. Zero tests every pixel.",
+             "All local lights share this radius. Larger lights widen the penumbra. Zero restores adaptive hard shadows.",
+             "Red means occluded, green means visible. Mixed colors indicate a penumbra or multiple lights.",
+             "For shadow-casting point lights and spotlights, specular and diffuse lighting share the same ray-traced visibility.",
+             "Maximum distance from the camera to the receiving surface.",
+             "Maximum number of shadow-casting local lights. Selected lights beyond this budget keep the previous visibility method.",
              "Favor static emitters that are likely to produce a specular highlight.",
              "Maximum history in frames for static emitter highlights.",
              "Higher values discard history faster during motion or brightness changes.",
@@ -431,8 +447,20 @@ void CheckPanel(Language language) {
     Require(r.localLightShare == share && r.ddgi == disabledDi, "Enhanced sliders changed unrelated settings");
     Require(body->ContentSize.x <= body->InnerRect.GetWidth() + 1.f, "Enhanced emitters overflowed narrow dock");
     const char* stableLabels[]{"Specular importance", "Specular history", "Highlight response"};
+    auto requireLocalHidden = [&] {
+        Require(!r.localVisibilityOnly, "Hidden local visibility debug view stayed active");
+        for (const auto* label : {"##LocalShadowMode", "Visibility reuse", "Local light radius (m)",
+                                  "Angle cutoff (deg)", "Refine penumbra",
+                                  "Local RT distance", "Local RT budget", "Local occlusion only"}) {
+            frame(label);
+            Require(body->NavRectRel[0].GetHeight() <= 0, label);
+        }
+    };
     auto requireStableHidden = [&] {
         Require(!r.independentEmitters || !r.stableEmitterDi, "Older method retained stable highlights");
+        frame("Local RT visibility (12.6)");
+        Require(body->NavRectRel[0].GetHeight() <= 0, "Older method exposed local RT visibility");
+        requireLocalHidden();
         for (const auto* label : stableLabels) {
             frame(label);
             Require(body->NavRectRel[0].GetHeight() <= 0, "Older method exposed stable highlight controls");
@@ -452,6 +480,89 @@ void CheckPanel(Language language) {
     Require(r.emitterSpecularHistory >= 1 && r.emitterSpecularHistory < 32, "Specular history slider");
     Require(r.emitterSpecularResponse >= 0.f && r.emitterSpecularResponse < .8f, "Highlight response slider");
     Require(body->ContentSize.x <= body->InnerRect.GetWidth() + 1.f, "Stable highlights overflowed narrow dock");
+    Require(r.localSpecularVisibility && r.localVisibilityDistance == 32.f && r.localVisibilityBudget == 2,
+        "Unexpected local RT visibility defaults");
+    Require(r.localVisibilityMode == 3 && r.localVisibilityReuse == .85f && r.localLightRadius == .08f,
+        "Local shadows must default to adaptive penumbra");
+    Require(r.localPenumbraAngle == .6f && r.localPenumbraRefine, "Unexpected adaptive penumbra defaults");
+    edit("Local RT visibility (12.6)");
+    requireLocalHidden();
+    edit("Local RT visibility (12.6)");
+    edit("Local RT distance");
+    edit("Local RT budget");
+    Require(r.localSpecularVisibility && r.localVisibilityDistance >= 1.f && r.localVisibilityDistance < 32.f &&
+        r.localVisibilityBudget == 1 && r.ddgi == disabledDi, "Local RT visibility controls did not respond independently");
+    Require(body->ContentSize.x <= body->InnerRect.GetWidth() + 1.f, "Local RT visibility overflowed narrow dock");
+    auto checkShadowMode = [&](int mode) {
+        Require(r.localVisibilityMode == mode, "Local shadow mode did not switch");
+        frame("Visibility reuse");
+        Require((body->NavRectRel[0].GetHeight() > 0) == (mode >= 1), "Wrong visibility reuse controls");
+        frame("Local light radius (m)");
+        Require((body->NavRectRel[0].GetHeight() > 0) == (mode >= 2), "Wrong local light radius controls");
+        for (const auto* label : {"Angle cutoff (deg)", "Refine penumbra"}) {
+            frame(label);
+            Require((body->NavRectRel[0].GetHeight() > 0) == (mode == 3), label);
+        }
+        for (const auto* label : {"Local RT distance", "Local RT budget", "Local occlusion only"}) {
+            frame(label);
+            Require(body->NavRectRel[0].GetHeight() > 0, label);
+        }
+        Require(body->ContentSize.x <= body->InnerRect.GetWidth() + 1.f, "Local shadow mode overflowed narrow dock");
+    };
+    checkShadowMode(3);
+    edit("##LocalShadowMode", 0);
+    checkShadowMode(0);
+    edit("##LocalShadowMode", 1);
+    checkShadowMode(1);
+    edit("Visibility reuse", -1, 2.f);
+    Require(r.localVisibilityReuse == 0.f, "Cannot disable visibility reuse");
+    edit("##LocalShadowMode", 2);
+    checkShadowMode(2);
+    Require(r.localVisibilityReuse == 0.f, "Soft shadows reset adaptive reuse");
+    edit("Local light radius (m)", -1, 2.f);
+    Require(r.localLightRadius == 0.f, "Cannot disable the penumbra");
+    edit("Visibility reuse", -1, 30.f);
+    edit("Local light radius (m)", -1, 25.f);
+    Require(r.localVisibilityReuse > 0.f && r.localVisibilityReuse < 1.f &&
+        r.localLightRadius > .08f && r.localLightRadius <= 1.f, "Soft shadow controls did not respond");
+    const auto softTuning = r;
+    edit("##LocalShadowMode", 3);
+    checkShadowMode(3);
+    edit("Angle cutoff (deg)", -1, 2.f);
+    Require(r.localPenumbraAngle == 0.f, "Cannot disable the adaptive sampling threshold");
+    edit("Angle cutoff (deg)", -1, 30.f);
+    edit("Refine penumbra");
+    Require(r.localPenumbraAngle > 0.f && r.localPenumbraAngle <= 3.f && !r.localPenumbraRefine,
+        "Adaptive penumbra controls did not respond");
+    Require(r.localVisibilityReuse == softTuning.localVisibilityReuse && r.localLightRadius == softTuning.localLightRadius &&
+        r.ddgi == disabledDi, "Adaptive penumbra changed shared settings");
+    const auto localTuning = r;
+    edit("##LocalShadowMode", 0);
+    checkShadowMode(0);
+    edit("##LocalShadowMode", 2);
+    checkShadowMode(2);
+    edit("##LocalShadowMode", 3);
+    Require(r == localTuning, "Switching local shadow modes lost tuning");
+    edit("Unified lighting only");
+    edit("Local occlusion only");
+    Require(r.localVisibilityOnly && !r.emitterOnly, "Local occlusion did not replace unified lighting debug");
+    Require(body->ContentSize.x <= body->InnerRect.GetWidth() + 1.f, "Local occlusion legend overflowed narrow dock");
+    edit("Unified lighting only");
+    Require(!r.localVisibilityOnly && r.emitterOnly, "Unified lighting did not replace local occlusion debug");
+    edit("Local occlusion only");
+    edit("Local RT visibility (12.6)");
+    requireLocalHidden();
+    edit("Local RT visibility (12.6)");
+    Require(r == localTuning, "Toggling local RT visibility lost tuning");
+    edit("Local occlusion only");
+    backToEnhanced.localSpecularVisibility = r.localSpecularVisibility;
+    backToEnhanced.localVisibilityDistance = r.localVisibilityDistance;
+    backToEnhanced.localVisibilityBudget = r.localVisibilityBudget;
+    backToEnhanced.localVisibilityMode = r.localVisibilityMode;
+    backToEnhanced.localVisibilityReuse = r.localVisibilityReuse;
+    backToEnhanced.localLightRadius = r.localLightRadius;
+    backToEnhanced.localPenumbraAngle = r.localPenumbraAngle;
+    backToEnhanced.localPenumbraRefine = r.localPenumbraRefine;
     backToEnhanced.emitterSpecularImportance = r.emitterSpecularImportance;
     backToEnhanced.emitterSpecularHistory = r.emitterSpecularHistory;
     backToEnhanced.emitterSpecularResponse = r.emitterSpecularResponse;
@@ -516,6 +627,13 @@ void CheckPanel(Language language) {
     Require(r.stableEmitterDi && r.emitterSpecularImportance == backToEnhanced.emitterSpecularImportance &&
         r.emitterSpecularHistory == backToEnhanced.emitterSpecularHistory &&
         r.emitterSpecularResponse == backToEnhanced.emitterSpecularResponse, "Stable highlight tuning lost with GI on");
+    Require(r.localSpecularVisibility && r.localVisibilityDistance == localTuning.localVisibilityDistance &&
+        r.localVisibilityBudget == localTuning.localVisibilityBudget, "Returning to stable highlights lost local visibility tuning");
+    Require(r.localVisibilityMode == 3 && r.localVisibilityReuse == localTuning.localVisibilityReuse &&
+        r.localLightRadius == localTuning.localLightRadius && r.localPenumbraAngle == localTuning.localPenumbraAngle &&
+        r.localPenumbraRefine == localTuning.localPenumbraRefine, "Returning to stable highlights lost penumbra tuning");
+    edit("Local occlusion only");
+    Require(r.localVisibilityOnly, "Local occlusion debug unavailable with GI on");
     edit("Independent emitters");
     Require(!r.independentEmitters && r.stableEmitterDi && r.ddgi == tunedDi, "Disabling direct lighting lost the selection");
     requireStableHidden();

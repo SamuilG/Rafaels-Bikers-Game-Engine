@@ -21,18 +21,8 @@ uint visibilityTag(uint id) {
     return (id & kLocalLight) != 0u ? 0x00ffff00u | (id & 15u) : id & 0x00ffffffu;
 }
 
-// RGB9E5, unsigned radiance. The short filter shares a word with a
-// common exponent to keep the existing history stride.
-uint packSignal(vec3 v) {
-    float peak = max(max(v.r,v.g),max(v.b,exp2(-16.0)));
-    uint e = uint(clamp(floor(log2(peak))+16.0,0.0,31.0));
-    uvec3 m = uvec3(min(round(v*exp2(24.0-float(e))),vec3(511.0)));
-    return m.x | (m.y<<9u) | (m.z<<18u) | (e<<27u);
-}
-
-vec3 unpackSignal(uint v) {
-    return vec3(uvec3(v,v>>9u,v>>18u)&511u)*exp2(float(v>>27u)-24.0);
-}
+#include "packed_radiance.glsl"
+#include "local_shadow_common.glsl"
 
 vec3 limitEnergy(vec3 v) {
     float peak = max(v.r,max(v.g,v.b));
@@ -175,7 +165,19 @@ void storeGloss(uint idx, int id, vec3 view, vec3 normalTerm, vec3 grazingTerm, 
         packHalf2x16(vec2(age+1.0,receiverRoughness)),packSnorm4x8(vec4(view,0.0)));
 }
 
-vec3 resolveLight(Reservoir r, vec3 origin, vec3 n, uint tested, float known, out float visibility,
+// Deferred's spare mask channels hold this frame's tested and blocked
+// bits. Read only the exact raster tap used by loadReceiver, never a
+// bilinear blend of IDs or another receiver's cached visibility.
+layout(set = 0, binding = 10) uniform sampler2D localShadowMask;
+vec2 sharedVisibility = vec2(0.0);
+void readLocalMask(ivec2 cell, ivec2 size, ReceiverRows rows, int sx) {
+    if ((grid.revision.y & 2048u) == 0u) return;
+    float row = clamp(receiverPixelY(rows, float(cell.y)),0.0,float(size.y-1));
+    ivec2 pixel = ivec2(min(cell.x*sx+sx/2,size.x-1),int(row+0.5));
+    sharedVisibility = texelFetch(localShadowMask,pixel,0).gb;
+}
+
+vec3 resolveLight(Reservoir r, vec3 pos, vec3 origin, vec3 n, uint tested, float known, out float visibility,
                   vec3 view, bool fresh, out vec2 lobe, out float diffuseTarget) {
     diffuseTarget = 0.0;
     lobe = vec2(0);
@@ -190,16 +192,48 @@ vec3 resolveLight(Reservoir r, vec3 origin, vec3 n, uint tested, float known, ou
     // in this frame. Never reuse a previous-frame visibility test.
     if (r.light == tested) visibility = known;
     else if ((r.light & kLocalLight) != 0u) {
-        bool shadowed = grid.lights[r.light & ~kLocalLight].params.w > 0.0;
+        uint index = r.light & ~kLocalLight;
+        bool shadowed = grid.lights[index].params.w > 0.0;
+        uvec4 config = (grid.revision.y & 2048u) != 0u ? grid.workList[32u+index] : uvec4(0u);
+        float cached = readLocalVisibility(sharedVisibility, config.x);
         visibility = 1.0;
-        if (shadowed && dist > .004) {
-            rayQueryEXT shadow;
-            uint mask = 4u | (hasCutouts(grid.cutouts) ? 16u : 0u) | (grid.skinMask & 0x28u);
-            rayQueryInitializeEXT(shadow,ddgiWorld,cutoutFlags(grid.cutouts) | gl_RayFlagsTerminateOnFirstHitEXT,
-                                  mask,origin,.001,dir,dist-.002);
-            traverseMasked(shadow,grid.cutouts);
-            if (rayQueryGetIntersectionTypeEXT(shadow,true) != gl_RayQueryCommittedIntersectionNoneEXT)
-                visibility = 0.0;
+        if (cached >= 0.0) visibility = cached;
+        else if (shadowed && dist > .004) {
+            // Diffuse-only receivers can lack a specular visibility sample.
+            // Use the same light disk within the selected camera range.
+            float softRadius = float(config.y) / 65535.0;
+            if (softRadius > 0.0) {
+                float range = uintBitsToFloat(config.z);
+                softRadius *= 1.0-smoothstep(.85*range,range,distance(pos,grid.eye.xyz));
+            }
+            bool pair = localDiskPair(config.w,softRadius,dist);
+            uint taps = softRadius > 0.0 ? 4u : 1u;
+            vec3 axis = grid.lights[index].position.w == 2.0 ? -normalize(grid.lights[index].direction.xyz) : dir;
+            uint mask = localCasterMask(grid.lights[index].params.w, grid.cutouts,
+                4u | (hasCutouts(grid.cutouts) ? 16u : 0u) | (grid.skinMask & 0x28u));
+            // Match the Deferred disk when a highlight enters or leaves
+            // the cache. Only a partial result requires four more samples.
+            uint blocked = 0u;
+            for (uint i = 0u; i < taps; ++i) {
+                vec3 l = dir;
+                float d = dist;
+                if (taps > 1u) {
+                    vec3 delta = dir*dist + localDiskOffset(axis,min(softRadius,dist*.45),i);
+                    d = length(delta);
+                    l = delta/d;
+                }
+                if (d > .004) {
+                    rayQueryEXT shadow;
+                    rayQueryInitializeEXT(shadow,ddgiWorld,cutoutFlags(grid.cutouts) | gl_RayFlagsTerminateOnFirstHitEXT,
+                                          mask,origin,.001,l,d-.002);
+                    traverseMasked(shadow,grid.cutouts);
+                    if (rayQueryGetIntersectionTypeEXT(shadow,true) != gl_RayQueryCommittedIntersectionNoneEXT)
+                        ++blocked;
+                }
+                if (i == 1u && pair && blocked == 0u) taps = 2u;
+                if (i == 3u && blocked > 0u && blocked < 4u && localDiskRefine(config.w)) taps = 8u;
+            }
+            visibility = 1.0 - float(blocked)/float(taps);
         }
     } else visibility = emitterVisibility(origin,dir,dist,radius);
     // Local point and spot specular remains owned by Deferred.
@@ -290,6 +324,7 @@ void generate(History h, uint base, uint prev, uint idx, ivec2 cell, ivec2 size,
     uint dominant;
     uint mask = localCandidates(origin,n,changed,localEnergy,dominant);
     uint locals = uint(bitCount(mask));
+    if (locals != 0u) readLocalMask(cell,size,rows,sx);
     uint disks = refs.y - refs.x;
     uint count = disks + locals;
     uvec4 filtered = uvec4(0);
@@ -414,7 +449,7 @@ void generate(History h, uint base, uint prev, uint idx, ivec2 cell, ivec2 size,
         }
         float visible, diffuseTarget;
         vec2 lobe;
-        vec3 value = resolveLight(part,origin,n,0u,0.0,visible,view,true,lobe,diffuseTarget);
+        vec3 value = resolveLight(part,pos,origin,n,0u,0.0,visible,view,true,lobe,diffuseTarget);
         vec3 estimate = value * (float(part.count)/float(samples));
         fresh += estimate;
         if (enhancedDi) {
@@ -551,7 +586,9 @@ void shade(History h, uint base, uint idx, ivec2 cell, ivec2 size, ReceiverRows 
     vec3 light = reference;
     vec2 unused;
     float unusedTarget;
-    if (reuse) light = resolveLight(r,origin,n,sampleData.z,info.x,visibility,vec3(0),false,unused,unusedTarget);
+    if (reuse && (r.light & kLocalLight) != 0u && r.light != sampleData.z)
+        readLocalMask(cell,size,rows,receiverStepX(rows,cell.y,stepSize));
+    if (reuse) light = resolveLight(r,pos,origin,n,sampleData.z,info.x,visibility,vec3(0),false,unused,unusedTarget);
     uint address = base+2u*plane+idx;
     uvec4 history = h.data[address];
     vec4 old = readIrradiance(history.xy);

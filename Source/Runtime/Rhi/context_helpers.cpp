@@ -82,10 +82,14 @@ namespace labut2::detail
 		VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &vk14};
 		info.queueCreateInfoCount = std::uint32_t(queues.size());
 		info.pQueueCreateInfos = queues.data();
-		info.pEnabledFeatures = &features;
+		auto enabled = features;
+		info.pEnabledFeatures = &enabled;
 		info.ppEnabledExtensionNames = extensions.data();
 		VkDevice device = VK_NULL_HANDLE;
 		if (rayQueries) {
+			// The optional ReSTIR GI fragment pass writes a reservoir per pixel.
+			// Leave the other ray-query techniques available without this feature.
+			enabled.fragmentStoresAndAtomics = supported.features.fragmentStoresAndAtomics;
 			vk12.pNext = &as;
 			vk12.bufferDeviceAddress = VK_TRUE;
 			// Optional reflected-hit sampling reuses the raster material images.
@@ -103,6 +107,7 @@ namespace labut2::detail
 			}
 			std::print(stderr, "[Vulkan] Ray query device failed ({}). Retrying without ray queries.\n", to_string(result));
 			rayQueries = false;
+			enabled = features;
 			vk12.pNext = nullptr;
 			vk12.shaderSampledImageArrayNonUniformIndexing = VK_FALSE;
 			vk12.runtimeDescriptorArray = VK_FALSE;

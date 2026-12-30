@@ -7,6 +7,18 @@ vec3 v2fPos;
 #ifdef PBR_CONTACT_SHADOWS
 float contactVisibility;
 #endif
+layout(set = 1, binding = 4) uniform sampler2D gDepth;
+layout(push_constant) uniform DeferredParameters {
+    mat4 inverseViewProjection;
+    vec4 clearColor;
+#ifdef PBR_LOCAL_VISIBILITY
+    uvec4 local; // sparse scene slots, camera limit (float bits), cutout table address
+#endif
+} pc;
+
+#ifdef PBR_LOCAL_VISIBILITY
+#include "local_visibility.glsl"
+#endif
 #include "pbr_lighting.glsl"
 layout(location = 0) out vec4 oColor;
 layout(location = 1) out vec4 oSceneMask;
@@ -17,15 +29,9 @@ layout(set = 1, binding = 0) uniform sampler2D gAlbedo;
 layout(set = 1, binding = 1) uniform sampler2D gNormal;
 layout(set = 1, binding = 2) uniform sampler2D gEmissive;
 layout(set = 1, binding = 3) uniform sampler2D gMaterial;
-layout(set = 1, binding = 4) uniform sampler2D gDepth;
 #ifdef PBR_CONTACT_SHADOWS
 #include "contact_shadow_resolve.glsl"
 #endif
-layout(push_constant) uniform DeferredParameters {
-    mat4 inverseViewProjection;
-    vec4 clearColor;
-} pc;
-
 // Gather diffuse radiance only. Preserve the receiver's specular highlights,
 // emission and coverage. Matching diffusion profiles and a world-space
 // distance test stop the filter at nearby silhouettes and separate surfaces.
@@ -82,15 +88,24 @@ void main() {
     vec2 uv = (vec2(pixel) + 0.5) / vec2(textureSize(gDepth, 0));
     vec4 world = pc.inverseViewProjection * vec4(uv * 2.0 - 1.0, depth, 1.0);
     v2fPos = world.xyz / world.w;
+#ifdef PBR_LOCAL_VISIBILITY
+    prepareLocalReceiver(normal.xyz);
+#endif
     if (material.r < 0.0) {
         vec3 diffuse = material.gba;
         vec3 radiance = emission.rgb;
+#ifdef PBR_LOCAL_VISIBILITY
+        radiance += resolveLayerGloss(pixel);
+#endif
         if (material.r > -1.0) {
             diffuse = diffuseProfile(pixel, normalize(normal.xyz), material, emission.a);
             radiance += diffuse - material.gba;
         }
         oColor = vec4(clamp(radiance, 0.0, 65504.0) * albedo.a, albedo.a);
         oSceneMask = vec4(1.0,0.0,0.0,1.0);
+#ifdef PBR_LOCAL_VISIBILITY
+        oSceneMask.gb = localMaskOutput();
+#endif
 #ifdef PBR_GI_SOURCE
         // Layered surfaces already omitted front-side ambient in the G-buffer.
         // Include its legacy share in the bounce source just like ordinary PBR.
@@ -114,6 +129,11 @@ void main() {
         normalize(normal.xyz), pbrUnpackDielectric(material.gba));
     oColor = vec4(color * albedo.a, albedo.a);
     oSceneMask = vec4(1.0, 0.0, 0.0, 1.0);
+#ifdef PBR_LOCAL_VISIBILITY
+    // R is bloom coverage, A is portal classification. G and B carry exact
+    // hard masks or packed disk coverage for the main-view DI pass.
+    oSceneMask.gb = localMaskOutput();
+#endif
 #ifdef PBR_GI_SOURCE
     // Match visible cutout coverage at the emitter as well as the receiver.
     oGiSource = vec4(clamp((giSource + max(emission.rgb, vec3(0.0))) * albedo.a, 0.0, 65504.0), 1.0);

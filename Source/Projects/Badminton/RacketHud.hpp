@@ -575,8 +575,8 @@ inline void drawLevelHint(ImVec2 origin,ImVec2 size) {
     const auto c=hud_detail::canvas(origin,size);
     const float pad=c.compact?9.f:18.f, w=c.compact?170.f:184.f;
     // In narrow viewports practice measurements move below the right-hand panel.
-    const bool left=c.compact && c.height<379+std::max(pad,34.f/c.scale);
-    const float x=left?pad:c.width-pad-w, y=left?c.height-pad-68:pad+183;
+    const bool left=c.compact && c.height<404+std::max(pad,34.f/c.scale);
+    const float x=left?pad:c.width-pad-w, y=left?c.height-pad-68:pad+208;
     c.draw->PushClipRect(origin,{origin.x+size.x,origin.y+size.y},true);
     c.panel(x,y,w,28);
     c.key(x+9,y+14,"F2",26,hud_detail::gold);

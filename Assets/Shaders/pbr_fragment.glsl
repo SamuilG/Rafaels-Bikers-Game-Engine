@@ -21,6 +21,10 @@ layout(location = 0) out vec4 oGAlbedo;
 layout(location = 1) out vec4 oGNormal;
 layout(location = 2) out vec4 oGEmissive;
 layout(location = 3) out vec4 oGMaterial;
+#ifdef PBR_LAYER_VISIBILITY
+layout(location = 4) out uvec4 oLayerGloss;
+vec3 localLayerResponse;
+#endif
 #else
 layout( location = 0 ) out vec4 oColor;       // 正常场景颜色
 layout(location = 1) out vec4 oSceneMask; // R: Bloom coverage, A: portal grade marker.
@@ -270,6 +274,9 @@ vec3 getNormalFromMap(vec2 uv, out float normalMapVariance, out float footprintS
 
 void main()
 {
+#ifdef PBR_LAYER_VISIBILITY
+    oLayerGloss = uvec4(0u);
+#endif
     if ((pc.drawFlags & checkpointMarkerDrawBit) != 0u) {
         drawCheckpointFilament();
         return;
@@ -379,7 +386,7 @@ void main()
     bool indexedEmitter = (pc.drawFlags & 0x10000000u) != 0u;
     if (uMaterial.fibers.w > 0.5) {
         // Tangent frames, independent coat normals and all layer maps are
-        // available here. Shade these pixels once, without expanding the MRT.
+        // available here. Only the optional local visibility pass defers selected highlights.
         vec3 hdr = evaluatePbr(baseColor, metalness, roughness, ao, emissive, N, dielectric);
         oGAlbedo = vec4(layeredResponse, finalAlpha);
         // Layered SSR already reads its reflection roughness from GMaterial.r.

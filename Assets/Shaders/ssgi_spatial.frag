@@ -28,7 +28,15 @@ vec3 stabilizeRtgi(ivec2 cell, vec3 normal, vec3 current, float variance, float 
     // Remove projection jitter only for classifying receiver motion.
     vec2 velocity = delta - ssgi.projection[1].xy;
     float speed2 = dot(velocity, velocity);
-    if (!(motion.w >= 0.5 && motion.z > 0.0 && speed2 < 36.0)) return current;
+    if (!(motion.w >= 0.5 && motion.z > 0.0)) return current;
+    // Only spend the extra reprojection taps on noisy, established guided
+    // receivers. Use radiance variance, not sky coverage, for this RGB pass.
+    float noisy = 0.0;
+    if (rtgiGuided()) {
+        float error = rtgiError(stats.xyz, 0.0);
+        noisy = smoothstep(0.015, 0.10, error) * smoothstep(1.0, 5.0, age);
+    }
+    if (!(speed2 < 36.0 || (speed2 < 4096.0 && noisy > 0.0 && ssgi.viewAxes[1].x > 0.0))) return current;
 
     vec3 previous = vec3(0);
     float support = 0.0;
@@ -61,6 +69,10 @@ vec3 stabilizeRtgi(ivec2 cell, vec3 normal, vec3 current, float variance, float 
     float dark = 1.0 - smoothstep(0.012, 0.15, previousLuma);
     float quiet = min(0.98, mix(base, 1.0, 0.66 * smoothstep(0.3, 0.94, base) * dark));
     float moving = min(base, 0.72) * (1.0 - smoothstep(1.0, 36.0, speed2));
+    // Fade out on partial silhouettes and at extreme speed. A clean signal
+    // keeps the short motion response, even on a flat surface.
+    float transport = noisy * smoothstep(0.55, 0.98, support) * (1.0 - smoothstep(256.0, 4096.0, speed2));
+    moving = max(moving, min(base, 0.24) * transport);
     float weight = mix(quiet, moving, smoothstep(0.01, 0.5, speed2));
     weight *= smoothstep(0.0, 0.13, support);
     if (rtgiGuided()) {
@@ -72,7 +84,10 @@ vec3 stabilizeRtgi(ivec2 cell, vec3 normal, vec3 current, float variance, float 
     float luma = rtgiLuma(current);
     float variation = sqrt(variance) / max(luma, 0.0001);
     float agreement = 1.0 - smoothstep(0.03, 0.13, variation);
-    float relativeChange = abs(luma - previousLuma) / (max(luma, previousLuma) + 0.001);
+    // Near black, tiny fluctuations can look like a coherent lighting step
+    // after both filter axes. Relax only the static, noisy response.
+    float floorLuma = 0.001 + 0.018 * dark * noisy * (1.0 - smoothstep(0.01, 0.5, speed2));
+    float relativeChange = abs(luma - previousLuma) / (max(luma, previousLuma) + floorLuma);
     float change = smoothstep(0.03, 0.15, relativeChange);
     weight *= 1.0 - 0.85 * change * agreement * smoothstep(1.0, 3.0, taps);
 
@@ -103,7 +118,13 @@ vec4 filterRtgi(ivec2 pixel, ivec2 size, vec4 center) {
             return vec4(vec3(sigma / (sigma + 0.04)), 1.0);
         }
         if (view == 5u) return vec4(vec3(m.z / 48.0), 1.0);
-        if (view == 6u) return vec4(abs(m.w) < 2.0 ? vec3(0,0,1) : abs(m.w) < 4.0 ? vec3(0,1,0) : vec3(0,1,1), 1);
+        if (view == 6u) {
+            float work = abs(m.w);
+            if (work >= 24.0) return vec4(1,0,0,1);
+            if (work >= 16.0) return vec4(1,0,1,1);
+            if (work >= 8.0) return vec4(1,1,0,1);
+            return vec4(work < 2.0 ? vec3(0,0,1) : work < 4.0 ? vec3(0,1,0) : vec3(0,1,1), 1);
+        }
         if (view == 7u) {
             float heat = mod(abs(m.w), 2.0);
             return vec4(m.w < 0.0 ? vec3(1,0.35,0) : vec3(min(0.8, 2.0 * heat)), 1.0);
@@ -111,6 +132,10 @@ vec4 filterRtgi(ivec2 pixel, ivec2 size, vec4 center) {
         float noise = rtgiError(m.xyz, sum.a);
         float need = max(1.0 - smoothstep(1.0, 12.0, m.z), smoothstep(0.02, 0.14, noise));
         widen = (0.025 + 0.875 * need) * ssgi.viewAxes[1].x;
+        // Use the existing outer taps for moving surfaces. Preserve the
+        // per-tap depth and normal checks on both axes.
+        float travel = smoothstep(1.0, 49.0, motionPixelsSquared(texelFetch(motionVectors, ssgiFullPixel(pixel), 0)));
+        widen = max(widen, 0.97 * travel * ssgi.viewAxes[1].x);
         radius = int(ceil(7.0 + 2.0 * widen));
     }
     for (int side = -1; side <= 1; side += 2) {

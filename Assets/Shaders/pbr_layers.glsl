@@ -246,7 +246,12 @@ vec3 directLayers(vec3 N, vec3 V, vec3 L, vec3 H, vec3 Li, vec4 f, vec3 compensa
     // authored backlighting, which cannot be represented by that lobe.
     if (sampledDiffuse && nl > 0.0) diffuse = vec3(0.0);
     layeredDiffuse += diffuse;
+#ifdef PBR_LAYER_VISIBILITY
+    localLayerResponse = reflection * specGain;
+    return diffuse;
+#else
     return diffuse + reflection * specGain * Li;
+#endif
 }
 
 vec3 environmentLayers(vec3 N, vec3 V, vec3 base, float metal, float roughness,

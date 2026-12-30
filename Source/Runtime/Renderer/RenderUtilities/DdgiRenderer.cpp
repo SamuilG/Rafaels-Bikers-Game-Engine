@@ -1,8 +1,10 @@
 #include "DdgiRenderer.hpp"
 #include "../../UserState/RenderSettings.hpp"
 #include "DdgiLocalSchedule.hpp"
+#include "DdgiCachePolicy.hpp"
 #include "DdgiSkinning.hpp"
 #include <chrono>
+#include <bit>
 #include "FullscreenEffectPipeline.hpp"
 #include "../FrameGraphCapture.hpp"
 #include "../../Rhi/descriptors.hpp"
@@ -10,6 +12,7 @@
 #include "../../Scene/RenderBatch.hpp"
 #include "../../Scene/model_loader/engine_model.hpp"
 #include <algorithm>
+#include <glm/packing.hpp>
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -176,6 +179,7 @@ struct Grid {
     glm::vec2 axis;
     glm::vec3 sceneMin, sceneMax;
     bool large;
+    float cacheScale{};
     bool operator==(const Grid&) const = default;
 };
 
@@ -203,7 +207,7 @@ struct HeightSamples {
     }
 };
 
-Grid Fit(const DdgiSettings& settings, std::span<const RenderBatch* const> batches, const EngineModel& model) {
+Grid Fit(const DdgiSettings& settings, std::span<const RenderBatch* const> batches, const EngineModel& model, bool cache) {
     glm::vec3 center{}, size{};
     glm::uvec3 counts{};
     glm::vec2 axis(1, 0);
@@ -261,19 +265,24 @@ Grid Fit(const DdgiSettings& settings, std::span<const RenderBatch* const> batch
         glm::any(glm::greaterThan(size, glm::vec3(kLargeExtent))) &&
         glm::any(glm::greaterThan(size / span, glm::vec3(kLocalSpacing)));
     auto lo = sceneMin, hi = sceneMax;
+    ddgi::CacheDensity density;
     if (large) {
         // Keep one guard cell at either end and retain the original bounds
         // for the moving grid and long rays. Fit already found a valid box.
         HeightSamples heights;
-        for (const auto* batch : batches)
-            if (batch->bounds.Valid()) heights.Add(batch->bounds);
+        for (const auto* batch : batches) {
+            if (!batch->bounds.Valid()) continue;
+            heights.Add(batch->bounds);
+            if (cache) density.Add(batch->bounds);
+        }
         const auto range = heights.Range();
         const float guard = std::max(kLocalSpacing, (range.y - range.x) / std::max(1.f, span.y - 2.f));
         lo.y = std::max(lo.y, range.x - guard);
         hi.y = std::min(hi.y, range.y + guard);
     }
     const glm::vec3 spacing = (large ? hi - lo : size) / span;
-    return {lo + spacing * margin, spacing, counts, axis, sceneMin, sceneMax, large};
+    return {lo + spacing * margin, spacing, counts, axis, sceneMin, sceneMax, large,
+        cache && large ? density.Scale(counts) : 0.f};
 }
 
 // Physical slots remain stable for the overlapping part of a moving volume.
@@ -399,6 +408,8 @@ struct NearGrid {
 // only values, never retain batch pointers across snapshot changes.
 struct LocalSchedule {
     ddgi::LocalQueue fixed, nearLayer;
+    ddgi::CachePriority fixedPriority, nearPriority;
+    std::uint64_t scrollEpoch{};
     std::vector<std::uint8_t> samples;
     std::vector<RenderBounds> previous;
 
@@ -420,13 +431,19 @@ struct LocalSchedule {
     }
 
     bool Mark(const RenderBounds& box, const Grid& grid, const Parameters& params, const DdgiStatus& status,
-              float radius, std::uint32_t& remaining, bool skin, bool primary = false) {
+              float radius, std::uint32_t& remaining, bool skin, bool primary = false, bool lightOnly = false) {
         const ddgi::LayerMapping base{grid.origin, grid.spacing, grid.counts, {}, grid.axis, grid.large};
         const ddgi::LayerMapping detail{glm::vec3(params.fine),
             {status.nearSpacing[0], status.nearSpacing[1], status.nearSpacing[2]},
             grid.counts, glm::uvec3(params.ring), grid.axis, grid.large};
-        return fixed.Mark(base, box, radius, remaining, skin, primary) &&
-            (!status.nearCount || nearLayer.Mark(detail, box, radius, remaining, skin, primary));
+        return fixed.Mark(base, box, radius, remaining, skin, primary, lightOnly) &&
+            (!status.nearCount || nearLayer.Mark(detail, box, radius, remaining, skin, primary, lightOnly));
+    }
+
+    bool MarkLight(const RenderBounds& box, const Grid& grid, const Parameters& params,
+                   const DdgiStatus& status, std::uint32_t& remaining) {
+        // Include both trilinear support endpoints without running placement.
+        return Mark(box, grid, params, status, 1.f, remaining, false, false, true);
     }
 
     bool Track(const RayQueryScene::Inputs& rays, const Grid& grid, const Parameters& params,
@@ -476,6 +493,35 @@ struct LightingState {
     struct Changes {
         bool source{}, localMotion{}, skyMotion{};
     };
+    // Queue both endpoints before Update replaces the old light table.
+    // Bound each hot region in cells as well as metres. A long-range
+    // headlight should not evict every other dirty cell on every frame.
+    bool QueueCacheLights(LocalSchedule& schedule, const Grid& grid, const Parameters& params,
+                          const DdgiStatus& status) const {
+        std::uint32_t visits = 1024;
+        const glm::vec3 step = status.nearCount
+            ? glm::vec3(status.nearSpacing[0], status.nearSpacing[1], status.nearSpacing[2]) : grid.spacing;
+        const auto mark = [&](const GpuLight& lamp) {
+            if (lamp.position.w == float(LightType::Directional) || lamp.color.w <= 0.f || !visits) return;
+            const glm::vec3 half = glm::min(step, glm::vec3(lamp.direction.w * .35f));
+            schedule.MarkLight({glm::vec3(lamp.position), half}, grid, params, status, visits);
+        };
+        bool abrupt = false;
+        for (std::uint32_t i = 0; i < std::max(count, params.work.w); ++i) {
+            const auto old = i < count ? lights[i] : GpuLight{};
+            const auto next = i < params.work.w ? params.lights[i] : GpuLight{};
+            const bool spot = next.position.w == float(LightType::Spot);
+            if (old.position == next.position && old.color == next.color && old.direction.w == next.direction.w &&
+                (!spot || (old.direction == next.direction && glm::vec2(old.params) == glm::vec2(next.params)))) continue;
+            const auto a = glm::vec3(old.color) * old.color.w, b = glm::vec3(next.color) * next.color.w;
+            abrupt |= glm::length(a - b) > .35f * std::max(glm::length(a), glm::length(b)) + .01f;
+            mark(next);
+            if (next.color.w <= 0.f || old.position != next.position || old.direction.w > next.direction.w)
+                mark(old);
+        }
+        return abrupt;
+    }
+
     Changes Update(const Parameters& params, bool unifiedLighting) {
         auto diffuse = params.environment;
         diffuse.scalesRotation.z = 0.f; // Specular IBL.
@@ -624,7 +670,7 @@ struct Volume {
     std::unique_ptr<LocalSchedule> local, cyclicTags;
     ddgi::SkinHistory skins;
     LightingState lighting;
-    ResponseWindow lightResponse, geometryResponse, relight, skyMotion, skyRefresh;
+    ResponseWindow lightResponse, geometryResponse, relight, skyMotion, skyRefresh, cachePulse;
     Convergence convergence;
     Counters lastStats{};
     VkImageView skybox{}, irradiance{};
@@ -721,6 +767,8 @@ struct Frame {
     std::uint64_t statsEpoch{};
     std::uint64_t driftEpoch{};
     std::uint32_t measured{};
+    std::uint64_t scrollEpoch{};
+    std::vector<std::uint16_t> cacheSlots;
     SweepProgress walk;
     std::shared_ptr<Volume> volume;
     std::shared_ptr<Materials> materials;
@@ -757,7 +805,7 @@ Pipelines::Pipelines(const lut::VulkanWindow& window, const lut::Allocator& allo
     entries[6] = {6, kUniform, 1, cs | kGraphics};
     entries[7] = {7, kTexture, 1, cs | fs};
     for (std::uint32_t i = 8; i < 16; ++i)
-        entries[i] = {i, kTexture, 1, VkShaderStageFlags(i <= 9 || i == 15 ? cs | fs : fs)};
+        entries[i] = {i, kTexture, 1, VkShaderStageFlags(i <= 10 || i == 15 ? cs | fs : fs)};
     entries[16] = {17, kStorage, 1, cs | kGraphics};
     entries[17] = {18, kTexture, 1, cs};
     VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
@@ -1036,7 +1084,7 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
             state.adaptLargeScenes != settings.adaptLargeScenes ||
             state.resetSequence != resetSequence || (state.volume->grid.counts !=
                 glm::uvec3(settings.counts[0], settings.counts[1], settings.counts[2]));
-        const auto grid = refit ? Fit(settings, rays.batches, model) : state.volume->grid;
+        const auto grid = refit ? Fit(settings, rays.batches, model, cache) : state.volume->grid;
         status.largeScene = grid.large;
         // The explicit sampler is independent of probe placement. RTGI's
         // cache always keeps ordinary hit emission and has no receiver pass.
@@ -1079,6 +1127,7 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         status.emitterCount = borrowed ? 0 : state.materials->emitterCount;
         status.spacing = {grid.spacing.x, grid.spacing.y, grid.spacing.z};
         settings.nearField = settings.nearField || grid.large;
+        if (cache && grid.large) settings.nearScale = grid.cacheScale;
         const std::uint32_t layerCount = grid.counts.x * grid.counts.y * grid.counts.z;
         const std::uint32_t count = layerCount * (settings.nearField ? 2u : 1u);
         const std::uint32_t perProbe = std::clamp(settings.raysPerProbe, DdgiSettings::kMinRays, DdgiSettings::kMaxRays);
@@ -1111,9 +1160,9 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         const VkDeviceSize emitterBytes = status.emitterCount ? VkDeviceSize(width) * height * 16 : 0;
         const VkDeviceSize traceBytes = VkDeviceSize(perProbe) * state.updateCount * 32;
         const auto rayBytes = std::max(traceBytes, emitterBytes);
-        // The automatic near grid keeps one uvec2 of plane distances per
-        // cell, between the sky atlas and ray scratch in ddgi_common.glsl.
-        const VkDeviceSize surveyBytes = grid.large ? VkDeviceSize(layerCount) * 8 : 0;
+        // Cache hits and feedback can use either layer. Standalone DDGI
+        // retains the original near-only layout. See ddgi_common.glsl.
+        const VkDeviceSize surveyBytes = VkDeviceSize(cache ? count : grid.large ? layerCount : 0u) * 8;
         const auto placementBytes = sizeof(Counters) + VkDeviceSize(count) * 16 + surveyBytes +
             (skyEnabled ? VkDeviceSize(count) * 64 * 16 + traceBytes / 4 : 0);
         const bool allocate = !state.volume || state.volume->count != count ||
@@ -1233,6 +1282,13 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
             const bool start = changedMode || state.clear;
             if (start) scheduler.Start(layerCount, volume.stride, volume.cursor, volume.sweep);
             else if (state.scroll) scheduler.nearLayer.Scroll(volume.detail.samples);
+            if (cache && start) {
+                scheduler.fixedPriority.Reset(layerCount);
+                scheduler.nearPriority.Reset(settings.nearField ? layerCount : 0u);
+            } else if (cache && state.scroll) {
+                scheduler.nearPriority.Scroll(volume.detail.samples);
+                ++scheduler.scrollEpoch;
+            }
 
             // Any missed delta invalidates the endpoint cache. For a valid
             // delta, postpone the wider placement survey until the slot is
@@ -1300,6 +1356,9 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         volume.skySnapshot = inputs.skySnapshot;
         volume.skyClamp = skyClamp;
         volume.skyContribution = skyBlend;
+        if (!cache || !local || state.clear || !settings.fastResponse) volume.cachePulse = {};
+        else if (volume.lighting.QueueCacheLights(*volume.local, grid, params, status))
+            volume.cachePulse = {3}; // Follow the three rounds of rapid probe relighting.
         const auto lighting = volume.lighting.Update(params, settings.unifiedLighting);
         const bool skyMotion = lighting.skyMotion || (replaced && !skyCut);
         // A moving headlamp still wakes the scheduler. On a city grid it
@@ -1332,6 +1391,20 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
             volume.lastStats = result.counters;
             status.retiredRayCount = result.counters.rays;
             status.statsReady = true;
+            if (cache) {
+                // The task mapping belongs to the retired submission, never
+                // to this frame. Discard stale near samples across a scroll.
+                for (std::uint32_t i = 0; i < frame.measured; ++i) {
+                    const auto sample = ddgi::CachePriority::Decode(result.drift[i]);
+                    result.drift[i] = sample.x;
+                    if (!local || i >= frame.cacheSlots.size()) continue;
+                    auto& scheduler = *volume.local;
+                    const auto id = frame.cacheSlots[i];
+                    if (id < layerCount) scheduler.fixedPriority.Observe(id, sample);
+                    else if (frame.scrollEpoch == scheduler.scrollEpoch)
+                        scheduler.nearPriority.Observe(id - layerCount, sample);
+                }
+            }
             if (frame.measured && frame.driftEpoch == convergence.epoch && !convergence.sleeping)
                 convergence.Observe(result, frame.measured, fixedUpdates, frame.walk, layerCount);
         }
@@ -1362,15 +1435,31 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
                 const auto write = [&](std::uint32_t slot, std::uint32_t task) {
                     params.workList[slot / 4][slot % 4] = task;
                 };
+                // Preserve the first two fixed sweeps and sky replacement.
+                // Visible cells only compete for a fraction of a warm layer.
+                std::span<const std::uint32_t> preferredFixed, preferredNear;
+                if (cache && volume.sweep >= 2 && share > 0.f) {
+                    const auto view = BuildFrustum(scene.projection * scene.camera);
+                    const glm::vec3 eye(scene.cameraPos);
+                    preferredFixed = scheduler.fixedPriority.Select(
+                        {grid.origin, grid.spacing, grid.counts, {}, grid.axis, grid.large}, view, eye,
+                        volume.stride, fixedUpdates, settings.intensity);
+                    if (settings.nearField && volume.detail.valid == layerCount)
+                        preferredNear = scheduler.nearPriority.Select(
+                            {glm::vec3(params.fine), {status.nearSpacing[0], status.nearSpacing[1], status.nearSpacing[2]},
+                                grid.counts, glm::uvec3(params.ring), grid.axis, grid.large},
+                            view, eye, volume.stride, status.nearUpdated, settings.intensity);
+                }
                 const auto prior = volume.cursor;
                 frame.walk.fixed = scheduler.fixed.Schedule(scheduler.samples, volume.valid, volume.cursor,
-                    fixedUpdates, share, 0, [&](auto i) { return (i * volume.stride) % layerCount; }, write, status, grid.large);
+                    fixedUpdates, share, 0, [&](auto i) { return (i * volume.stride) % layerCount; }, write, status,
+                    grid.large, preferredFixed);
                 if (prior + frame.walk.fixed >= layerCount) ++volume.sweep;
                 if (settings.nearField) {
                     auto& nearGrid = volume.detail;
                     frame.walk.detail = scheduler.nearLayer.Schedule(nearGrid.samples, nearGrid.valid, nearGrid.cursor,
                         status.nearUpdated, share, layerCount, [&](auto i) { return nearGrid.order[i]; },
-                        [&](auto i, auto task) { write(fixedUpdates + i, task); }, status, grid.large);
+                        [&](auto i, auto task) { write(fixedUpdates + i, task); }, status, grid.large, preferredNear);
                     status.nearValid = nearGrid.valid;
                 } else frame.walk.detail = frame.walk.fixed;
                 status.responding |= status.localUpdated != 0;
@@ -1398,7 +1487,7 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
                 }
             }
             for (auto* window : {&volume.skyRefresh, &volume.lightResponse, &volume.geometryResponse,
-                                 &volume.skyMotion, &volume.relight})
+                                 &volume.skyMotion, &volume.relight, &volume.cachePulse})
                 window->Advance(frame.walk, layerCount);
             if (status.statsReady) {
                 status.rayCount = volume.lastStats.rays;
@@ -1418,6 +1507,12 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
         frame.statsEpoch = status.sleeping ? 0 : state.statsEpoch;
         frame.driftEpoch = convergence.epoch;
         frame.measured = settings.adaptiveUpdates ? state.updateCount : 0;
+        frame.cacheSlots.resize(cache && local ? frame.measured : 0u);
+        if (!frame.cacheSlots.empty()) {
+            frame.scrollEpoch = volume.local->scrollEpoch;
+            for (std::uint32_t i = 0; i < frame.measured; ++i)
+                frame.cacheSlots[i] = std::uint16_t(params.workList[i / 4][i % 4] & 0xffffu);
+        }
         params.ring.w = frame.measured ? 1 : 0;
         // This material model bit is independent of the temporal change flags.
         if (settings.unifiedLighting) params.revision.y |= 32u;
@@ -1455,6 +1550,7 @@ bool DdgiRenderer::Prepare(const lut::VulkanWindow& window, const lut::Allocator
 }
 
 bool DdgiRenderer::HistoryReset() const { return mImpl->clear; }
+std::uint32_t DdgiRenderer::CacheRelightSweeps() const { return mImpl->volume->cachePulse.remaining; }
 float DdgiRenderer::FixedSweepProgress() const {
     const auto& v = *mImpl->volume;
     const auto size = v.grid.counts;
@@ -1548,8 +1644,10 @@ static void BeginReceiverComposite(auto& state, VkCommandBuffer cmd, const Image
         graph.Viewport(size);
         graph.Use(state.inputs.depth.image, FrameGraph::Access::Sample);
         graph.Use(state.inputs.normal.image, FrameGraph::Access::Sample);
-        if (direct && frame.di)
+        if (direct && frame.di) {
             graph.Use(state.inputs.material.image, FrameGraph::Access::Sample);
+            graph.Use(state.inputs.mask.image, FrameGraph::Access::Sample);
+        }
         Barrier(cmd, kCompute | kFragment | kCopy | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT |
             VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
             VK_ACCESS_2_MEMORY_WRITE_BIT, kCompute, kRead | kWrite | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
@@ -1632,7 +1730,9 @@ struct StaticEmitterRenderer::Impl {
     std::uint32_t reset{};
     bool diFailedV2{}, diFailedAdaptive{}, diFailedEnhanced{}, diFailedStable{}, clear{}, maps{}, only{}, changed{}, recorded{};
     std::array<GpuLight, MAX_LIGHTS> previousLocals{};
-    std::uint32_t sampledMask{};
+    std::uint32_t sampledMask{}, localMask{}, localQuality{}, localPenumbra{};
+    glm::uvec4 fallbackRevision{};
+    float localDistance{};
     float localShare{}, staticGain{};
     glm::vec4 adaptiveControls{}, emitterModel{};
     glm::vec4 gloss{};
@@ -1742,7 +1842,9 @@ bool StaticEmitterRenderer::Prepare(const lut::VulkanWindow& window, const lut::
         state.inputs = inputs;
         state.extent = extent;
         state.slot = slot;
-        const bool only = render.emitterOnly;
+        const bool shareVisibility = enhanced && render.stableEmitterDi && render.localSpecularVisibility;
+        const bool inspect = shareVisibility && render.localVisibilityOnly;
+        const bool only = render.emitterOnly || inspect;
         const float intensity = std::isfinite(render.emitterIntensity) ? std::clamp(render.emitterIntensity, 0.f, 4.f) : 1.f;
         const float share = std::isfinite(render.localLightShare) ? std::clamp(render.localLightShare, .1f, .9f) : .5f;
         auto settings = render.IndependentEmitterSettings();
@@ -1775,7 +1877,8 @@ bool StaticEmitterRenderer::Prepare(const lut::VulkanWindow& window, const lut::
                 else continue;
                 mask |= 1u << i;
                 const auto index = params.work.w++;
-                light.params.w = (localShadowMask & (1u << i)) ? 1.f : 0.f;
+                const bool linked = light.position.w == float(LightType::Point) && light.params.w == kLinkedPointShadow;
+                light.params.w = (localShadowMask & (1u << i)) ? (linked ? kLinkedPointShadow : 1.f) : 0.f;
                 params.lights[index] = light;
                 auto& old = state.previousLocals[index];
                 // Restrict history rejection for moving headlights to their
@@ -1788,6 +1891,51 @@ bool StaticEmitterRenderer::Prepare(const lut::VulkanWindow& window, const lut::
                             old.position.w == float(LightType::Spot) ? old.params.y : -2.f));
                     old = light;
                 }
+            }
+        }
+        // Select a stable subset of shadow casters. Prefer the bike's spotlight
+        // over fill lights. A distant lamp whose sphere cannot reach the receiver
+        // range never consumes a slot. No per-frame random light replacement.
+        const float distance = safe(render.localVisibilityDistance, 1.f, 150.f, 32.f);
+        // A zero radius is exactly the adaptive hard path. Quantize once
+        // for both Deferred and DI, and invalidate history on effective edits.
+        const int mode = std::clamp(render.localVisibilityMode, 0, 3);
+        const float reuse = mode ? safe(render.localVisibilityReuse, 0.f, 1.f, .85f) : 0.f;
+        const float radius = mode >= 2 ? safe(render.localLightRadius, 0.f, 1.f, .08f) : 0.f;
+        const auto quality = glm::packUnorm2x16(glm::vec2(reuse, radius));
+        // Encode tan(angular radius) once for both shadow consumers. 3 degrees
+        // fits in 15 bits at this scale. Bit 15 caps partial disks at four taps.
+        // Preserve the 12.8 code for zero cutoff with refinement, and 12.7 for a point.
+        std::uint32_t penumbra = 0;
+        if (mode == 3 && (quality >> 16)) {
+            const float angle = safe(render.localPenumbraAngle, 0.f, 3.f, .6f);
+            penumbra = static_cast<std::uint32_t>(std::tan(glm::radians(angle)) * 524288.f + .5f);
+            if (!render.localPenumbraRefine) penumbra |= 0x8000u;
+        }
+        std::uint32_t sharedMask = 0;
+        if (shareVisibility) {
+            int remaining = std::clamp(render.localVisibilityBudget, 1, 4);
+            for (auto type : {LightType::Spot, LightType::Point}) {
+                for (std::uint32_t i = 0; i < MAX_LIGHTS && remaining; ++i) {
+                    const auto bit = 1u << i;
+                    if (!(mask & localShadowMask & bit)) continue;
+                    const auto& light = camera.lights[i];
+                    if (light.position.w != float(type) || light.params.z <= 0.f ||
+                        glm::length(glm::vec3(light.position) - glm::vec3(camera.cameraPos)) >= distance + light.direction.w)
+                        continue;
+                    sharedMask |= bit;
+                    --remaining;
+                }
+            }
+            // Deferred uses sparse scene slots. The reservoir uses dense local
+            // IDs. Map each to the same flag in the two spare scene-mask channels.
+            for (std::uint32_t bits = sharedMask; bits; bits &= bits - 1u) {
+                const auto lower = (bits & (0u - bits)) - 1u;
+                auto& entry = params.workList[32 + std::popcount(mask & lower)];
+                entry.x = 1u << std::popcount(sharedMask & lower);
+                entry.y = quality >> 16;
+                entry.z = glm::floatBitsToUint(distance);
+                entry.w = penumbra;
             }
         }
         const auto previousMask = state.sampledMask;
@@ -1818,11 +1966,14 @@ bool StaticEmitterRenderer::Prepare(const lut::VulkanWindow& window, const lut::
         frame.receiver = state.receiver;
         state.composite.flags = {0u, 0u, step, width};
         params.revision.y = (hasStatic ? 128u : 0u) | 256u; // Indexed lights, additive composite.
+        // A static-only scene has no local rays. Show an empty visibility
+        // diagnostic there instead of showing the isolated emitter radiance.
+        if (inspect) params.revision.y |= 4096u;
         params.eye = glm::vec4(glm::vec3(camera.cameraPos), 0.f);
         params.spacing.w = DdgiSettings{}.radianceClamp;
         params.settings.w = intensity;
         params.cutouts = rigid.cutouts;
-        if (settings.skinnedOcclusion && hits.skinCasters)
+        if ((settings.skinnedOcclusion || sharedMask) && hits.skinCasters)
             params.skinMask = (std::uint32_t(rigid.batches.size()) << 8) | (rigid.cutouts ? 0x28u : 0x08u);
         // The independent pass has no probe feedback. Reuse that vec4 and the
         // spare work list for DI controls and previous cones without growing the UBO.
@@ -1834,6 +1985,8 @@ bool StaticEmitterRenderer::Prepare(const lut::VulkanWindow& window, const lut::
                 stable ? float(std::clamp(render.emitterSpecularHistory, 1, 64)) : 1.f};
         }
         const bool newDistribution = modelChanged || state.gloss != gloss || state.stable != stable ||
+            sharedMask != state.localMask || (sharedMask && (state.localDistance != distance ||
+                state.localQuality != quality || state.localPenumbra != penumbra)) ||
             mask != previousMask || params.feedback != state.adaptiveControls ||
             (mask && (share != state.localShare || intensity != state.staticGain));
         PrepareSampler(state, window, allocator, settings, camera, extent, step, true,
@@ -1853,12 +2006,22 @@ bool StaticEmitterRenderer::Prepare(const lut::VulkanWindow& window, const lut::
             }
         }
         state.adaptiveControls = params.feedback;
+        state.localMask = sharedMask;
+        state.localQuality = quality;
+        state.localPenumbra = penumbra;
+        state.localDistance = distance;
         if (mask && status.restirActive) {
             status.unifiedActive = true;
+            status.localVisibilityMask = sharedMask;
+            status.localVisibilityQuality = sharedMask ? quality : 0u;
+            status.localPenumbra = sharedMask ? penumbra : 0u;
+            if (sharedMask) params.revision.y |= 2048u;
             state.sampledMask = mask;
             state.localShare = share;
             state.staticGain = intensity;
             params.revision.y |= 512u;
+            state.fallbackRevision = params.revision;
+            state.fallbackRevision.y &= ~(2048u | 4096u);
             params.diRows.w = share;
             params.settings.x = intensity; // Only the static proposal is scaled.
             params.settings.w = 1.f;
@@ -1880,6 +2043,16 @@ bool StaticEmitterRenderer::Prepare(const lut::VulkanWindow& window, const lut::
         status.message = error.what();
         return false;
     }
+}
+
+// Main-view pipeline creation can fail after the emitter upload. Restore
+// 12.5 in this frame slot before dispatch, including the debug composite.
+void StaticEmitterRenderer::CancelLocalVisibility(const lut::Allocator& allocator, bool emitterOnly) {
+    auto& state = *mImpl;
+    auto& frame = state.pipelines->frames.at(state.slot);
+    state.only = emitterOnly;
+    Check(vmaCopyMemoryToAllocation(allocator.allocator, &state.fallbackRevision, frame.parameters.allocation,
+        offsetof(Parameters, revision), sizeof(state.fallbackRevision)), "local visibility fallback");
 }
 
 void StaticEmitterRenderer::Record(VkCommandBuffer cmd, const glm::mat4& viewProjection,

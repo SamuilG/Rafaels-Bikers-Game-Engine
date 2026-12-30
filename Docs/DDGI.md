@@ -144,8 +144,8 @@ restores the DDGI policy. Its three original sampler choices remain available.
   path SSR sees the resolved lighting even with GI off.
 * Local visibility uses the current TLAS when the light casts shadows.
   A point light can therefore be blocked where the old raster path lit
-  through a wall. A local light's specular highlight still uses its original
-  raster visibility. The receiver grid can miss thin detail. Reconstruction
+  through a wall. Before 12.6 a local light's specular highlight uses
+  raster visibility. Stable highlights offers optional shared RT visibility. The receiver grid can miss thin detail. Reconstruction
   predicts reciprocal depth along sloped surfaces to reduce gaps on roads.
 * **Local light share** targets 10% to 90% of fresh candidates for point
   lights and spots, default 50%. Only overlapping local lights participate.
@@ -315,6 +315,140 @@ newly revealed highlights have little history.
 
 Run the [five-scene comparison](../Tests/Rendering/README.md) with
 `-StableDi -Scene all` for camera sweeps and separate wet-road metrics.
+
+### Adaptive penumbra (Phase 12.9)
+
+**Adaptive penumbra (12.9)** is the default local shadow mode under **Stable
+highlights (12.5) → Local RT visibility (12.6)**. It preserves the light
+selection, receiver distance fade, disk radius and intensity from 12.8.
+It affects the shadow-casting point lights and spotlights selected by that
+pass. Static emissive meshes and sunlight keep their existing samplers.
+
+The budget depends on how large a lamp appears from the receiving surface.
+The renderer compares the effective radius with the distance to the lamp
+times the tangent of **Angle cutoff (deg)**. The default 0.6° and a radius
+of 0.08 m allow a reduced initial test beyond about 7.64 m from the lamp,
+before any camera-range fade. This distance is independent of the light's
+attenuation range. Setting the angle to zero keeps all four initial taps.
+
+* Smaller apparent lights start with an opposing pair of disk taps.
+  Only two **clear** samples can end the test early. A blocked sample
+  requires the orthogonal taps. Wider lights start with all four.
+* Compatible quads vote on the budget together. If any voting lane in
+  the subgroup detects a blocker, the remaining lanes complete the same
+  four-tap pattern as 12.8. This protects thin penumbrae near other
+  occluders. Neighbours can request more work but cannot donate visibility
+  across quads. A quad straddling the cutoff keeps all four initial taps.
+  Receivers without valid donors test their own disk.
+* **Refine penumbra** adds four complementary taps for partial coverage
+  after the initial four. Disabling it caps the pattern at four taps.
+  Leave it enabled with a zero cutoff for the 12.8 reference. A zero light
+  radius still gives the adaptive hard shadow from 12.7.
+
+Both the Deferred pass and the ReSTIR DI fallback for diffuse-only receivers
+read the same policy. The upper 16 bits of the scene uniform's light mask
+and the per-light work entry carry the quantized tangent and refinement flag.
+The CPU selection mask and the push constants retain their original slots.
+Effective policy changes reset temporal history. The technique adds no render
+target or random frame seed. A narrow occluder can be missed if both
+initial taps pass beside it. Lower the cutoff for difficult silhouettes or return to 12.8.
+The cutoff controls sample count, with no fixed GPU time guarantee.
+
+Use the [paired replay](../Tests/Rendering/README.md) with
+`-PenumbraBudget -Scene all` to compare the two modes.
+
+### Adaptive visibility and soft local shadows (Phases 12.7 and 12.8)
+
+Under **Stable highlights (12.5)**, **Local RT visibility (12.6)** starts
+enabled with adaptive penumbra. **Independent emitters** remains opt-in.
+Use **Local shadow mode** for a live comparison. Distance and light count
+limits apply to all modes. Older sparse files with only a true visibility
+flag retain per-pixel hard shadows. A mode stored without the flag retains
+its disabled state. New overrides store both fields. A scene with neither
+field inherits the current default, including BackToLeeds.
+
+| Mode | Visibility calculation |
+| --- | --- |
+| Per-pixel hard shadows (12.6) | One centre ray per eligible specular receiver and light. |
+| Adaptive hard shadows (12.7) | Reuse one centre ray on compatible neighbouring pixels within a single fragment quad. |
+| Soft shadows (12.8) | Integrate coverage of a finite light disk. Its projection naturally widens as a shadow separates from the blocker. |
+
+**Visibility reuse** defaults to 0.85. Reducing it tightens the normal
+and position tests. Zero disables cross-pixel reuse. Receiver compatibility
+includes the light slot, screen adjacency, world separation and distance
+from the donor plane. A missing donor falls back to a local ray. There is
+no previous-frame shadow cache. Devices without the required fragment
+subgroup operations keep per-pixel evaluation.
+
+**Local light radius (m)** defaults to 0.08. It controls the visibility
+disk for selected shadow-casting point lights and spotlights. Radius zero
+uses the 12.7 path. The spot disk follows the cone axis and a point light
+faces the receiver. The primary four taps are deterministic. A compatible
+quad shares the taps across its four pixels. Incomplete quads and surface
+boundaries evaluate their own disk. Mixed visibility triggers four extra
+taps near the penumbra. Light falloff, cone and material response still use
+the original light centre. This is a bounded shadow approximation. Small
+occluders can fall between the samples and a large disk can show steps.
+
+For soft shadows, two negative FP16 mask channels store four 5-bit coverage
+codes. They distinguish an untested lamp from full shadow. Each ReSTIR stage
+uses the current receiver's coverage, with the same four to eight disk taps on selected
+diffuse-only receivers in range. No additional render targets are required
+beyond 12.6. The occlusion view mixes red and green for partial coverage or
+overlapping lamps. Mode or effective parameter changes invalidate history.
+Use the [three-mode replay](../Tests/Rendering/README.md) for measurements.
+
+### Shared local visibility (Phase 12.6)
+
+In the default Deferred view select **Independent emitters → Stable highlights
+(12.5)**. Turn off **Local RT visibility (12.6)** to restore the previous
+split between local GGX shadows and ReSTIR diffuse shadows.
+No other GI method is required. The switch does not change
+the saved static emitter model, intensity or proposal distribution.
+
+| Control | Initial value | Effect |
+| --- | ---: | --- |
+| Local RT distance | 32 | Camera-to-surface distance in world units, from 1 to 150. The last 15% blends back to the raster specular shadow. Light range and cone still apply. |
+| Local RT budget | 2 | Select 1–4 shadow-casting lights with nonzero specular gain. Spotlights have priority, then points, in stable scene slot order. |
+| Local occlusion only | Off | Temporary display. Red indicates a blocker, green a clear path, mixtures show overlapping lights, black indicates no test. |
+
+The extra Deferred variants use the same TLAS and cutout table as the
+sun contact pass. Local shadows can run with the sun off. Outside a lamp's
+range or cone, or behind the receiver, no visibility ray is needed. Each
+participating light traces a bounded segment to the lamp. The result replaces
+the spotlight shadow factor once and preserves the pixel's GGX, Fresnel,
+energy compensation and light multiplier. The ordinary Deferred light loop
+still omits the front diffuse term for lights owned by unified DI.
+
+The G and B channels of the existing scene mask store the tested and blocked
+light bits for this frame. Bloom coverage and portal markers stay in R and A.
+Each ReSTIR receiver reads the corresponding raster tap for fresh proposals
+and spatial reuse. A separate slot map translates the dense DI light index
+to the shared bit. Untested lights retain the original DI visibility query.
+Only visibility is shared. The temporal diffuse estimator still uses its
+own sampling lattice, filtering and history, so its boundaries can differ
+from full-resolution specular. No additional history is allocated.
+
+Coated and other layered materials evaluate their exact lobes while tangent
+frames and material textures are available. For each selected lamp, the
+G-buffer passes the unshadowed share to Deferred in one RGB9E5 word. The
+remaining share stays in the existing material output. This also preserves
+the separate diffuse source for SSGI. Negligible highlights fade back to
+the previous shadow. The debug view shows only rays actually traced.
+
+The optional fifth attachment uses 16 bytes per internal pixel, about
+14.1 MiB at 720p or 31.6 MiB at 1080p. No eligible light means no extra
+attachment. Submitted frames retain their references until retirement.
+The 128 MiB limit, missing format support or unavailable shaders all
+restore the original local specular path. A resize retries allocation.
+Without Ray Query the main Deferred light loop retains both lobes.
+Transparent objects, portal cameras, fog and secondary hits keep their
+original lighting.
+
+Compare using
+`Tests/Rendering/run-ray-reflection-integration-tests.ps1 -LocalVisibility -Scene all`.
+Include **Deferred geometry**, **Deferred lighting** and **Direct lighting**
+when comparing GPU cost. Skin and TLAS work also contributes to frame time.
 
 ### Integrated DDGI static emitter sampling
 

@@ -1,12 +1,20 @@
 {
   "assetRoot": "Badminton.steer/Assets",
   "contentModule": "scene",
-  "runtimeModule": "badminton",
   "name": "Badminton",
-  "schemaVersion": 2,
+  "runtimeModule": "badminton",
   "scenes": [
-    { "id": "main", "name": "01 - Singles", "path": "Badminton.steer/Scenes/Main.scene.json" },
-    { "id": "level2", "name": "02 - Racket Clash", "path": "Badminton.steer/Scenes/RacketClash.scene.json" }
+    {
+      "id": "main",
+      "name": "01 - Singles",
+      "path": "Badminton.steer/Scenes/Main.scene.json"
+    },
+    {
+      "id": "level2",
+      "name": "02 - Racket Clash",
+      "path": "Badminton.steer/Scenes/RacketClash.scene.json"
+    }
   ],
+  "schemaVersion": 2,
   "startupScene": "main"
 }

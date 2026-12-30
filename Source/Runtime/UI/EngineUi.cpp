@@ -2069,6 +2069,7 @@ namespace engine {
                 render.adaptiveUnifiedDi = method >= 4;
                 render.enhancedEmitterDi = method >= 5;
                 render.stableEmitterDi = method == 6;
+                if (!render.stableEmitterDi) render.localVisibilityOnly = false;
             }
             ddgi.restirDi = method != 0;
             ddgi.restirV2 = method >= 2;
@@ -2118,6 +2119,37 @@ namespace engine {
                 ImGui::SetItemTooltip("%s", _SL("Maximum history in frames for static emitter highlights."));
                 slider(_SL("Highlight response"), render.emitterSpecularResponse, 0.f, 1.f,
                     _SL("Higher values discard history faster during motion or brightness changes."));
+                if (ImGui::Checkbox(_SL("Local RT visibility (12.6)"), &render.localSpecularVisibility) && !render.localSpecularVisibility)
+                    render.localVisibilityOnly = false;
+                ImGui::SetItemTooltip("%s", _SL("For shadow-casting point lights and spotlights, specular and diffuse lighting share the same ray-traced visibility."));
+                if (render.localSpecularVisibility) {
+                    const char* shadowModes[]{_SL("Per-pixel hard shadows (12.6)"), _SL("Adaptive hard shadows (12.7)"),
+                        _SL("Soft shadows (12.8)"), _SL("Adaptive penumbra (12.9)")};
+                    ImGui::TextUnformatted(_SL("Local shadow mode"));
+                    ImGui::SetNextItemWidth(-FLT_MIN);
+                    ImGui::Combo("##LocalShadowMode", &render.localVisibilityMode, shadowModes, IM_ARRAYSIZE(shadowModes));
+                    if (render.localVisibilityMode >= 1)
+                        slider(_SL("Visibility reuse"), render.localVisibilityReuse, 0.f, 1.f,
+                            _SL("Higher values allow wider reuse of visibility results. Zero tests every pixel."));
+                    if (render.localVisibilityMode >= 2)
+                        slider(_SL("Local light radius (m)"), render.localLightRadius, 0.f, 1.f,
+                            _SL("All local lights share this radius. Larger lights widen the penumbra. Zero restores adaptive hard shadows."));
+                    if (render.localVisibilityMode == 3) {
+                        slider(_SL("Angle cutoff (deg)"), render.localPenumbraAngle, 0.f, 3.f,
+                            _SL("Lights below this angular radius use fewer initial samples. Raise it to save work. Zero keeps all initial samples."));
+                        ImGui::Checkbox(_SL("Refine penumbra"), &render.localPenumbraRefine);
+                        ImGui::SetItemTooltip("%s", _SL("Use up to 8 samples for partial shadows. Turning this off limits sampling to 4."));
+                    }
+                    slider(_SL("Local RT distance"), render.localVisibilityDistance, 1.f, 150.f,
+                        _SL("Maximum distance from the camera to the receiving surface."));
+                    ImGui::SetNextItemWidth(RenderSettingWidth(_SL("Local RT budget")));
+                    numeric_edit::SliderInt(_SL("Local RT budget"), &render.localVisibilityBudget, 1, 4, "%d", clamp);
+                    ImGui::SetItemTooltip("%s", _SL("Maximum number of shadow-casting local lights. Selected lights beyond this budget keep the previous visibility method."));
+                    if (ImGui::Checkbox(_SL("Local occlusion only"), &render.localVisibilityOnly) && render.localVisibilityOnly)
+                        render.emitterOnly = false;
+                    if (render.localVisibilityOnly)
+                        ImGui::TextWrapped("%s", _SL("Red means occluded, green means visible. Mixed colors indicate a penumbra or multiple lights."));
+                }
             }
         }
         ImGui::PushItemWidth(std::min({0.52f * ImGui::GetContentRegionAvail().x, RenderSettingWidth(_SL("ReSTIR candidates")),
@@ -2358,13 +2390,14 @@ namespace engine {
         ImGui::BeginDisabled(!available);
         if (ImGui::Checkbox(_SL("Independent emitters"), &render.independentEmitters) && !render.independentEmitters) {
             // Keep the selected independent method for the next activation.
-            render.emitterOnly = false;
+            render.emitterOnly = render.localVisibilityOnly = false;
         }
         if (render.independentEmitters) {
             ImGui::SetNextItemWidth(RenderSettingWidth(_SL("Emitter intensity")));
             numeric_edit::SliderFloat(_SL("Emitter intensity"), &render.emitterIntensity, 0.f, 4.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
             if (render.unifiedDi) ImGui::SetItemTooltip("%s", _SL("Scales static emitters only. Point lights and spotlights keep their intensity."));
-            ImGui::Checkbox(render.unifiedDi ? _SL("Unified lighting only") : _SL("Emitter lighting only"), &render.emitterOnly);
+            if (ImGui::Checkbox(render.unifiedDi ? _SL("Unified lighting only") : _SL("Emitter lighting only"), &render.emitterOnly) && render.emitterOnly)
+                render.localVisibilityOnly = false;
             DrawEmitterSampling(render);
         }
         ImGui::EndDisabled();
@@ -2766,6 +2799,8 @@ namespace engine {
                 if (render.rtgi.Guided()) {
                     ImGui::TextWrapped(_SL("Skinned draws %u   Emitter proxies %u   Up to %llu extra rays"),
                         status.skinnedCount, status.emitterCount, static_cast<unsigned long long>(status.emitterRayBudget));
+                    if (render.rtgi.Restir() && status.reservoirBytes)
+                        ImGui::TextWrapped(_SL("ReSTIR GI reservoirs %.2f MiB"), double(status.reservoirBytes) / (1024. * 1024.));
                     if (status.emitterFallback)
                         ImGui::TextWrapped("%s", _SL("Light index unavailable. Using ordinary ray hits."));
                 }
@@ -2796,7 +2831,9 @@ namespace engine {
         ImGui::SetItemTooltip("%s", _SL("Overrides GI debug for the active RTGI view only. Not saved."));
         if (rt.debug == RtgiDebug::Sampling)
             ImGui::TextWrapped("%s", _SL("Green traces GI. Blue reuses history. Cyan includes an emitter ray."));
-        else if (rt.debug == RtgiDebug::Characters)
+        if (rt.Restir() && rt.debug == RtgiDebug::Sampling)
+            ImGui::TextWrapped("%s", _SL("Yellow reuses a temporal path. Magenta reuses a neighbour. Red rejects a connection."));
+        if (rt.debug == RtgiDebug::Characters)
             ImGui::TextWrapped("%s", _SL("Orange marks a character hit. Gray shows recently affected receivers."));
         else if (rt.debug == RtgiDebug::Variance)
             ImGui::TextWrapped("%s", _SL("Brighter pixels have more variation in the incoming light."));
@@ -2880,10 +2917,12 @@ namespace engine {
         ImGui::SeparatorText(_SL("RTGI settings"));
         constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
         PushRenderFieldWidth(_SL("Samples per pixel"));
-        const char* techniques[]{_SL("Classic (11.1)"), _SL("Variance guided (11.4)")};
+        const char* techniques[]{_SL("Classic (11.1)"), _SL("Variance guided (11.4)"), _SL("ReSTIR GI")};
         int technique = int(rt.technique);
         if (ImGui::Combo(_SL("RTGI technique"), &technique, techniques, IM_ARRAYSIZE(techniques)))
             rt.technique = RtgiTechnique(technique);
+        if (rt.Restir())
+            ImGui::SetItemTooltip("%s", _SL("Reuse diffuse bounce paths from nearby pixels in the previous frame. Recheck the selected connection."));
         if (rt.Guided()) DrawRtgiGuidance(rt, render.independentEmitters);
         ImGui::Checkbox(_SL("Half-resolution RTGI"), &rt.halfResolution);
         ImGui::SetItemTooltip("%s", _SL("Trace at half width and height. Full resolution can use four times as many rays."));

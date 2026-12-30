@@ -5,6 +5,7 @@
 #include "Runtime/Input/InputSystem.hpp"
 #include "Runtime/Scene/GameCameraEntity.hpp"
 #include "Runtime/Scene/GameScene.hpp"
+#include "Runtime/Scene/LightSerialization.hpp"
 #include "Runtime/Scene/SceneManager.hpp"
 #include "Runtime/UserState/GameplayState.hpp"
 #include "CourtCamera.hpp"
@@ -14,6 +15,9 @@
 #include "RacketLevel.hpp"
 #include "StrokePoseSolver.hpp"
 #include <glm/gtx/quaternion.hpp>
+#include <filesystem>
+#include <fstream>
+#include <map>
 #include <stdexcept>
 
 namespace badminton {
@@ -53,7 +57,7 @@ Profile measure(const SkeletonInstance& actor) {
 
 struct Key { const char* action; int key; };
 constexpr Key bindings[] = {
-    {"Court.Focus",GLFW_KEY_Q},
+    {"Court.Focus",GLFW_KEY_Q}, {"Court.FirstPerson",GLFW_KEY_C},
     {"Court.Clear",GLFW_KEY_J}, {"Court.Drop",GLFW_KEY_K}, {"Court.Drive",GLFW_KEY_L},
     {"Court.Smash",GLFW_KEY_SPACE}, {"Court.Assist",GLFW_KEY_H}, {"Court.Restart",GLFW_KEY_ENTER},
     {"Court.Stance",GLFW_KEY_TAB}, {"Court.Trajectory",GLFW_KEY_F8}, {"Court.View",GLFW_KEY_V},
@@ -113,8 +117,9 @@ private:
     const bool startOnSecond;
     bool inClash=false;
     racket::Level clash;
-    std::vector<flecs::entity> stands;
+    std::vector<flecs::entity> depot,court,stands;
     std::vector<std::pair<flecs::entity,LightComponent>> courtLamps;
+    std::map<std::string,LightComponent> otherVenueLights;
     flecs::entity net;
     glm::mat4 netTransform{1.f};
     SceneManager* scene = nullptr;
@@ -251,24 +256,46 @@ private:
         syncActors();
     }
 
-    void showStands(bool enabled) {
-        if (enabled && stands.empty()) {
-            // A running singles document can enter the duel without loading
-            // another world. The enclosure never participates in physics.
-            scene->LoadDocumentModel(renderer,"Assets/Models/RacketHall.glb",ModelPhysicsType::Static,-1.f,glm::mat4(1.f));
+    void showVenuePart(std::vector<flecs::entity>& parts,const char* path,bool visible) {
+        if (visible && parts.empty()) {
+            scene->LoadDocumentModel(renderer,path,ModelPhysicsType::Static,-1.f,glm::mat4(1.f));
             const auto id=scene->ModelImports().back().id;
             scene->get_world().each([&](flecs::entity e,const ModelPartSource& part) {
-                if (part.instance==id) stands.push_back(e);
+                if (part.instance==id) parts.push_back(e);
             });
         }
-        for (auto e:stands) e.set<EntityStatus>({enabled,false});
-        // The venue borrows the singles lights. Keep the authored settings
-        // on entry so even a customized court is restored on the return trip.
+        for (auto e:parts) e.set<EntityStatus>({visible,false});
+    }
+
+    void showVenue(bool enabled) {
+        // Depot02 includes its own floor. Legacy singles documents share Court.
+        constexpr auto depotPath="Assets/Models/Depot02.glb";
+        const bool useDepot=!enabled && (!depot.empty() || (startOnSecond && std::filesystem::is_regular_file(depotPath)));
+        showVenuePart(depot,depotPath,useDepot);
+        showVenuePart(court,"Assets/Models/Court.glb",!useDepot);
+        showVenuePart(stands,"Assets/Models/RacketHall.glb",enabled);
+        // Both venues reuse the same light entities. Only read the other rig
+        // once, and leave the loaded document's authored lights intact.
         if (enabled) {
+            if (otherVenueLights.empty()) {
+                std::ifstream file(startOnSecond ? "Scenes/Main.scene.json" : "Scenes/RacketClash.scene.json");
+                if (file) {
+                    const auto doc=nlohmann::json::parse(file,nullptr,false);
+                    if (doc.contains("entities")) {
+                        for (const auto& entry:doc["entities"]) {
+                            if (entry.contains("light"))
+                                otherVenueLights.emplace(entry.at("id").get<std::string>(),DeserializeLight(entry["light"]));
+                        }
+                    }
+                }
+            }
             scene->get_world().each([&](flecs::entity e,const SceneEntityIdentity& id,LightComponent& lamp) {
                 const auto& n=id.value;
                 if (n!="key" && n!="fill" && n!="rim" && n!="top-Near" && n!="top-Far") return;
-                courtLamps.emplace_back(e,lamp);
+                const auto other=otherVenueLights.find(n);
+                const bool found=other!=otherVenueLights.end();
+                courtLamps.emplace_back(e,startOnSecond && found ? other->second : lamp);
+                if (!startOnSecond && found) lamp=other->second;
                 if (n=="key") {
                     lamp.intensity=3.25f;
                     lamp.color={1.f,.91f,.81f};
@@ -291,7 +318,7 @@ private:
     void switchLevel() {
         resetVolume();
         inClash=!inClash;
-        showStands(inClash);
+        showVenue(inClash);
         clash.sound(audio,inClash);
         refreshPad=true;
         pending={};
@@ -354,7 +381,7 @@ private:
         const auto forearm=glm::mix(joint(elbowNode),hand,.5f);
         auto& hud=match->hud;
         hud.guardAnchor=glm::mix(forearm,joint(shoulderNode),glm::smoothstep(0.f,1.f,hud.stanceBlend));
-        if (!hud.focused && !camera.inCloseUp()) return;
+        if (!hud.firstPerson && !hud.focused && !camera.inCloseUp()) return;
         const FocusFrame frame{
             hand,
             glm::vec3(root*rig.globals[socketNode]*glm::vec4(bedCenter,1)),
@@ -382,6 +409,8 @@ private:
             if (id.value=="Net") net=e;
         });
         ecs.each([&](flecs::entity e,const ModelPartSource& part) {
+            if (part.instance=="Depot02") depot.push_back(e);
+            if (part.instance=="Court") court.push_back(e);
             if (part.instance=="RacketHall") stands.push_back(e);
         });
         ecs.each([&](const ModelPartSource& source,const AnimatorComponent& animator) {
@@ -472,10 +501,13 @@ private:
                 drawHud(sample,origin,size,reachMarkers);
             } else drawHud(hud,origin,size,reachMarkers);
             if (hud.online) menu.drawSpeed(origin,size,online->rates(),false,hud.focused);
-            if (!hud.online && !hud.paused && !hud.focused) racket::drawLevelHint(origin,size);
+            if (!hud.online && !hud.paused && !hud.focused && !hud.serveDial()) racket::drawLevelHint(origin,size);
         },{});
         if (startOnSecond) switchLevel();
-        else present(0,false);
+        else {
+            showVenue(false);
+            present(0,false);
+        }
     }
 
     void poll(float dt) {
@@ -505,6 +537,7 @@ private:
         if (key("MenuBack")) h.gamepad=false;
         if (key("Court.Trajectory")) h.showTrajectory=!h.showTrajectory;
         if (key("Court.View") || gamepadView) h.shoulderView=!h.shoulderView;
+        if (key("Court.FirstPerson")) h.firstPerson=!h.firstPerson;
 #ifndef STEER_PLAYER_ONLY
         if (key("Court.Zones")) h.showZones=!h.showZones;
         // Keep the full live match (including its ball, AI RNG and queued
@@ -514,6 +547,7 @@ private:
             h.showTrajectory=inactive->hud.showTrajectory;
             h.showZones=inactive->hud.showZones;
             h.shoulderView=inactive->hud.shoulderView;
+            h.firstPerson=inactive->hud.firstPerson;
             if (h.gm) match->resetPractice();
             h.gamepad=h.needsFocus=false;
             buffered={};
@@ -554,14 +588,19 @@ private:
             // A local selection may be several ticks ahead of the simulation.
             auto& guard=h.online ? pending.guard : h.guard;
             auto& assisted=h.online ? pending.assisted : h.assisted;
-            if (h.focusGuard!=Guard::Neutral || buffered.toggleFocus) guardInput.reset();
-            else guard=guardInput.sample(input->GetMouseDelta(),dt,guard);
+            const auto delta=input->GetMouseDelta();
+            const bool focusKey=key("Court.Focus");
+            if (h.ownServe() || h.focusGuard!=Guard::Neutral || buffered.toggleFocus) guardInput.reset();
+            else {
+                guard=guardInput.sample(delta,dt,guard);
+                if (!focusKey) camera.mouseLook(h,delta);
+            }
             const auto selected=h.focusGuard!=Guard::Neutral ? h.focusGuard : guard;
-            if (key("Court.Focus")) buffered.toggleFocus=!buffered.toggleFocus;
-            const bool aiming=h.focused && !buffered.toggleFocus && !h.swinging;
+            if (focusKey) buffered.toggleFocus=!buffered.toggleFocus;
+            const bool aiming=!h.swinging && (h.ownServe() ? !h.queued : h.focused && !buffered.toggleFocus);
             const bool locked=buffered.swing && buffered.swing->button==Swing::Button::Precision;
             if (aiming && !locked) {
-                buffered.aimDelta+=input->GetMouseDelta();
+                buffered.aimDelta+=delta;
                 buffered.powerSteps+=input->GetScrollY();
                 if (buffered.aimDelta!=glm::vec2{} || buffered.powerSteps!=0) h.gamepad=false;
             }
@@ -625,6 +664,7 @@ private:
             else if (online->ready() && !match->hud.online) {
                 match=&online->local();
                 match->hud.shoulderView=offline->hud.shoulderView;
+                match->hud.firstPerson=offline->hud.firstPerson;
                 match->hud.showTrajectory=offline->hud.showTrajectory;
                 menu.connected(match->hud.host);
                 opponentSolver.bind(*actors[1]);
@@ -737,7 +777,7 @@ private:
 
     void present(float dt,bool frozen,float advance=0) {
         const auto& m=*match;
-        input->SetGameplayUsesMiddleMouse(!menu.visible() && m.hud.focused && !m.hud.paused);
+        input->SetGameplayUsesMiddleMouse(!menu.visible() && (m.hud.focused || m.hud.ownServe()) && !m.hud.paused);
         const float scale=dt>0 && advance>0?advance/dt:fadeScale;
         impact[0].update(m);
         if (m.hud.online) impact[1].update(online->remote());
@@ -812,9 +852,10 @@ private:
         if (glm::length(velocity)>.001f)
             shuttle*=glm::mat4_cast(glm::rotation(glm::vec3(0,1,0),featherAxis(m,velocity,contact!=nullptr)));
         scene->set_local_transform(roots[2],shuttle);
-        cameraAdvance=advance;
+        // Local look remains responsive between lockstep ticks and in GM slow motion.
+        cameraAdvance=m.hud.firstPerson ? std::clamp(dt,0.f,.10f) : advance;
         reachMarkers.advance(m.hud,advance);
-        if (!m.hud.focused && !camera.inCloseUp())
+        if (!m.hud.firstPerson && !m.hud.focused && !camera.inCloseUp())
             presentCourtCamera(advance);
     }
 
@@ -850,8 +891,11 @@ private:
         if (game) game->camera.EndCinematic();
         match=nullptr;
         inClash=false;
+        depot.clear();
+        court.clear();
         stands.clear();
         courtLamps.clear();
+        otherVenueLights.clear();
         clash=racket::Level{};
         online.reset();
         offline.reset();

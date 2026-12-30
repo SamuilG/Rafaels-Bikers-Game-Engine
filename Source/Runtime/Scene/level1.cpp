@@ -496,6 +496,8 @@ namespace engine {
 		flecs::entity headlight = m_scene->create_light_entity("headlight", engine::LightType::Spot, glm::vec3(1.0f, 0.95f, 0.85f), 15.0f, localLightOffset, 40.0f, glm::vec3(0.0f, 0, 1.0f), 15.0f, 25.0f);
 		flecs::entity playerLight = m_scene->create_light_entity("playerLight", engine::LightType::Point, glm::vec3(1.0f, 1.0f, 1.0f), 1.0f, glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 1.0f, 0.0f)), 20.0f, glm::vec3(0, -1, 0), 0, 0, m_bikeEntity);
 		playerLight.get_mut<engine::LightComponent>().specularMultiplier = 0.0f;
+		// The fill sits between the rider's legs. Keep walls and other actors as blockers.
+		playerLight.set<LocalShadowExclusion>({m_bikeEntity.id(), bikeBodyID});
 		headlight.child_of(m_bikeEntity);
 
 		glm::mat4 bikeAnchorWorld = glm::mat4(0.0f); // sentinel: [3][3]==0 means anchor not found

@@ -779,18 +779,27 @@ static void CheckScene(RenderSystem& renderer, SceneManager& scene, UserState& s
 }
 
 // One comparison preset for every scene, including the live game replays.
-static bool guidedRtgi = false, cacheRtgi = false, restirTest = false;
+static bool guidedRtgi = false, cacheRtgi = false, sweepRtgi = false, restirTest = false;
+static bool restirGiTest = false;
 #include "ReflectionQualityTests.inl"
 
 int main(int argc, char** argv) try {
     const auto args = apps::CommandLinePaths(argc, argv);
     restirTest = args.back() == "restir";
     cacheRtgi = args.back() == "cache";
-    guidedRtgi = cacheRtgi || args.back() == "guided";
+    sweepRtgi = args.back() == "sweep";
+    restirGiTest = args.back() == "restir-gi";
+    guidedRtgi = cacheRtgi || sweepRtgi || restirGiTest || args.back() == "guided" || args.at(2) == "rtgi-local-hits";
     const auto output = fs::absolute(args.at(1));
     const bool hardware = args.at(2) == "hardware";
     CheckHitMaterials();
     apps::UseRepositoryAssets(args.front());
+    if (args.at(2) == "rtgi-cache-check") return CheckSponzaQuality(output, SponzaSuite::CacheResponse);
+    if (args.at(2) == "restir-gi-check") return CheckSponzaQuality(output, SponzaSuite::RestirGi);
+    if (args.at(2) == "rtgi-local-hits")
+        return CheckSponzaQuality(output, SponzaSuite::LocalHits, true, args.back() == "baseline");
+    if (args.at(2) == "rtgi-tiny-emitters")
+        return CheckSponzaQuality(output, SponzaSuite::TinyEmitters, true, args.back() == "baseline");
     if (args.at(2) == "hybrid-chart") return CheckSponzaQuality(output, SponzaSuite::HybridChart);
     if (args.at(2) == "hybrid-sponza") return CheckSponzaQuality(output, SponzaSuite::HybridStability);
     if (args.at(2) == "hybrid-fallback") return CheckBikersQuality(output, LiveMode::HybridFallback);
