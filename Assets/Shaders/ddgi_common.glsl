@@ -29,13 +29,16 @@ layout(std140, set = DDGI_PROBE_SET, binding = 6) uniform DdgiFrame {
     uvec2 cutouts;
     uint skinMask;     // Bits 1/3/5 for animated primary/solid/masked, 8..31 first skinned instance.
     float skinResponse;
-#ifdef DDGI_RESTIR
     mat4 diPreviousVP;
-    vec4 diRows;      // Previous horizon equation, reuse radius, reserved
+    vec4 diRows;      // Previous horizon, radius, local share. Borrowed for DDGI secondary emitters.
+#ifdef DDGI_RESTIR
     uvec4 diOptions;  // Candidates, max history, spatial taps, frame ID
     uvec2 diBuffer;
     uint diCells;
     uint diHistory;
+#ifdef DDGI_RESTIR_V2
+    vec4 diTuning; // Min candidates, adaptive flag, estimator correction, motion recovery
+#endif
 #endif
 } grid;
 

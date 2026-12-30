@@ -41,6 +41,114 @@ Tests/Rendering/run-ray-reflection-integration-tests.ps1 -Phase114
 Tests/Rendering/run-ray-reflection-integration-tests.ps1 -RtgiCache
 ```
 
+Run the Phase 12 direct-light comparison after a Release x64 build.
+
+```powershell
+Tests/Rendering/run-ray-reflection-integration-tests.ps1 -IndependentEmitters -Scene all
+Tests/Rendering/run-ray-query-integration-tests.ps1
+```
+
+The first command checks a single preset across all five levels, the Leeds
+night camera and the no-Ray-Query fallback. It compares disabled lighting,
+three independent samplers with GI off, integrated and independent DDGI,
+three SSGI methods, Classic and Guided RTGI and the RTGI cache. Inspect
+`Intermediate/Diagnostics/independent-emitters/summary-all.csv` and each
+camera's captures. City runs use 80 timed frames per configuration, others
+use 20. The independent direct time includes receiver sampling, additive
+composition and the additional bounce source draw when using SSGI. The
+integrated DDGI pass includes its composite in GI time. Compare whole frame
+times for end-to-end cost. The second command also tests a two-lamp scene
+with separate intensity and bounce controls and verifies material ownership.
+
+Run the Phase 12.2 comparison separately to keep the earlier results.
+
+```powershell
+Tests/Rendering/run-ray-reflection-integration-tests.ps1 -UnifiedDi -Scene all
+```
+
+This pairs static-only ReSTIR DI 2 and unified ReSTIR DI with GI disabled,
+DDGI, SSGI and Guided RTGI on the same cameras. All levels use the 32/8
+adaptive preset, 24-frame reuse, four neighbors, radius 2, unit gains and
+50% local-light share. The test checks point and spot counts against the
+scene, takes over local lights only when present, tests the static gain at
+zero, restores integrated DDGI and runs the no-Ray-Query fallback.
+
+See `Intermediate/Diagnostics/unified-di/summary-all.csv`. The `lights`
+column counts static emitters. `points` and `spots` count eligible scene
+lights in both modes. `unified` reports actual local-light takeover.
+`surface_ms` includes deferred lighting and the direct pass with its
+composites. `paired_mae_rgb8` compares each unified image against its
+static-only counterpart. Differences can include deliberate shadow changes.
+The last pair, `rig-restir2` and `rig-unified`, adds one camera-relative
+point and one spot after testing the original lights. This exercises the
+local path even on cameras away from the rider or with no authored lights.
+Both temporary lights have zero specular gain and are removed before the
+isolated checks. The four Leeds night `-pan` rows measure 48 frames of camera motion per
+solver with GI disabled. A separate 25-frame sweep captures the lit scene.
+`pan_mae_rgb8` compares 12 mirrored pairs at identical bearings.
+`settled_mae_rgb8` compares the final stationary image before motion with
+the image 16 frames after returning to the starting pose. Image readback
+is outside GPU timing windows. Use `-Scene level2` to repeat Leeds only.
+
+Use the Phase 12.3 comparison after building Release.
+
+```powershell
+Tests/Rendering/run-ray-reflection-integration-tests.ps1 -AdaptiveDi -Scene all
+```
+
+The `unified` and `adaptive` rows compare Phase 12.2 and 12.3 with GI
+disabled. The `ddgi-`, `ssgi-` and `guided-` pairs repeat the comparison
+with each GI method. The `rig-` pair adds the same two test lights as in
+Phase 12.2. Both methods use independent emitters and unified ReSTIR DI 2
+with the shared preset above. Phase 12.3 uses importance 0.85, temporal
+stability 0.8 and visibility budget 2 across all scenes. `adaptive_di`
+indicates the requested Phase 12.3 switch. `unified` tracks actual point
+and spot takeover, so scenes without local lights can report zero.
+
+See `Intermediate/Diagnostics/adaptive-di/summary-all.csv`. Each row reports
+the median, nearest-rank P95 and P99, and maximum of 120 GPU samples per
+pass or total. Each Leeds night `-pan` row covers five 24-frame round trips
+and uses the same timing window in both methods. The separate image sweep
+measures repeat and settled errors as above. On stationary images,
+`mae_rgb8` measures consecutive-frame change and `drift_rgb8` compares the
+first and last frames. `paired_mae_rgb8` compares each Phase 12.3 result
+with its Phase 12.2 counterpart. These differences measure change in the
+final lit image in 8-bit RGB units, including any effects outside DI.
+Use `-Scene level2` for Leeds and its night camera, `-Scene level1` for the
+other Bikers level or `-Scene sponza` for the three Sponza levels. These
+runs refresh the selected captures and produce a separate summary CSV.
+
+Use the Phase 12.4 comparison after building Release.
+
+```powershell
+Tests/Rendering/run-ray-reflection-integration-tests.ps1 -EnhancedDi -Scene all
+```
+
+The `adaptive` and `enhanced` rows compare Phase 12.3 and 12.4 at 1280 × 720.
+All scenes use the adaptive preset above, unit static intensity, range
+multiplier 1.35, direction weight 0.65, GGX gain 0.7, roughness floor 0.18
+and area calibration 0.5. Both modes run with GI off, DDGI, SSGI and
+guided RTGI. Only the final `rig-` pair adds temporary local lights. The
+five levels and the additional Leeds midnight camera produce 72 rows of
+120 timed frames in `Intermediate/Diagnostics/enhanced-di/summary-all.csv`.
+The no-Ray-Query fallback is a separate functional check.
+
+The Leeds test fixes the in-memory sky to noon and midnight regardless of
+the saved time. The daytime pan uses the live ride camera's pose and lens, frozen
+after 140 gameplay frames. Both daytime and midnight views include a
+GI-off `enhanced-no-specular` control with only the static emitter GGX gain
+set to zero. The same sweep runs in each GI-off lane. For this control,
+`paired_mae_rgb8` compares the normal Phase 12.4 image with the muted
+image. The stationary control also compares the lower-center road window
+(x 320–719 at noon or 320–852 at midnight, y 576–679 inclusive) in the
+first pair of full-color captures. The narrower noon window excludes the sidewalk.
+`road_mae_rgb8` measures absolute channel changes, `road_gain_rgb8` the
+signed mean change with GGX enabled, and `road_brighter_fraction` the
+fraction of pixels that gain at least one code value averaged over RGB.
+These are final image measurements. Inspect the PNGs alongside the metrics,
+as the window may include lane markings, shadows or moving objects.
+Use `-Scene level2` to repeat both Leeds cameras.
+
 Run the standalone DDGI static-emitter comparison after a Release build.
 
 ```powershell
@@ -49,12 +157,23 @@ Tests/Rendering/run-ray-reflection-integration-tests.ps1 -RestirDi -Scene all
 
 The suite loads Sponza Main, PBR Studio, Color Room and both playable Bikers
 levels. It also captures a midnight view in Leeds and tests the SSGI fallback.
-One preset is enforced across scenes. Each fixed camera uses Legacy, ReSTIR,
-ReSTIR, Legacy in that order at 1280 × 720, with 72 warm-up and 40 timed frames
-per lane. Check `Intermediate/Diagnostics/restir-di/summary-all.csv` for GPU
-medians, P95 values and active emitter counts. Zero emitters skip the pass.
-The extra night sequence contains 25 GI-only images per mode. Compare poses
-`i` and `24-i` to measure repeatability while panning. The separate
+The test enforces one parameter set across scenes. At each fixed camera it
+runs Legacy, ReSTIR DI v1, DI 2 fixed and DI 2 adaptive, then reverses the
+order. Both DI 2 lanes share the same settings except for adaptive sampling.
+Each lane has 72 warm-up and 40 timed frames per round at 1280 × 720.
+Check `Intermediate/Diagnostics/restir-di-v2/summary-all.csv` for GPU medians,
+P95 values, emitter counts and scratch bytes. Zero emitters skip the pass.
+After timing, the suite switches **Explicit static emitter sampling** between
+Auto, On and Off in each of the five levels. It checks the Legacy index on
+small and large grids, pass scheduling, stable probe counts, and clean history
+restarts for both ReSTIR versions. See `PASS emitter policy` in each results log.
+The night sequence contains 25 GI-only pan images per mode. Compare poses
+`i` and `24-i` to measure repeatability. Also compare each `*-settle-N.png`
+at 1, 2, 4, 8 and 16 frames after stopping with the same camera's
+`legacy-gi.png` to separate persistent bias from recovery time.
+The additional `*-motion.csv` files contain 48 timed frames per mode in a
+fully lit camera pan after 24 warm-up frames. They exclude image readback.
+The separate
 `run-ray-query-integration-tests.ps1` suite exercises two static emitters,
 occlusion, index changes and restoring legacy sampling.
 
@@ -150,7 +269,7 @@ on the actual skybox, coordinated IBL/sky rotation, ACES bypass and all five cur
 coefficients. The material tests use the production 32-byte uniform and compare
 HDR and thumbnail emission, AO strength, dielectric IOR, specular texture alpha,
 sRGB tint, direct and IBL grazing response, and pure metals. The PBR scene UBO
-is 2320 bytes and the composite push constants are 48 bytes.
+is 2336 bytes and the composite push constants are 48 bytes.
 Bloom readbacks verify color preservation, the threshold and soft knee, the HDR
 clamp, coverage, Forward screen effects, extreme highlights, odd extents, and
 normalized filtering for both uniform and localized inputs. Temporal tests

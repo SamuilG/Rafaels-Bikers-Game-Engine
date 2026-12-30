@@ -126,6 +126,10 @@ void main() {
                 vec2 uv = rayQueryGetIntersectionBarycentricsEXT(ray, true);
                 vec3 diffuse, emission;
                 ddgiMaterial(id, tri, vec3(1.0 - uv.x - uv.y, uv), unifiedLighting(), diffuse, emission);
+                // Standalone probes replace indexed hits with the same disk
+                // estimator at bounce points. The RTGI cache is one segment
+                // deeper and needs the original hit emission.
+                if (!rtgiCache() && ddgiMaterials[id].emission.w < 0.0) emission = vec3(0);
                 L = outgoing(origin + dir * dist, n, diffuse, emission, fineProbe(probe), bounce, sky);
             }
         } else if (traceSky()) {

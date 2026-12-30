@@ -1,5 +1,5 @@
-// Compact emissive meshes are explicitly sampled on large grids. Both the
-// visible receiver and a probe ray's secondary hit use the same estimator.
+// When explicit sampling is enabled, the visible receiver and a probe ray's
+// secondary hit use the same estimator for compact emissive meshes.
 #include "ray_cutout.glsl"
 layout(set = 0, binding = 0) uniform accelerationStructureEXT ddgiWorld;
 layout(std430, set = 0, binding = 5) readonly buffer DdgiTexels { uvec2 ddgiTexels[]; };
@@ -62,15 +62,30 @@ vec3 emitterContribution(uint a, vec3 origin, vec3 n, out vec3 direction,
     vec3 delta = lamp.xyz - origin;
     float d2 = dot(delta, delta);
     float facing = dot(n, delta);
-    if (d2 >= lamp.w || facing <= 0.0 || d2 < 1e-6) return vec3(0);
+    bool enhanced = (grid.revision.y & 1024u) != 0u;
+    bool direct = (grid.revision.y & 256u) != 0u;
+    vec4 model = direct ? grid.basis : grid.diRows;
+    float range2 = enhanced ? lamp.w * model.x : lamp.w;
+    if (d2 >= range2 || facing <= 0.0 || d2 < 1e-6) return vec3(0);
     vec4 flux = uintBitsToFloat(uvec4(ddgiTexels[a + 2u], ddgiTexels[a + 3u]));
     float invD = inversesqrt(d2);
     direction = delta * invD;
     distanceToLamp = d2 * invD;
+    if (enhanced) {
+        // The integral of max(0,cos(theta)) over the sphere is pi, so
+        // 4*cos+ has the same mean power as the old isotropic profile.
+        // Closed or two-sided clusters retain isotropic support.
+        vec4 axis = unpackSnorm4x8(ddgiTexels[a+4u].x);
+        float weight = model.y * smoothstep(.2,.95,axis.w);
+        float lobe = 4.0 * clamp(dot(axis.xyz,-direction),0.0,1.0);
+        flux *= model.z; // Calibrate flux and projected area together.
+        flux.rgb *= mix(1.0,lobe,weight);
+        if (!direct) flux.rgb *= model.w;
+    }
     radius = sqrt(flux.w);
     // flux.rgb = radiance * disk radius squared. Use its projected
     // solid angle, with a smooth tail beyond half the influence range.
-    float fade = 1.0 - smoothstep(0.25, 1.0, d2 / lamp.w);
+    float fade = 1.0 - smoothstep(0.25, 1.0, d2 / range2);
     vec3 light = flux.rgb * (facing * invD * fade / (d2 + flux.w));
     if (max(light.r, max(light.g, light.b)) < 0.0001) return vec3(0);
     return light;

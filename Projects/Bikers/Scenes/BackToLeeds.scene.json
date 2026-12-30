@@ -31,21 +31,21 @@
     {
       "camera": {
         "freeTransform": [
-          -0.9752218127250671,
+          0.9787719249725342,
           0.0,
-          0.22111396491527557,
+          0.20441056787967682,
           0.0,
-          0.003316553309559822,
-          0.9997860193252563,
-          0.014627654105424881,
+          0.06719082593917847,
+          0.944195032119751,
+          -0.3217250108718872,
           0.0,
-          -0.22106488049030304,
-          0.014997342601418495,
-          -0.9750121235847473,
+          -0.19301249086856842,
+          0.3286952078342438,
+          0.9241755604743958,
           0.0,
-          -255.20936584472656,
-          35.54290771484375,
-          -797.22216796875,
+          -325.81292724609375,
+          44.136016845703125,
+          -831.056884765625,
           1.0
         ],
         "settings": {
@@ -73,21 +73,21 @@
         "visible": true
       },
       "transform": [
-        -0.9752218127250671,
+        0.9787719249725342,
         0.0,
-        0.22111396491527557,
+        0.20441056787967682,
         0.0,
-        0.003316553309559822,
-        0.9997860193252563,
-        0.014627654105424881,
+        0.06719082593917847,
+        0.944195032119751,
+        -0.3217250108718872,
         0.0,
-        -0.22106488049030304,
-        0.014997342601418495,
-        -0.9750121235847473,
+        -0.19301249086856842,
+        0.3286952078342438,
+        0.9241755604743958,
         0.0,
-        -255.20936584472656,
-        35.54290771484375,
-        -797.22216796875,
+        -325.81292724609375,
+        44.136016845703125,
+        -831.056884765625,
         1.0
       ]
     },
@@ -1855586,6 +1855586,7 @@
   ],
   "particles": [],
   "renderSettings": {
+    "adaptiveUnifiedDi": true,
     "ambientOcclusionMode": 0,
     "bloom": {
       "clamp": 3.759999990463257,
@@ -1855617,7 +1855618,8 @@
         8,
         12
       ],
-      "enabled": true,
+      "emitterPolicy": 2,
+      "enabled": false,
       "fastResponse": true,
       "feedback": 0.5,
       "hysteresis": 0.8999999761581421,
@@ -1855633,6 +1855635,8 @@
       "rapidRelight": true,
       "raysPerProbe": 64,
       "relocation": true,
+      "restirDi": true,
+      "restirV2": true,
       "size": [
         24.0,
         10.0,
@@ -1855644,6 +1855648,10 @@
       "skyRadianceClamp": 10.0,
       "visibilityPower": 3.0
     },
+    "diVisibilityBudget": 4,
+    "emitterIntensity": 4.0,
+    "emitterRoughness": 0.4099999964237213,
+    "enhancedEmitterDi": true,
     "environment": {
       "atmosphere": {
         "animateTime": false,
@@ -1855661,7 +1855669,7 @@
         "ozone": 1.0,
         "rayleigh": 1.0,
         "sunIntensity": 1.5,
-        "timeHours": 12.380000114440918,
+        "timeHours": 0.0,
         "useTimeOfDay": true,
         "windDegrees": 12.800000190734863,
         "windSpeed": 0.0
@@ -1855698,6 +1855706,7 @@
     "hlodEnabled": true,
     "hlodPixelError": 2.0,
     "iblEnabled": true,
+    "independentEmitters": true,
     "mosaicEnabled": false,
     "msaaSamples": 1,
     "particlesEnabled": true,
@@ -1855708,7 +1855717,19 @@
       "maxRoughness": 0.44999998807907104,
       "mode": 1,
       "strength": 1.0,
-      "technique": 0
+      "technique": 1
+    },
+    "rtgi": {
+      "enabled": true,
+      "fallback": true,
+      "halfResolution": true,
+      "historyWeight": 0.9399999976158142,
+      "maxDistance": 80.0,
+      "normalBias": 0.02500000037252903,
+      "radianceClamp": 8.0,
+      "samples": 4,
+      "sunShadows": true,
+      "technique": 1
     },
     "sceneScanner": {
       "gaussianCenterDensity": 0.3499999940395355,
@@ -1855744,7 +1855765,7 @@
       "thickness": 1.0
     },
     "ssrEnabled": true,
-    "superResolution": 1,
+    "superResolution": 2,
     "taaEnabled": false,
     "taaHistoryWeight": 0.8999999761581421,
     "toneMapping": {
@@ -1855757,6 +1855778,7 @@
       ],
       "acesEnabled": true
     },
+    "unifiedDi": true,
     "volumetricLighting": {
       "anisotropy": 0.3499999940395355,
       "density": 0.008999999612569809,

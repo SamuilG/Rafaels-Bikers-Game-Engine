@@ -117,6 +117,9 @@ bool GpuStaticScene::Build(const labut2::VulkanContext& context, const labut2::A
         work[item.mesh].split |= split;
         matrices[item.source] = batch.transform;
         resident[item.source] = 1;
+        const auto& material = materials[item.material];
+        if (material.emissiveTexture < 0 && glm::vec3(material.emissiveFactor) != glm::vec3(0))
+            emitterSlots.push_back(item.source);
         sources[item.source] = {batch.transform, batch.entityId, item.mesh, item.material};
         const auto key = uint32_t(batch.entityId);
         if (key < (1u << 22)) {

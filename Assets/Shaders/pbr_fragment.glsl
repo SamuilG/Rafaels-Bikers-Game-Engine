@@ -374,6 +374,9 @@ void main()
     }
 
 #ifdef PBR_GBUFFER
+    // The independent direct pass owns this emitter. Keep its visible glow
+    // but omit it from the source sampled by all three screen-space solvers.
+    bool indexedEmitter = (pc.drawFlags & 0x10000000u) != 0u;
     if (uMaterial.fibers.w > 0.5) {
         // Tangent frames, independent coat normals and all layer maps are
         // available here. Shade these pixels once, without expanding the MRT.
@@ -390,14 +393,17 @@ void main()
             oGEmissive = vec4(hdr, pbrPackRgb4(sqrt(scatter)));
         } else {
             float reflectionRoughness = mix(roughness, layers.coatRoughness, layers.coat);
-            oGMaterial = vec4(-1.0 - reflectionRoughness, clamp(layeredDiffuse + emissive, 0.0, 65504.0));
+            oGMaterial = vec4(-1.0 - reflectionRoughness, clamp(layeredDiffuse + (indexedEmitter ? vec3(0.0) : emissive), 0.0, 65504.0));
             oGEmissive = vec4(hdr, pbrPackRgb4(sqrt(max(layeredReflection,vec3(0.0)))));
         }
         return;
     }
     oGAlbedo = vec4(baseColor, finalAlpha);
     oGNormal = vec4(normalize(N), roughness);
-    oGEmissive = vec4(clamp(emissive, vec3(0.0), vec3(65504.0)), metalness);
+    // Emission is nonnegative. Use the sign of the existing FP16 RGB, keeping
+    // the metallic channel and the precision of very dim sources intact.
+    vec3 glow = clamp(emissive, vec3(0.0), vec3(65504.0));
+    oGEmissive = vec4(indexedEmitter ? -glow : glow, metalness);
     oGMaterial = vec4(ao, pbrPackDielectric(dielectric));
 #else
     vec3 finalColor = evaluatePbr(baseColor, metalness, roughness, ao, emissive, N, dielectric);

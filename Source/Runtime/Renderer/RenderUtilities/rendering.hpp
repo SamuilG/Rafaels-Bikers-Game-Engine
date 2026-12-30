@@ -16,7 +16,7 @@
 #include "AoTraceParameters.hpp"
 #include "VolumetricLighting.hpp"
 #include "PortalShadowCache.hpp"
-namespace engine { struct RigidInstancing; class RayQueryScene; class DdgiRenderer; class SunGpuDraw; struct SunShadowStatistics; class RayReflections; }
+namespace engine { struct RigidInstancing; class RayQueryScene; class DdgiRenderer; class StaticEmitterRenderer; class SunGpuDraw; struct SunShadowStatistics; class RayReflections; }
 #include "../../Scene/PortalShardEmitter.hpp"
 #include "camera.hpp"
 #include "../../Rhi/vkobject.hpp"
@@ -371,6 +371,7 @@ void record_commands(
 	const engine::RigidInstancing* aInstancing = nullptr,
 	engine::RayQueryScene* aRayQuery = nullptr,
 	engine::DdgiRenderer* aDdgi = nullptr,
+	engine::StaticEmitterRenderer* aEmitters = nullptr,
 	engine::UiRecording* aUi = nullptr,
 	engine::RayReflections* aReflections = nullptr,
 	const ScanDroneFrame* aDrone = nullptr

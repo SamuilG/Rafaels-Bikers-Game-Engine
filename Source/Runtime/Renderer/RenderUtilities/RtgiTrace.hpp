@@ -14,6 +14,7 @@ public:
     struct Inputs {
         VkImageView depth, normal, mask;
         VkDescriptorSetLayout sceneLayout;
+        EmitterTable emitters{};
     };
     RtgiTrace();
     ~RtgiTrace();

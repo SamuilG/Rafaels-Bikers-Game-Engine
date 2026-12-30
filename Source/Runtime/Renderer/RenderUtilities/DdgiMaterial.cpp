@@ -57,6 +57,7 @@ std::uint32_t AppendMap(std::vector<std::uint32_t>& dst, const EngineMaterial& m
 struct Emitter {
     glm::vec3 position;
     float area;
+    glm::vec3 areaNormal; // Area vector, before normalizing the cluster.
 };
 
 MaterialInstance SurfaceFactors(const RenderBatch& batch, const EngineMaterial& source) {
@@ -76,6 +77,8 @@ bool CollectEmitters(std::vector<Emitter>& parts, const EngineMesh& mesh, const 
     parts.clear();
     const auto& v = mesh.positions;
     const glm::mat3 linear(world);
+    // Keep the authored front under mirrored and non-uniform transforms.
+    const float winding = glm::determinant(linear) < 0.f ? -.5f : .5f;
     for (std::size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
         const auto a = mesh.indices[i], b = mesh.indices[i+1], c = mesh.indices[i+2];
         if (std::max({a, b, c}) >= v.size()) return false;
@@ -84,7 +87,8 @@ bool CollectEmitters(std::vector<Emitter>& parts, const EngineMesh& mesh, const 
         // Keep broad area sources on the regular probe-hit estimator. Switch
         // a whole instance together, so no triangle can contribute twice.
         if (std::max({glm::dot(ab, ab), glm::dot(ac, ac), glm::dot(ac-ab, ac-ab)}) > 4.f) return false;
-        const float area = .5f * glm::length(glm::cross(ab, ac));
+        const auto cross = glm::cross(ab, ac);
+        const float area = .5f * glm::length(cross);
         if (!std::isfinite(area)) return false;
         if (area < 1e-9f) continue;
         const auto center = glm::vec3(world * glm::vec4(v[a], 1.f)) + (ab + ac) / 3.f;
@@ -97,9 +101,10 @@ bool CollectEmitters(std::vector<Emitter>& parts, const EngineMesh& mesh, const 
         });
         if (it == parts.rend()) {
             if (parts.size() == 512) return false;
-            parts.push_back({center, area});
+            parts.push_back({center, area, winding * cross});
         } else {
             it->area += area;
+            it->areaNormal += winding * cross;
             it->position += (center - it->position) * (area / it->area);
         }
     }
@@ -115,9 +120,9 @@ struct EmitterGrid {
     static constexpr float kCellSize = 8.f;
     static constexpr std::uint32_t kMinBuckets = 1024;
 
-    void Add(DdgiMaterialData& out, const Emitter& part, glm::vec3 emission) {
+    void Add(DdgiMaterialData& out, const Emitter& part, glm::vec3 emission, float ceiling) {
         auto& dst = out.texels;
-        if (dst.size() > UINT32_MAX - 8) throw std::length_error("DDGI light table too large");
+        if (dst.size() > UINT32_MAX - 10) throw std::length_error("DDGI light table too large");
         const auto address = static_cast<std::uint32_t>(dst.size() / 2);
         const float peak = std::max({emission.x, emission.y, emission.z});
         // Use a disk with twice the geometric area to approximate the spread
@@ -129,15 +134,25 @@ struct EmitterGrid {
         for (float value : {part.position.x, part.position.y, part.position.z, range2,
             flux.x, flux.y, flux.z, radius2})
             dst.push_back(std::bit_cast<std::uint32_t>(value));
+        // Keep the legacy four-uvec2 prefix. Only a Phase 12.4 table has
+        // the extra orientation record. Closed bulbs and opposing triangles
+        // have little net area vector, so their directional weight vanishes.
+        if (ceiling > 0.f) {
+            const float length = glm::length(part.areaNormal);
+            const auto axis = part.areaNormal / std::max(length, 1e-12f);
+            dst.push_back(glm::packSnorm4x8(glm::vec4(axis, std::min(length / part.area, 1.f))));
+            dst.push_back(0u);
+        }
         ++out.emitterCount;
-        const float range = std::sqrt(range2);
+        const float extent2 = range2 * std::max(1.f, ceiling * ceiling);
+        const float range = std::sqrt(extent2);
         const auto lo = glm::ivec3(glm::floor((part.position - range) / kCellSize));
         const auto hi = glm::ivec3(glm::floor((part.position + range) / kCellSize));
         for (int z = lo.z; z <= hi.z; ++z) for (int y = lo.y; y <= hi.y; ++y)
             for (int x = lo.x; x <= hi.x; ++x) {
                 const auto center = (glm::vec3(x,y,z) + .5f) * kCellSize;
                 const auto d = glm::max(glm::abs(center - part.position) - .5f * kCellSize, glm::vec3(0));
-                if (glm::dot(d,d) > range2) continue;
+                if (glm::dot(d,d) > extent2) continue;
                 const auto hash = (std::uint32_t(x) * 73856093u) ^ (std::uint32_t(y) * 19349663u) ^
                     (std::uint32_t(z) * 83492791u);
                 refs.push_back({hash, address});
@@ -187,6 +202,7 @@ struct DdgiEmitterIndex {
         glm::mat4 transform;
         bool operator==(const Source&) const = default;
     };
+    float rangeCeiling{};
     std::vector<Source> sources;
     std::vector<std::uint8_t> sampled;
     std::uint32_t count{};
@@ -235,7 +251,9 @@ DdgiTexture DownsampleDdgiTexture(const EngineTexture& texture) {
 
 DdgiMaterialData BuildDdgiMaterials(std::span<const RenderBatch* const> batches,
     std::span<const RayQueryGeometry> geometry, const EngineModel& model,
-    std::span<const DdgiTexture> textures, bool sampleEmitters, const DdgiMaterialCache* previous, bool cutouts, bool guideOnly) {
+    std::span<const DdgiTexture> textures, bool sampleEmitters, const DdgiMaterialCache* previous, bool cutouts, bool guideOnly,
+    std::unordered_set<std::uint64_t>* independentSources, float emitterRangeCeiling) {
+    if (independentSources) independentSources->clear();
     DdgiMaterialData out;
     out.materials.reserve(batches.size());
     out.texels = {0, 0}; // Reserved index header. Texture maps always start at a nonzero offset.
@@ -244,7 +262,8 @@ DdgiMaterialData BuildDdgiMaterials(std::span<const RenderBatch* const> batches,
     std::vector<std::uint32_t> maps(model.materials.size());
     std::vector<std::size_t> slots;
     std::vector<DdgiEmitterIndex::Source> sources;
-    bool reusable = sampleEmitters && previous;
+    bool reusable = sampleEmitters && previous && previous->lights &&
+        previous->lights->rangeCeiling == emitterRangeCeiling;
     if (reusable) {
         sources.reserve(previous->lights->sources.size());
         slots.reserve(previous->lights->sources.size());
@@ -296,6 +315,7 @@ DdgiMaterialData BuildDdgiMaterials(std::span<const RenderBatch* const> batches,
         out.reuseEmitters = true;
     } else {
         auto index = std::make_shared<DdgiEmitterIndex>();
+        index->rangeCeiling = emitterRangeCeiling;
         index->sources = std::move(sources);
         EmitterGrid emitters;
         DdgiMaterialData packed;
@@ -304,7 +324,7 @@ DdgiMaterialData BuildDdgiMaterials(std::span<const RenderBatch* const> batches,
             const bool sampled = CollectEmitters(emitters.parts, model.meshes[light.mesh], light.transform);
             index->sampled.push_back(sampled);
             if (sampled)
-                for (const auto& part : emitters.parts) emitters.Add(packed, part, light.emission);
+                for (const auto& part : emitters.parts) emitters.Add(packed, part, light.emission, emitterRangeCeiling);
         }
         emitters.Finish(packed.texels);
         index->words = std::move(packed.texels);
@@ -317,7 +337,14 @@ DdgiMaterialData BuildDdgiMaterials(std::span<const RenderBatch* const> batches,
     for (std::size_t i = 0; !guideOnly && i < slots.size(); ++i)
         if (index.sampled[i]) {
             auto& e = out.materials[slots[i]].emission;
-            e = glm::vec4(0.f, 0.f, 0.f, e.w);
+            if (independentSources) {
+                // F0 is an exact RGB8 integer in [0, 2^24-1]. A reversible
+                // negative tag leaves emission intact for indirect cache hits.
+                e.w = -1.f - e.w;
+                independentSources->insert(batches[slots[i]]->entityId);
+            } else {
+                e = glm::vec4(0.f, 0.f, 0.f, e.w);
+            }
         }
 
     out.emitterCount = index.count;

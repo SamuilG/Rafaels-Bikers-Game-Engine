@@ -458,6 +458,7 @@ namespace engine {
             mRayQueryScene.Invalidate();
             mRayReflections.Invalidate();
             mDdgi.Invalidate();
+            mEmitters.Invalidate();
             mRtgi.Invalidate();
             ResetPerformanceHistory();
             ResetEyeAdaptation();
@@ -2119,7 +2120,9 @@ namespace engine {
                 mState->render.path == RenderPath::Deferred && mState->render.ssrEnabled &&
                 reflections.mode != ReflectionMode::Ssr;
             const bool requestRtgi = rtgiSelected && defaultMode && !restrictedPlayerView && rayView == RayQueryView::Off;
-            const bool requestRayLighting = requestDdgi || requestRtgi || requestReflections || requestContacts;
+            const bool requestEmitters = deferredRays && rayView == RayQueryView::Off &&
+                mState->render.independentEmitters;
+            const bool requestRayLighting = requestEmitters || requestDdgi || requestRtgi || requestReflections || requestContacts;
             std::uint64_t rayPlayer = 0;
             if (!raySkins.empty() && !mRestrictedPlayerPath.empty()) {
                 const auto player = mSceneManager->find_entity(mRestrictedPlayerPath.c_str());
@@ -2130,7 +2133,7 @@ namespace engine {
                     ReflectionSettings::kMaxSkinTriangles)), reflections.refitTlas, requestReflections && reflections.skinned};
             const auto& rigidChanges = mSceneManager ? mSceneManager->RigidChanges() : emptyChanges;
             bool rayQueryActive = false, ddgiActive = false, rtgiActive = false, reflectionsActive = false;
-            bool cacheActive = false;
+            bool cacheActive = false, emittersActive = false;
             const auto cacheSettings = ResolveRtgiCache(mState->render);
             // Visibility and lighting read the same immutable candidates. The worker
             // owns ray-query and DDGI state until we join before composing the view.
@@ -2140,16 +2143,9 @@ namespace engine {
                     dlssActive ? mDlss.OutputExtent() : mSceneExtent, rayView,
                     profileProjection * lightingUniforms.camera, camPosWorld, mState->capabilities.rayQuery, requestRayLighting,
                     rigidChanges, mRayQueryGeneration, skinInputs, mState->render.rayAlphaTest, mRayAlphaMaps);
-                rtgiActive = mRtgi.Prepare(mWindow, mAllocator, mFrameIndex, mCmdBuffers.size(), requestRtgi,
-                    requestRtgi && rayQueryActive ? &mRayQueryScene : nullptr, mState->render.rtgi,
-                    {mDepthBuffer.view, mNormalImage.view, mBrightImage.view, mSceneLayout.handle},
-                    mSceneExtent, mRayQueryGeometry, mModel, mDdgiTextures, mState->capabilities.rtgi);
-                // Standalone DDGI and the RTGI cache share the same renderer,
-                // but only the former may take over the primary lighting.
                 auto& caps = mState->capabilities;
-                const bool requestCache = rtgiActive && cacheSettings.enabled;
                 DdgiRenderer::Inputs ddgiInputs{};
-                if ((requestDdgi || requestCache) && rayQueryActive) {
+                if ((requestDdgi || requestEmitters || requestRtgi) && rayQueryActive) {
                     ddgiInputs = {{mDepthBuffer.image, mDepthBuffer.view}, {mNormalImage.image, mNormalImage.view},
                         {mBrightImage.image, mBrightImage.view}, mDeferred.Albedo(), mDeferred.EmissiveMetallic(),
                         {mOffscreenImage.image, mOffscreenImage.view},
@@ -2162,6 +2158,18 @@ namespace engine {
                         !renderCamera.portalCameraActive)
                         ddgiInputs.nearFocus = mState->player.State().position;
                 }
+                const auto& render = mState->render;
+                emittersActive = mEmitters.Prepare(mWindow, mAllocator, mFrameIndex, mCmdBuffers.size(),
+                    requestEmitters && rayQueryActive ? &mRayQueryScene : nullptr, render,
+                    lighting.localShadowMask, requestDdgi || requestRtgi,
+                    mState->editor.ddgiResetSequence, lightingUniforms, mSceneExtent, ddgiInputs,
+                    mRayQueryGeometry, mModel, mDdgiTextures, caps.emitters);
+                ddgiInputs.emitters = mEmitters.Table();
+                rtgiActive = mRtgi.Prepare(mWindow, mAllocator, mFrameIndex, mCmdBuffers.size(), requestRtgi,
+                    requestRtgi && rayQueryActive ? &mRayQueryScene : nullptr, render.rtgi,
+                    {mDepthBuffer.view, mNormalImage.view, mBrightImage.view, mSceneLayout.handle, ddgiInputs.emitters},
+                    mSceneExtent, mRayQueryGeometry, mModel, mDdgiTextures, caps.rtgi);
+                const bool requestCache = rtgiActive && cacheSettings.enabled;
                 const bool cacheReady = requestCache &&
                     mRtgi.PrepareCache(mWindow, mSceneLayout.handle, mFrameIndex, ddgiInputs, caps.rtgi.cache);
                 if (cacheReady) caps.ddgi = {};
@@ -2196,6 +2204,9 @@ namespace engine {
             auto lightingJob = parallelLighting
                 ? mRenderWorker.Dispatch([&, uniforms = sceneUniforms] { prepareLighting(uniforms); })
                 : RenderWorker::Ticket{};
+            // Keep emitter IDs available for SSGI, including a possible fallback.
+            // The lighting worker has not finished resolving the actual index yet.
+            const bool preserveEmitters = mState->render.independentEmitters && UsesScreenSpaceGi(mState->render);
             if (mSceneManager) {
                 if (mState->render.hlodEnabled) {
                     // One shared selection keeps geometry and shadows consistent
@@ -2214,7 +2225,7 @@ namespace engine {
                             if (view) includeView(view->camera);
                     hlod = mSceneManager->SelectHlod(rigidCandidates, camPosWorld,
                         0.5f * float(mSceneExtent.height) * focalScale, mState->render.hlodPixelError,
-                        {portalEyes.data(), eyeCount});
+                        {portalEyes.data(), eyeCount}, preserveEmitters);
                 }
             }
             const bool hasCheckpoint = frameRenderMode == view_mode::Default &&
@@ -2296,7 +2307,7 @@ namespace engine {
                         mModel.materials, rigidCandidates, mSceneManager->StaticSlots(), mSceneManager->FadingSlots(),
                         hlod ? std::span<const uint8_t>(hlod->replaced) : std::span<const uint8_t>{},
                         revision, cullingPadding, mMaxDrawIndirectCount, stats,
-                        mState->render.clusterLodEnabled ? mState->render.clusterLodPixelError : 0.f, streamBudget)) {
+                        mState->render.clusterLodEnabled ? mState->render.clusterLodPixelError : 0.f, streamBudget, preserveEmitters)) {
                         gpuStatic = &mGpuStatic;
                         if (changed) mTemporalAa.ResetHistory();
                     }
@@ -2461,10 +2472,14 @@ namespace engine {
                 mDlssCrossingSequence = crossing;
             }
             const bool reflectionDebug = reflectionsActive && mRayReflections.Diagnostic();
-            const bool indirectOnly = reflectionDebug || (ddgiActive ? mDdgi.IndirectOnly() : giEnabled && screenGi.DebugOnly());
+            const bool emitterPreview = emittersActive && mEmitters.Only();
+            const bool indirectOnly = reflectionDebug || emitterPreview || (ddgiActive ? mDdgi.IndirectOnly() : giEnabled && screenGi.DebugOnly());
             // This frame slot's fence has signalled. Never change a descriptor
             // referenced by another submitted frame on GI or view-mode changes.
-            const auto ssrSource = (ddgiActive || giEnabled) && !indirectOnly
+            // Commit the takeover only after the worker has prepared the sampler.
+            // Debug views without the DI composite keep the original lighting.
+            sceneUniforms.sampledDiffuseMask = emittersActive && !reflectionDebug ? mEmitters.SampledDiffuseMask() : 0u;
+            const auto ssrSource = (ddgiActive || giEnabled || sceneUniforms.sampledDiffuseMask) && !indirectOnly
                 ? mComposition.HdrScratch().view : mOffscreenImage.view;
             if (mSsrSources[mFrameIndex] != ssrSource) {
                 UpdateSsrDesc(mSsrDescriptors[mFrameIndex], ssrSource, mDepthBuffer.view,
@@ -2486,12 +2501,30 @@ namespace engine {
             const bool skyTakeover = probeSky || screenSky;
             const auto giLighting = (giEnabled || ddgiActive) && probes.unifiedLighting
                 ? mState->render.giLighting : GiLightingSettings{};
-            const bool restirActive = ddgiActive && mState->capabilities.ddgi.restirActive;
-            const bool changedGi = restirActive != mRestirWasActive || giLighting != mLastGiLighting || rtgiActive != mRtgiWasActive ||
+            const bool independent = bool(mEmitters.Table()) || mState->capabilities.emitters.unifiedActive;
+            const auto& direct = independent ? mState->capabilities.emitters : mState->capabilities.ddgi;
+            const auto& sampler = independent ? mState->render.ddgi : probes;
+            const bool restirActive = (independent || ddgiActive) && direct.restirActive;
+            // Reset temporal consumers when switching between probe hits and
+            // explicit Legacy sampling too, even when neither path uses ReSTIR.
+            const bool adaptiveDi = independent && restirActive && mState->render.unifiedDi && mState->render.adaptiveUnifiedDi;
+            const bool enhancedDi = adaptiveDi && mState->render.enhancedEmitterDi;
+            const auto emitterPath = enhancedDi ? EmitterPath::Enhanced :
+                adaptiveDi ? EmitterPath::AdaptiveUnified :
+                independent && direct.unifiedActive ? EmitterPath::Unified :
+                restirActive ? (sampler.restirV2 ? EmitterPath::RestirV2 : EmitterPath::RestirV1) :
+                (independent || ddgiActive) && direct.emitterCount ? EmitterPath::Explicit : EmitterPath::ProbeHits;
+            const float directGain = independent ? mState->render.emitterIntensity : 0.f;
+            const bool changedGi = independent != mHadIndependentEmitters || emitterPreview != mEmitterPreview ||
+                (directGain > 0.f) != (mEmitterIntensity > 0.f) || emitterPath != mLastEmitterPath ||
+                giLighting != mLastGiLighting || rtgiActive != mRtgiWasActive ||
                 cacheActive != mCacheWasActive || (cacheActive && mDdgi.HistoryReset()) ||
                 (rtgiActive && mRtgi.ResetHistory()) ||
                 (screenActive && screenGi.unifiedLighting && screenGi.method != mLastScreenGiMethod);
-            mRestirWasActive = restirActive;
+            mLastEmitterPath = emitterPath;
+            mHadIndependentEmitters = independent;
+            mEmitterPreview = emitterPreview;
+            mEmitterIntensity = directGain;
             mRtgiWasActive = rtgiActive;
             mCacheWasActive = cacheActive;
             mLastGiLighting = giLighting;
@@ -2764,6 +2797,37 @@ namespace engine {
                 configuration.Add(screenGi.skyMode); configuration.Add(screenGi.skyIntensity);
                 configuration.Add(screenGi.skyContribution);
                 configuration.Add(rayView);
+                configuration.Add(independent);
+                configuration.Add(emitterPreview);
+                if (independent) {
+                    configuration.Add(directGain);
+                    configuration.Add(direct.emitterCount);
+                    if (direct.unifiedActive) {
+                        configuration.Add(direct.pointCount); configuration.Add(direct.spotCount);
+                        configuration.Add(settings.localLightShare);
+                    }
+                    if (adaptiveDi) {
+                        configuration.Add(settings.diImportance);
+                        configuration.Add(settings.diStability);
+                        configuration.Add(settings.diVisibilityBudget);
+                        if (enhancedDi) {
+                            configuration.Add(settings.emitterRange);
+                            configuration.Add(settings.emitterDirection);
+                            configuration.Add(settings.emitterSpecular);
+                            configuration.Add(settings.emitterRoughness);
+                            configuration.Add(settings.emitterCalibration);
+                        }
+                    }
+                    configuration.Add(emitterPath);
+                }
+                if (restirActive) {
+                    configuration.Add(sampler.restirCandidates); configuration.Add(sampler.restirHistory);
+                    configuration.Add(sampler.restirNeighbors); configuration.Add(sampler.restirRadius);
+                    if (sampler.restirV2 || direct.unifiedActive) {
+                        configuration.Add(sampler.restirAdaptive); configuration.Add(sampler.restirMinCandidates);
+                        configuration.Add(sampler.restirCorrection); configuration.Add(sampler.restirRecovery);
+                    }
+                }
                 configuration.Add(ddgiActive);
                 if (ddgiActive) {
                     configuration.Add(probes.counts); configuration.Add(probes.raysPerProbe);
@@ -2786,11 +2850,8 @@ namespace engine {
                         configuration.Add(probes.localRadius);
                     }
                     configuration.Add(mState->capabilities.ddgi.emitterCount);
-                    configuration.Add(restirActive);
-                    if (restirActive) {
-                        configuration.Add(probes.restirCandidates); configuration.Add(probes.restirHistory);
-                        configuration.Add(probes.restirNeighbors); configuration.Add(probes.restirRadius);
-                    }
+                    configuration.Add(probes.emitterPolicy);
+                    configuration.Add(emitterPath);
                     configuration.Add(nearGrid); configuration.Add(probes.nearScale);
                     configuration.Add(probes.nearBudget); configuration.Add(probes.fastResponse);
                     configuration.Add(probes.adaptiveUpdates); configuration.Add(probes.convergenceThreshold);
@@ -3243,7 +3304,8 @@ namespace engine {
                     eyeActive ? &mEyeMeter : nullptr, volumeActive ? &volumeFrame : nullptr, &portalResolution, &portalShadowPass,
                     &mSsrDepthHierarchy, showScanner ? &scanFrame : nullptr,
                     restrictedPlayerView ? &restrictedView : nullptr, revealCapture.target.image ? &revealCapture : nullptr,
-                    &instancing, rayQueryActive ? &mRayQueryScene : nullptr, ddgiActive ? &mDdgi : nullptr, ui,
+                    &instancing, rayQueryActive ? &mRayQueryScene : nullptr, ddgiActive ? &mDdgi : nullptr,
+                    emittersActive || independent ? &mEmitters : nullptr, ui,
                     reflectionsActive ? &mRayReflections : nullptr, drone.pipeline ? &drone : nullptr
                 );
                 stream.Flush(mAllocator);
@@ -3301,6 +3363,7 @@ namespace engine {
             mUiCommands = {};
             mGpuTimer.Shutdown();
             mDdgi.Shutdown();
+            mEmitters.Shutdown();
             mRtgi.Shutdown();
             mRayReflections.Shutdown();
             mSkyEnvironment.Shutdown();
@@ -4699,7 +4762,11 @@ namespace engine {
         ReflectionSettings mLastReflections = kNoRayReflections;
         ContactShadowSettings mLastContactShadows;
         DdgiRenderer mDdgi;
-        bool mRestirWasActive{};
+        StaticEmitterRenderer mEmitters;
+        bool mHadIndependentEmitters{}, mEmitterPreview{};
+        float mEmitterIntensity{};
+        enum class EmitterPath { ProbeHits, Explicit, RestirV1, RestirV2, Unified, AdaptiveUnified, Enhanced };
+        EmitterPath mLastEmitterPath{};
         bool mDdgiWasActive{}, mHadDeferredSky{}, mDdgiHadNearGrid{};
         std::uint32_t mDdgiView{}, mDdgiMarkerMode{};
         GiLightingSettings mLastGiLighting{};

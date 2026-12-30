@@ -94,11 +94,15 @@ void SceneComposition::Configure(const lut::VulkanWindow& window, const lut::All
     for (auto& mask : mReactive) mask = Mask(window, allocator, mExtent);
     // Reserve immutable fallback, full-size and half-size descriptors. The
     // latter two are allocated only on the first refractive draw at that size.
-    VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, textureCount + 3};
-    VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO}; poolInfo.maxSets = 4; poolInfo.poolSizeCount = 1; poolInfo.pPoolSizes = &size;
+    VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, textureCount * 2 + 3};
+    VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO}; poolInfo.maxSets = 5; poolInfo.poolSizeCount = 1; poolInfo.pPoolSizes = &size;
     VkDescriptorPool pool{}; Check(vkCreateDescriptorPool(window.device, &poolInfo, nullptr, &pool), "Composition pool"); mPool = lut::DescriptorPool(window.device, pool);
     mSets[0] = lut::alloc_desc_set(window, pool, mSetLayout.handle);
     WriteViewSet(window.device, mSets[0], colors[0], sceneMasks[0]);
+    // An independent DI-only frame can also trace SSR after direct lighting.
+    // The reflection image is not in a sampled layout yet on that path.
+    mSets[kBeforeReflections] = lut::alloc_desc_set(window, pool, mSetLayout.handle);
+    WriteViewSet(window.device, mSets[kBeforeReflections], colors[0], sceneMasks[0], true);
     mFallbackSet = BackgroundSet(fallback);
 }
 VkDescriptorSet SceneComposition::BackgroundSet(VkImageView view) const {
@@ -110,8 +114,8 @@ VkDescriptorSet SceneComposition::BackgroundSet(VkImageView view) const {
     return set;
 }
 void SceneComposition::WriteViewSet(VkDevice device, VkDescriptorSet set,
-    const ImageAndView& color, const ImageAndView& sceneMask) const {
-    const VkImageView views[]{color.view, mSsr.view, mSsao.view, sceneMask.view};
+    const ImageAndView& color, const ImageAndView& sceneMask, bool beforeReflections) const {
+    const VkImageView views[]{color.view, beforeReflections ? color.view : mSsr.view, mSsao.view, sceneMask.view};
     VkDescriptorImageInfo images[std::size(views)]{};
     VkWriteDescriptorSet writes[std::size(views)]{};
     for (uint32_t i = 0; i < std::size(views); ++i) {
@@ -157,12 +161,14 @@ void SceneComposition::Fullscreen(VkCommandBuffer cmd, uint32_t view, VkPipeline
     vkCmdDraw(cmd, 3, 1, 0, 0); vkCmdEndRendering(cmd);
 }
 void SceneComposition::ComposeLighting(VkCommandBuffer cmd, bool backdrop, FrameGraph* frameGraph,
-    const ScreenSpaceGiFrame* gi, DdgiRenderer* ddgi) {
+    const ScreenSpaceGiFrame* gi, DdgiRenderer* ddgi, StaticEmitterRenderer* emitters, const glm::mat4& vp) {
     FrameGraphCapture graph(frameGraph); using Access = FrameGraph::Access;
     graph.Image(mHdrScratch.image, "HDR screen-space composition", mExtent);
+    const bool beforeReflections = emitters && emitters->SampledDiffuseMask() && !emitters->Only();
     if (!gi && !ddgi) {
-        graph.Pass("Deferred HDR effects (SSR / SSAO)", "HDR composition");
-        for (const auto image : {mColors[0].image, mSceneMasks[0].image, mSsr.image, mSsao.image}) graph.Use(image, Access::Sample);
+        graph.Pass(beforeReflections ? "Deferred HDR base (SSAO)" : "Deferred HDR effects (SSR / SSAO)", "HDR composition");
+        if (!beforeReflections) graph.Use(mSsr.image, Access::Sample);
+        for (const auto image : {mColors[0].image, mSceneMasks[0].image, mSsao.image}) graph.Use(image, Access::Sample);
         graph.Use(mHdrScratch.image, Access::Color);
     }
     Barrier(cmd, mSceneMasks[0].image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -171,10 +177,22 @@ void SceneComposition::ComposeLighting(VkCommandBuffer cmd, bool backdrop, Frame
     if (ddgi) {
         ddgi->RecordComposite(cmd, output, backdrop, frameGraph);
     } else if (gi) {
+        if (emitters && emitters->Enabled() && !gi->trace) {
+            // The source excludes the indexed meshes' own emission. Add
+            // their reflected light for the next segment, reusing receivers.
+            const auto source = gi->renderer.RadianceSource();
+            Barrier(cmd, source.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            emitters->Record(cmd, vp, source, backdrop, frameGraph, true);
+            Barrier(cmd, source.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
         gi->renderer.Record(cmd, output, gi->scene, gi->settings, gi->frame, gi->historyValid, backdrop, gi->sceneSet, frameGraph, gi->trace);
     } else {
-        Fullscreen(cmd, 0, mHdrEffects.handle, output, VK_ATTACHMENT_LOAD_OP_DONT_CARE, backdrop ? 1.f : 0.f);
+        Fullscreen(cmd, beforeReflections ? kBeforeReflections : 0, mHdrEffects.handle, output,
+            VK_ATTACHMENT_LOAD_OP_DONT_CARE, (beforeReflections ? 2.f : 0.f) + (backdrop ? 1.f : 0.f));
     }
+    const bool isolated = (ddgi && ddgi->IndirectOnly()) || (gi && gi->settings.DebugOnly());
+    if (emitters && (emitters->Only() || (!isolated && emitters->Enabled())))
+        emitters->Record(cmd, vp, output, backdrop, frameGraph);
 }
 void SceneComposition::PublishLighting(VkCommandBuffer cmd) {
     lut::image_barrier(cmd, mHdrScratch.image,

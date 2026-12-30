@@ -1,0 +1,472 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+#define DDGI_RESTIR_V2
+#include "ddgi_reservoir.glsl"
+#include "pbr_common.glsl"
+
+// Only the independent 12.3 pipeline specializes this to true. The existing
+// probe feedback slot carries (local importance, stability, fresh ray cap, 1).
+layout(constant_id = 0) const bool adaptiveDi = false;
+layout(constant_id = 1) const bool enhancedDi = false;
+
+// The seventh plane holds a current-frame RIS estimate before temporal or
+// spatial reuse. The first two planes still describe the unoccluded proposal
+// distribution, so a blocked lamp can be visible at a different receiver.
+uint visibilityTag(uint id) {
+    return (id & kLocalLight) != 0u ? 0x00ffff00u | (id & 15u) : id & 0x00ffffffu;
+}
+
+// RGB9E5, unsigned radiance. The short filter shares a word with a
+// common exponent to keep the existing history stride.
+uint packSignal(vec3 v) {
+    float peak = max(max(v.r,v.g),max(v.b,exp2(-16.0)));
+    uint e = uint(clamp(floor(log2(peak))+16.0,0.0,31.0));
+    uvec3 m = uvec3(min(round(v*exp2(24.0-float(e))),vec3(511.0)));
+    return m.x | (m.y<<9u) | (m.z<<18u) | (e<<27u);
+}
+
+vec3 unpackSignal(uint v) {
+    return vec3(uvec3(v,v>>9u,v>>18u)&511u)*exp2(float(v>>27u)-24.0);
+}
+
+vec3 limitEnergy(vec3 v) {
+    float peak = max(v.r,max(v.g,v.b));
+    return v * (grid.spacing.w / max(grid.spacing.w, peak));
+}
+
+// Linear coefficients of F0 and F90. Apply full resolution material
+// colors only in the composite, so a metal cannot tint a neighboring road.
+// emitterContribution already includes projected area, NoL and 1/pi.
+vec2 diskGgx(vec3 n, vec3 view, vec3 dir, float dist, float radius) {
+    float nl = max(dot(n,dir),0.0), nv = max(dot(n,view),.0001);
+    vec3 h = view+dir;
+    h *= inversesqrt(max(dot(h,h),1e-8));
+    float nh = clamp(dot(n,h),0.0,1.0);
+    float vh = clamp(dot(view,h),0.0,1.0);
+    float a = pbrAlpha(max(receiverRoughness,grid.fine.y));
+    // Convolve the lobe with the angular radius in half-vector space.
+    float r2 = radius*radius;
+    a = min(1.0,sqrt(a*a + .25*r2 / max(dist*dist+r2,1e-8)));
+    float spec = PBR_PI * D_GGX(a,nh) * V_SmithGGXCorrelated(a,nv,nl);
+    float f = pow(1.0-vh,5.0);
+    return vec2(1.0-f,f) * min(spec,128.0);
+}
+
+// Geometry matching comes from DI reprojection. Additionally reject a
+// material edge or a view rotation larger than a glossy highlight.
+void storeGloss(uint idx, int id, vec3 view, vec3 normalTerm, vec3 grazingTerm, bool exact) {
+    float age = 0.0;
+    normalTerm = limitEnergy(normalTerm);
+    grazingTerm = limitEnergy(grazingTerm);
+    if (id >= 0 && !exact) {
+        uvec4 old = receivers[grid.work.z + uint(id)];
+        vec2 prior = unpackHalf2x16(old.z);
+        vec3 dv = unpackSnorm4x8(old.w).xyz-view;
+        float width = max(.02,pbrAlpha(max(grid.fine.y,receiverRoughness)));
+        float trust = confidence.x * (1.0-smoothstep(.02,.11,abs(prior.y-receiverRoughness)));
+        trust *= 1.0-smoothstep(.0625,1.0,dot(dv,dv)/(width*width));
+        float cap = mix(3.0,20.0,confidence.y);
+        age = min(prior.x,min(cap,float(grid.diOptions.y))) * trust;
+        float w = age/(age+1.0);
+        normalTerm = mix(normalTerm,unpackSignal(old.x),w);
+        grazingTerm = mix(grazingTerm,unpackSignal(old.y),w);
+    }
+    receivers[grid.work.y+idx] = uvec4(packSignal(normalTerm),packSignal(grazingTerm),
+        packHalf2x16(vec2(age+1.0,receiverRoughness)),packSnorm4x8(vec4(view,0.0)));
+}
+
+vec3 resolveLight(Reservoir r, vec3 origin, vec3 n, uint tested, float known, out float visibility,
+                  vec3 view, bool fresh, out vec2 lobe) {
+    lobe = vec2(0);
+    visibility = 0.0;
+    if (r.light == 0u) return vec3(0);
+    vec3 dir;
+    float dist, radius;
+    vec3 value = diContribution(r.light, origin, n, dir, dist, radius);
+    if (target(value) <= 0.0) return vec3(0);
+    // A matching proposal has already been traced at this exact point
+    // in this frame. Never reuse a previous-frame visibility test.
+    if (r.light == tested) visibility = known;
+    else if ((r.light & kLocalLight) != 0u) {
+        bool shadowed = grid.lights[r.light & ~kLocalLight].params.w > 0.0;
+        visibility = 1.0;
+        if (shadowed && dist > .004) {
+            rayQueryEXT shadow;
+            uint mask = 4u | (hasCutouts(grid.cutouts) ? 16u : 0u) | (grid.skinMask & 0x28u);
+            rayQueryInitializeEXT(shadow,ddgiWorld,cutoutFlags(grid.cutouts) | gl_RayFlagsTerminateOnFirstHitEXT,
+                                  mask,origin,.001,dir,dist-.002);
+            traverseMasked(shadow,grid.cutouts);
+            if (rayQueryGetIntersectionTypeEXT(shadow,true) != gl_RayQueryCommittedIntersectionNoneEXT)
+                visibility = 0.0;
+        }
+    } else visibility = emitterVisibility(origin,dir,dist,radius);
+    // Local point and spot specular remains owned by Deferred.
+    if (enhancedDi && fresh && grid.work.y != 0u && visibility > 0.0 && (r.light & kLocalLight) == 0u)
+        lobe = diskGgx(n,view,dir,dist,radius);
+    return value * (normalization(r) * visibility);
+}
+
+// Offset the refresh schedule so adjacent workgroups share the frame budget.
+uint refreshPhase() {
+    return gl_WorkGroupID.x + 3u*gl_WorkGroupID.y + grid.diOptions.w;
+}
+
+uint proposalCount(uint count, uvec4 history) {
+    uint cap = min(count, grid.diOptions.x);
+    uint floorCount = min(cap, uint(grid.diTuning.x));
+    vec4 prior = readIrradiance(history.xy);
+    uint settled = (history.z >> 4u) & 15u;
+    // Tile-coherent refreshes prevent a few scattered full-budget samples
+    // from setting the loop length for every wave.
+    if (grid.diTuning.y == 0.0 || floorCount == cap || (refreshPhase() & 7u) == 0u) return cap;
+    if (adaptiveDi && confidence.x > .9 && confidence.y < .75 && prior.a >= 3.0)
+        return cap - (cap - floorCount) / 4u;
+    if (prior.a < 4.0 || settled < 8u) return cap;
+    float stable = confidence.x * confidence.y * smoothstep(3.0, 10.0, prior.a);
+    float lit = smoothstep(.00004,.0007,target(prior.rgb));
+    return uint(round(mix(float(cap),float(floorCount),stable * mix(1.0,adaptiveDi ? .62 : .32,lit))));
+}
+
+// Screen out lights outside their range before splitting the fixed budget.
+// Reuse the old footprint for one frame so switched-off beams do not linger.
+uint localCandidates(vec3 origin, vec3 n, out bool changed, out float total, out uint dominant) {
+    total = 0.0;
+    dominant = 0u;
+    float peak = 0.0;
+    changed = false;
+    uint mask = 0u;
+    if (!unifiedDi()) return mask;
+    for (uint i=0u; i<grid.work.w; ++i) {
+        DdgiLight l = grid.lights[i];
+        vec3 delta = l.position.xyz - origin;
+        float d2 = dot(delta,delta);
+        bool inside = d2 < l.direction.w*l.direction.w;
+        if (inside && dot(delta,n)>0.0 && (l.position.w == 1.0 ||
+            dot(-delta,l.direction.xyz) > l.params.y * sqrt(d2))) {
+            float p = adaptiveDi ? evaluate(kLocalLight | i,origin,n) : 1.0;
+            if (p > 0.0) mask |= 1u << i;
+            total += p;
+            if (p > peak) { peak = p; dominant = i; }
+        }
+        if ((grid.work.x & (1u<<i)) != 0u) {
+            vec4 old = uintBitsToFloat(grid.workList[i]);
+            vec3 d = old.xyz - origin;
+            if (adaptiveDi) {
+                vec4 cone = uintBitsToFloat(grid.workList[16u+i]);
+                bool wasLit = dot(d,d) < old.w*old.w && dot(d,n) > 0.0 &&
+                    (cone.w < -1.0 || dot(-d,cone.xyz) > cone.w * length(d));
+                changed = changed || wasLit || ((mask & (1u<<i)) != 0u);
+            } else changed = changed || inside || dot(d,d) < old.w*old.w;
+        }
+    }
+    return mask;
+}
+
+uint nthLocal(uint mask, uint offset) {
+    for (uint j=0u; j<offset; ++j) mask &= mask-1u;
+    return kLocalLight | uint(findLSB(mask));
+}
+
+void generate(History h, uint base, uint prev, uint idx, ivec2 cell, ivec2 size, ReceiverRows rows,
+              int sx, int stepSize, uint seed) {
+    vec4 surface;
+    vec3 n;
+    uint plane = grid.diCells;
+    if (!loadReceiver(cell, size, rows, sx, surface, n)) {
+        h.data[base+idx] = uvec4(0);
+        return;
+    }
+    // Both visibility stages must reconstruct exactly the same origin.
+    uint normal = packSnorm4x8(vec4(n,0));
+    n = normalize(unpackSnorm4x8(normal).xyz);
+    vec3 pos = surface.xyz;
+    vec3 origin = pos + n * receiverBias(pos,n);
+    uvec2 refs = uvec2(0);
+    if ((grid.revision.y & 128u) != 0u) refs = emitterBucket(pos);
+    bool changed;
+    float localEnergy;
+    uint dominant;
+    uint mask = localCandidates(origin,n,changed,localEnergy,dominant);
+    uint locals = uint(bitCount(mask));
+    uint disks = refs.y - refs.x;
+    uint count = disks + locals;
+    uvec4 filtered = uvec4(0);
+    int id = -1;
+    if (grid.diHistory != 0u && count != 0u && !changed)
+        id = reproject(h,prev,pos,n,size,stepSize,filtered);
+    uint samples = proposalCount(count,filtered);
+    Reservoir r = Reservoir(0u,0u,0.0,0.0);
+    // The original DI 2 path takes up to four strata in motion and one
+    // at rest. The adaptive specialization chooses group boundaries below.
+    float phase = fract(dot(vec2(cell),vec2(.754877666,.569840296)) +
+                        float(grid.diOptions.w & 4095u) * .61803399);
+    bool recover = grid.diTuning.w * (1.0-confidence.x*confidence.y) > .25;
+    uint stride = recover ? (samples+3u)/4u : samples;
+    float vis = 0.0;
+    vec3 fresh = vec3(0);
+    vec3 view = enhancedDi ? normalize(grid.eye.xyz-pos) : vec3(0);
+    vec3 normalTerm = vec3(0), grazingTerm = vec3(0);
+    // Deterministic mixture MIS. Allocate at least one entry per nonempty
+    // family when possible, give unused quota back, and divide by the
+    // *actual* proposal probability, not the requested share. With a single
+    // draw, use a Bernoulli mixture so neither family loses support.
+    uint localDraws = min(samples,locals);
+    float localProb = float(localDraws)/float(max(samples,1u));
+    if (locals != 0u && disks != 0u) {
+        if (samples == 1u) {
+            localProb = grid.diRows.w;
+            localDraws = random01(seed) < localProb ? 1u : 0u;
+        } else {
+            uint minimum = max(1u,samples-min(samples,disks));
+            localDraws = clamp(uint(round(float(samples)*grid.diRows.w)),minimum,min(locals,samples-1u));
+            localProb = float(localDraws)/float(samples);
+        }
+    }
+    float localStep = float(locals)/float(max(localDraws,1u));
+    float diskStep = float(disks)/float(max(samples-localDraws,1u));
+    // Split visibility by family before drawing any winners, even at rest.
+    // With one test both families still feed one reservoir. With several,
+    // reserve a test for each present family and give unused quota back.
+    uint tests = min(samples,uint(grid.feedback.z));
+    // Stagger the second fresh ray against the reuse pass. On alternate
+    // settled tiles, stream *both* families into one joint reservoir.
+    // Never alternate between a fully enumerated solution and a stochastic
+    // one. Keep the full split for motion, light edits and small buckets.
+    if (adaptiveDi && grid.diTuning.y > 0.0 && confidence.y > .9 &&
+        count > grid.diOptions.x && samples > tests &&
+        (localDraws == 0u || (refreshPhase() & 1u) == 0u))
+        tests = max(1u,tests/2u);
+    uint localTests = min(localDraws,tests);
+    uint diskDraws = samples-localDraws;
+    if (adaptiveDi && tests > 1u && localDraws > 0u && diskDraws > 0u) {
+        localTests = clamp(uint(round(float(tests)*grid.diRows.w)),
+            max(1u,tests-min(tests,diskDraws)),min(tests-1u,localDraws));
+    }
+    bool exact = adaptiveDi && samples == count;
+    bool weighted = adaptiveDi && localDraws < locals && grid.feedback.x > 0.0;
+    float cdf = 0.0, pdf = 0.0, localTarget = 0.0;
+    uint selected = 0u;
+    for (uint first=0u, group=0u; first<samples; ++group) {
+        Reservoir part = Reservoir(0u,0u,0.0,0.0);
+        uint end = min(samples,first+stride);
+        uint positive = 0u;
+        if (adaptiveDi) {
+            end = samples;
+            if (tests > 1u) {
+                if (group < localTests) {
+                    // Isolate a dominant local from the remaining lamps when
+                    // enumerating them. No PDF correction for a permutation.
+                    end = !weighted && localTests > 1u ?
+                        1u + group*(localDraws-1u)/(localTests-1u) : (group+1u)*localDraws/localTests;
+                } else end = localDraws + (group+1u-localTests)*diskDraws/(tests-localTests);
+            }
+        }
+        // Separate the small local walk from the long contiguous disk loop.
+        // The latter has no CDF state or light type branch.
+        for (uint i=first; i<min(end,localDraws); ++i) {
+            uint light;
+            float invPdf;
+            if (weighted) {
+                // One monotone inverse-CDF walk for all stratified draws.
+                // q_i mixes uniform support with unoccluded incident power.
+                float u = (float(i)+phase)/float(localDraws);
+                while (cdf <= u && mask != 0u) {
+                    selected = kLocalLight | uint(findLSB(mask));
+                    mask &= mask-1u;
+                    localTarget = evaluate(selected,origin,n);
+                    pdf = mix(1.0/float(locals),localTarget/localEnergy,grid.feedback.x);
+                    cdf += pdf;
+                }
+                light = selected;
+                invPdf = 1.0 / (localProb * pdf);
+            } else {
+                uint offset = min(locals-1u,uint((float(i)+phase)*localStep));
+                if (adaptiveDi && localDraws == locals) {
+                    uint next = i == 0u ? dominant : uint(findLSB(mask));
+                    mask &= ~(1u<<next);
+                    light = kLocalLight | next;
+                } else light = nthLocal(mask,offset);
+                invPdf = float(locals)/localProb;
+            }
+            float p = weighted ? localTarget : evaluate(light,origin,n);
+            if (p > 0.0) ++positive;
+            stream(part,light,p,p*invPdf,1u,seed);
+        }
+        for (uint i=max(first,localDraws); i<end; ++i) {
+            uint offset = uint((float(i-localDraws)+phase)*diskStep);
+            uint slot = refs.x + min(disks-1u,offset);
+            uint light = ddgiTexels[slot >> 1u][slot & 1u];
+            float invPdf = float(disks)/(1.0-localProb);
+            vec3 dir;
+            float dist, radius;
+            float p = target(emitterContribution(light,origin,n,dir,dist,radius) *
+                             (unifiedDi() ? grid.settings.x : 1.0));
+            if (p > 0.0) ++positive;
+            stream(part,light,p,p*invPdf,1u,seed);
+        }
+        float visible;
+        vec2 lobe;
+        vec3 value = resolveLight(part,origin,n,0u,0.0,visible,view,true,lobe);
+        vec3 estimate = value * (float(part.count)/float(samples));
+        fresh += estimate;
+        if (enhancedDi) {
+            normalTerm += estimate*lobe.x;
+            grazingTerm += estimate*lobe.y;
+        }
+        float weight = visible > 0.0 ? part.weightSum : 0.0;
+        stream(r,part.light,part.selectedTarget,weight,part.count,seed);
+        if (r.light == part.light) vis = visible;
+        exact = exact && positive <= 1u;
+        first = end;
+    }
+    if (enhancedDi && grid.work.y != 0u) storeGloss(idx,id,view,normalTerm,grazingTerm,exact);
+    // Preserve unclipped energy until combining the estimates. Limit only
+    // exceptional weights to a few times the HDR bound before FP16 storage.
+    float peak = max(fresh.r,max(fresh.g,fresh.b));
+    fresh *= min(1.0, 4.0*grid.spacing.w / max(peak,1e-8));
+    h.data[6u*plane+idx] = uvec4(packIrradiance(fresh,exact ? -1.0 : confidence.x),
+                                  r.light,packHalf2x16(vec2(vis,confidence.y)));
+    if (id >= 0 && !exact) {
+        uint slot = prev + uint(id);
+        uvec4 source = h.data[slot+plane];
+        // Candidate mass and color age have different roles. When a moving
+        // surface shares a footprint, trust a new proposal sooner.
+        float rate = mix(1.0, mix(.10,1.0,confidence.y)*confidence.x, grid.diTuning.w);
+        uint limit = uint(round(float(samples * grid.diOptions.y) * rate));
+        uint m = min(source.y,limit);
+        mergeSample(r,source,limit,origin,n,seed);
+        // A proposal generated on the old surface could not have sampled
+        // a lamp outside its support. Remove that mass from the denominator.
+        if (m != 0u && r.light != 0u && r.light != source.x) {
+            uvec4 old = h.data[slot];
+            vec3 op = uintBitsToFloat(old.xyz);
+            vec3 on = normalize(unpackSnorm4x8(old.w).xyz);
+            if (evaluate(r.light,op + on*receiverBias(op,on),on) == 0.0)
+                r.count -= uint(round(float(m) * grid.diTuning.z));
+        }
+    }
+    h.data[base+idx] = uvec4(floatBitsToUint(pos),normal);
+    h.data[base+plane+idx] = uvec4(r.light,r.count,floatBitsToUint(normalization(r)),floatBitsToUint(surface.w));
+    h.data[base+2u*plane+idx] = filtered;
+}
+
+void shade(History h, uint base, uint idx, ivec2 cell, ivec2 size, ReceiverRows rows, int stepSize, uint seed) {
+    uint plane = grid.diCells;
+    uvec4 surface = h.data[base+idx];
+    if (surface.w == 0u) {
+        receivers[idx] = uvec4(0);
+        return;
+    }
+    vec3 n = normalize(unpackSnorm4x8(surface.w).xyz);
+    vec3 pos = uintBitsToFloat(surface.xyz);
+    vec3 origin = pos + n * receiverBias(pos,n);
+    uvec4 self = h.data[base+plane+idx];
+    uvec4 sampleData = h.data[6u*plane+idx];
+    vec4 fresh = readIrradiance(sampleData.xy);
+    // All non-zero terms have been integrated with current visibility.
+    // Skip the spatial loop, ray and history lag in sparse light sets.
+    if (adaptiveDi && fresh.a < 0.0) {
+        vec3 value = limitEnergy(fresh.rgb);
+        h.data[base+2u*plane+idx] = uvec4(packIrradiance(value,1.0),0u,packSignal(value));
+        receivers[idx] = uvec4(packIrradiance(value,1),self.w,surface.w);
+        return;
+    }
+    vec2 info = unpackHalf2x16(sampleData.w);
+    vec3 reference = fresh.rgb;
+    float mass = 1.0;
+    Reservoir r = Reservoir(0u,0u,0.0,0.0);
+    // Stagger the extra visibility ray across coherent tiles. With strong
+    // energy correction, independent observations already carry most of
+    // the signal. Every cell still gets current visibility and accumulates
+    // its temporal reservoir every frame. A tile refresh consumes the full
+    // reservoir, never a cached shadow test.
+    bool reuse = !adaptiveDi || grid.diHistory == 0u || grid.diTuning.y == 0.0 ||
+                 grid.diTuning.z*grid.feedback.y < .7 || (refreshPhase() & 3u) == 0u;
+    if (reuse) mergeSample(r,self,self.y,origin,n,seed);
+    else random01(seed); // Preserve spatial rotation across the refresh cycle.
+    uint taps = grid.diOptions.z;
+    if (taps != 0u && self.y != 0u) {
+        float angle = random01(seed)*6.2831853;
+        float radius = mix(1.0,grid.diRows.z,random01(seed));
+        // A short fixed cross gives moving receivers predictable spatial
+        // support instead of resampling a different footprint every frame.
+        if (adaptiveDi && taps == 4u) {
+            radius = mix(radius,1.0,grid.feedback.y);
+            angle *= 1.0 - smoothstep(0.0,.75,grid.feedback.y);
+        }
+        float tolerance = clamp(.024 * radius * distance(pos,grid.eye.xyz), .08, .65);
+        int x = cell.x * receiverStepX(rows,cell.y,stepSize);
+        for (uint i=0u; i<taps; ++i) {
+            float a = angle + float(i)*(6.2831853/float(taps));
+            ivec2 d = ivec2(round(radius * vec2(cos(a),sin(a))));
+            int y = cell.y + d.y;
+            if (y<0 || y*stepSize>=size.y) continue;
+            int sx = receiverStepX(rows,y,stepSize);
+            int col = x/sx + d.x;
+            if (col<0 || col*sx>=size.x) continue;
+            uint ref = uint(y)*pc.flags.w + uint(col);
+            uvec4 neighbor = h.data[base+ref];
+            if (ref == idx || !compatible(neighbor,pos,n,tolerance)) continue;
+            if (reuse) mergeSample(r,h.data[base+plane+ref],self.y,origin,n,seed);
+            // Use the short-range independent observations to control
+            // repeated sample bias. Do not feed spatial selections back.
+            vec3 delta = uintBitsToFloat(neighbor.xyz) - pos;
+            float w = .64 * exp2(-2.0*dot(delta,delta)/(tolerance*tolerance));
+            w *= 1.0 - smoothstep(.005,.05,abs(dot(n,delta)));
+            if (adaptiveDi) w *= 1.0 + .5*grid.feedback.y;
+            reference += w*readIrradiance(h.data[6u*plane+ref].xy).rgb;
+            mass += w;
+        }
+    }
+    reference /= mass;
+    float visibility = info.x;
+    vec3 light = reference;
+    vec2 unused;
+    if (reuse) light = resolveLight(r,origin,n,sampleData.z,info.x,visibility,vec3(0),false,unused);
+    uint address = base+2u*plane+idx;
+    uvec4 history = h.data[address];
+    vec4 old = readIrradiance(history.xy);
+    float age = min(old.a,float(grid.diOptions.y));
+    float recovery = grid.diTuning.w * (1.0-fresh.a*info.y);
+    // Anchor the estimate in current observations, especially near a
+    // disocclusion. Apply the same peak clamp as Legacy after combining.
+    // Give the independent, family-stratified observations more influence
+    // than repeatedly selected spatial winners. Preserve chromatic ratios.
+    float correction = mix(.65,.94,recovery);
+    if (adaptiveDi) {
+        correction = mix(correction,.98,grid.feedback.y);
+        // Trust a well-covered moving surface even when the fresh sample
+        // happens to be black. A miss is not proof of a lighting change.
+        // Discount only unreliable history near silhouettes.
+        age *= mix(1.0,mix(.75,1.0,fresh.a),grid.feedback.y*grid.diTuning.w*(1.0-info.y));
+    }
+    light = limitEnergy(mix(light,reference,grid.diTuning.z * correction));
+    // Store a visibility tag only for rejecting history, never for indexing
+    // the light table. Keep the full address in the actual reservoir.
+    // Preserve the type bit in the compact tag, including local light zero.
+    uint selectedTag = visibilityTag(reuse ? r.light : sampleData.z);
+    uint tag = history.z >> 8u;
+    uint settled = (history.z >> 4u) & 15u;
+    float oldVis = float(history.z & 15u)/15.0;
+    if (tag != 0u && ((tag == selectedTag && abs(oldVis-visibility) > .2) ||
+        (tag == visibilityTag(sampleData.z) && abs(oldVis-info.x) > .2))) age = 0.0;
+    // A second, shorter integration of the independent estimate smooths
+    // the final stationary signal. Never carry this single-tap estimate
+    // through disocclusions or a moving footprint.
+    // A stop should converge from current observations before switching
+    // back to the long stationary history and the reduced proposal budget.
+    if (age == 0.0 || fresh.a*info.y < .75) settled = 0u;
+    else settled = min(settled+1u,15u);
+    float warm = smoothstep(2.0,12.0,float(settled));
+    if (settled > 0u) age = mix(age,min(age,2.0+float(settled)),grid.diTuning.w*(1.0-warm));
+    float preAge = min(12.0,age*.58)*info.y*fresh.a*warm;
+    if (adaptiveDi) preAge *= 1.0 + .4*grid.feedback.y;
+    vec3 inputLight = mix(light,unpackSignal(history.w),preAge/(preAge+1.0));
+    light = mix(inputLight,old.rgb,age/(age+1.0));
+    uint stamp = (selectedTag << 8u) | (settled << 4u) | uint(round(visibility*15.0));
+    h.data[address] = uvec4(packIrradiance(light,age+1.0),stamp,packSignal(inputLight));
+    receivers[idx] = uvec4(packIrradiance(light,1),self.w,surface.w);
+}

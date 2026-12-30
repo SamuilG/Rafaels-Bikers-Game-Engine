@@ -112,7 +112,13 @@ void CheckPanel(Language language) {
     r.path = RenderPath::Forward;
     activate(body->GetID(_SL("Enable GI")));
     Require(r.giEnabled && r.ddgi == authored.ddgi, "Forward modified unavailable GI settings");
+    activate(body->GetID(_SL("Independent emitters")));
+    Require(!r.independentEmitters, "Forward enabled independent emitters");
     r.path = RenderPath::Deferred;
+    caps.rayQueryEnabled = false;
+    activate(body->GetID(_SL("Independent emitters")));
+    Require(!r.independentEmitters, "Independent emitters enabled without Ray Query");
+    caps.rayQueryEnabled = true;
     frame();
     edit("GI calibration", 1);
     Require(r.giLighting.mode == GiLightingMode::Unified, "Cannot select Unified");
@@ -275,8 +281,8 @@ void CheckPanel(Language language) {
 
     caps.rtgi.active = false;
     caps.ddgi.active = true;
-    edit("Static emitter sampling", 1);
-    Require(r.ddgi.restirDi, "Legacy DDGI cannot select ReSTIR DI");
+    edit("##StaticEmitterSampling", 1);
+    Require(r.ddgi.restirDi && !r.ddgi.restirV2, "Legacy DDGI cannot select ReSTIR DI v1");
     edit("GI calibration", 1);
     edit("ReSTIR candidates");
     edit("ReSTIR history");
@@ -286,9 +292,199 @@ void CheckPanel(Language language) {
     const DdgiSettings defaults{};
     Require(sampled.restirDi && sampled.restirCandidates < defaults.restirCandidates && sampled.restirHistory < defaults.restirHistory &&
         sampled.restirNeighbors < defaults.restirNeighbors && sampled.restirRadius > defaults.restirRadius, "Unified DDGI lost ReSTIR controls");
-    edit("Static emitter sampling", 0);
-    Require(!ResolveGiLighting(r).ddgi.restirDi && r.ddgi.restirRadius == sampled.restirRadius,
+    edit("##StaticEmitterSampling", 0);
+    Require(!ResolveGiLighting(r).ddgi.restirDi && !r.ddgi.restirV2 && r.ddgi.restirRadius == sampled.restirRadius,
         "Switching back to legacy sampling lost ReSTIR tuning");
+
+    io.DisplaySize.x = 304;
+    if (language == Language::Chinese) {
+        for (const auto* label : {"Explicit static emitter sampling", "Auto", "On", "Off", "No eligible static emitters found.",
+             "Explicit static emitter sampling is off."})
+            Require(std::string(_SL(label)) != label, label);
+        for (const auto* label : {"Emitter sampling method", "Adaptive candidates", "Min candidates", "Energy correction", "Motion recovery"})
+            Require(std::string(_SL(label)) != label, label);
+    }
+    edit("##StaticEmitterPolicy", 1);
+    Require(r.ddgi.emitterPolicy == DdgiEmitterPolicy::On && !r.ddgi.restirDi &&
+        ResolveGiLighting(r).ddgi.UsesExplicitEmitters(false), "Cannot force legacy sampling in small scenes");
+    edit("##StaticEmitterPolicy", 0);
+    Require(r.ddgi.emitterPolicy == DdgiEmitterPolicy::Auto && !r.ddgi.UsesExplicitEmitters(false),
+        "Auto did not restore legacy sampling rules");
+    edit("##StaticEmitterSampling", 2);
+    Require(r.ddgi.restirDi && r.ddgi.restirV2 && r.ddgi.restirAdaptive &&
+        r.ddgi.restirCandidates == sampled.restirCandidates && r.ddgi.restirHistory == sampled.restirHistory &&
+        r.ddgi.restirNeighbors == sampled.restirNeighbors && r.ddgi.restirRadius == sampled.restirRadius,
+        "DI 2 did not retain the shared ReSTIR controls");
+    edit("Min candidates", -1, 70.f);
+    edit("ReSTIR candidates", -1, 1.f);
+    edit("Energy correction", -1, 40.f);
+    edit("Motion recovery");
+    const auto adaptive = ResolveGiLighting(r).ddgi;
+    Require(adaptive.restirDi && adaptive.restirV2 && adaptive.restirAdaptive && adaptive.restirCandidates == 1 &&
+        adaptive.restirMinCandidates > defaults.restirMinCandidates && adaptive.restirCorrection < 1.f &&
+        adaptive.restirRecovery < adaptive.restirCorrection, "Unified DI 2 sliders did not respond independently");
+    edit("Adaptive candidates");
+    Require(!ResolveGiLighting(r).ddgi.restirAdaptive && r.ddgi.restirMinCandidates == adaptive.restirMinCandidates,
+        "Disabling adaptive sampling lost the saved minimum");
+    Require(body->ContentSize.x <= body->InnerRect.GetWidth() + 1.f, "DI 2 overflowed narrow dock");
+    const auto tunedDi = r.ddgi;
+    caps.ddgi.largeScene = true;
+    edit("##StaticEmitterPolicy", 2);
+    auto disabledDi = tunedDi;
+    disabledDi.emitterPolicy = DdgiEmitterPolicy::Off;
+    Require(r.ddgi == disabledDi && !ResolveGiLighting(r).ddgi.UsesExplicitEmitters(true), "Off lost DI 2 tuning");
+    for (const auto* label : {"##StaticEmitterSampling", "ReSTIR candidates", "Adaptive candidates"}) {
+        frame(label);
+        Require(body->NavRectRel[0].GetHeight() <= 0, "Off left emitter controls visible");
+    }
+    Require(body->ContentSize.x <= body->InnerRect.GetWidth() + 1.f, "Emitter policy overflowed narrow dock");
+    if (language == Language::Chinese) {
+        for (const auto* label : {"Direct emitter lighting", "Independent emitters", "Emitter intensity", "Emitter lighting only",
+             "Unified ReSTIR DI", "Local light share", "Unified lighting only", "Unified DI active", "Unified DI inactive",
+             "Adaptive unified DI (12.3)", "DI importance", "DI stability", "Visibility budget",
+             "Enhanced emitters (12.4)", "Emitter range", "Emitter direction", "Emitter specular", "Emitter roughness", "Area calibration",
+             "Scales the influence radius of static emitters only.",
+             "Weights static emission by the geometric normal direction.",
+             "Scales GGX highlights from static emitters. Zero disables them.",
+             "Minimum roughness for static emitter highlights.",
+             "Static emitter energy: 0 uses twice the geometric area as before, 1 uses the actual area.",
+             "Fraction of local light samples drawn by importance.", "Strength of history stabilization for direct lighting.",
+             "Maximum fresh sample visibility tests per receiver per frame, excluding the final reuse test.",
+             "Active point lights: %u, spotlights: %u", "Unified ReSTIR DI samples point lights, spotlights and static emitters together.",
+             "Fraction of candidates drawn from point lights and spotlights. The rest come from static emitters.",
+             "Scales static emitters only. Point lights and spotlights keep their intensity.",
+             "Emitter lighting active", "Emitter lighting inactive", "Requires Deferred Default view and Ray Query.",
+             "Only explicit sampling handles indexed emitters. RTGI guidance settings are preserved."})
+            Require(std::string(_SL(label)) != label, label);
+    }
+    edit("Enable GI");
+    const auto previousRt = r.rtgi;
+    r.rtgi.sampleEmitters = true;
+    const auto guidance = r.rtgi;
+    edit("Independent emitters");
+    Require(!r.giEnabled && r.independentEmitters && r.ddgi == disabledDi, "Independent emitters changed disabled GI");
+    caps.emitters.active = caps.emitters.restirActive = caps.emitters.restirHistoryValid = true;
+    caps.emitters.emitterCount = 42;
+    caps.emitters.restirBytes = 32u << 20;
+    edit("Emitter intensity");
+    edit("Emitter lighting only");
+    edit("##StaticEmitterSampling", 1);
+    Require(r.emitterIntensity >= 0.f && r.emitterIntensity < 1.f && r.emitterOnly &&
+        r.ddgi.restirDi && !r.ddgi.restirV2, "GI-off emitter controls did not respond");
+    edit("##StaticEmitterSampling", 2);
+    edit("Adaptive candidates");
+    Require(r.ddgi.restirAdaptive && r.ddgi.restirV2 && !r.giEnabled, "GI-off DI 2 did not edit raw settings");
+    edit("Adaptive candidates");
+    Require(body->ContentSize.x <= body->InnerRect.GetWidth() + 1.f, "Independent DI 2 overflowed narrow dock");
+    const float intensity = r.emitterIntensity;
+    edit("##StaticEmitterSampling", 0);
+    edit("##StaticEmitterSampling", 3);
+    Require(r.unifiedDi && r.ddgi == disabledDi && r.localLightShare == 0.5f, "Unified DI did not select DI 2");
+    caps.emitters.unifiedActive = true;
+    caps.emitters.pointCount = 12;
+    caps.emitters.spotCount = 3;
+    edit("Local light share");
+    edit("Unified lighting only");
+    Require(!r.emitterOnly && r.localLightShare >= 0.1f && r.localLightShare < 0.5f && r.emitterIntensity == intensity,
+        "Unified light controls did not respond independently");
+    Require(body->ContentSize.x <= body->InnerRect.GetWidth() + 1.f, "Unified DI overflowed narrow dock");
+    const float share = r.localLightShare;
+    edit("##StaticEmitterSampling", 0);
+    edit("##StaticEmitterSampling", 4);
+    Require(r.unifiedDi && r.adaptiveUnifiedDi && r.ddgi == disabledDi && r.ddgi.restirDi && r.ddgi.restirV2,
+        "Adaptive unified DI did not enable DI 2");
+    edit("DI importance");
+    edit("DI stability");
+    edit("Visibility budget");
+    Require(r.diImportance >= 0.f && r.diImportance < 0.85f && r.diStability >= 0.f && r.diStability < 0.8f &&
+        r.diVisibilityBudget == 1 && r.localLightShare == share && r.ddgi == disabledDi,
+        "Adaptive unified DI controls did not respond independently");
+    Require(body->ContentSize.x <= body->InnerRect.GetWidth() + 1.f, "Adaptive unified DI overflowed narrow dock");
+    edit("##StaticEmitterSampling", 0);
+    edit("##StaticEmitterSampling", 5);
+    Require(r.independentEmitters && r.unifiedDi && r.adaptiveUnifiedDi && r.enhancedEmitterDi &&
+        r.ddgi.restirDi && r.ddgi.restirV2 && r.ddgi == disabledDi, "Enhanced emitters did not enable adaptive unified DI");
+    for (const auto* label : {"Local light share", "DI importance", "DI stability", "Visibility budget"}) {
+        frame(label);
+        Require(body->NavRectRel[0].GetHeight() > 0, label);
+    }
+    const char* enhancedLabels[]{"Emitter range", "Emitter direction", "Emitter specular", "Emitter roughness", "Area calibration"};
+    // Edit from the bottom so the first click is clear of the last combo item.
+    for (auto i = std::size(enhancedLabels); i > 0; --i) edit(enhancedLabels[i-1]);
+    std::cout << "Enhanced slider values " << r.emitterRange << ' ' << r.emitterDirection << ' '
+              << r.emitterSpecular << ' ' << r.emitterRoughness << ' ' << r.emitterCalibration << std::endl;
+    Require(r.emitterRange >= 0.5f && r.emitterRange < 1.35f, "Emitter range slider");
+    Require(r.emitterDirection >= 0.f && r.emitterDirection < 0.65f, "Emitter direction slider");
+    Require(r.emitterSpecular >= 0.f && r.emitterSpecular < 0.7f, "Emitter specular slider");
+    Require(r.emitterRoughness >= 0.06f && r.emitterRoughness < 0.18f, "Emitter roughness slider");
+    Require(r.emitterCalibration >= 0.f && r.emitterCalibration < 0.5f, "Area calibration slider");
+    Require(r.localLightShare == share && r.ddgi == disabledDi, "Enhanced sliders changed unrelated settings");
+    Require(body->ContentSize.x <= body->InnerRect.GetWidth() + 1.f, "Enhanced emitters overflowed narrow dock");
+    auto backToAdaptive = r;
+    backToAdaptive.enhancedEmitterDi = false;
+    edit("##StaticEmitterSampling", 4);
+    Require(r == backToAdaptive, "Returning to 12.3 changed emitter tuning");
+    for (const auto* label : enhancedLabels) {
+        frame(label);
+        Require(body->NavRectRel[0].GetHeight() <= 0, "12.3 exposed enhanced emitter controls");
+    }
+    edit("##StaticEmitterSampling", 3);
+    Require(r.unifiedDi && !r.adaptiveUnifiedDi && r.ddgi == disabledDi && r.diVisibilityBudget == 1,
+        "Switching to 12.2 lost tuning or retained adaptive DI");
+    for (const auto* label : {"DI importance", "DI stability", "Visibility budget"}) {
+        frame(label);
+        Require(body->NavRectRel[0].GetHeight() <= 0, "12.2 exposed adaptive DI controls");
+    }
+    edit("Unified lighting only");
+    caps.emitters.unifiedActive = false;
+    for (int method : {0, 1, 2}) {
+        if (!r.unifiedDi) edit("##StaticEmitterSampling", 3);
+        edit("##StaticEmitterSampling", method);
+        Require(!r.unifiedDi && !r.adaptiveUnifiedDi && r.ddgi.restirDi == (method != 0) && r.ddgi.restirV2 == (method == 2),
+            "Old sampling method retained unified DI");
+        edit("##StaticEmitterSampling", 4);
+        edit("##StaticEmitterSampling", method);
+        Require(!r.unifiedDi && !r.adaptiveUnifiedDi && r.ddgi.restirDi == (method != 0) && r.ddgi.restirV2 == (method == 2),
+            "Old sampling method retained adaptive unified DI");
+        edit("##StaticEmitterSampling", 5);
+        edit("##StaticEmitterSampling", method);
+        Require(!r.unifiedDi && !r.adaptiveUnifiedDi && !r.enhancedEmitterDi &&
+            r.ddgi.restirDi == (method != 0) && r.ddgi.restirV2 == (method == 2), "Old method retained enhanced emitters");
+        frame("Local light share");
+        Require(body->NavRectRel[0].GetHeight() <= 0, "Old sampling method exposed local light share");
+    }
+    edit("Enable GI");
+    frame("##StaticEmitterPolicy");
+    Require(body->NavRectRel[0].GetHeight() <= 0, "Independent mode exposed DDGI policy");
+    edit("Independent emitters");
+    Require(!r.independentEmitters && !r.emitterOnly && r.ddgi == disabledDi && r.rtgi == guidance,
+        "Leaving independent mode lost policy, sampling or RTGI guidance");
+    r.rtgi = previousRt;
+    frame("##StaticEmitterSampling");
+    Require(body->NavRectRel[0].GetHeight() <= 0, "DDGI Off did not hide sampling again");
+    edit("##StaticEmitterPolicy", 0);
+    Require(r.ddgi == tunedDi, "Auto did not restore DI 2 tuning");
+    edit("Independent emitters");
+    edit("##StaticEmitterSampling", 5);
+    Require(r.enhancedEmitterDi, "Cannot enable enhanced emitters with GI on");
+    edit("Independent emitters");
+    Require(!r.independentEmitters && !r.enhancedEmitterDi && r.ddgi == tunedDi, "Integrated DDGI retained enhanced emitters");
+    for (const auto* label : enhancedLabels) {
+        frame(label);
+        Require(body->NavRectRel[0].GetHeight() <= 0, "Integrated DDGI exposed enhanced emitter controls");
+    }
+    caps.ddgi.largeScene = false;
+    edit("##StaticEmitterSampling", 1);
+    Require(r.ddgi.restirDi && !r.ddgi.restirV2, "DI 2 did not switch back to v1");
+    edit("##StaticEmitterSampling", 2);
+    Require(r.ddgi == tunedDi, "Switching to v1 lost DI 2 tuning");
+    edit("##StaticEmitterSampling", 0);
+    Require(!r.ddgi.restirDi && !r.ddgi.restirV2, "Legacy sampling left DI 2 enabled");
+    edit("GI calibration", 0);
+    edit("##StaticEmitterSampling", 2);
+    Require(ResolveGiLighting(r).ddgi == tunedDi, "Legacy calibration lost DI 2 tuning");
+    edit("GI calibration", 1);
+    io.DisplaySize.x = 360;
 
     openPage("Lighting");
     r.path = RenderPath::Deferred;
@@ -369,7 +565,7 @@ void CheckPanel(Language language) {
 int main() try {
     CheckPanel(engine::Language::English);
     CheckPanel(engine::Language::Chinese);
-    std::cout << "PASS English and Chinese render pages, narrow dock, GI, RTGI, diagnostics, fallback and reset\n";
+    std::cout << "PASS English and Chinese render pages, narrow dock, GI, ReSTIR DI v1/v2, RTGI, diagnostics, fallback and reset\n";
     return 0;
 } catch (const std::exception& ex) {
     std::cerr << "FAIL " << ex.what() << '\n';

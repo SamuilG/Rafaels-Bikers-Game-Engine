@@ -108,12 +108,14 @@ void main() {
     float contact = contactOcclusion(pixel, normalize(normal.xyz), depth);
     contactVisibility = 1.0 - contact * uScene.directionalShadowSampling.w;
 #endif
-    vec3 color = evaluatePbr(albedo.rgb, emission.a, normal.a, material.r, emission.rgb,
+    // Indexed sources use negative RGB in the G-buffer. The camera sees
+    // the actual glow, while only ordinary emitters enter the bounce source.
+    vec3 color = evaluatePbr(albedo.rgb, emission.a, normal.a, material.r, abs(emission.rgb),
         normalize(normal.xyz), pbrUnpackDielectric(material.gba));
     oColor = vec4(color * albedo.a, albedo.a);
     oSceneMask = vec4(1.0, 0.0, 0.0, 1.0);
 #ifdef PBR_GI_SOURCE
     // Match visible cutout coverage at the emitter as well as the receiver.
-    oGiSource = vec4(clamp((giSource + emission.rgb) * albedo.a, 0.0, 65504.0), 1.0);
+    oGiSource = vec4(clamp((giSource + max(emission.rgb, vec3(0.0))) * albedo.a, 0.0, 65504.0), 1.0);
 #endif
 }

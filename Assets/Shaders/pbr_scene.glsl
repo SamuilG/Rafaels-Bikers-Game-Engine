@@ -36,6 +36,7 @@ layout( scalar, set = 0, binding = 0 ) uniform UScene
     vec4 checkpointTiming; // x: seconds since placement, y: frozen pose radius
     layout(offset = 2208) vec4 occlusionTargetAndRadius;
     layout(offset = 2224) AtmosphereData atmosphere;
+    layout(offset = 2320) uint sampledDiffuseMask;
 } uScene;
 
 layout( set = 0, binding = 1 ) uniform sampler2DArrayShadow uShadowMap;

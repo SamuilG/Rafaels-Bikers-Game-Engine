@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <memory>
 #include <span>
+#include <unordered_set>
 #include <vector>
 
 struct EngineModel;
@@ -46,6 +47,7 @@ bool MovedDdgiEmitter(std::span<const RenderBatch* const> moved, const EngineMod
 DdgiMaterialData BuildDdgiMaterials(std::span<const RenderBatch* const> batches,
     std::span<const RayQueryGeometry> geometry, const EngineModel& model,
     std::span<const DdgiTexture> textures, bool sampleEmitters = false,
-    const DdgiMaterialCache* previous = nullptr, bool cutouts = false, bool guideOnly = false);
+    const DdgiMaterialCache* previous = nullptr, bool cutouts = false, bool guideOnly = false,
+    std::unordered_set<std::uint64_t>* independentSources = nullptr, float emitterRangeCeiling = 0.f);
 
 } // namespace engine

@@ -1,13 +1,28 @@
 layout(set = 0, binding = 8) uniform sampler2D depthMap;
 layout(set = 0, binding = 9) uniform sampler2D normals;
 
+#ifdef DDGI_RESTIR_V2
+layout(set = 0, binding = 15) uniform sampler2D receiverMaterial;
+float receiverRoughness;
+#endif
+
 // Both static-emitter paths reconstruct the identical fractional receiver.
 bool loadReceiver(ivec2 cell, ivec2 size, ReceiverRows rows, int sx,
                   out vec4 surface, out vec3 normal) {
     float row = clamp(receiverPixelY(rows, float(cell.y)), 0.0, float(size.y - 1));
     ivec2 pixel = ivec2(min(cell.x * sx + sx / 2, size.x - 1), int(row + 0.5));
     float z = texelFetch(depthMap, pixel, 0).r;
-    vec3 n = texelFetch(normals, pixel, 0).xyz;
+    vec4 nr = texelFetch(normals, pixel, 0);
+    vec3 n = nr.xyz;
+#ifdef DDGI_RESTIR_V2
+    receiverRoughness = nr.w;
+    if ((grid.revision.y & 1024u) != 0u && grid.work.y != 0u) {
+        // Clearcoat stores AO instead of roughness in the normal texture
+        // when deferred sky takeover is enabled. Match the SSR receiver.
+        float code = texelFetch(receiverMaterial,pixel,0).r;
+        if (code <= -1.0) receiverRoughness = -code - 1.0;
+    }
+#endif
     if (z < 1.0 && dot(n,n) > 0.25) {
         vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
         // Reconstruct the fractional sample on the same receiver. Snapping

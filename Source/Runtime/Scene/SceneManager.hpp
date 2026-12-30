@@ -229,9 +229,10 @@ namespace engine {
         std::span<const uint8_t> StaticSlots() const { return mRigidSnapshot.staticSlots; }
         std::span<const uint8_t> FadingSlots() const { return mRigidSnapshot.fading; }
         const HlodFrame* SelectHlod(std::span<const RenderBatch> candidates, glm::vec3 eye,
-            float focalPixels, float pixelError, std::span<const glm::vec3> portalEyes = {}) {
+            float focalPixels, float pixelError, std::span<const glm::vec3> portalEyes = {},
+            bool preserveEmitters = false) {
             return mHlod.Select(candidates, eye, focalPixels, pixelError, portalEyes,
-                IsPrepared(candidates) ? mRigidSnapshot.revision : 0);
+                IsPrepared(candidates) ? mRigidSnapshot.revision : 0, preserveEmitters);
         }
         std::vector<RenderBatch> SelectRigidRenderBatches(std::span<const RenderBatch> candidates,
             const SceneRenderRequest& request, std::vector<RenderBatch>* shadowCasters = nullptr,

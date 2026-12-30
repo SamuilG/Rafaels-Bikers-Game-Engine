@@ -29,11 +29,12 @@ void HlodSelection::Add(const std::shared_ptr<const ModelAsset>& asset,
 
 const HlodFrame* HlodSelection::Select(std::span<const RenderBatch> candidates,
     glm::vec3 eye, float focalPixels, float pixelError, std::span<const glm::vec3> portalEyes,
-    uint64_t sourceRevision) {
+    uint64_t sourceRevision, bool preserveEmitters) {
     if (mInstances.empty() || !(focalPixels > 0 && pixelError > 0)) return nullptr;
     if (std::erase_if(mInstances, [](const auto& group) { return group.asset.expired(); })) mRevision = 0;
     if (mInstances.empty()) return nullptr;
-    const bool refresh = !sourceRevision || mRevision != sourceRevision;
+    const bool refresh = !sourceRevision || mRevision != sourceRevision || mPreserveEmitters != preserveEmitters;
+    mPreserveEmitters = preserveEmitters;
     bool cacheable = true;
     mSelected.clear();
 
@@ -105,6 +106,15 @@ const HlodFrame* HlodSelection::Select(std::span<const RenderBatch> candidates,
             // A member reclassified as dynamic can move or disappear without
             // invalidating the static revision. Revalidate such groups next frame.
             cacheable &= batch.isStatic;
+            // A proxy combines original IDs. Keep potential sampled emitters separate
+            // until the independent lighting pass can identify the actual sources.
+            if (preserveEmitters) {
+                const auto material = model.meshes[source.meshIndex].materialIndex;
+                if (material < model.materials.size()) {
+                    const auto& m = model.materials[material];
+                    if (m.emissiveTexture < 0 && glm::vec3(m.emissiveFactor) != glm::vec3(0)) return false;
+                }
+            }
             return batch.meshIndex == asset->firstMesh + source.meshIndex &&
                 batch.materialIndex == asset->firstMaterial + model.meshes[source.meshIndex].materialIndex &&
                 !batch.materialInstance && batch.ditherFade == 1.0f && batch.castShadow &&

@@ -19,6 +19,8 @@ struct SceneLightingData {
     std::array<uint64_t, MAX_LIGHTS> lightEntityIds{};
     // Preserve the authored shadow switch even if the static light is at zero power.
     bool primaryShadowEnabled = true;
+    // Ray visibility follows the authored switch, including lights without a raster shadow slot.
+    uint32_t localShadowMask{};
 
     uint32_t LightMask(uint64_t entityId) const {
         const auto found = std::find(lightEntityIds.begin(), lightEntityIds.end(), entityId);
@@ -62,6 +64,8 @@ inline SceneLightingData BuildSceneLighting(std::vector<SceneLightCandidate> can
             gpu.params.w = 2.0f;
             spotAssigned = true;
         }
+        if (selected.light.type != LightType::Directional && selected.light.castsShadows)
+            result.localShadowMask |= 1u << result.lights.size();
         result.lightEntityIds[result.lights.size()] = selected.id;
         result.lights.push_back(gpu);
     }

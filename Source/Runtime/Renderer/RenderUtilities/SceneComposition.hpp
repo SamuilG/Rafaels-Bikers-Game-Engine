@@ -6,6 +6,7 @@
 namespace engine {
 struct ScreenSpaceGiFrame;
 class DdgiRenderer;
+class StaticEmitterRenderer;
 class FrameGraphCapture;
 // Shared single-sample HDR composition. Portal views remain Forward, while the
 // main Deferred view applies screen-space effects before transparent surfaces.
@@ -23,7 +24,8 @@ public:
     void Shutdown();
     // Compose and Finish bracket the optional screen trace. Publish exposes the
     // GI-lit scratch as an immutable source until AddReflections resumes writes.
-    void ComposeLighting(VkCommandBuffer, bool editorBackdrop, FrameGraph*, const ScreenSpaceGiFrame*, DdgiRenderer*);
+    void ComposeLighting(VkCommandBuffer, bool editorBackdrop, FrameGraph*, const ScreenSpaceGiFrame*, DdgiRenderer*,
+        StaticEmitterRenderer*, const glm::mat4&);
     void PublishLighting(VkCommandBuffer);
     void AddReflections(VkCommandBuffer, bool editorBackdrop, FrameGraph*);
     void FinishHdrEffects(VkCommandBuffer, FrameGraph*);
@@ -38,7 +40,8 @@ public:
     static uint32_t MaskIndex(uint32_t view) { return (view + 1) / 2; }
 private:
     VkDescriptorSet BackgroundSet(VkImageView view) const;
-    void WriteViewSet(VkDevice, VkDescriptorSet, const ImageAndView& color, const ImageAndView& sceneMask) const;
+    void WriteViewSet(VkDevice, VkDescriptorSet, const ImageAndView& color, const ImageAndView& sceneMask,
+        bool beforeReflections = false) const;
     void Fullscreen(VkCommandBuffer, uint32_t view, VkPipeline, const ImageAndView& output,
         VkAttachmentLoadOp load, float parameter, VkExtent2D viewport = {});
     Views mColors{}, mSceneMasks{};
@@ -54,7 +57,8 @@ private:
     labut2::DescriptorPool mPool;
     labut2::Sampler mSampler, mBackgroundSampler;
     VkDescriptorSet mFallbackSet{}, mFullSet{}, mHalfSet{};
-    std::array<VkDescriptorSet, 5> mSets{};
+    static constexpr uint32_t kBeforeReflections = 5;
+    std::array<VkDescriptorSet, kBeforeReflections + 1> mSets{};
     VkExtent2D mExtent{};
 };
 }

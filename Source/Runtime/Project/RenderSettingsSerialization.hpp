@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <optional>
@@ -282,6 +283,29 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
             cascades->Number("temporalWeight", rc.temporalWeight, 0.0f, RC::kMaxTemporalWeight);
         }
     }
+    root.Boolean("independentEmitters", settings.independentEmitters);
+    root.Boolean("unifiedDi", settings.unifiedDi);
+    root.Number("localLightShare", settings.localLightShare);
+    settings.localLightShare = std::clamp(settings.localLightShare, 0.1f, 0.9f);
+    root.Boolean("adaptiveUnifiedDi", settings.adaptiveUnifiedDi);
+    root.Number("diImportance", settings.diImportance);
+    root.Number("diStability", settings.diStability);
+    root.Number("diVisibilityBudget", settings.diVisibilityBudget);
+    settings.diImportance = std::clamp(settings.diImportance, 0.f, 1.f);
+    settings.diStability = std::clamp(settings.diStability, 0.f, 1.f);
+    settings.diVisibilityBudget = std::clamp(settings.diVisibilityBudget, 1, 4);
+    root.Boolean("enhancedEmitterDi", settings.enhancedEmitterDi);
+    root.Number("emitterRange", settings.emitterRange);
+    root.Number("emitterDirection", settings.emitterDirection);
+    root.Number("emitterSpecular", settings.emitterSpecular);
+    root.Number("emitterRoughness", settings.emitterRoughness);
+    root.Number("emitterCalibration", settings.emitterCalibration);
+    settings.emitterRange = std::clamp(settings.emitterRange, 0.5f, 2.f);
+    settings.emitterDirection = std::clamp(settings.emitterDirection, 0.f, 1.f);
+    settings.emitterSpecular = std::clamp(settings.emitterSpecular, 0.f, 2.f);
+    settings.emitterRoughness = std::clamp(settings.emitterRoughness, 0.06f, 0.6f);
+    settings.emitterCalibration = std::clamp(settings.emitterCalibration, 0.f, 1.f);
+    root.Number("emitterIntensity", settings.emitterIntensity, 0.f, 4.f);
     if (const auto ddgi = root.Object("ddgi")) {
         using D = DdgiSettings;
         auto& probes = settings.ddgi;
@@ -306,8 +330,14 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
         ddgi->Number("radianceClamp", probes.radianceClamp, D::kMinRadianceClamp, D::kMaxRadianceClamp);
         ddgi->Boolean("autoBounds", probes.autoBounds);
         ddgi->Boolean("adaptLargeScenes", probes.adaptLargeScenes);
+        ddgi->Choice("emitterPolicy", probes.emitterPolicy, DdgiEmitterPolicy::Off);
         ddgi->Boolean("restirDi", probes.restirDi);
-        ddgi->Number("restirCandidates", probes.restirCandidates, 1, 32);
+        ddgi->Boolean("restirV2", probes.restirV2);
+        ddgi->Boolean("restirAdaptive", probes.restirAdaptive);
+        ddgi->Number("restirCandidates", probes.restirCandidates, D::kMinRestirCandidates, D::kMaxRestirCandidates);
+        ddgi->Number("restirMinCandidates", probes.restirMinCandidates, D::kMinRestirCandidates, D::kMaxRestirCandidates);
+        ddgi->Number("restirCorrection", probes.restirCorrection, 0.f, 1.f);
+        ddgi->Number("restirRecovery", probes.restirRecovery, 0.f, 1.f);
         ddgi->Number("restirHistory", probes.restirHistory, 0, 32);
         ddgi->Number("restirNeighbors", probes.restirNeighbors, 0, 4);
         ddgi->Number("restirRadius", probes.restirRadius, 1.f, 8.f);
@@ -518,8 +548,29 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
     if (ddgi.skinnedRadius != DdgiSettings{}.skinnedRadius) value["ddgi"]["skinnedRadius"] = ddgi.skinnedRadius;
     if (ddgi.skinnedResponse != DdgiSettings{}.skinnedResponse) value["ddgi"]["skinnedResponse"] = ddgi.skinnedResponse;
     if (ddgi.viewBias != 0.0f) value["ddgi"]["viewBias"] = ddgi.viewBias;
+    if (settings.independentEmitters) value["independentEmitters"] = true;
+    if (settings.unifiedDi) value["unifiedDi"] = true;
+    if (settings.localLightShare != 0.5f) value["localLightShare"] = std::clamp(settings.localLightShare, 0.1f, 0.9f);
+    if (settings.adaptiveUnifiedDi) value["adaptiveUnifiedDi"] = true;
+    if (settings.diImportance != 0.85f) value["diImportance"] = std::clamp(settings.diImportance, 0.f, 1.f);
+    if (settings.diStability != 0.8f) value["diStability"] = std::clamp(settings.diStability, 0.f, 1.f);
+    if (settings.diVisibilityBudget != 2) value["diVisibilityBudget"] = std::clamp(settings.diVisibilityBudget, 1, 4);
+    if (settings.enhancedEmitterDi) value["enhancedEmitterDi"] = true;
+    if (settings.emitterRange != 1.35f) value["emitterRange"] = std::clamp(settings.emitterRange, 0.5f, 2.f);
+    if (settings.emitterDirection != 0.65f) value["emitterDirection"] = std::clamp(settings.emitterDirection, 0.f, 1.f);
+    if (settings.emitterSpecular != 0.7f) value["emitterSpecular"] = std::clamp(settings.emitterSpecular, 0.f, 2.f);
+    if (settings.emitterRoughness != 0.18f) value["emitterRoughness"] = std::clamp(settings.emitterRoughness, 0.06f, 0.6f);
+    if (settings.emitterCalibration != 0.5f) value["emitterCalibration"] = std::clamp(settings.emitterCalibration, 0.f, 1.f);
+    if (settings.emitterIntensity != 1.f) value["emitterIntensity"] = settings.emitterIntensity;
+    if (ddgi.emitterPolicy != DdgiEmitterPolicy::Auto)
+        value["ddgi"]["emitterPolicy"] = static_cast<std::uint32_t>(ddgi.emitterPolicy);
     if (ddgi.restirDi) value["ddgi"]["restirDi"] = true;
+    if (ddgi.restirV2) value["ddgi"]["restirV2"] = true;
+    if (!ddgi.restirAdaptive) value["ddgi"]["restirAdaptive"] = false;
     if (ddgi.restirCandidates != DdgiSettings{}.restirCandidates) value["ddgi"]["restirCandidates"] = ddgi.restirCandidates;
+    if (ddgi.restirMinCandidates != DdgiSettings{}.restirMinCandidates) value["ddgi"]["restirMinCandidates"] = ddgi.restirMinCandidates;
+    if (ddgi.restirCorrection != DdgiSettings{}.restirCorrection) value["ddgi"]["restirCorrection"] = ddgi.restirCorrection;
+    if (ddgi.restirRecovery != DdgiSettings{}.restirRecovery) value["ddgi"]["restirRecovery"] = ddgi.restirRecovery;
     if (ddgi.restirHistory != DdgiSettings{}.restirHistory) value["ddgi"]["restirHistory"] = ddgi.restirHistory;
     if (ddgi.restirNeighbors != DdgiSettings{}.restirNeighbors) value["ddgi"]["restirNeighbors"] = ddgi.restirNeighbors;
     if (ddgi.restirRadius != DdgiSettings{}.restirRadius) value["ddgi"]["restirRadius"] = ddgi.restirRadius;

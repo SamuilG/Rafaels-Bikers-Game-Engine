@@ -63,7 +63,10 @@ void ddgiMaterial(uint index, uvec3 vertexIndices, vec3 bary, bool unified, out 
     if (unified) {
         // Same Lambertian source as PBR_GI_SOURCE. Apply F0 once per
         // diffuse scattering event, leaving emitted radiance untouched.
-        vec3 dielectric = unpackUnorm4x8(uint(ddgiMaterials[index].emission.w)).rgb;
+        // An independently sampled source stores -(RGB8 + 1). Only its
+        // first connection to the viewer is owned by the direct pass.
+        float f0 = ddgiMaterials[index].emission.w;
+        vec3 dielectric = unpackUnorm4x8(uint(f0 < 0.0 ? -1.0 - f0 : f0)).rgb;
         diffuse *= 1.0 - mix(dielectric, base.rgb, base.a);
     }
     emissive = glow.rgb;

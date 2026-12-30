@@ -205,7 +205,7 @@ vec3 wrappedDiffuse(float nl, float metal) {
 }
 
 vec3 directLayers(vec3 N, vec3 V, vec3 L, vec3 H, vec3 Li, vec4 f, vec3 compensation,
-    vec3 disney, float metal, float alpha, float specGain) {
+    vec3 disney, float metal, float alpha, float specGain, bool sampledDiffuse) {
     float nl = dot(N,L), noL = max(nl, 0.0), noV = max(dot(N,V), 0.0001);
     float noH = clamp(dot(N,H), 0.0, 1.0);
     float voH = clamp(dot(V,H), 0.0, 1.0);
@@ -242,6 +242,9 @@ vec3 directLayers(vec3 N, vec3 V, vec3 L, vec3 H, vec3 Li, vec4 f, vec3 compensa
     }
     vec3 diffuse = scatter * Li * (1.0 - F) * (1.0 - metal) *
         (1.0 - layers.transmission) * layerTransmission(coatF, sheenE);
+    // The unified receiver uses the front-side layeredResponse. Preserve
+    // authored backlighting, which cannot be represented by that lobe.
+    if (sampledDiffuse && nl > 0.0) diffuse = vec3(0.0);
     layeredDiffuse += diffuse;
     return diffuse + reflection * specGain * Li;
 }

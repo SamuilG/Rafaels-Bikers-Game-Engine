@@ -150,6 +150,17 @@ static void TestHlod(SceneManager& scene) {
     const auto* trimmed = cached(4, 990);
     Require(trimmed && trimmed->parts == 2 && trimmed->replaced.size() == 3,
         "HLOD kept a stale slot after a dynamic removal");
+    // Switching the emitter policy must re-evaluate cached cells even when
+    // a stationary camera and the scene revision are unchanged.
+    model.materials[0].emissiveFactor.g = 1.f;
+    Require(cached(5, 990) && !lod.Select(batches, {0,0,990}, 700.f, 2.f, {}, 5, true),
+        "HLOD merged uniform emitters before per-instance SSGI source selection");
+    Require(cached(5, 990), "Disabling emitter preservation did not restore HLOD");
+    model.materials[0].emissiveTexture = 0;
+    Require(lod.Select(batches, {0,0,990}, 700.f, 2.f, {}, 6, true),
+        "Textured emission unnecessarily disabled HLOD");
+    model.materials[0].emissiveTexture = -1;
+    model.materials[0].emissiveFactor.g = 0.f;
     const glm::vec3 portalEyes[]{{0, 0, 800}, {0, 0, -9}};
     Require(!lod.Select(batches, {0, 0, 990}, 700.f, 2.f, portalEyes),
         "A near exit or nested camera must retain source detail even for a distant viewer");

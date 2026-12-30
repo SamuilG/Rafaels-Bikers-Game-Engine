@@ -97,6 +97,8 @@ namespace glsl {
         engine::AtmosphereData atmosphere{};
         glm::vec4 sunDisk{}; // angular radius, disk, halo, lens flare
         glm::vec4 sunLens{}; // ghosts, streak, background gain, temporal resolve mode
+        uint32_t sampledDiffuseMask{}; // Main Deferred view only. One bit per light.
+        uint32_t padding[3]{};
 	};
     static_assert(offsetof(SceneUniform, environment) == 1568 && offsetof(SceneUniform, directionalShadow) == 1600 &&
         offsetof(SceneUniform, checkpointWave) == 1632 && offsetof(SceneUniform, checkpointDust) == 1664 &&
@@ -104,7 +106,7 @@ namespace glsl {
         offsetof(SceneUniform, occlusionTargetAndRadius) == 2208 && offsetof(SceneUniform, atmosphere) == 2224 &&
         offsetof(SceneUniform, lightPos) == 1232 && offsetof(SceneUniform, lightColor) == 1248 &&
         offsetof(SceneUniform, sunDisk) == 2288 && offsetof(SceneUniform, sunLens) == 2304 &&
-        sizeof(SceneUniform) == 2320);
+        offsetof(SceneUniform, sampledDiffuseMask) == 2320 && sizeof(SceneUniform) == 2336);
 }
 
 namespace cfg

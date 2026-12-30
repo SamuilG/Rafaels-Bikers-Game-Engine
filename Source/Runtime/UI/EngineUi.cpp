@@ -2040,17 +2040,93 @@ namespace engine {
     }
 
 
-    static void DrawDdgiEmitterSampling(DdgiSettings& ddgi) {
-        const char* methods[]{_SL("Legacy"), _SL("ReSTIR DI")};
-        int method = ddgi.restirDi ? 1 : 0;
-        ImGui::SetNextItemWidth(RenderSettingWidth(_SL("Static emitter sampling")));
-        if (ImGui::Combo(_SL("Static emitter sampling"), &method, methods, IM_ARRAYSIZE(methods)))
-            ddgi.restirDi = method == 1;
-        ImGui::SetItemTooltip("%s", _SL("Selects static emitters for direct lighting on visible surfaces."));
-        if (!ddgi.restirDi) return;
+    static void DrawDdgiEmitterPolicy(DdgiSettings& ddgi) {
+        const char* policies[]{_SL("Auto"), _SL("On"), _SL("Off")};
+        int policy = static_cast<int>(ddgi.emitterPolicy);
+        ImGui::TextUnformatted(_SL("Explicit static emitter sampling"));
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::Combo("##StaticEmitterPolicy", &policy, policies, IM_ARRAYSIZE(policies)))
+            ddgi.emitterPolicy = static_cast<DdgiEmitterPolicy>(policy);
+        ImGui::SetItemTooltip("%s\n%s\n%s", _SL("Auto enables explicit sampling on adapted large grids or with ReSTIR DI."),
+            _SL("On samples eligible static emitters explicitly at any scene size."),
+            _SL("Off keeps emission on probe hits only."));
+    }
+
+    static void DrawEmitterSampling(RenderSettings& render) {
+        using D = DdgiSettings;
+        auto& ddgi = render.ddgi;
+        const char* methods[]{_SL("Legacy"), _SL("ReSTIR DI (v1)"), _SL("ReSTIR DI 2"), _SL("Unified ReSTIR DI"),
+            _SL("Adaptive unified DI (12.3)"), _SL("Enhanced emitters (12.4)")};
+        int method = !ddgi.restirDi ? 0 : ddgi.restirV2 ? 2 : 1;
+        if (render.independentEmitters && render.unifiedDi)
+            method = !render.adaptiveUnifiedDi ? 3 : render.enhancedEmitterDi ? 5 : 4;
+        // Keep the version visible even in a narrow dock.
+        ImGui::TextUnformatted(_SL("Emitter sampling method"));
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::Combo("##StaticEmitterSampling", &method, methods, render.independentEmitters ? 6 : 3)) {
+            if (render.independentEmitters) {
+                render.unifiedDi = method >= 3;
+                render.adaptiveUnifiedDi = method >= 4;
+                render.enhancedEmitterDi = method == 5;
+            }
+            ddgi.restirDi = method != 0;
+            ddgi.restirV2 = method >= 2;
+        }
+        ImGui::SetItemTooltip("%s", render.independentEmitters
+            ? _SL("Unified ReSTIR DI samples point lights, spotlights and static emitters together.")
+            : _SL("Selects static emitters for direct lighting on visible surfaces."));
+        if (method >= 3) {
+            ImGui::SetNextItemWidth(RenderSettingWidth(_SL("Local light share")));
+            numeric_edit::SliderFloat(_SL("Local light share"), &render.localLightShare, 0.1f, 0.9f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SetItemTooltip("%s", _SL("Fraction of candidates drawn from point lights and spotlights. The rest come from static emitters."));
+        }
+        if (method == 0) return;
         constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
-        PushRenderFieldWidth(_SL("ReSTIR candidates"));
-        numeric_edit::SliderInt(_SL("ReSTIR candidates"), &ddgi.restirCandidates, 1, 32, "%d", clamp);
+        if (method >= 4) {
+            ImGui::SetNextItemWidth(RenderSettingWidth(_SL("DI importance")));
+            numeric_edit::SliderFloat(_SL("DI importance"), &render.diImportance, 0.f, 1.f, "%.2f", clamp);
+            ImGui::SetItemTooltip("%s", _SL("Fraction of local light samples drawn by importance."));
+            ImGui::SetNextItemWidth(RenderSettingWidth(_SL("DI stability")));
+            numeric_edit::SliderFloat(_SL("DI stability"), &render.diStability, 0.f, 1.f, "%.2f", clamp);
+            ImGui::SetItemTooltip("%s", _SL("Strength of history stabilization for direct lighting."));
+            ImGui::SetNextItemWidth(RenderSettingWidth(_SL("Visibility budget")));
+            numeric_edit::SliderInt(_SL("Visibility budget"), &render.diVisibilityBudget, 1, 4, "%d", clamp);
+            ImGui::SetItemTooltip("%s", _SL("Maximum fresh sample visibility tests per receiver per frame, excluding the final reuse test."));
+        }
+        if (method == 5) {
+            auto slider = [&](const char* label, float& value, float low, float high, const char* tip) {
+                ImGui::SetNextItemWidth(RenderSettingWidth(label));
+                numeric_edit::SliderFloat(label, &value, low, high, "%.2f", clamp);
+                ImGui::SetItemTooltip("%s", tip);
+            };
+            slider(_SL("Emitter range"), render.emitterRange, 0.5f, 2.f,
+                _SL("Scales the influence radius of static emitters only."));
+            slider(_SL("Emitter direction"), render.emitterDirection, 0.f, 1.f,
+                _SL("Weights static emission by the geometric normal direction."));
+            slider(_SL("Emitter specular"), render.emitterSpecular, 0.f, 2.f,
+                _SL("Scales GGX highlights from static emitters. Zero disables them."));
+            slider(_SL("Emitter roughness"), render.emitterRoughness, 0.06f, 0.6f,
+                _SL("Minimum roughness for static emitter highlights."));
+            slider(_SL("Area calibration"), render.emitterCalibration, 0.f, 1.f,
+                _SL("Static emitter energy: 0 uses twice the geometric area as before, 1 uses the actual area."));
+        }
+        ImGui::PushItemWidth(std::min({0.52f * ImGui::GetContentRegionAvail().x, RenderSettingWidth(_SL("ReSTIR candidates")),
+            RenderSettingWidth(_SL("ReSTIR history")), RenderSettingWidth(_SL("Energy correction"))}));
+        numeric_edit::SliderInt(_SL("ReSTIR candidates"), &ddgi.restirCandidates, D::kMinRestirCandidates, D::kMaxRestirCandidates, "%d", clamp);
+        ImGui::SetItemTooltip("%s", _SL("Maximum candidates per receiver, even with adaptive sampling."));
+        if (method >= 2) {
+            ImGui::Checkbox(_SL("Adaptive candidates"), &ddgi.restirAdaptive);
+            ImGui::SetItemTooltip("%s", _SL("Adjust the candidate count per receiver. Turn off to use the full budget."));
+            ImGui::BeginDisabled(!ddgi.restirAdaptive);
+            numeric_edit::SliderInt(_SL("Min candidates"), &ddgi.restirMinCandidates,
+                D::kMinRestirCandidates, D::kMaxRestirCandidates, "%d", clamp);
+            ImGui::SetItemTooltip("%s", _SL("The effective minimum is the lower of this value and ReSTIR candidates."));
+            ImGui::EndDisabled();
+            numeric_edit::SliderFloat(_SL("Energy correction"), &ddgi.restirCorrection, 0.f, 1.f, "%.2f", clamp);
+            ImGui::SetItemTooltip("%s", _SL("Reduce brightness bias from sample reuse. Zero disables correction."));
+            numeric_edit::SliderFloat(_SL("Motion recovery"), &ddgi.restirRecovery, 0.f, 1.f, "%.2f", clamp);
+            ImGui::SetItemTooltip("%s", _SL("Increase to clear lighting trails faster after motion."));
+        }
         numeric_edit::SliderInt(_SL("ReSTIR history"), &ddgi.restirHistory, 0, 32, "%d", clamp);
         ImGui::SetItemTooltip("%s", _SL("History in frames. Zero disables temporal reuse."));
         numeric_edit::SliderInt(_SL("ReSTIR neighbors"), &ddgi.restirNeighbors, 0, 4, "%d", clamp);
@@ -2247,7 +2323,58 @@ namespace engine {
         ImGui::PopItemWidth();
     }
 
-    static void DrawDdgiStatus(const DdgiSettings& ddgi, const DdgiStatus& status) {
+    static void DrawEmitterStatus(const DdgiSettings& ddgi, const DdgiStatus& status, bool independent) {
+        ImGui::TextWrapped(_SL("Sampled static emitters  %u"), status.emitterCount);
+        if (!status.emitterCount && (status.active || (independent && status.message.empty()))) ImGui::TextWrapped("%s", _SL("No eligible static emitters found."));
+        const bool showRestir = independent ? ddgi.restirDi || status.restirActive || status.restirFallback
+                                            : status.emitterCount && ddgi.restirDi;
+        if (!showRestir) return;
+        if (status.restirFallback)
+            ImGui::TextWrapped("%s", _SL("ReSTIR DI unavailable. Using legacy sampling."));
+        else if (status.restirActive) {
+            ImGui::TextWrapped("%s", _SL("ReSTIR DI active"));
+            if (ddgi.restirHistory)
+                ImGui::TextWrapped("%s", status.restirHistoryValid
+                    ? _SL("ReSTIR history valid") : _SL("ReSTIR history not ready"));
+        } else {
+            ImGui::TextWrapped("%s", _SL("ReSTIR DI inactive"));
+        }
+        ImGui::TextWrapped(_SL("ReSTIR DI memory %.2f MiB"), static_cast<double>(status.restirBytes) / (1024.0 * 1024.0));
+    }
+
+    static void DrawDirectEmitters(RenderSettings& render, const RenderCapabilities& capabilities, bool defaultView) {
+        const bool available = render.path == RenderPath::Deferred && defaultView && capabilities.rayQueryEnabled;
+        if (!available) ImGui::TextWrapped("%s", _SL("Requires Deferred Default view and Ray Query."));
+        ImGui::BeginDisabled(!available);
+        if (ImGui::Checkbox(_SL("Independent emitters"), &render.independentEmitters) && !render.independentEmitters) {
+            render.emitterOnly = false;
+            render.enhancedEmitterDi = false;
+        }
+        if (render.independentEmitters) {
+            ImGui::SetNextItemWidth(RenderSettingWidth(_SL("Emitter intensity")));
+            numeric_edit::SliderFloat(_SL("Emitter intensity"), &render.emitterIntensity, 0.f, 4.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            if (render.unifiedDi) ImGui::SetItemTooltip("%s", _SL("Scales static emitters only. Point lights and spotlights keep their intensity."));
+            ImGui::Checkbox(render.unifiedDi ? _SL("Unified lighting only") : _SL("Emitter lighting only"), &render.emitterOnly);
+            DrawEmitterSampling(render);
+        }
+        ImGui::EndDisabled();
+        if (!render.independentEmitters) return;
+        if (UsesRtgi(render) && render.rtgi.Guided() && render.rtgi.sampleEmitters)
+            ImGui::TextWrapped("%s", _SL("Only explicit sampling handles indexed emitters. RTGI guidance settings are preserved."));
+        const auto& status = capabilities.emitters;
+        if (render.unifiedDi) {
+            ImGui::TextWrapped("%s", status.unifiedActive ? _SL("Unified DI active") :
+                status.restirActive ? _SL("No local lights. Sampling static emitters only.") : _SL("Unified DI inactive"));
+            ImGui::TextWrapped(_SL("Active point lights: %u, spotlights: %u"),
+                status.unifiedActive ? status.pointCount : 0u, status.unifiedActive ? status.spotCount : 0u);
+        }
+        if (!render.unifiedDi)
+            ImGui::TextWrapped("%s", status.active ? _SL("Emitter lighting active") : _SL("Emitter lighting inactive"));
+        DrawEmitterStatus(render.ddgi, status, true);
+        if (!status.message.empty()) ImGui::TextWrapped("%s", _SL(status.message.c_str()));
+    }
+
+    static void DrawDdgiStatus(const DdgiSettings& ddgi, const DdgiStatus& status, bool independent) {
         if (status.active && ImGui::TreeNode(_SL("Probe Status"))) {
             ImGui::TextWrapped("%s", status.sleeping
                 ? _SL("Probes converged. Tracing is paused. Compositing continues with cached lighting.")
@@ -2280,21 +2407,9 @@ namespace engine {
                 ImGui::TextWrapped(_SL("Near spacing XYZ  %.2f / %.2f / %.2f"),
                     status.nearSpacing[0], status.nearSpacing[1], status.nearSpacing[2]);
             }
-            if (status.largeScene || ddgi.restirDi)
-                ImGui::TextWrapped(_SL("Sampled static emitters  %u"), status.emitterCount);
-            if (ddgi.restirDi) {
-                if (!status.emitterCount) ImGui::TextWrapped("%s", _SL("No static emitters found."));
-                if (status.restirFallback)
-                    ImGui::TextWrapped("%s", _SL("ReSTIR DI unavailable. Using legacy sampling."));
-                else if (status.restirActive) {
-                    ImGui::TextWrapped("%s", _SL("ReSTIR DI active"));
-                    if (ddgi.restirHistory)
-                        ImGui::TextWrapped("%s", status.restirHistoryValid
-                            ? _SL("ReSTIR history valid") : _SL("ReSTIR history not ready"));
-                } else if (status.emitterCount) {
-                    ImGui::TextWrapped("%s", _SL("ReSTIR DI inactive"));
-                }
-                ImGui::TextWrapped(_SL("ReSTIR DI memory %.2f MiB"), static_cast<double>(status.restirBytes) / (1024.0 * 1024.0));
+            if (!independent) {
+                if (ddgi.UsesExplicitEmitters(status.largeScene)) DrawEmitterStatus(ddgi, status, false);
+                else ImGui::TextWrapped("%s", _SL("Explicit static emitter sampling is off."));
             }
             if (status.statsReady) {
                 ImGui::TextWrapped(_SL("Relocated %u   Inactive %u"), status.relocated, status.inactive);
@@ -2661,7 +2776,7 @@ namespace engine {
                                                         : _SL("DDGI inactive. SSGI fallback is off."));
     }
 
-    static void DrawRtgiGuidance(RtgiSettings& rt) {
+    static void DrawRtgiGuidance(RtgiSettings& rt, bool independentEmitters) {
         constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
         const char* views[]{_SL("Off"), _SL("Sun bounce"), _SL("Local light bounce"), _SL("Emissive bounce"),
             _SL("Luminance variance"), _SL("History length"), _SL("Ray distribution"), _SL("Character hits")};
@@ -2678,7 +2793,9 @@ namespace engine {
         numeric_edit::SliderFloat(_SL("Variance filter"), &rt.varianceStrength, 0.f, 1.f, "%.2f", clamp);
         ImGui::SetItemTooltip("%s", _SL("Widen the spatial filter in noisy areas and keep more history on stable surfaces."));
         ImGui::Checkbox(_SL("Sample small emitters"), &rt.sampleEmitters);
-        ImGui::SetItemTooltip("%s", _SL("Guide one extra ray toward nearby static emitters. Ordinary hits still contribute."));
+        ImGui::SetItemTooltip("%s", independentEmitters
+            ? _SL("Only explicit sampling handles indexed emitters. RTGI guidance settings are preserved.")
+            : _SL("Guide one extra ray toward nearby static emitters. Ordinary hits still contribute."));
         const char* rates[]{"25%", "50%", "75%", "100%"};
         auto rate = [&](const char* label, int& quarters) {
             int i = quarters - 1;
@@ -2757,7 +2874,7 @@ namespace engine {
         int technique = int(rt.technique);
         if (ImGui::Combo(_SL("RTGI technique"), &technique, techniques, IM_ARRAYSIZE(techniques)))
             rt.technique = RtgiTechnique(technique);
-        if (rt.Guided()) DrawRtgiGuidance(rt);
+        if (rt.Guided()) DrawRtgiGuidance(rt, render.independentEmitters);
         ImGui::Checkbox(_SL("Half-resolution RTGI"), &rt.halfResolution);
         ImGui::SetItemTooltip("%s", _SL("Trace at half width and height. Full resolution can use four times as many rays."));
         ImGui::Checkbox(_SL("Sun shadows at hits"), &rt.sunShadows);
@@ -2899,7 +3016,10 @@ namespace engine {
                 DrawRtgiSettings(render, editor, capabilities.rtgi.cache, methods, ddgiMethod);
             } else if (probes.enabled) {
                 ImGui::SeparatorText(_SL("DDGI Settings"));
-                DrawDdgiEmitterSampling(probes);
+                if (!render.independentEmitters) {
+                    DrawDdgiEmitterPolicy(probes);
+                    if (probes.emitterPolicy != DdgiEmitterPolicy::Off) DrawEmitterSampling(render);
+                }
                 if (unified) {
                     DrawDdgiCharacterSwitches(probes);
                     if (ImGui::Button(_SL("Clear DDGI history"))) ++editor.ddgiResetSequence;
@@ -2907,7 +3027,7 @@ namespace engine {
                     DrawDdgiSettings(render, overrides, editor, capabilities);
                 }
                 if (available && capabilities.rayQueryEnabled && editor.rayQueryView == RayQueryView::Off)
-                    DrawDdgiStatus(ResolveGiLighting(render).ddgi, capabilities.ddgi);
+                    DrawDdgiStatus(ResolveGiLighting(render).ddgi, capabilities.ddgi, render.independentEmitters);
                 if (ImGui::TreeNode(_SL("Screen-space fallback"))) {
                     ImGui::Checkbox(_SL("Enable SSGI fallback"), &screen.enabled);
                     ImGui::SetItemTooltip("%s", _SL("Uses the selected screen-space method when DDGI cannot run."));
@@ -3388,6 +3508,8 @@ namespace engine {
 
     static void DrawGiAndSkySettings(RenderSettings& render, const RenderOverrides& overrides, EditorState& editor,
         const RenderCapabilities& capabilities, const RenderViewState& view) {
+        if (RenderSection("Direct emitter lighting"))
+            DrawDirectEmitters(render, capabilities, view.mode == view_mode::Default);
         if (RenderSection("Global Illumination"))
             DrawGlobalIllumination(render, overrides, editor, capabilities, view.mode != view_mode::Default);
         if (RenderSection("Environment / IBL", false))

@@ -136,6 +136,9 @@ vec4 traceBounce(vec3 origin, vec3 dir, float emissionWeight) {
     vec2 uv = rayQueryGetIntersectionBarycentricsEXT(ray, true);
     vec3 diffuse, emission;
     ddgiMaterial(id, tri, vec3(1.0 - uv.x - uv.y, uv), true, diffuse, emission);
+    // DI already connects the camera surface to this indexed light.
+    // Reflected light at this same hit and further cache hits remain valid.
+    if (ddgiMaterials[id].emission.w < 0.0) emission = vec3(0);
     vec3 point = origin + dir * rayQueryGetIntersectionTEXT(ray, true);
 #ifdef RTGI_CACHE
     if (cacheOnly()) emission = vec3(0);

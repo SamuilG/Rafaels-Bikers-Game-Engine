@@ -33,7 +33,7 @@ public:
     // Caller-owned spans (including editor previews) always revalidate.
     const HlodFrame* Select(std::span<const RenderBatch> candidates, glm::vec3 eye,
         float focalPixels, float pixelError, std::span<const glm::vec3> portalEyes = {},
-        uint64_t sourceRevision = 0);
+        uint64_t sourceRevision = 0, bool preserveEmitters = false);
 
 private:
     struct Instance {
@@ -47,6 +47,7 @@ private:
     std::vector<Instance> mInstances;
     std::vector<uint32_t> mLookup;
     uint64_t mRevision = 0;
+    bool mPreserveEmitters = false;
     struct Selection {
         size_t instance;
         uint32_t cell;

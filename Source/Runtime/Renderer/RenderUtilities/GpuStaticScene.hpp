@@ -46,6 +46,7 @@ struct GpuStaticScene {
     };
     std::vector<Source> sources;
     std::vector<uint32_t> lookup, live;
+    std::vector<uint32_t> emitterSlots; // Potential uniform emitters in original GPU slot order.
     std::unordered_map<uint32_t, uint32_t> sparseLookup;
     std::vector<uint8_t> resident;
     uint32_t taskCount = 0, leafCount = 0, leafRuns = 0;

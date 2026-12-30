@@ -291,6 +291,21 @@ struct RenderSettings {
     bool giEnabled = true; // Master gate; retain the selected method and its fallback while off.
     ScreenSpaceGiSettings ssgi;
     DdgiSettings ddgi;
+    bool independentEmitters = false;
+    bool unifiedDi = false;
+    float localLightShare = 0.5f;
+    bool adaptiveUnifiedDi = false;
+    float diImportance = 0.85f;
+    float diStability = 0.8f;
+    int diVisibilityBudget = 2; // Fresh samples per receiver, excluding the final reuse test.
+    bool enhancedEmitterDi = false;
+    float emitterRange = 1.35f;
+    float emitterDirection = 0.65f;
+    float emitterSpecular = 0.7f;
+    float emitterRoughness = 0.18f;
+    float emitterCalibration = 0.5f;
+    float emitterIntensity = 1.f;
+    bool emitterOnly = false; // Transient viewport diagnostic.
     RtgiSettings rtgi;
     GiLightingSettings giLighting;
     VolumetricLightingSettings volumetricLighting;
@@ -337,8 +352,14 @@ inline ResolvedGiLighting ResolveGiLighting(const RenderSettings& settings) {
     d.skinnedOcclusion = settings.ddgi.skinnedOcclusion;
     d.skinnedBounce = settings.ddgi.skinnedBounce;
     if (!settings.rtgi.enabled) {
+        d.emitterPolicy = settings.ddgi.emitterPolicy;
         d.restirDi = settings.ddgi.restirDi;
+        d.restirV2 = settings.ddgi.restirV2;
+        d.restirAdaptive = settings.ddgi.restirAdaptive;
         d.restirCandidates = settings.ddgi.restirCandidates;
+        d.restirMinCandidates = settings.ddgi.restirMinCandidates;
+        d.restirCorrection = settings.ddgi.restirCorrection;
+        d.restirRecovery = settings.ddgi.restirRecovery;
         d.restirHistory = settings.ddgi.restirHistory;
         d.restirNeighbors = settings.ddgi.restirNeighbors;
         d.restirRadius = settings.ddgi.restirRadius;
@@ -436,6 +457,7 @@ struct RenderCapabilities {
     ReflectionStatus reflections;
     ContactShadowStatus contactShadows;
     DdgiStatus ddgi;
+    DdgiStatus emitters;
     RtgiStatus rtgi;
     SkyboxStatus skybox;
     uint32_t msaaSampleCounts = 1; // Bit mask of supported sample counts (1, 2, 4, 8).

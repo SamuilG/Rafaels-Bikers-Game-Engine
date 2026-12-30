@@ -8,6 +8,7 @@ namespace engine {
 
 enum class DdgiSkyMode : std::uint32_t { LegacyIbl, Ddgi };
 enum class DdgiSchedule : std::uint32_t { RoundRobin, LocalPriority };
+enum class DdgiEmitterPolicy : std::uint32_t { Auto = 0, On = 1, Off = 2 };
 
 // Shared selectors for both diffuse backends. These values also select
 // the debug output in the two composite shaders.
@@ -32,6 +33,7 @@ struct DdgiSettings {
     static constexpr float kMinLocalRadius = 1.f, kMaxLocalRadius = 4.f;
     static constexpr float kMinSkinRadius = 0.5f, kMaxSkinRadius = 4.f;
     static constexpr float kMinConvergence = 0.001f, kMaxConvergence = 0.10f;
+    static constexpr int kMinRestirCandidates = 1, kMaxRestirCandidates = 32;
 
     bool enabled = false;
     bool indirectOnly = false;
@@ -78,14 +80,25 @@ struct DdgiSettings {
     bool showInactive = false;
     bool showLocalUpdates = false;
     // Visible-surface sampling of static emitters in standalone DDGI.
+    DdgiEmitterPolicy emitterPolicy = DdgiEmitterPolicy::Auto;
     bool restirDi = false;
-    int restirCandidates = 32;
+    bool restirV2 = false; // Only selects DI 2 when restirDi is enabled.
+    bool restirAdaptive = true;
+    int restirCandidates = kMaxRestirCandidates;
+    int restirMinCandidates = 8; // The GPU caps this at restirCandidates without changing the saved value.
+    float restirCorrection = 1.f;
+    float restirRecovery = 1.f;
     int restirHistory = 24; // Frames; zero disables temporal reuse.
     int restirNeighbors = 4; // Zero disables spatial reuse.
     float restirRadius = 2.f; // Downsampled grid steps.
     // Set only on the resolved, per-frame copy of the settings.
     bool unifiedLighting = false;
     GiDebugView unifiedView = GiDebugView::Off;
+
+    bool UsesExplicitEmitters(bool largeScene) const {
+        if (emitterPolicy == DdgiEmitterPolicy::Auto) return largeScene || restirDi;
+        return emitterPolicy == DdgiEmitterPolicy::On;
+    }
 
     bool ShowLocalUpdates() const { return schedule == DdgiSchedule::LocalPriority && showLocalUpdates; }
 
@@ -106,6 +119,8 @@ struct DdgiStatus {
     bool active{};
     bool largeScene{};
     std::uint32_t emitterCount{};
+    std::uint32_t pointCount{}, spotCount{};
+    bool unifiedActive{};
     bool restirActive{}, restirFallback{}, restirHistoryValid{};
     std::uint64_t restirBytes{};
     std::array<float, 3> spacing{}, nearSpacing{};

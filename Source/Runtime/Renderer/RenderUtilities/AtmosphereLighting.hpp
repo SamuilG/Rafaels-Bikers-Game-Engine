@@ -12,6 +12,7 @@ inline void ApplyAtmosphereSun(SceneLightingData& frame, const AtmosphereData& s
         if (frame.lights.size() >= MAX_LIGHTS) return;
         std::move_backward(frame.lightEntityIds.begin(), frame.lightEntityIds.end() - 1, frame.lightEntityIds.end());
         frame.lightEntityIds.front() = 0;
+        frame.localShadowMask <<= 1;
         frame.lights.insert(frame.lights.begin(), GpuLight{});
         sun.light.params.z = 1.f;
     }

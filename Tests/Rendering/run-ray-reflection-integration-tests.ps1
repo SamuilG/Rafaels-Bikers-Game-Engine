@@ -11,6 +11,10 @@ param(
     [switch] $Phase114,
     [switch] $RtgiCache,
     [switch] $RestirDi,
+    [switch] $IndependentEmitters,
+    [switch] $UnifiedDi,
+    [switch] $AdaptiveDi,
+    [switch] $EnhancedDi,
     [switch] $FunctionalOnly,
     [switch] $Continuous,
     [ValidateSet('720p','1080p')][string] $FixedResolution,
@@ -26,6 +30,10 @@ if ($HybridOrbit) {
     if ($Scene -eq 'all') { $Scene = 'bikers' }
     if ($Scene -notin 'bikers','level1','level2') { throw 'Use -HybridOrbit with bikers, level1 or level2.' }
 }
+if ($EnhancedDi) { $AdaptiveDi = $true }
+if ($AdaptiveDi) { $UnifiedDi = $true }
+if ($UnifiedDi) { $IndependentEmitters = $true }
+if ($IndependentEmitters) { $RestirDi = $true }
 if ($RestirDi) {
     if ($Phase111 -or $Phase114 -or $RtgiCache -or $RtgiMemory -or $RtgiStability -or $HybridStability) {
         throw 'Use -RestirDi independently.'
@@ -82,7 +90,11 @@ if ($Phase11) {
         throw 'Use -Phase11 independently with all, sponza, bikers, level1 or level2.'
     }
     $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/gi-lighting'
-    if ($RestirDi) { $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/restir-di' }
+    if ($RestirDi) { $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/restir-di-v2' }
+    if ($IndependentEmitters) { $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/independent-emitters' }
+    if ($UnifiedDi) { $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/unified-di' }
+    if ($AdaptiveDi) { $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/adaptive-di' }
+    if ($EnhancedDi) { $outputDirectory = Join-Path $repoRoot 'Intermediate/Diagnostics/enhanced-di' }
 }
 if ($Phase111) {
     if ($Phase11 -or $Phase10 -or $Skinned -or $Quality -or $Contacts -or $LocalDdgi -or $Scene -eq 'chart') {
@@ -125,6 +137,10 @@ $vcvars = Join-Path $visualStudio 'VC/Auxiliary/Build/vcvars64.bat'
 $definitions = @($project.Project.ItemDefinitionGroup | Where-Object { $_.Condition -match 'Release\|x64' })[0]
 if (-not $definitions) { throw 'Editor.vcxproj has no Release|x64 compile definitions.' }
 $arguments = @('/nologo', '/std:c++latest', '/EHsc', '/MD', '/O2', '/utf-8', '/bigobj', '/Z7')
+if ($IndependentEmitters) { $arguments += '/DSTEER_TEST_INDEPENDENT_EMITTERS' }
+if ($UnifiedDi) { $arguments += '/DSTEER_TEST_UNIFIED_DI' }
+if ($AdaptiveDi) { $arguments += '/DSTEER_TEST_ADAPTIVE_DI' }
+if ($EnhancedDi) { $arguments += '/DSTEER_TEST_ENHANCED_DI' }
 foreach ($definition in $definitions.ClCompile.PreprocessorDefinitions.Split(';')) {
     if ($definition -and -not $definition.StartsWith('%(')) { $arguments += '/D' + $definition }
 }
@@ -269,6 +285,109 @@ finally {
 }
 
 # Compare frame totals, never a sum of percentiles for independent passes.
+if ($IndependentEmitters) {
+    $cases = @{
+        'phase11-sponza' = @('main','pbr-studio','color-room')
+        'phase11-level1' = @('level1')
+        'phase11-level2' = @('level2','leeds-night')
+    }
+    $preset = $null
+    $summary = foreach ($run in $modes) {
+        if ($run.EndsWith('fallback')) { continue }
+        foreach ($id in $cases[$run]) {
+            $folder = Join-Path $outputDirectory "$run/$id"
+            $rows = Import-Csv -LiteralPath (Join-Path $folder 'frames.csv')
+            $images = Import-Csv -LiteralPath (Join-Path $folder 'images.csv')
+            $fields = @('candidates','min_candidates','max_history','neighbors','radius','adaptive','correction','recovery','gain','sky_gain','di_gain','local_share','importance','stability','visibility_budget')
+            if ($EnhancedDi) {
+                # Check specular gain separately because the extra Leeds control deliberately sets it to zero.
+                $fields += @('emitter_range','emitter_direction','emitter_roughness','emitter_calibration')
+            }
+            $settings = @($rows | Select-Object -Property $fields -Unique)
+            if ($settings.Count -ne 1) { throw "Emitter preset changed during $id" }
+            $key = $settings[0] | ConvertTo-Json -Compress
+            if ($null -eq $preset) { $preset = $key }
+            if ($key -ne $preset) { throw "Emitter preset changed across scenes at $id" }
+            $lanes = @('off','legacy','restir','restir2','ddgi-original','ddgi','ssgi','rays','cascades','classic','guided','cache')
+            if ($EnhancedDi) {
+                $lanes = @('adaptive','enhanced','ddgi-adaptive','ddgi-enhanced','ssgi-adaptive','ssgi-enhanced','guided-adaptive','guided-enhanced','rig-adaptive','rig-enhanced')
+                if ($id -in 'level2','leeds-night') {
+                    $lanes += @('enhanced-no-specular','adaptive-pan','enhanced-pan','enhanced-no-specular-pan','rig-adaptive-pan','rig-enhanced-pan')
+                }
+            } elseif ($AdaptiveDi) {
+                $lanes = @('unified','adaptive','ddgi-unified','ddgi-adaptive','ssgi-unified','ssgi-adaptive','guided-unified','guided-adaptive','rig-unified','rig-adaptive')
+                if ($id -eq 'leeds-night') { $lanes += @('unified-pan','adaptive-pan','rig-unified-pan','rig-adaptive-pan') }
+            } elseif ($UnifiedDi) {
+                $lanes = @('restir2','unified','ddgi','ddgi-unified','ssgi','ssgi-unified','guided','guided-unified','rig-restir2','rig-unified')
+                if ($id -eq 'leeds-night') { $lanes += @('restir2-pan','unified-pan','rig-restir2-pan','rig-unified-pan') }
+            }
+            foreach ($mode in $lanes) {
+                $samples = @($rows | Where-Object mode -eq $mode)
+                $moving = $mode.EndsWith('-pan')
+                $image = @($images | Where-Object mode -eq ($mode -replace '-pan$',''))
+                $count = if ($AdaptiveDi) { 120 } elseif ($moving) { 48 } elseif ($id -in 'level2','leeds-night') { 80 } else { 20 }
+                if ($samples.Count -ne $count -or $image.Count -ne 1) { throw "Missing $id $mode samples" }
+                $stats = [ordered]@{ scene=$id; mode=$mode; lights=$samples[0].emitters; bytes=$samples[0].restir_bytes }
+                if ($UnifiedDi) {
+                    foreach ($field in 'points','spots','unified','local_share') { $stats[$field] = $samples[0].$field }
+                    if ($moving -and (!$image[0].pan_mae_rgb8 -or !$image[0].settled_mae_rgb8)) {
+                        throw "Missing Leeds camera results for $mode"
+                    }
+                }
+                if ($AdaptiveDi) {
+                    $expected = [int]($EnhancedDi -or $mode -match 'adaptive')
+                    $candidate = if ($EnhancedDi) { $mode -match 'enhanced' } else { $expected }
+                    if (($samples.adaptive_di -ne "$expected").Count -or ($candidate -and !$image[0].paired_mae_rgb8)) {
+                        throw "Wrong DI mode or missing paired image for $id $mode"
+                    }
+                    $stats['samples'] = $count
+                    foreach ($field in 'adaptive_di','importance','stability','visibility_budget') { $stats[$field] = $samples[0].$field }
+                }
+                if ($EnhancedDi) {
+                    $muted = $mode -match 'no-specular'
+                    $gain = if ($muted) { '0' } else { '0.7' }
+                    if (($samples.enhanced_di -ne "$([int]$candidate)").Count -or ($samples.emitter_specular -ne $gain).Count) {
+                        throw "Unexpected enhanced mode or emitter specular gain in $id $mode"
+                    }
+                    foreach ($field in 'enhanced_di','emitter_range','emitter_direction','emitter_specular','emitter_roughness','emitter_calibration') {
+                        $stats[$field] = $samples[0].$field
+                    }
+                    foreach ($field in 'road_mae_rgb8','road_gain_rgb8','road_brighter_fraction') {
+                        if ($muted -and !$image[0].$field) { throw "Missing $field in $id $mode" }
+                        $stats[$field] = if (!$moving) { $image[0].$field }
+                    }
+                }
+                # Take the median and p95 of per-frame totals. The original DDGI
+                # implementation includes the composite in gi_ms.
+                foreach ($metric in 'direct_ms','frame_ms','gi_ms','emitters_ms','composite_ms','deferred_ms','surface_ms') {
+                    [double[]]$values = $samples.$metric
+                    [array]::Sort($values)
+                    $middle = [int]($count / 2)
+                    $stats[$metric] = ($values[$middle - 1] + $values[$middle]) / 2
+                    $stats["p95_$metric"] = $values[[int][Math]::Ceiling(.95 * $count) - 1]
+                    if ($AdaptiveDi) {
+                        $stats["p99_$metric"] = $values[[int][Math]::Ceiling(.99 * $count) - 1]
+                        $stats["max_$metric"] = $values[-1]
+                    }
+                }
+                foreach ($field in 'mean_rgb8','mae_rgb8','drift_rgb8','paired_mae_rgb8') {
+                    $stats[$field] = if (!$moving) { $image[0].$field }
+                }
+                if ($UnifiedDi) {
+                    foreach ($field in 'pan_mae_rgb8','settled_mae_rgb8') {
+                        $stats[$field] = if ($moving) { $image[0].$field }
+                    }
+                }
+                [pscustomobject]$stats
+            }
+        }
+    }
+    if ($summary) {
+        $summary | Export-Csv -LiteralPath (Join-Path $outputDirectory "summary-$Scene.csv") -NoTypeInformation -Encoding utf8
+        $summary | Format-Table scene,mode,lights,direct_ms,p95_direct_ms,frame_ms,mae_rgb8
+    }
+    return
+}
 if ($RestirDi) {
     $cases = @{
         'phase11-sponza' = @('main', 'pbr-studio', 'color-room')
@@ -282,21 +401,33 @@ if ($RestirDi) {
             $folder = Join-Path $outputDirectory "$run/$id"
             $rows = Import-Csv -LiteralPath (Join-Path $folder 'frames.csv')
             $images = Import-Csv -LiteralPath (Join-Path $folder 'images.csv')
-            $settings = @($rows | Select-Object candidates,max_history,neighbors,radius,gain,sky_gain,probes,rays -Unique)
+            $settings = @($rows | Select-Object candidates,max_history,neighbors,radius,gain,sky_gain,probes,rays,min_candidates,correction,recovery -Unique)
             if ($settings.Count -ne 1) { throw "GI parameters changed during $id" }
             $key = $settings[0] | ConvertTo-Json -Compress
             if ($null -eq $preset) { $preset = $key }
             if ($key -ne $preset) { throw "GI parameters changed across scenes at $id" }
-            foreach ($mode in 'legacy','restir') {
+            foreach ($mode in 'legacy','restir','restir2-fixed','restir2') {
                 $samples = @($rows | Where-Object mode -eq $mode)
                 if ($samples.Count -ne 80) { throw "Missing $id $mode samples" }
                 $first = $samples[0]
+                $adaptive = [int]($mode -ne 'restir2-fixed')
+                if (@($samples | Where-Object { [int]$_.adaptive -ne $adaptive }).Count) { throw "Wrong sampling budget in $id $mode" }
                 $stats = [ordered]@{ scene=$id; mode=$mode; active=$first.active; lights=$first.emitters; bytes=$first.restir_bytes }
                 foreach ($metric in 'gi_ms','emitters_ms','frame_ms','tlas_ms','reflections_ms') {
                     [double[]]$values = $samples.$metric
                     [array]::Sort($values)
                     $stats[$metric] = ($values[39]+$values[40])/2
                     $stats["p95_$metric"] = $values[75]
+                }
+                $stats['motion_emitters_ms'] = $null
+                $stats['motion_p95_emitters_ms'] = $null
+                if ($id -eq 'leeds-night') {
+                    $motion = @(Import-Csv -LiteralPath (Join-Path $folder "$mode-motion.csv"))
+                    if ($motion.Count -ne 48) { throw "Missing $mode motion samples" }
+                    [double[]]$moving = $motion.emitters_ms
+                    [array]::Sort($moving)
+                    $stats['motion_emitters_ms'] = ($moving[23]+$moving[24])/2
+                    $stats['motion_p95_emitters_ms'] = $moving[45]
                 }
                 foreach ($view in 'lit','gi') {
                     $image = @($images | Where-Object { $_.mode -eq $mode -and $_.view -eq $view })

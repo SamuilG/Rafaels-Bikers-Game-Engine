@@ -91,6 +91,13 @@ vec3 evaluatePbr(vec3 baseColor, float metalness, float roughness, float ao, vec
         vec3 kS = F;
 
         vec3 kD = (vec3(1.0) - kS) * (1.0 - metalness);
+        // Only the main Deferred receiver transfers its diffuse lobe to DI.
+        // Keep GGX at pixel rate, including the original spotlight shadow.
+        bool sampledDiffuse = false;
+#if defined(PBR_DEFERRED_LIGHTING) || defined(PBR_GBUFFER)
+        sampledDiffuse = (uScene.sampledDiffuseMask & (1u << i)) != 0u;
+        if (sampledDiffuse) kD = vec3(0.0);
+#endif
 
         float LdotH = max(dot(L, H), 0.0);
         float fd90 = 0.5 + 2.0 * roughness * LdotH * LdotH;
@@ -102,7 +109,7 @@ vec3 evaluatePbr(vec3 baseColor, float metalness, float roughness, float ao, vec
 #ifdef PBR_SURFACE
         if (uMaterial.fibers.w > 0.5) {
             totalLo += directLayers(N, V, L, H, Li, fresnel, energyCompensation,
-                disneyDiffuse, metalness, alphaBRDF, light.params.z);
+                disneyDiffuse, metalness, alphaBRDF, light.params.z, sampledDiffuse);
             continue;
         }
 #endif
@@ -122,7 +129,7 @@ vec3 evaluatePbr(vec3 baseColor, float metalness, float roughness, float ao, vec
         totalLo += (kD * disneyDiffuse + Lspecular) * Li * NdotL;
 #ifdef PBR_GI_SOURCE
         // A Lambertian source is independent of the main camera's view direction.
-        giSource += (1.0 - F0) * (1.0 - metalness) * (baseColor / PI) * Li * NdotL;
+        if (!sampledDiffuse) giSource += (1.0 - F0) * (1.0 - metalness) * (baseColor / PI) * Li * NdotL;
 #endif
     }
 // =================================================================

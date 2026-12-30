@@ -57,7 +57,7 @@ struct RtgiTrace::Impl {
     std::vector<Slot> slots;
     std::shared_ptr<const Materials> materials;
     VkDeviceSize limit{};
-    bool reset{}, supportsCache{};
+    bool reset{}, supportsCache{}, sharedEmitters{};
     Dispatch dispatch{};
 
     Impl(const lut::VulkanWindow& window, VkDescriptorSetLayout sceneLayout, uint32_t count) : slots(count) {
@@ -123,8 +123,8 @@ struct RtgiTrace::Impl {
             {sampler.handle, inputs.normal, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             {sampler.handle, inputs.mask, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
         const VkDescriptorBufferInfo buffers[]{
-            {rays.meshes, 0, VK_WHOLE_SIZE}, {materials->entries.buffer, 0, VK_WHOLE_SIZE},
-            {materials->texels->buffer, 0, VK_WHOLE_SIZE}};
+            {rays.meshes, 0, VK_WHOLE_SIZE}, {inputs.emitters ? inputs.emitters.materials : materials->entries.buffer, 0, VK_WHOLE_SIZE},
+            {inputs.emitters ? inputs.emitters.texels : materials->texels->buffer, 0, VK_WHOLE_SIZE}};
         std::array<VkWriteDescriptorSet, types.size()> writes{};
         for (uint32_t i = 0; i < writes.size(); ++i) {
             auto& w = writes[i];
@@ -177,7 +177,7 @@ bool RtgiTrace::Prepare(const lut::VulkanWindow& window, const lut::Allocator& a
         // Shadow and occlusion-only hits never index a skinned material.
         const bool surfaces = settings.UsesSkins() && settings.skinnedBounce;
         const auto& rays = surfaces ? poses : rigid;
-        const bool emitters = settings.Guided() && settings.sampleEmitters;
+        const bool emitters = !inputs.emitters && settings.Guided() && settings.sampleEmitters;
         // Do not recompile a broken pipeline or upload the same oversized
         // material table every fallback frame. Toggling RTGI also retries.
         if (!mFailure.empty() && !rays.layoutChanged && !rays.materialsChanged &&
@@ -198,14 +198,19 @@ bool RtgiTrace::Prepare(const lut::VulkanWindow& window, const lut::Allocator& a
         last.cachePreviewEv = settings.cachePreviewEv; // Display-only changes preserve accumulated light.
         if (last.ddgiCache != settings.ddgiCache || last.technique != settings.technique)
             rt.cacheFailure.clear();
-        const bool rebuild = !rt.materials || rays.layoutChanged || rays.materialsChanged ||
+        // The direct pass owns all eligible sources, including the extra
+        // guided proposal. Other emission still comes from ordinary hits.
+        const bool rebuild = inputs.emitters ? !rt.sharedEmitters || inputs.emitters.changed :
+            !rt.materials || rays.layoutChanged || rays.materialsChanged ||
             (last.UsesSkins() && last.skinnedBounce) != surfaces ||
             (last.Guided() && last.sampleEmitters) != emitters ||
             (emitters && (rays.rigidCutoutsChanged || MovedDdgiEmitter(rigid.moved, model)));
         rt.reset = rebuild || last != settings || poses.skinnedCount != rt.dispatch.skinnedCount ||
             poses.layoutChanged || rays.rigidCutoutsChanged ||
             bool(rays.cutouts) != bool(rt.dispatch.cutouts);
-        if (rebuild) {
+        rt.sharedEmitters = bool(inputs.emitters);
+        if (inputs.emitters) rt.materials.reset();
+        else if (rebuild) {
             auto buildTable = [&](bool indexLights) {
                 auto table = std::make_shared<Materials>();
                 auto data = BuildDdgiMaterials(rays.batches, geometry, model, textures, indexLights,
@@ -228,16 +233,17 @@ bool RtgiTrace::Prepare(const lut::VulkanWindow& window, const lut::Allocator& a
             }
         }
         rt.Bind(window.device, frame, inputs, rays);
+        const uint32_t guidedCount = rt.materials ? rt.materials->emitterCount : 0u;
         rt.dispatch = {settings.Guided() ? rt.guided.handle : rt.pipeline.handle, rt.layout.handle, frame.set,
-            rays.cutouts, settings, uint32_t(rigid.batches.size()), poses.skinnedCount, rt.materials->emitterCount,
+            rays.cutouts, settings, uint32_t(rigid.batches.size()), poses.skinnedCount, guidedCount,
             poses.changedPoses};
         status.width = settings.halfResolution ? (extent.width + 1) / 2 : extent.width;
         status.height = settings.halfResolution ? (extent.height + 1) / 2 : extent.height;
         const uint64_t cells = uint64_t(status.width) * status.height;
         status.rayBudget = cells * std::clamp(settings.samples, 1, RtgiSettings::kMaxSamples);
         status.skinnedCount = poses.skinnedCount;
-        status.emitterCount = rt.materials->emitterCount;
-        status.emitterFallback = rt.materials->emitterFallback;
+        status.emitterCount = guidedCount;
+        status.emitterFallback = rt.materials && rt.materials->emitterFallback;
         if (status.emitterCount && settings.debug != RtgiDebug::Sun && settings.debug != RtgiDebug::LocalLights) {
             const uint64_t rate = std::clamp(settings.emitterRate, 1, 4);
             status.emitterRayBudget = (cells / 4) * rate + std::min(cells % 4, rate);
@@ -288,8 +294,8 @@ bool RtgiTrace::PrepareCache(const lut::VulkanWindow& window, VkDescriptorSetLay
         auto& frame = rt.slots.at(slot);
         if (!frame.cacheSet)
             frame.cacheSet = lut::alloc_desc_set(window, rt.pool.handle, rt.probeLayout.handle);
-        inputs.hitMaterials = frame.retained->entries.buffer;
-        inputs.hitTexels = frame.retained->texels->buffer;
+        inputs.hitMaterials = inputs.emitters ? inputs.emitters.materials : frame.retained->entries.buffer;
+        inputs.hitTexels = inputs.emitters ? inputs.emitters.texels : frame.retained->texels->buffer;
         return true;
     } catch (const std::exception& ex) {
         rt.cacheFailure = status.message = ex.what();

@@ -506,7 +506,7 @@ void CheckNearField(UserState& state, glm::mat4& camera, const std::string& id,
 }
 
 void CheckStaticEmitters(RenderSystem& renderer, SceneManager& scene, UserState& state, glm::mat4& camera,
-                         auto& capture) {
+                         auto& tick, auto& capture) {
     const auto saved = state.render.ddgi;
     const auto eye = camera;
     auto& gi = state.render.ddgi;
@@ -556,23 +556,27 @@ void CheckStaticEmitters(RenderSystem& renderer, SceneManager& scene, UserState&
     const auto off = capture("emitters-off");
     Require(status.emitterCount + 2 == count && MeanDelta(moved, off) < 0.25,
         "A moved or disabled light left illumination at its previous location");
-    auto green = [&](const Image& image, bool right) {
-        // Measure symmetric floor patches inside the projected shadow, clear
-        // of the blocker itself. The two light footprints overlap at x=0.
-        const auto receiver = center + glm::vec3(right ? 3.25f : -3.25f, 0, 1.25f);
+    auto greenPatch = [&](const Image& image, float xCenter, float zCenter, float halfSide) {
+        const auto receiver = center + glm::vec3(xCenter, 0, zCenter);
         const auto view = glm::inverse(camera) * glm::vec4(receiver, 1);
         const float fov = glm::radians(renderer.RenderCameraState().cameraFov);
         const float scale = (image.height * .5f) / (-view.z * std::tan(fov * .5f));
         const int cx = int(image.width * .5f + view.x * scale), cy = int(image.height * .5f - view.y * scale);
-        const int radius = int(.4f * scale);
+        const int radius = int(halfSide * scale);
         Require(radius > 0 && cx >= radius && cy >= radius && cx + radius < int(image.width) &&
             cy + radius < int(image.height), "Emitter receiver outside the viewport");
         double sum = 0;
         for (int y = cy-radius; y < cy+radius; ++y) for (int x = cx-radius; x < cx+radius; ++x) {
             const auto channel = 3 * (x + y * image.width) + 1;
-            sum += int(image.pixels[channel]) - int(off.pixels[channel]);
+            sum += int(image.pixels[channel]);
         }
         return sum / (4.0 * radius * radius);
+    };
+    auto green = [&](const Image& image, bool right) {
+        // Measure symmetric floor patches inside the projected shadow, clear
+        // of the blocker itself. The two light footprints overlap at x=0.
+        const auto patch = [&](const Image& im) { return greenPatch(im, right ? 3.25f : -3.25f, 1.25f, .4f); };
+        return patch(image) - patch(off);
     };
     const double left = green(both, false), right = green(both, true);
     std::cout << "DDGI two emitters green gain " << left << " / " << right
@@ -590,25 +594,325 @@ void CheckStaticEmitters(RenderSystem& renderer, SceneManager& scene, UserState&
     // Change a blocker without changing the selected emitters, then move
     // both sources to exercise invalidation of packed light addresses.
     gi.restirDi = true;
-    const auto resampled = capture("restir-both", 4);
-    Require(status.restirActive && status.restirHistoryValid && status.emitterCount == count &&
-        green(resampled,false) > .85*left && green(resampled,true) > .85*right &&
-        green(resampled,false) < 1.15*left && green(resampled,true) < 1.15*right,
-        "DI resampling lost a lamp or counted its emission twice");
-    auto shade = add(2, at(-2.f, 1.6f));
-    const auto shadowed = capture("restir-blocked", 4);
-    Require(green(shadowed,false) < .25*left && green(shadowed,true) > .85*right,
-        "DI reuse ignored the current shadow ray");
-    shade.destruct();
-    scene.set_local_transform(lamps, at(80, 2));
-    const auto diMoved = capture("restir-moved", 1);
-    Require(MeanDelta(diMoved, off) < .25, "Old DI samples survived a light-index rebuild");
-    scene.set_local_transform(lamps, at(0, 2));
+    for (const bool v2 : {false,true}) {
+        gi.restirV2 = v2;
+        const std::string prefix = v2 ? "restir2-" : "restir-";
+        const auto resampled = capture(prefix+"both", 4);
+        Require(status.restirActive && status.restirHistoryValid && status.emitterCount == count &&
+            green(resampled,false) > .85*left && green(resampled,true) > .85*right &&
+            green(resampled,false) < 1.15*left && green(resampled,true) < 1.15*right,
+            "DI resampling lost a lamp or counted its emission twice");
+        auto shade = add(2, at(-2.f, 1.6f));
+        const auto shadowed = capture(prefix+"blocked", 4);
+        Require(green(shadowed,false) < .25*left && green(shadowed,true) > .85*right,
+            "DI reuse ignored the current shadow ray");
+        shade.destruct();
+        scene.set_local_transform(lamps, at(80, 2));
+        const auto diMoved = capture(prefix+"moved", 1);
+        Require(MeanDelta(diMoved, off) < .25, "Old DI samples survived a light-index rebuild");
+        scene.set_local_transform(lamps, at(0, 2));
+        std::cout << "PASS " << prefix << "two lamps, blocker and moved lights" << std::endl;
+    }
+    gi.restirV2 = false;
     gi.restirDi = false;
     const auto diLegacy = capture("restir-returned");
     Require(!status.restirActive && !status.restirBytes && MeanDelta(diLegacy, both) < .1,
         "Returning to the ordinary light estimator retained DI state");
     std::cout << "PASS ReSTIR two lamps, blocker, moved lights and legacy restore" << std::endl;
+    // Match the old linear gain on the same pair of emitters. No sky or
+    // secondary feedback is present on this receiver. Its patch response
+    // should agree with the integrated path and survive a zero bounce gain.
+    {
+        auto& render = state.render;
+        const auto old = render;
+        // The test floor sits in full sun above the roof. Isolate the
+        // lamps in the normal HDR path before the exposure curve clips it.
+        auto sun = scene.find_entity("MainSun");
+        Require(IsEntityAlive(sun) && sun.has<LightComponent>(), "Missing sun in lamp test");
+        const auto sunlight = sun.get<LightComponent>();
+        auto darkSun = sunlight;
+        darkSun.color = {0.f, 0.f, 0.f};
+        sun.set<LightComponent>(darkSun);
+        render.iblEnabled = render.bloomEnabled = render.ssrEnabled = false;
+        render.volumetricLighting.enabled = render.eyeAdaptation.enabled = false;
+        render.bloomExposure = 2.f;
+        gi.indirectOnly = false;
+        const auto reference = capture("integrated-lighting");
+        gi.intensity = 0.f;
+        const auto unlit = capture("integrated-base");
+        render.independentEmitters = true;
+        render.emitterIntensity = old.ddgi.intensity;
+        const auto direct = capture("independent-zero-bounce");
+        gi.intensity = old.ddgi.intensity;
+        const auto combined = capture("independent-combined");
+        Require(state.capabilities.emitters.emitterCount == count && HasPass(graph, "Static emitters") &&
+            !HasPass(graph, "DDGI emitters"), "Two-lamp test did not switch to independent sampling");
+        render.emitterIntensity = 0.f;
+        const auto muted = capture("independent-muted");
+        for (bool side : {false, true}) {
+            const auto base = green(unlit, side);
+            const auto target = green(reference, side) - base;
+            const auto tolerance = std::max(3., .15 * std::abs(target));
+            std::cout << "Independent lamp target=" << target << " combined=" << green(combined,side)-base
+                << " direct=" << green(direct,side)-base << " muted=" << green(muted,side)-base << std::endl;
+            Require(target > 1. && std::abs(green(combined,side)-base-target) < tolerance &&
+                std::abs(green(direct,side)-base-target) < tolerance && std::abs(green(muted,side)-base) < tolerance,
+                "Duplicate or missing lamp contribution after decoupling DI and DDGI gains");
+        }
+        std::cout << "PASS independent lamp energy and separate gains" << std::endl;
+
+        // Isolate the local diffuse term. Both patches are inside one cone
+        // or point footprint each, away from the lamp geometry. Use the
+        // ordinary Deferred light loop as a reference at the same exposure.
+        gi.intensity = 0.f;
+        gi.restirDi = gi.restirV2 = true;
+        render.adaptiveUnifiedDi = false;
+        render.enhancedEmitterDi = false;
+        render.emitterIntensity = old.ddgi.intensity;
+        render.localLightShare = .5f;
+        const auto glow = lamps.get<MaterialComponent>().instance;
+        lamps.get_mut<MaterialComponent>().instance = dark;
+        lamps.modified<MaterialComponent>();
+        auto localAt = [&](float x, float y) { return glm::translate(at(x, y), glm::vec3(0, 0, 1.25f)); };
+        auto local = [&](bool spot) {
+            auto e = scene.create_light_entity(spot ? "DI spot" : "DI point",
+                spot ? LightType::Spot : LightType::Point, {0, 1, 0}, .65f,
+                localAt(spot ? 3.25f : -3.25f, 3.f), 6.f, {0, -1, 0}, 20.f, 30.f);
+            e.get_mut<LightComponent>().specularMultiplier = 0.f;
+            e.modified<LightComponent>();
+            return e;
+        };
+        const auto& di = state.capabilities.emitters;
+        auto sample = [&](const std::string& name, bool unified) {
+            render.unifiedDi = unified;
+            const auto image = capture("unified-" + name);
+            Require(di.unifiedActive == unified && (!unified || (di.restirActive && !di.restirFallback)),
+                "Wrong direct-lighting path after switching unified DI");
+            return image;
+        };
+        auto signal = [&](const Image& im, bool side) { return green(im, side) - green(unlit, side); };
+        auto checkEnergy = [&](const Image& im, double expected, bool side) {
+            const double actual = signal(im, side);
+            std::cout << "Unified " << (side ? "right" : "left") << " target=" << expected
+                << " measured=" << actual << std::endl;
+            Require(expected > 8 && expected < 185 && std::abs(actual-expected) < .16 * expected,
+                "Unified DI lost a light or duplicated the Deferred diffuse term");
+        };
+        auto point = local(false);
+        const double pointTarget = signal(sample("point-reference", false), false);
+        checkEnergy(sample("point", true), pointTarget, false);
+        Require(!di.emitterCount && di.pointCount == 1 && !di.spotCount,
+            "Point-only DI required a static emitter or included the sun");
+        // At this height the blocker shadows the patch but misses its camera rays.
+        auto shade = add(2, localAt(-3.25f, 2.65f));
+        Require(signal(sample("point-blocked", true), false) < .2 * pointTarget,
+            "A blocked point light survived DI visibility or the old diffuse loop");
+        shade.destruct();
+        point.destruct();
+        auto spot = local(true);
+        const double spotTarget = signal(sample("spot-reference", false), true);
+        checkEnergy(sample("spot", true), spotTarget, true);
+        Require(!di.emitterCount && !di.pointCount && di.spotCount == 1,
+            "Spot-only DI reused stale point lights or required a static emitter");
+        spot.get_mut<LightComponent>().direction = {0, 1, 0};
+        spot.modified<LightComponent>();
+        Require(signal(sample("spot-away", true), true) < .1 * spotTarget,
+            "An edited spotlight kept illuminating receivers outside its cone");
+        spot.get_mut<LightComponent>().direction = {0, -1, 0};
+        spot.modified<LightComponent>();
+        point = local(false);
+        lamps.get_mut<MaterialComponent>().instance = glow;
+        lamps.modified<MaterialComponent>();
+        const auto separate = sample("separate", false);
+        const auto mixed = sample("mixed", true);
+        Require(di.emitterCount == count && di.pointCount == 1 && di.spotCount == 1,
+            "Unified DI did not include all three source types");
+
+        // capture() waits for probe sweeps. Step single frames here so an
+        // invalid first history read or a one-frame ghost cannot go unnoticed.
+        const auto reservoirBytes = di.restirBytes;
+        Require(di.restirHistoryValid && reservoirBytes, "Unified DI did not build history");
+        render.diImportance = .85f;
+        render.diStability = .8f;
+        render.diVisibilityBudget = 2;
+        auto switchSampler = [&](bool adaptive) {
+            render.adaptiveUnifiedDi = adaptive;
+            tick();
+            Require(di.unifiedActive && !di.restirHistoryValid && !di.restirFallback,
+                "Switching unified DI estimators reused incompatible history");
+            tick();
+            Require(di.restirHistoryValid && di.restirBytes == reservoirBytes,
+                "Unified DI did not resume history on the same reservoir budget");
+        };
+        switchSampler(true);
+        const auto adaptive = capture("unified-adaptive", 1);
+        tick();
+        const auto steady = RayQueryTestAccess::ReadViewport(renderer);
+        for (bool side : {false, true}) {
+            const auto target = signal(separate, side);
+            checkEnergy(adaptive, target, side);
+            const auto swing = std::abs(signal(adaptive, side) - signal(steady, side)) / target;
+            std::cout << "Adaptive DI steady receiver change=" << swing * 100 << "%" << std::endl;
+            Require(swing < .05, "Stationary mixed-light receiver flickered between frames");
+        }
+
+        // Keep both IDs alive. Each old footprint should immediately return
+        // to the measured static light level while history elsewhere survives.
+        auto editLocals = [&](bool away) {
+            scene.set_local_transform(point, localAt(away ? -12.f : -3.25f, 3.f));
+            spot.get_mut<LightComponent>().direction = {0, away ? 1.f : -1.f, 0};
+            spot.modified<LightComponent>();
+            tick();
+            Require(di.unifiedActive && di.restirHistoryValid, "Local light edit cleared global DI history");
+            const auto first = RayQueryTestAccess::ReadViewport(renderer);
+            for (bool side : {false, true}) checkEnergy(first, signal(away ? direct : separate, side), side);
+        };
+        editLocals(true);
+        editLocals(false);
+        // At neutral settings 12.4 should match the same mixed illumination,
+        // without doubling either the analytic or the static contribution.
+        render.emitterRange = 1.f;
+        render.emitterDirection = render.emitterSpecular = render.emitterCalibration = 0.f;
+        render.emitterRoughness = .18f;
+        for (bool enhanced : {true, false}) {
+            render.enhancedEmitterDi = enhanced;
+            tick();
+            Require(di.unifiedActive && di.restirActive && !di.restirFallback && !di.restirHistoryValid &&
+                di.emitterCount == count && di.pointCount == 1 && di.spotCount == 1,
+                "Enhanced DI inherited incompatible history or lost a light on entry/exit");
+            const auto first = RayQueryTestAccess::ReadViewport(renderer);
+            for (bool side : {false, true}) checkEnergy(first, signal(adaptive, side), side);
+            tick();
+            Require(di.restirHistoryValid && di.restirBytes && di.restirBytes <= (64ull << 20) &&
+                (enhanced || di.restirBytes == reservoirBytes), "Enhanced DI history budget or restoration failed");
+        }
+        switchSampler(false);
+        render.emitterIntensity = 0.f;
+        const auto locals = sample("static-muted", true);
+        render.emitterIntensity = old.ddgi.intensity;
+        const auto previous = sample("restored", false);
+        for (bool side : {false, true}) {
+            const auto target = signal(separate, side);
+            const auto localTarget = side ? spotTarget : pointTarget;
+            Require(target > localTarget + 8, "Mixed-light test did not illuminate the patch with both source types");
+            checkEnergy(mixed, target, side);
+            checkEnergy(locals, localTarget, side);
+            checkEnergy(previous, target, side);
+        }
+
+        // Overlap an 8x weaker point with the spot. The opposite receiver
+        // only sees static emitters. Compare to the ordinary Deferred loop
+        // before reducing the proposal and visibility budgets to one.
+        scene.set_local_transform(point, localAt(3.25f, 3.f));
+        point.get_mut<LightComponent>().intensity *= .125f;
+        point.modified<LightComponent>();
+        const auto skewed = capture("unified-skewed-reference", 1);
+        render.unifiedDi = render.adaptiveUnifiedDi = true;
+        for (bool minimum : {false, true}) {
+            if (minimum) {
+                gi.restirCandidates = 1;
+                render.diVisibilityBudget = 1;
+            }
+            const auto result = capture(minimum ? "unified-minimum" : "unified-skewed", 1);
+            Require(di.unifiedActive && di.restirHistoryValid && !di.restirFallback &&
+                di.pointCount == 1 && di.spotCount == 1 && di.emitterCount == count,
+                "Adaptive unified DI lost a source or fell back under budget");
+            for (bool side : {false, true}) checkEnergy(result, signal(skewed, side), side);
+        }
+        std::cout << "PASS adaptive DI history, light edits, mixed energy and single candidate, bytes="
+            << reservoirBytes << std::endl;
+        point.destruct();
+        spot.destruct();
+
+        // Only the two static heads remain. Sun, IBL, SSR, bloom, auto exposure
+        // and secondary bounce are off. Keep the normal HDR output throughout.
+        gi.restirCandidates = 32;
+        render.diVisibilityBudget = 2;
+        auto staticOnly = [&](const char* name) {
+            const auto image = capture(std::string("enhanced-") + name, 1);
+            Require(di.active && di.restirActive && !di.restirFallback && di.emitterCount == count &&
+                !di.pointCount && !di.spotCount, "Static-only enhanced DI lost its table or fell back");
+            return image;
+        };
+        render.enhancedEmitterDi = true;
+        const auto isotropic = staticOnly("isotropic");
+        render.emitterCalibration = 1.f;
+        const auto calibrated = staticOnly("calibrated");
+        render.emitterCalibration = 0.f;
+        render.emitterDirection = 1.f;
+        // The imported quads face +Y. Rotate them about X so both centers
+        // stay fixed while the same areas now face the floor.
+        const auto backFacing = staticOnly("back");
+        scene.set_local_transform(lamps, glm::rotate(at(0, 2), glm::radians(180.f), glm::vec3(1, 0, 0)));
+        const auto frontFacing = staticOnly("front");
+        for (bool side : {false, true}) {
+            const double full = signal(isotropic, side), reduced = signal(calibrated, side);
+            const double backLight = signal(backFacing, side), frontLight = signal(frontFacing, side);
+            std::cout << "Enhanced DI original=" << full << " calibrated=" << reduced
+                << " back=" << backLight << " front=" << frontLight << std::endl;
+            checkEnergy(isotropic, signal(direct, side), side);
+            // This is an encoded, tone-mapped result. A 50% area reduction
+            // must dim the patch but does not halve its RGB8 value.
+            Require(reduced > .20 * full && reduced < .95 * full, "Emitter area calibration did not dim the floor");
+            Require(frontLight > .30 * full && backLight < .1 * frontLight, "Emitter direction ignored winding");
+        }
+
+        // At y=71 the 6.82 m legacy radius stops above the y=64 cell
+        // boundary. The 2x range must also update the spatial light index.
+        scene.set_local_transform(lamps, at(0, 11));
+        render.emitterDirection = 0.f;
+        render.emitterIntensity = 4.f;
+        const auto shortRange = staticOnly("range-1");
+        render.emitterRange = 2.f;
+        const auto longRange = staticOnly("range-2");
+        for (bool side : {false, true}) {
+            const double nearValue = signal(shortRange, side), farValue = signal(longRange, side);
+            std::cout << "Enhanced DI high fixture 1x=" << nearValue << " 2x=" << farValue << std::endl;
+            Require(farValue > 1. && nearValue < .1 * farValue, "Extended emitter range missed a neighboring cell");
+        }
+
+        scene.set_local_transform(lamps, at(0, 2));
+        render.emitterRange = 1.f;
+        render.emitterIntensity = .5f;
+        const auto floorMaterial = floor.get<MaterialComponent>().instance;
+        auto metal = MakeMaterialInstance(page->model.materials[0]);
+        metal.baseColorFactor = {.2f, .2f, .2f, 1.f};
+        metal.metallicFactor = 1.f;
+        metal.roughnessFactor = .1f;
+        floor.get_mut<MaterialComponent>().instance = metal;
+        floor.modified<MaterialComponent>();
+        const auto matte = staticOnly("specular-off");
+        render.emitterSpecular = 1.f;
+        const auto glossy = staticOnly("specular-on");
+        auto shutter = add(2, at(2.3f, 1.5f));
+        const auto shadow = staticOnly("specular-shadow");
+        shutter.destruct();
+        render.emitterRoughness = .6f;
+        const auto broad = staticOnly("roughness-floor");
+        for (bool side : {false, true}) {
+            // Intersect the eye-to-mirrored-source ray with the floor.
+            // The source itself projects elsewhere, well outside this patch.
+            const auto highlight = [&](const Image& image) {
+                return greenPatch(image, side ? 1.6f : -1.6f, .2f, .12f);
+            };
+            const double base = highlight(matte), peak = highlight(glossy) - base;
+            const double masked = highlight(shadow) - base, wide = highlight(broad) - base;
+            std::cout << "Enhanced GGX base=" << base << " gain=" << peak << " blocked=" << masked
+                << " rough=" << wide << std::endl;
+            Require(peak > 5. && wide < .95 * peak, "Missing static GGX highlight or ignored roughness floor");
+            Require(side ? masked < .2 * peak : masked > .8 * peak, "Static GGX visibility failed on a metal receiver");
+        }
+        floor.get_mut<MaterialComponent>().instance = floorMaterial;
+        floor.modified<MaterialComponent>();
+        render.enhancedEmitterDi = false;
+        render.emitterIntensity = old.ddgi.intensity;
+        const auto restoredDi = staticOnly("return-123");
+        for (bool side : {false, true}) checkEnergy(restoredDi, signal(direct, side), side);
+        std::cout << "PASS enhanced DI history, area, direction, range, metal GGX, visibility and 12.3 restore" << std::endl;
+        sun.set<LightComponent>(sunlight);
+        render = old;
+        std::cout << "PASS unified point, spot, mixed DI, shadows and separate path restoration" << std::endl;
+    }
     const float focal = both.height * .5f / std::tan(glm::radians(renderer.RenderCameraState().cameraFov) * .5f);
     const auto greenSignal = [](const Image& image, int rx, int ry) {
         const int cx = int(image.width) / 2, cy = int(image.height) / 2;
@@ -742,7 +1046,7 @@ void CheckLargeScene(RenderSystem& renderer, SceneManager& scene, UserState& sta
     Require(stats.scrolled && stats.scrolled < count, "Automatic near grid did not scroll with the camera");
     camera = eye;
     for (auto building : buildings) building.destruct();
-    CheckStaticEmitters(renderer, scene, state, camera, capture);
+    CheckStaticEmitters(renderer, scene, state, camera, tick, capture);
     gi.adaptLargeScenes = false;
     tick();
     Require(!stats.largeScene && !stats.emitterCount && !HasPass(renderer.GetFrameGraph(), "DDGI emitters") &&
@@ -1476,6 +1780,30 @@ void CheckDdgi(RenderSystem& renderer, SceneManager& scene, UserState& state, gl
         const auto skyFallback = capture("sky-fallback");
         Require(!status.active && !status.bytes && MeanDelta(fallback, skyFallback) < 1,
             "An unavailable probe sky mode modified the fallback viewport");
+        if (id == "main") {
+            const auto saved = state.render;
+            auto light = scene.create_light_entity("DI fallback", LightType::Point,
+                {0, 1, 0}, 4.f, camera, 24.f);
+            const auto reference = capture("local-raster");
+            state.render.independentEmitters = state.render.unifiedDi = true;
+            settings.restirDi = settings.restirV2 = true;
+            const auto requested = capture("local-unavailable");
+            const auto& di = state.capabilities.emitters;
+            Require(!di.unifiedActive && !di.restirActive && !di.bytes &&
+                MeanDelta(reference, skyFallback) > .2 && MeanDelta(reference, requested) < 1,
+                "Unavailable unified DI removed or changed raster point lighting");
+            state.render.adaptiveUnifiedDi = true;
+            const auto adaptive = capture("local-adaptive-unavailable", 1);
+            Require(!di.unifiedActive && !di.restirActive && !di.bytes && MeanDelta(reference, adaptive) < 1,
+                "Unavailable adaptive DI removed or changed raster point lighting");
+            state.render.enhancedEmitterDi = true;
+            const auto enhanced = capture("local-enhanced-unavailable", 1);
+            Require(!di.unifiedActive && !di.restirActive && !di.bytes && MeanDelta(reference, enhanced) < 1,
+                "Unavailable enhanced DI removed or changed raster point lighting");
+            light.destruct();
+            state.render = saved;
+            std::cout << "PASS unified DI raster fallback" << std::endl;
+        }
     }
     settings = original;
     const auto off = capture("off");
@@ -1502,17 +1830,34 @@ void CheckEmitterMaterials() {
     geometry[0].generation = 1;
     geometry[0].texcoords = 4;
     DdgiTexture textures[]{DdgiTexture(16*16, 0xff336699u), DdgiTexture(16*16, 0xff446688u)};
-    auto build = [&](bool large = true) { return BuildDdgiMaterials(batches, geometry, model, textures, large); };
+    auto build = [&](bool sampleEmitters = true) { return BuildDdgiMaterials(batches, geometry, model, textures, sampleEmitters); };
     auto ordinary = [](const DdgiMaterialData& table) {
         return !table.emitterCount && table.texels[0] == 0 && table.materials[0].emission.g == .4f;
     };
-    Require(ordinary(build(false)), "Small-grid emission must stay on the probe-hit path");
+    Require(ordinary(build(false)), "Disabled explicit sampling must preserve probe-hit emission");
     const auto sampled = build();
     const auto first = sampled.materials[0].firstTexel;
+    std::unordered_set<std::uint64_t> owned;
+    lamp.entityId = 17;
+    const auto shared = BuildDdgiMaterials(batches, geometry, model, textures, true, nullptr, false, false, &owned);
+    const auto emission = shared.materials[0].emission;
+    Require(owned.size() == 1 && owned.contains(17) && emission.g == .4f && emission.w < 0 &&
+        -1.f - emission.w == sampled.materials[0].emission.w && shared.texels == sampled.texels,
+        "Independent emitter tagging lost cached hit emission, F0 or index");
     Require(sampled.emitterCount == 1 && sampled.materials[0].emission.g == 0 &&
         first && sampled.texels.at(2 * first) == 0xff336699u && sampled.texels[0] &&
         sampled.texels.size() == 2 * (first + 256) &&
         MovedDdgiEmitter(batches, model), "Dim emitter was missed, counted twice or corrupted the texture table");
+    // Toggle without changing any source, including the texture. The previous
+    // index must not suppress hit emission or leave the maps at old offsets.
+    const auto disabled = BuildDdgiMaterials(batches, geometry, model, textures, false, sampled.cache.get());
+    Require(ordinary(disabled) && !disabled.reuseTexels && !disabled.reuseEmitters &&
+        disabled.texels.at(2 * disabled.materials[0].firstTexel) == 0xff336699u,
+        "Disabling explicit sampling left stale emission or texture offsets");
+    const auto restored = BuildDdgiMaterials(batches, geometry, model, textures, true, disabled.cache.get());
+    Require(restored.emitterCount == 1 && restored.materials[0].emission.g == 0 &&
+        restored.materials[0].firstTexel == first && restored.texels == sampled.texels,
+        "Re-enabling explicit sampling failed to restore the emitter table");
     // Mirror the shader's absolute uvec2/word addressing for the cell containing the lamp.
     const auto hash = (std::uint32_t(-15) * 73856093u) ^ (87u * 83492791u);
     const auto bucket = 2 * (sampled.texels[0] + (hash & sampled.texels[1]));
@@ -1530,6 +1875,11 @@ void CheckEmitterMaterials() {
     const auto refresh = [&] {
         return BuildDdgiMaterials(reordered, geometry, model, textures, true, sampled.cache.get());
     };
+    prop.entityId = 22;
+    const auto reorderedTable = BuildDdgiMaterials(reordered, geometry, model, textures, true, shared.cache.get(), false, false, &owned);
+    Require(reorderedTable.reuseEmitters && owned.size() == 1 && owned.contains(17) &&
+        reorderedTable.materials[0].emission.w >= 0 && reorderedTable.materials[0].emission.g == .75f &&
+        reorderedTable.materials[1].emission.w < 0, "Incorrect ownership of a dynamic copy of the same material");
     const auto attached = refresh();
     Require(attached.reuseEmitters && attached.reuseTexels && attached.texels.empty() &&
         attached.emitterCount == 1 && attached.materials[0].emission.g == .75f &&

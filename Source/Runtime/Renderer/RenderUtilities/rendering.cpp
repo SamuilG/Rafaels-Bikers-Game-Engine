@@ -298,6 +298,7 @@ void record_commands(
 	const engine::RigidInstancing* aInstancing,
 	engine::RayQueryScene* aRayQuery,
 	engine::DdgiRenderer* aDdgi,
+	engine::StaticEmitterRenderer* aEmitters,
 	engine::UiRecording* aUi,
 	engine::RayReflections* aReflections,
 	const ScanDroneFrame* aDrone
@@ -820,7 +821,8 @@ void record_commands(
         ? motion->QueueMotion(aAntiAliasing->slot, *aAntiAliasing->geometry,
             aInstancing && aInstancing->gpuStatic ? aInstancing->gpuStatic->Calls() : 0u)
         : engine::TemporalAntiAliasing::MotionRecording{};
-    const bool giDebugOnly = (aGi && aGi->settings.DebugOnly()) || (aDdgi && aDdgi->IndirectOnly());
+    const bool directPreview = aEmitters && aEmitters->Only();
+    const bool giDebugOnly = directPreview || (aGi && aGi->settings.DebugOnly()) || (aDdgi && aDdgi->IndirectOnly());
     auto drawTransparency = [&](const glsl::SceneUniform& camera, uint32_t view,
         const std::vector<RenderBatch>& rigid, const ImageAndView& depth, VkImageLayout before, VkExtent2D extent = {}) {
         if (!aComposition) return;
@@ -1350,7 +1352,10 @@ void record_commands(
 	// Both paths can batch the same rigid runs and keep per-object exceptions.
 	const auto drawRigidOpaque = [&](const std::vector<RenderBatch>& batches,
 		VkPipeline directPipe, VkPipeline instancePipe, bool portal) {
-		const auto bindOpaqueMaterial = [&](uint32_t material, const RenderBatch* single) {
+		// The lighting worker has joined. Only the independent emitter index knows
+		// which individual meshes actually passed the size and material checks.
+		const bool tagEmitters = !portal && deferred && aGi && !aGi->trace && aEmitters;
+		const auto bindOpaqueMaterial = [&](uint32_t material, const RenderBatch* single, bool indexed = false) {
 			ObjectPC pc{};
 			if (single) {
 				pc.transform = single->transform;
@@ -1370,35 +1375,36 @@ void record_commands(
 				pc.roughnessFactor = 0.8f;
 				pc.alphaCutoff = 0.5f;
 			}
+			if (indexed) pc.boneBaseIndex |= 0x10000000u; // Matches pbr_fragment.glsl.
 			pc.emissiveFactor.a = single ? single->ditherFade : 1.0f;
 			vkCmdPushConstants(aCmdBuff, aGraphicsLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
 			vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 1, 1,
 				&aMaterialDescriptors[material], 0, nullptr);
 		};
 		bool directBound = false;
-		const auto drawSingle = [&](const RenderBatch& batch) {
+		const auto drawSingle = [&](const RenderBatch& batch, bool indexed) {
 			if (!directBound) vkCmdBindPipeline(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, directPipe);
 			directBound = true;
-			bindOpaqueMaterial(batch.materialIndex, &batch);
+			bindOpaqueMaterial(batch.materialIndex, &batch, indexed);
 			bindDirectMesh(batch.meshIndex);
 			vkCmdDrawIndexed(aCmdBuff, static_cast<uint32_t>(aMeshInfos[batch.meshIndex].indices.size()), 1, 0, 0, 0);
 		};
 		// Keep draws with per-object fragment constants in their original place.
 		// The material table has already assigned distinct slots to overrides.
-		const auto drawOpaqueRun = [&](const auto& draws) {
+		const auto drawOpaqueRun = [&](const auto& draws, bool indexed = false) {
 			if (instancePipe && aInstancing->stream.Fits(draws.size())) {
 				aInstancing->stream.Draw<false>(aCmdBuff, instancePipe, geometry, draws,
 					[](const auto& draw) -> const glm::mat4& { return draw.transform; },
-					[&](uint32_t material) { bindOpaqueMaterial(material, nullptr); });
+					[&](uint32_t material) { bindOpaqueMaterial(material, nullptr, indexed); });
 				directBound = false;
 			} else {
-				for (const auto& draw : draws) drawSingle(draw);
+				for (const auto& draw : draws) drawSingle(draw, indexed);
 			}
 		};
 		// Blended objects render in a separate sorted pass. They must not split
 		// otherwise compatible opaque groups. Keep the all-opaque path zero-copy.
 		size_t firstOpaque = 0;
-		std::vector<const RenderBatch*> mixed;
+		std::vector<const RenderBatch*> mixed, sampled;
 		const auto appendOpaque = [&](size_t end) {
 			for (; firstOpaque < end; ++firstOpaque) mixed.push_back(&batches[firstOpaque]);
 		};
@@ -1410,6 +1416,10 @@ void record_commands(
 			} else if (end > firstOpaque) {
 				drawOpaqueRun(std::span<const RenderBatch>(batches).subspan(firstOpaque, end - firstOpaque));
 			}
+			if (!sampled.empty()) {
+				drawOpaqueRun(sampled | std::views::transform([](const RenderBatch* draw) -> const RenderBatch& { return *draw; }), true);
+				sampled.clear();
+			}
 		};
 		for (size_t i = 0; i < batches.size(); ++i) {
 			const auto& batch = batches[i];
@@ -1418,9 +1428,17 @@ void record_commands(
 				(aComposition && engine::IsBlendMaterial(batch.materialIndex, aMaterials))) {
 				appendOpaque(i);
 				firstOpaque = i + 1;
-			} else if (batch.ditherFade != 1.0f || batch.clipPlane != glm::vec4(0.0f) || batch.mainViewOnly || batch.isPortalClone) {
+				continue;
+			}
+			const bool indexed = tagEmitters && batch.isStatic && !batch.isPortalClone && aEmitters->Indexed(batch.entityId);
+			if (batch.ditherFade != 1.0f || batch.clipPlane != glm::vec4(0.0f) || batch.mainViewOnly || batch.isPortalClone) {
 				flushOpaque(i);
-				drawSingle(batch);
+				drawSingle(batch, indexed);
+				firstOpaque = i + 1;
+			} else if (indexed) {
+				// Keep indexed and ordinary instances sharing one material in distinct runs.
+				appendOpaque(i);
+				sampled.push_back(&batch);
 				firstOpaque = i + 1;
 			}
 		}
@@ -2265,7 +2283,8 @@ void record_commands(
 	if ((graphSsrDraw || traceCascades) && aSsrDepthHierarchy) aSsrDepthHierarchy->Record(aCmdBuff, graph);
 	// Trace from the fully lit, non-reflective image. The depth pyramid
 	// remains available to Radiance Cascades before the screen trace.
-	const bool lightingSource = deferred && aComposition && (aGi || aDdgi) && !reflectionDebug && !giDebugOnly;
+	const bool lightingSource = deferred && aComposition && (aGi || aDdgi || aSceneUniform.sampledDiffuseMask) &&
+        !reflectionDebug && !giDebugOnly;
 	const bool afterGi = lightingSource && graphSsrDraw;
 	// Reuse an existing TAA, DLSS or screen-GI velocity pass. Reflections
 	// alone never schedule another geometry draw just to produce velocity.
@@ -2505,11 +2524,12 @@ void record_commands(
             motion->RecordMotion(aCmdBuff, aAntiAliasing->slot, *aAntiAliasing->geometry,
                 aDepthAttach.image, aFrameGraph, "", &motionRecording);
         }
-        if ((aDdgi || aGi || aDlssTemporal) && depthLayout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) {
+        if ((aDdgi || aGi || aEmitters || aDlssTemporal) && depthLayout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) {
             depthRead(aDepthAttach, depthLayout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
             depthLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
         }
-        aComposition->ComposeLighting(aCmdBuff, aEditorBackdrop, aFrameGraph, aGi, aDdgi);
+        aComposition->ComposeLighting(aCmdBuff, aEditorBackdrop, aFrameGraph, aGi, aDdgi,
+            !reflectionDebug ? aEmitters : nullptr, aSceneUniform.projCam);
         if (lightingSource && aSsrEnabled) {
             aComposition->PublishLighting(aCmdBuff);
             if (afterGi) {
@@ -2520,7 +2540,7 @@ void record_commands(
             aComposition->AddReflections(aCmdBuff, aEditorBackdrop, aFrameGraph);
         }
         aComposition->FinishHdrEffects(aCmdBuff, aFrameGraph);
-        if (aVolumetric && !aRestrictedView)
+        if (aVolumetric && !aRestrictedView && !directPreview)
             aVolumetric->renderer.Record(aCmdBuff, aSceneDescriptors, aSceneUniform, aVolumetric->settings,
                 aComposition->HdrScratch(), aShadowMap.image, depthLayout, aEditorBackdrop, aFrameGraph, aVolumetric->lights);
         drawTransparency(aSceneUniform, 0, aBatches, aDepthAttach, depthLayout);

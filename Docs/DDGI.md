@@ -76,11 +76,223 @@ sky background is black. For a matched lit reference keep DDGI enabled
 and set both **DDGI strength** and
 **Sky Contribution** to zero. This preserves the legacy diffuse IBL baseline.
 
+### Independent direct lighting (Phase 12.0 and 12.1)
+
+Open **Render Settings → GI & Sky → Direct emitter lighting** in the default
+deferred view on a device with Ray Query. **Independent emitters** works
+even when **Enable GI** is unchecked. It defaults to off to preserve existing
+scenes. The old DDGI policy is retained and takes effect again when independent
+lighting is switched off. The two paths share the sampling method and tuning.
+
+* Choose **Legacy**, **ReSTIR DI (v1)** or **ReSTIR DI 2**. The reservoir
+  controls below apply to either integration. Start with DI 2 for dense scenes.
+* **Emitter intensity** scales the visible contribution from 0 to 4 (default
+  1). Zero keeps indexed first hits excluded, skips the receiver dispatch
+  and releases the active history. To return ownership to GI, turn off
+  **Independent emitters**.
+* **Emitter lighting only** isolates the direct contribution for inspection.
+  It is transient. A black result is normal when no eligible source reaches
+  the current view. The count describes the entire loaded scene.
+* A scene stores nondefault `independentEmitters` and `emitterIntensity`
+  alongside the existing render settings. Neither the runtime light index
+  nor reservoir history is written to disk.
+
+The independent path shares the view's acceleration structure, binds a single
+runtime emitter table and evaluates one receiver grid per frame. It uses a
+4-pixel step at 720p, independent of probe quality. No probe volume is needed
+when GI is off. The direct resolve adds linear diffuse light before tone
+mapping. Volumetric, specular and dynamic analytic lights keep their existing
+paths. The first frame can include index construction and acceleration
+structure work when other features have not already requested it.
+
+| GI selection | How light from an indexed source is counted |
+| --- | --- |
+| Off | The independent pass connects the visible surface to the light. |
+| DDGI | The integrated receiver pass is skipped. Probe hits exclude indexed emission and the secondary estimator supplies reflected light when feedback is enabled. |
+| RTGI Classic or Guided | The first hit omits tagged emission but retains reflected light. Guided tracing skips its extra source proposal for the shared index. |
+| RTGI with probe cache | The cache retains actual hit emission one segment deeper. Its probe update and the primary receiver use distinct paths. |
+| SSGI slices, rays or cascades | The camera keeps visible glow. The screen trace source excludes indexed emission and receives the reflected direct contribution using the same receiver samples. |
+
+Unindexed sources retain ordinary hit emission. The geometry shader identifies
+indexed instances separately from other copies of the same material. Screen
+space still loses bounce sources outside the viewport. Light groups use the
+disk approximation described below. ReSTIR falls back to the explicit Legacy
+estimator if its optional history exceeds the 64 MiB receiver budget. The
+original settings stay available when ray queries are unavailable.
+
+### Unified ReSTIR DI (Phase 12.2)
+
+In the default Deferred view with Ray Query, enable **Independent emitters**
+and select **Unified ReSTIR DI** under **Emitter sampling method**. This
+fourth choice works with GI off, SSGI, DDGI and RTGI. Existing scenes keep
+their saved ownership and sampling method. Turning off independent lighting
+restores the DDGI policy. Its three original sampler choices remain available.
+
+* The shared DI 2 reservoir samples the **front diffuse** response of visible
+  point lights, spotlights and indexed static emitter disks. Local lights
+  come from the same 16-slot scene packet as Deferred, including the slots
+  reserved for directional lights. Directions, cone cosines, squared range
+  falloff, color and intensity follow the scene lights. The resolve uses the
+  full-resolution diffuse response with Fresnel at normal incidence. View-
+  dependent Disney diffuse and the sampled response can differ at grazing angles.
+* The main camera relinquishes a local diffuse term only after the sampler
+  is ready. The G-buffer layer shader and the SSGI radiance source respect
+  the same mask. DDGI and RTGI can still light subsequent hits. The original
+  GGX specular, layered backlighting, sun, transparent surfaces, portal
+  cameras and volumetrics keep their existing lighting. In the unified
+  path SSR sees the resolved lighting even with GI off.
+* Local visibility uses the current TLAS when the light casts shadows.
+  A point light can therefore be blocked where the old raster path lit
+  through a wall. A local light's specular highlight still uses its original
+  raster visibility. The receiver grid can miss thin detail. Reconstruction
+  predicts reciprocal depth along sloped surfaces to reduce gaps on roads.
+* **Local light share** targets 10% to 90% of fresh candidates for point
+  lights and spots, default 50%. Only overlapping local lights participate.
+  Each nonempty family receives at least one draw where possible, and the
+  other family reclaims spare capacity. A single draw uses a random family
+  choice. Weights use the actual selection probability in each case.
+  The same candidate, neighbor, visibility and memory limits apply as in
+  DI 2. No per-light reservoir or additional probe volume is allocated.
+* **Emitter intensity** scales just the static proposal before resampling.
+  Zero still evaluates active local lights. **Unified lighting only** shows
+  the diffuse resolve. Counts cover the loaded scene, so a light can be
+  active without reaching the current view. With no eligible local lights
+  DI 2 samples only the static table. With no eligible sources the dispatch
+  is skipped. Without Ray Query or on reservoir allocation failure Deferred
+  retains local lighting.
+* Changes to the active slots, distribution or static gain restart the
+  mixed history. Moving a light rejects history in its old and new range.
+  The scene stores nondefault `unifiedDi` and `localLightShare`. The
+  diagnostic isolation switch is transient. The headless comparison is
+  described in [Rendering tests](../Tests/Rendering/README.md).
+
+### Adaptive unified DI (Phase 12.3)
+
+Under **GI & Sky → Direct emitter lighting** enable **Independent emitters**.
+Choose **Adaptive unified DI (12.3)** in **Emitter sampling method**.
+Choose **Unified ReSTIR DI** for the 12.2 comparison. The new mode is opt-in and shares the same
+direct-light ownership, material response, receiver grid, fallback paths and
+seven-plane storage. It also operates on a static-only table. With no light
+sources the pass stays idle.
+
+* **DI importance** (0–1, default 0.85) mixes a uniform local distribution
+  with incident luminance after range, cone and surface-cosine attenuation.
+  When the local quota is smaller than the eligible set, stratified draws
+  walk the cumulative distribution once. Each proposal accounts for both
+  the family probability and the conditional probability of the light.
+  With enough draws, visit each eligible local once, brightest first.
+  Static disks keep their stratified draws from the spatial index.
+* **Visibility budget** (1–4, default 2) bounds the number of fresh visibility
+  tests per receiver. One additional ray can check a reused winner. When
+  both families have draws and at least two fresh tests are used, each
+  gets its own test. With one test their proposals compete for a common
+  winner. A single candidate still has support for both.
+  If enumeration was exhaustive and each group had at most one positive
+  contribution, output the current sum directly. No spatial resampling or
+  temporal lag is needed in that case.
+* **DI stability** (0–1, default 0.8) controls the additional weight given to
+  independent current observations during energy correction. It also
+  stabilizes the four-neighbor footprint and the short stationary filter.
+  Motion recovery discounts old color on partially covered moving surfaces.
+  Changes to a spotlight reject history in the old and new cones. Changing
+  mode or tuning invalidates the DI history.
+* **Adaptive candidates** reduces proposal work on well-covered surfaces
+  and refreshes the full count every eight frames per tile. Stable receivers
+  whose light set exceeds the candidate cap can halve the fresh visibility
+  budget on alternating tiles, or every frame when there are no local draws.
+  Small sets keep their full split to avoid oscillating between exact and
+  stochastic results.
+  With history and strong correction (energy correction times stability
+  at least 0.7), each 8×8 tile resolves a reused winner once every four
+  frames. On the other frames it uses the independent, spatially filtered
+  estimate. Current visibility and temporal reservoirs still update each
+  frame. Disable **Adaptive candidates** to compare fixed budgets.
+* The shader specialization reuses the independent pass's spare uniform
+  slots. No extra light table, history image or dispatch is required. The
+  ray bound limits visibility work per receiver, not total GPU time.
+  Dense buckets, alpha-tested geometry and driver scheduling still affect
+  timing. Very low budgets can show noise near small occluded lights.
+
+Use the [rendering tests](../Tests/Rendering/README.md) with
+`-AdaptiveDi -Scene all` for the same-preset comparison and Leeds night pan.
+
+### Enhanced emitters (Phase 12.4)
+
+In Deferred Default view with Ray Query, open **GI & Sky → Direct emitter
+lighting**, enable **Independent emitters** and select **Enhanced emitters
+(12.4)**. Select **Adaptive unified DI (12.3)** to compare. The new method
+is opt-in. All five controls affect indexed static emitters. Point and spot
+diffuse still use the unified sampler, and their specular lighting stays in
+Deferred. The method works with GI disabled.
+
+| Control | Default | What it changes |
+| --- | ---: | --- |
+| Emitter range | 1.35 | Multiplies the area and radiance dependent attenuation radius by 0.5–2. The former 16 m limit becomes at most 32 m. |
+| Emitter direction | 0.65 | Blends the isotropic profile toward a front-facing cosine lobe. Set to zero for meshes with unreliable face orientation. |
+| Emitter specular | 0.70 | Scales static GGX highlights from 0–2. Zero disables the highlight path independently of diffuse light. |
+| Emitter roughness | 0.18 | Sets the minimum perceptual roughness for those highlights, from 0.06–0.60. Higher values broaden the lobe. |
+| Area calibration | 0.50 | Interpolates the effective disk area from twice the geometry at zero to the actual geometry at one. The default uses 1.5 times the area. |
+
+The CPU sums world-space triangle area vectors per group. Mirrored transforms
+preserve the authored front. Opposing faces lower the directional confidence,
+so a closed lamp can illuminate all sides. The cosine lobe has unit spherical
+mean. Flux and projected area share the same calibration. This corrects a
+geometric approximation and does not convert authored RGB values to lumens.
+The grid indexes conservative radius tiers of 1, 1.5 and 2. Moving across a
+tier can rebuild the index. A fine adjustment within one tier only updates
+the shader parameters and lighting history. Borrowed DDGI secondary lighting
+uses the same disk profile when multi-bounce is active.
+
+A visible static winner supplies diffuse and GGX from the same current
+shadow test. No additional visibility ray is required. The finite angular
+size of the disk broadens the GGX distribution. The shader uses correlated
+Smith visibility and filters separate normal and grazing Fresnel coefficients
+before applying the full-resolution metallic and dielectric material response.
+The history checks receiver geometry, view direction and roughness. A turn or
+a glossy material change shortens the filter. The SSGI bounce source excludes
+the camera-dependent term. For clearcoat and other layered
+receivers the pass decodes the same effective roughness and packed reflection
+response as SSR. This approximates the combined lobes without a second
+Fresnel factor. Scattering profiles keep their existing specular path.
+
+Two alternating 16-byte planes at the DI grid resolution add 1.76 MiB at
+1280×720. The seven reservoir planes are unchanged. If nine history planes
+would exceed 64 MiB or the receiver buffer would exceed the device limit,
+the renderer omits the additional highlights. Static highlights are sampled
+from the same approximate disk groups as diffuse. Small highlights can
+still show variance, and the approximation does not model detailed fixture
+optics. Screen and ray reflections retain their own hit logic.
+
+See the [rendering tests](../Tests/Rendering/README.md) for the five-scene
+comparison and the separate wet-road control with emitter specular at zero.
+
+### Integrated DDGI static emitter sampling
+
+In **GI & Sky → Global Illumination**, select **DDGI**. Under **DDGI Settings**,
+**Explicit static emitter sampling** controls which sources get a separate
+visibility query. This control is available in every scene under both GI
+calibration modes. The scene stores the selection. The renderer builds the
+emitter index at runtime without a bake or disk cache.
+
+| Setting | Behavior |
+| --- | --- |
+| **Auto** (default) | Preserves existing scenes. Legacy uses explicit sampling on adapted large grids. Both ReSTIR DI versions request it on any grid. |
+| **On** | Enables explicit sampling of eligible sources even on small or manually placed grids with Legacy. |
+| **Off** | Uses ordinary probe hits for emission. Keeps the selected method and tuning for later. |
+
+**Emitter sampling method** selects **Legacy** (default), **ReSTIR DI (v1)**
+or **ReSTIR DI 2**. Changing the active sampling path invalidates the affected
+lighting histories. **Probe Status** distinguishes disabled sampling from an
+empty emitter index. Without eligible emitters, the renderer skips the emitter
+pass and reservoir allocation. The integrated policy applies to standalone DDGI only.
+The RTGI world cache, dynamic light components and specular reflections
+have separate sampling paths.
+
 ### Streetlights and small emitters
 
 At a spacing of several meters a small signal lens can fall between every
-probe ray. A single lucky hit can instead light most of a cell. On adapted
-large grids, the renderer samples compact static sources explicitly at the
+probe ray. A single lucky hit can instead light most of a cell. With explicit sampling
+enabled, the renderer samples compact static sources at the
 visible surface and at secondary hits. This keeps the light attached to its
 source when the near grid scrolls. **DDGI strength** scales the local result.
 **Multi-bounce** and **Feedback** control its subsequent reflections.
@@ -99,19 +311,13 @@ term to avoid counting the same source twice.
 Moving objects, emission textures, meshes with triangle edges over 2 units,
 and meshes that require more than 512 groups per instance keep ordinary
 probe-hit sampling. Very small features in these materials can still be
-missed. With **Legacy** selected, manual volumes, smaller scenes and scenes
-with large-scene adaptation disabled keep probe sampling for all sources.
+missed. Check **Sampled static emitters** to see the number of indexed groups.
 
 ### ReSTIR DI for static emitters
 
-Choose **GI & Sky → Global Illumination → DDGI** and find **DDGI Settings**.
-**Static emitter sampling** defaults to **Legacy**, including for older scenes.
-**ReSTIR DI** opts into the compact emitter index even on small or manual
-volumes. Both calibration modes support the switch. Check the emitter count
-and active status in **Probe Status**. No eligible emitters means no receiver
-dispatch or reservoir allocation. This setting only affects standalone DDGI.
-The RTGI world cache, dynamic light components and specular reflections
-have separate sampling paths.
+Select **Auto** or **On** and choose a ReSTIR version under **Emitter sampling
+method**. Files saved with ReSTIR enabled before DI 2 continue to use v1.
+**Probe Status** shows whether ReSTIR is active or has fallen back to Legacy.
 
 | Control | Initial value | Range | Effect |
 | --- | ---: | ---: | --- |
@@ -120,7 +326,7 @@ have separate sampling paths.
 | ReSTIR neighbors | 4 | 0–4 | Spatial proposals per receiver. Zero disables spatial reuse. |
 | ReSTIR radius | 2 | 1–8 | Search radius in receiver lattice steps. Larger values increase the risk of light crossing edges. |
 
-The two compute dispatches follow the [ReSTIR reservoir resampling approach](https://research.nvidia.com/publication/2020-07_spatiotemporal-reservoir-resampling-real-time-ray-tracing-dynamic-direct).
+The two compute dispatches in v1 follow the [ReSTIR reservoir resampling approach](https://research.nvidia.com/publication/2020-07_spatiotemporal-reservoir-resampling-real-time-ray-tracing-dynamic-direct).
 The first makes stratified proposals weighted by estimated luminance,
 rejects a fully blocked winner, and combines it with a reprojected sample.
 World position, plane distance and normal gate reuse. Color can interpolate
@@ -142,7 +348,89 @@ allocations survive until their in-flight frames finish. Failure to allocate
 or load the optional pipeline uses the legacy sampler. Without ray queries
 the existing GI fallback policy applies.
 
-#### Five-level comparison
+#### ReSTIR DI 2
+
+The new path keeps the same receiver grid, lamp table and radiance limit.
+It stores an extra current-frame measurement before history or neighbor
+reuse. Each stratum contributes its visible estimate in proportion to its
+sample count. Only compatible neighbors contribute to the local reference.
+The final estimate blends this reference with the resampled lamp before
+applying the HDR clamp. The estimator remains biased, especially at
+occlusion boundaries. The correction control is independent of GI gain.
+
+| Additional control | Initial value | Range | Effect |
+| --- | ---: | ---: | --- |
+| Adaptive candidates | On | Off / On | Reduce proposal work as compatible history accumulates. Off uses the maximum available up to the candidate cap. |
+| Min candidates | 8 | 1–32 | Lower bound before limiting by bucket size and the shared candidate cap. |
+| Energy correction | 1 | 0–1 | Weight of the current reference and correction for missing support at the old receiver. |
+| Motion recovery | 1 | 0–1 | Adjust color history and proposal reuse when the footprint moves or coverage drops. |
+
+Reprojection tests previous coverage and pixel displacement separately.
+It tolerates subpixel jitter and detects a pan by an entire grid step.
+Low confidence can split the same proposal budget into up to four groups.
+The upper bound is two visibility queries per stable receiver or five per
+recovering receiver. When the final choice already passed visibility at
+the same point this frame, that test can be reused.
+
+V2 keeps a short filtered signal in the history for stationary receivers.
+The light address used for lookup remains full width. A compact visibility
+tag helps detect a changed blocker. After motion, eight settled updates
+are needed before reducing the candidate budget. Each group revisits the
+full budget every eight frames. A low budget reduces proposals but does
+not guarantee a shorter GPU time on every view. Disabling history also
+disables the stable budget reduction. The transient reference adds one
+16-byte plane, bringing V2
+to 112 bytes per receiver (6.15 MiB at 320 × 180). Switching versions or
+changing active sampling controls starts fresh histories. No V2 resources
+are needed by Legacy or v1.
+
+#### DI 2 validation on five levels
+
+The Release test on an RTX 2060 SUPER used one preset at 1280 × 720 in
+all five levels. Both gains were 1 with Unified Balanced, multi-bounce,
+256 probes × 64 rays, no eye adaptation and each level's own exposure.
+The preset was 32 proposals, 24 frames, 4 neighbors, radius 2, minimum 8
+and both correction controls at 1. The fixed V2 arm disabled adaptation.
+Bikers ran 140 gameplay frames before fixing the camera. Each mode had
+two 40-frame timing windows in reversed order, following 72 warm-up frames
+per window. These are median GPU times for **DDGI emitters** alone in ms.
+
+| Camera | Legacy | v1 | DI 2 fixed | DI 2 adaptive |
+| --- | ---: | ---: | ---: | ---: |
+| Sponza Main | skipped | skipped | skipped | skipped |
+| Sponza PBR Studio | skipped | 0.071 | 0.078 | 0.074 |
+| Sponza Color Room | skipped | skipped | skipped | skipped |
+| Bikers Level 1 | 0.014 | 0.027 | 0.030 | 0.030 |
+| Leeds ride | 0.812 | 0.547 | 0.441 | 0.432 |
+| Leeds midnight | 1.640 | 0.377 | 0.316 | 0.315 |
+| Leeds midnight pan | 1.552 | 0.368 | 0.487 | 0.477 |
+
+PBR Studio indexed 68 emitter groups in the three ReSTIR modes. Level 1
+had five groups and Leeds had 39,744. Main and Color Room had none.
+During a separate 48-frame pan without readback, adaptive DI 2 cost
+0.109 ms more than v1 at the median and reached 0.539 ms at P95.
+At rest, total DDGI dropped from 2.207 to 2.141 ms and full-frame GPU
+time from 8.796 to 8.731 ms. The fixed and adaptive budgets were close
+in cost, so prefer fixed sampling for the cleanest stationary night view.
+
+| Leeds midnight image metric | v1 | DI 2 fixed | DI 2 adaptive |
+| --- | ---: | ---: | ---: |
+| GI signed mean luma difference from Legacy | −0.162 | −0.071 | −0.075 |
+| GI mean absolute luma difference from Legacy | 0.182 | 0.166 | 0.181 |
+| GI mean absolute RGB change across 11 frame pairs | 0.00802 | 0.00325 | 0.00438 |
+| GI peak 16 × 16 tile change on return pan | 24.54 | 18.06 | 18.02 |
+| GI mean absolute luma error 16 frames after stopping | 0.270 | 0.232 | 0.236 |
+
+These comparisons use 8-bit display values and Rec.709 luma coefficients.
+They measure differences from Legacy after tone mapping. They do not
+establish physically unbiased irradiance. The right storefront facade
+(x 1120–1279, y 216–343) had less signed darkening in the lit image,
+from −0.94 to −0.29, but its local mean absolute error rose from 0.95
+to 1.02 with adaptive sampling. Fixed DI 2 reached 0.92. Some screen-edge
+variation remains. Across 12 matched return poses, the number of tiles
+with differences over 10 fell from 98 to 46 with both DI 2 presets.
+
+#### First version five-level comparison
 
 The first Release comparison used an RTX 2060 SUPER at 1280 × 720.
 All scenes used Unified Balanced, 256 probes × 64 rays, both gains at 1,

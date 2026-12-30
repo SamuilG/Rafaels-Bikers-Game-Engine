@@ -8,6 +8,16 @@
 
 namespace engine {
 class FrameGraph;
+struct RenderSettings;
+
+// Borrowed for one submitted frame. The emitter pass owns the immutable
+// material/index buffers until this flight slot's fence is signalled.
+struct EmitterTable {
+    VkBuffer materials{}, texels{};
+    bool changed{};
+    glm::vec4 emitterModel{}; // Range squared, directionality, area scale, gain. Zero range means legacy.
+    explicit operator bool() const { return materials != VK_NULL_HANDLE; }
+};
 
 // A fixed world-space grid and an optional finer scrolling grid share one atlas and ray budget.
 class DdgiRenderer {
@@ -21,6 +31,7 @@ public:
         // RTGI retains both buffers in its matching flight slot until the
         // fence signals. Cache mode never owns or composites a second table.
         VkBuffer hitMaterials{}, hitTexels{};
+        EmitterTable emitters{};
         bool CacheOnly() const { return hitMaterials != VK_NULL_HANDLE; }
     };
     DdgiRenderer();
@@ -43,4 +54,28 @@ private:
     struct Impl;
     std::unique_ptr<Impl> mImpl;
 };
+// Direct light on visible receivers. No probe placement, atlas or GI
+// selection is required. Shares sampling kernels with the integrated path.
+class StaticEmitterRenderer {
+public:
+    StaticEmitterRenderer();
+    ~StaticEmitterRenderer();
+    void Invalidate();
+    void Shutdown();
+    bool Prepare(const labut2::VulkanWindow&, const labut2::Allocator&, std::size_t slot, std::size_t frames,
+        const RayQueryScene*, const RenderSettings&, std::uint32_t localShadowMask, bool includeMaps,
+        std::uint32_t reset, const glsl::SceneUniform&, VkExtent2D, const DdgiRenderer::Inputs&,
+        std::span<const RayQueryGeometry>, const EngineModel&, std::span<const DdgiTexture>, DdgiStatus&);
+    bool Indexed(std::uint64_t entityId) const;
+    EmitterTable Table() const;
+    bool Only() const;
+    bool Enabled() const;
+    std::uint32_t SampledDiffuseMask() const;
+    void Record(VkCommandBuffer, const glm::mat4& viewProjection, const ImageAndView& output, bool backdrop, FrameGraph*,
+        bool source = false);
+private:
+    struct Impl;
+    std::unique_ptr<Impl> mImpl;
+};
+
 } // namespace engine

@@ -834,6 +834,213 @@ static void GiLightingDocuments() {
     std::puts("PASS GI lighting defaults, saved backend controls, transient diagnostics and bounds");
 }
 
+static void IndependentEmitterDocuments() {
+    auto settings = DeserializeRenderSettings({{"giEnabled", false}, {"ddgi", {{"emitterPolicy", 2},
+        {"restirDi", true}, {"restirV2", true}, {"restirHistory", 9}}}});
+    Require(!settings.giEnabled && !settings.independentEmitters && settings.emitterIntensity == 1.f &&
+        !settings.unifiedDi && settings.localLightShare == 0.5f &&
+        !settings.adaptiveUnifiedDi && settings.diImportance == 0.85f && settings.diStability == 0.8f &&
+        settings.diVisibilityBudget == 2 && !settings.enhancedEmitterDi && settings.emitterRange == 1.35f &&
+        settings.emitterDirection == 0.65f && settings.emitterSpecular == 0.7f &&
+        settings.emitterRoughness == 0.18f && settings.emitterCalibration == 0.5f &&
+        !settings.emitterOnly && settings.ddgi.emitterPolicy == DdgiEmitterPolicy::Off, "Old scene changed emitter defaults");
+    for (bool enabled : {false, true}) {
+        for (float intensity : {0.f, 1.f, 2.25f, 4.f}) {
+            settings.independentEmitters = enabled;
+            settings.emitterIntensity = intensity;
+            settings.emitterOnly = true;
+            auto saved = SerializeRenderSettings(settings);
+            Require(saved.contains("independentEmitters") == enabled && saved.contains("emitterIntensity") == (intensity != 1.f) &&
+                !saved.contains("emitterOnly"), "Emitter settings were not sparse");
+            saved["emitterOnly"] = true;
+            settings.emitterOnly = false;
+            Require(ReadSceneRenderSettings({{kSceneRenderSettings, saved}}) == settings, "Lost emitter settings with GI off");
+        }
+    }
+    for (bool unified : {false, true}) {
+        settings.unifiedDi = unified;
+        for (float share : {0.1f, 0.5f, 0.65f, 0.9f}) {
+            settings.localLightShare = share;
+            const auto saved = SerializeRenderSettings(settings);
+            Require(saved.contains("unifiedDi") == unified && saved.contains("localLightShare") == (share != 0.5f) &&
+                !saved.contains("adaptiveUnifiedDi") && !saved.contains("diImportance") &&
+                !saved.contains("diStability") && !saved.contains("diVisibilityBudget") &&
+                DeserializeRenderSettings(saved) == settings, "Unified DI sparse round trip failed");
+        }
+    }
+    for (bool adaptive : {true, false}) {
+        settings.adaptiveUnifiedDi = adaptive;
+        settings.diImportance = 0.35f;
+        settings.diStability = 0.7f;
+        settings.diVisibilityBudget = 3;
+        const auto saved = SerializeRenderSettings(settings);
+        Require(saved.contains("adaptiveUnifiedDi") == adaptive && DeserializeRenderSettings(saved) == settings,
+            "Adaptive unified DI lost tuning on round trip");
+        for (const auto* key : {"enhancedEmitterDi", "emitterRange", "emitterDirection", "emitterSpecular",
+             "emitterRoughness", "emitterCalibration"})
+            Require(!saved.contains(key), "Default enhanced emitter settings were not sparse");
+    }
+    auto enhanced = settings;
+    enhanced.adaptiveUnifiedDi = true;
+    enhanced.emitterRange = 1.7f;
+    enhanced.emitterDirection = 0.25f;
+    enhanced.emitterSpecular = 0.f;
+    enhanced.emitterRoughness = 0.32f;
+    enhanced.emitterCalibration = 0.8f;
+    for (bool enabled : {true, false}) {
+        enhanced.enhancedEmitterDi = enabled;
+        const auto saved = SerializeRenderSettings(enhanced);
+        Require(saved.contains("enhancedEmitterDi") == enabled && DeserializeRenderSettings(saved) == enhanced,
+            "Enhanced emitter tuning lost on round trip");
+    }
+    auto checkBounds = [&](const char* key, float RenderSettings::*field, float low, float high) {
+        for (float input : {-1.f, 3.f}) {
+            const float expected = input < 0.f ? low : high;
+            enhanced.*field = input;
+            Require(DeserializeRenderSettings({{key, input}}).*field == expected &&
+                SerializeRenderSettings(enhanced).at(key).get<float>() == expected, key);
+        }
+    };
+    checkBounds("emitterRange", &RenderSettings::emitterRange, 0.5f, 2.f);
+    checkBounds("emitterDirection", &RenderSettings::emitterDirection, 0.f, 1.f);
+    checkBounds("emitterSpecular", &RenderSettings::emitterSpecular, 0.f, 2.f);
+    checkBounds("emitterRoughness", &RenderSettings::emitterRoughness, 0.06f, 0.6f);
+    checkBounds("emitterCalibration", &RenderSettings::emitterCalibration, 0.f, 1.f);
+    for (bool upper : {false, true}) {
+        settings.diImportance = upper ? 2.f : -1.f;
+        settings.diStability = upper ? -1.f : 2.f;
+        settings.diVisibilityBudget = upper ? 5 : 0;
+        const auto loaded = DeserializeRenderSettings({{"diImportance", settings.diImportance},
+            {"diStability", settings.diStability}, {"diVisibilityBudget", settings.diVisibilityBudget}});
+        const auto saved = SerializeRenderSettings(settings);
+        Require(loaded.diImportance == (upper ? 1.f : 0.f) && loaded.diStability == (upper ? 0.f : 1.f) &&
+            loaded.diVisibilityBudget == (upper ? 4 : 1) && saved.at("diImportance") == loaded.diImportance &&
+            saved.at("diStability") == loaded.diStability && saved.at("diVisibilityBudget") == loaded.diVisibilityBudget,
+            "Adaptive unified DI bounds not enforced");
+    }
+    for (float share : {-1.f, 2.f}) {
+        settings.localLightShare = share;
+        const float expected = share < 0.f ? 0.1f : 0.9f;
+        Require(DeserializeRenderSettings({{"localLightShare", share}}).localLightShare == expected &&
+            SerializeRenderSettings(settings).at("localLightShare").get<float>() == expected, "Local light share not clamped");
+    }
+    for (const auto& invalid : {Json{{"independentEmitters", 1}}, Json{{"independentEmitters", "true"}},
+         Json{{"unifiedDi", 1}}, Json{{"localLightShare", false}},
+         Json{{"adaptiveUnifiedDi", 1}}, Json{{"diImportance", false}}, Json{{"diStability", "high"}},
+         Json{{"diVisibilityBudget", 2.5}},
+         Json{{"enhancedEmitterDi", 1}}, Json{{"emitterRange", false}}, Json{{"emitterDirection", "high"}},
+         Json{{"emitterSpecular", true}}, Json{{"emitterRoughness", "low"}}, Json{{"emitterCalibration", false}},
+         Json{{"emitterIntensity", false}}, Json{{"emitterIntensity", -0.01}}, Json{{"emitterIntensity", 4.01}}}) {
+        auto scene = Document();
+        scene[kSceneRenderSettings] = invalid;
+        Reject([&] { ValidateSceneDocument(scene); }, "scene accepted invalid independent emitters");
+        Reject([&] { ValidateSceneSnapshot(scene); }, "snapshot accepted invalid independent emitters");
+    }
+    std::puts("PASS independent emitter compatibility, sparse settings, transient view and bounds");
+}
+
+static void EmitterPolicyDocuments() {
+    using Policy = DdgiEmitterPolicy;
+    for (bool restir : {false, true}) {
+        auto settings = DeserializeRenderSettings({{"ddgi", {{"enabled", true}, {"restirDi", restir}}}});
+        auto& d = settings.ddgi;
+        Require(d.emitterPolicy == Policy::Auto && !SerializeRenderSettings(settings).at("ddgi").contains("emitterPolicy"),
+            "Old DDGI scene acquired an emitter override");
+        d.restirV2 = true;
+        d.restirHistory = 9;
+        settings.giLighting.mode = GiLightingMode::Unified;
+        for (unsigned index : {0u, 1u, 2u}) {
+            d.emitterPolicy = index == 0 ? Policy::Auto : index == 1 ? Policy::On : Policy::Off;
+            auto saved = SerializeRenderSettings(settings);
+            const auto& grid = saved.at("ddgi");
+            Require(index ? grid.at("emitterPolicy") == index : !grid.contains("emitterPolicy"), "Wrong emitter policy encoding");
+            Require(DeserializeRenderSettings(saved) == settings, "Emitter policy lost inactive ReSTIR settings");
+            saved["ddgi"]["emitterPolicy"] = index;
+            Require(DeserializeRenderSettings(saved) == settings, "Explicit emitter policy did not load");
+            const auto resolved = ResolveGiLighting(settings).ddgi;
+            Require(resolved.emitterPolicy == d.emitterPolicy, "Unified DDGI lost emitter policy");
+            for (bool large : {false, true}) {
+                const bool expected = index == 1 || (index == 0 && (large || restir));
+                Require(d.UsesExplicitEmitters(large) == expected && resolved.UsesExplicitEmitters(large) == expected,
+                    "Wrong explicit emitter decision");
+            }
+        }
+        settings.rtgi.enabled = settings.rtgi.ddgiCache = true;
+        Require(ResolveGiLighting(settings).ddgi.emitterPolicy == Policy::Auto &&
+            ResolveRtgiCache(settings).emitterPolicy == Policy::Auto, "RTGI inherited standalone emitter policy");
+    }
+    for (const auto& invalid : {Json(-1), Json(3), Json(4294967296ULL), Json(1.0), Json(1.5), Json(true),
+         Json("1"), Json(nullptr), Json::array(), Json::object()}) {
+        auto scene = Document();
+        scene[kSceneRenderSettings]["ddgi"]["emitterPolicy"] = invalid;
+        Reject([&] { ValidateSceneDocument(scene); }, "scene accepted invalid emitter policy");
+        Reject([&] { ValidateSceneSnapshot(scene); }, "snapshot accepted invalid emitter policy");
+    }
+    std::puts("PASS DDGI emitter policy compatibility, bounds, sampling rules and RTGI isolation");
+}
+
+static void RestirDiDocuments() {
+    auto settings = DeserializeRenderSettings({{"ddgi", {{"enabled", true}, {"restirDi", true},
+        {"restirCandidates", 3}, {"restirHistory", 7}, {"restirNeighbors", 2}, {"restirRadius", 4.f}}}});
+    auto& d = settings.ddgi;
+    Require(d.restirDi && !d.restirV2 && d.restirAdaptive && d.restirMinCandidates == 8 &&
+        d.restirCorrection == 1.f && d.restirRecovery == 1.f, "old ReSTIR DI scene did not retain v1 defaults");
+    const auto legacy = SerializeRenderSettings(RenderSettings{}).at("ddgi");
+    auto expected = SerializeRenderSettings(settings).at("ddgi");
+    for (const auto* key : {"restirV2", "restirAdaptive", "restirMinCandidates", "restirCorrection", "restirRecovery"})
+        Require(!legacy.contains(key) && !expected.contains(key), "Legacy or v1 scene acquired DI 2 settings");
+    d.restirV2 = true;
+    expected["restirV2"] = true;
+    Require(SerializeRenderSettings(settings).at("ddgi") == expected, "DI 2 wrote unused defaults or changed v1 tuning");
+
+    settings.giLighting.mode = GiLightingMode::Unified;
+    for (bool upper : {false, true}) {
+        d.restirAdaptive = upper;
+        d.restirMinCandidates = upper ? 32 : 1; // Preserve the authored minimum even above the runtime cap.
+        d.restirCorrection = upper ? 1.f : 0.f;
+        d.restirRecovery = upper ? 0.f : 1.f;
+        auto scene = Document();
+        scene[kSceneRenderSettings] = SerializeRenderSettings(settings);
+        ValidateSceneDocument(scene);
+        ValidateSceneSnapshot(scene);
+        const auto restored = ReadSceneRenderSettings(scene).value();
+        Require(restored == settings, "DI 2 limits failed to round-trip");
+        const auto resolved = ResolveGiLighting(restored).ddgi;
+        Require(resolved.restirDi && resolved.restirV2 && resolved.restirAdaptive == upper &&
+            resolved.restirCandidates == 3 && resolved.restirMinCandidates == d.restirMinCandidates &&
+            resolved.restirCorrection == d.restirCorrection && resolved.restirRecovery == d.restirRecovery &&
+            resolved.restirHistory == 7 && resolved.restirNeighbors == 2 && resolved.restirRadius == 4.f,
+            "Unified DDGI overwrote DI 2 tuning");
+    }
+    settings.rtgi.enabled = settings.rtgi.ddgiCache = true;
+    const auto inactive = ResolveGiLighting(settings).ddgi;
+    const auto cache = ResolveRtgiCache(settings);
+    Require(!inactive.restirDi && !inactive.restirV2 && cache.enabled && !cache.restirDi && !cache.restirV2 &&
+        DeserializeRenderSettings(SerializeRenderSettings(settings)) == settings, "RTGI inherited or lost standalone DI 2");
+
+    settings.rtgi.enabled = false;
+    d.restirDi = d.restirV2 = d.restirAdaptive = false;
+    d.restirCorrection = .25f;
+    d.restirRecovery = .75f;
+    const auto saved = SerializeRenderSettings(settings);
+    const auto& grid = saved.at("ddgi");
+    Require(!grid.contains("restirDi") && !grid.contains("restirV2") && grid.at("restirAdaptive") == false &&
+        grid.at("restirMinCandidates") == 32 && grid.at("restirCorrection") == .25f && grid.at("restirRecovery") == .75f &&
+        DeserializeRenderSettings(saved) == settings, "Legacy sampling lost inactive DI 2 tuning");
+
+    for (const auto& invalid : {Json{{"restirV2", 1}}, Json{{"restirAdaptive", "false"}},
+         Json{{"restirMinCandidates", 0}}, Json{{"restirMinCandidates", 33}}, Json{{"restirMinCandidates", 8.5}},
+         Json{{"restirCorrection", -.01}}, Json{{"restirCorrection", 1.01}}, Json{{"restirCorrection", false}},
+         Json{{"restirCorrection", std::numeric_limits<double>::quiet_NaN()}}, Json{{"restirRecovery", -.01}},
+         Json{{"restirRecovery", 1.01}}, Json{{"restirRecovery", "1"}}, Json{{"restirRecovery", std::numeric_limits<double>::infinity()}}}) {
+        auto scene = Document();
+        scene[kSceneRenderSettings]["ddgi"] = invalid;
+        Reject([&] { ValidateSceneDocument(scene); }, "scene accepted invalid DI 2 settings");
+        Reject([&] { ValidateSceneSnapshot(scene); }, "snapshot accepted invalid DI 2 settings");
+    }
+    std::puts("PASS ReSTIR DI 2 compatibility, sparse tuning, bounds, Unified DDGI and RTGI isolation");
+}
+
 static void RtgiDocuments() {
     const auto legacy = DeserializeRenderSettings({{"ddgi", {{"enabled", true}, {"intensity", 2.5}}}});
     auto partial = SerializeRenderSettings(legacy);
@@ -1394,6 +1601,9 @@ static void RecentProjectHistory() {
 
 int main() try {
     GiLightingDocuments();
+    EmitterPolicyDocuments();
+    IndependentEmitterDocuments();
+    RestirDiDocuments();
     RtgiDocuments();
     ValidateDocuments(); AnimationDocuments(); SkyboxAssets(); SunEffects(); AtmosphereAssets(); SaveRoundTrip(); ResourcePreflight(); FailurePreservesFiles();
     MultipleScenesRoundTrip(); MultipleSceneFailures();

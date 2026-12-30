@@ -45,6 +45,7 @@ class GpuStaticDraw {
     std::vector<Frame> mFrames;
     std::shared_ptr<GpuStaticScene> mScene;
     std::span<const RenderBatch> mCandidates;
+    std::vector<uint8_t> mCameraResident;
     uint64_t mRevision = 0;
     uint32_t mMaxStorage = 0, mBudgetMiB = 0;
     VmaAllocator mAllocator = VK_NULL_HANDLE;
@@ -220,7 +221,9 @@ public:
     }
     bool Layered() const { return mScene->layered; }
     uint32_t Calls() const { return mPixelError > 0.f ? uint32_t(mScene->runs.size()) : mScene->leafRuns; }
-    std::span<const uint8_t> Resident() const { return mScene->resident; }
+    std::span<const uint8_t> Resident() const {
+        return mCameraResident.empty() ? mScene->resident : mCameraResident;
+    }
     bool HasScene() const { return bool(mScene); }
     uint32_t StreamBudget() const { return mBudgetMiB; }
     bool LodEnabled() const { return mPixelError > 0.f; }
@@ -241,7 +244,8 @@ public:
         size_t slot, size_t slots, VkExtent2D extent, VkImageView depth, const RigidGeometry& geometry,
         std::span<const EngineMaterial> materials, std::span<const RenderBatch> candidates,
         std::span<const uint8_t> staticSlots, std::span<const uint8_t> fading, std::span<const uint8_t> replaced,
-        uint64_t revision, float padding, uint32_t limit, RenderStatistics& stats, float pixelError, uint32_t budgetMiB) {
+        uint64_t revision, float padding, uint32_t limit, RenderStatistics& stats, float pixelError, uint32_t budgetMiB,
+        bool preserveEmitters = false) {
         if (candidates.size() < 2048) {
             Invalidate();
             return false;
@@ -312,6 +316,19 @@ public:
                 }
             } else if (replaced.empty()) std::memcpy(mask, fading.data(), fading.size());
             else for (size_t i = 0; i < fading.size(); ++i) mask[i] = fading[i] | replaced[i];
+            // This mask only affects camera draws. The light index is being built in
+            // parallel, so route potential emitters through the regular instance stream
+            // where individual membership is available when recording the G-buffer.
+            mCameraResident.clear();
+            if (preserveEmitters && !mScene->emitterSlots.empty()) {
+                mCameraResident = mScene->resident;
+                for (const auto source : mScene->emitterSlots) {
+                    const auto slot = mScene->live.empty() ? source : mScene->live[source];
+                    if (slot >= mCameraResident.size()) continue;
+                    mask[source] = 1;
+                    mCameraResident[slot] = 0;
+                }
+            }
             stats.gpuTasks = mScene->leafCount;
             stats.gpuLodGroups = mScene->taskCount - mScene->leafCount;
             return true;
