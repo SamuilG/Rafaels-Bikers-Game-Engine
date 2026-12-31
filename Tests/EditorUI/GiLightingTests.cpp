@@ -181,7 +181,20 @@ void CheckPanel(Language language) {
     caps.rtgi.width = 640;
     caps.rtgi.height = 360;
     caps.rtgi.rayBudget = 640 * 360;
+    edit("Plane tolerance", -1, 92.f);
+    edit("Normal threshold");
+    const auto tunedRtgi = r.rtgi;
+    Require(tunedRtgi.geometryUpsampling && tunedRtgi.planeTolerance > authored.rtgi.planeTolerance &&
+        tunedRtgi.upsampleNormalThreshold < authored.rtgi.upsampleNormalThreshold, "RTGI upsampling controls did not update");
+    edit("RTGI upsampling", 0);
+    frame("Plane tolerance");
+    Require(!r.rtgi.geometryUpsampling && body->NavRectRel[0].GetHeight() <= 0,
+        "Legacy RTGI upsampling exposed geometry controls");
+    edit("RTGI upsampling", 1);
+    Require(r.rtgi == tunedRtgi, "Switching RTGI upsampling lost tuning or changed tracing");
     edit("Half-resolution RTGI");
+    frame("RTGI upsampling");
+    Require(body->NavRectRel[0].GetHeight() <= 0, "Full-resolution RTGI exposed upsampling");
     edit("Sun shadows at hits");
     edit("Samples per pixel", -1, 106.f);
     edit("GI ray distance");
@@ -769,6 +782,27 @@ void CheckPanel(Language language) {
     editor.rayQueryView = RayQueryView::Distance;
     activate(panel->GetID(_SL("Turn off ray view")));
     Require(editor.rayQueryView == RayQueryView::Off, "Cannot exit ray diagnostics");
+
+    // The same panel also runs in hosts without an export-capable renderer.
+    r.path = RenderPath::PathTracing;
+    r.pathTracing = {2, 3, 64, 2, 7};
+    caps.pathTracing.active = true;
+    caps.pathTracing.samples = 32;
+    caps.pathTracing.width = 1280;
+    caps.pathTracing.height = 800;
+    frame();
+    activate(panel->GetID(_SL("Scene Match (4 bounces, 1024 SPP)")));
+    Require(r.pathTracing == PathTracingSettings{4, 3, 1024, 0, 7, PathTracingMode::SceneMatch},
+        "Scene match preset failed to select scene lighting or changed the sample batch");
+    r.pathTracing = {2, 3, 64, 2, 7, PathTracingMode::SceneMatch};
+    activate(panel->GetID(_SL("Reference (4 bounces, 1024 SPP)")));
+    Require(r.pathTracing == PathTracingSettings{4, 3, 1024, 0, 7},
+        "Reference preset changed batch size or failed to restore the final view");
+    activate(panel->GetID(_SL("Reset accumulation")));
+    Require(r.pathTracing.resetSequence == 8, "PT manual reset did not reach the renderer");
+    caps.pathTracing.samples = 1024;
+    activate(panel->GetID(_SL("Save EXR")));
+    Require(!caps.pathTracing.exportPending, "Export enabled without a renderer");
     ImGui::DestroyContext();
 }
 }

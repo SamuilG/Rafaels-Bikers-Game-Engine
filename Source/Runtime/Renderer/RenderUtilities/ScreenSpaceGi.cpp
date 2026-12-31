@@ -579,7 +579,15 @@ void ScreenSpaceGi::Record(VkCommandBuffer cmd, const ImageAndView& output, cons
         graph.Use(image, Access::Sample);
     graph.Use(output.image, Access::Color);
     // The composite no longer needs cascade intervals or the sequence index.
-    if (trace) parameters.projection = scene.projection;
+    if (trace) {
+        parameters.projection = scene.projection;
+        // Composite-only lanes. A zero tolerance selects the legacy bilateral resolve.
+        const auto& r = rt.settings;
+        parameters.viewAxes[2].x = r.halfResolution && r.geometryUpsampling
+            ? std::clamp(r.planeTolerance, RtgiSettings::kMinPlaneTolerance, RtgiSettings::kMaxPlaneTolerance) : 0.f;
+        parameters.viewAxes[2].y = std::clamp(r.upsampleNormalThreshold,
+            RtgiSettings::kMinUpsampleNormal, RtgiSettings::kMaxUpsampleNormal);
+    }
     parameters.viewAxes[0].w = std::clamp(settings.skyIntensity, 0.f, ScreenSpaceGiSettings::kMaxIntensity);
     // The composite no longer needs the RC temporal weight or camera translation.
     parameters.viewAxes[1].w = settings.unifiedLighting ? 1.f : 0.f;

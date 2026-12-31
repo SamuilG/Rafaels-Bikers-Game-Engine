@@ -10,7 +10,8 @@ namespace lut = labut2;
 inline lut::Pipeline CreateFullscreenEffectPipeline(const lut::VulkanContext& context, VkPipelineLayout layout,
     const char* fragment, VkFormat format, VkColorComponentFlags writeMask = 15, uint32_t targetCount = 1,
     VkFormat depthFormat = VK_FORMAT_UNDEFINED, const VkPipelineColorBlendAttachmentState* blendOverride = nullptr,
-    VkFormat secondFormat = VK_FORMAT_UNDEFINED, const char* vertexPath = "Assets/Shaders/spirv/fullscreen.vert.spv") {
+    VkFormat secondFormat = VK_FORMAT_UNDEFINED, const char* vertexPath = "Assets/Shaders/spirv/fullscreen.vert.spv",
+    const VkSpecializationInfo* fragmentConstants = nullptr) {
     const auto check = [](VkResult result, const char* what) {
         if (result != VK_SUCCESS) throw lut::Error("{} failed ({})", what, int(result));
     };
@@ -27,6 +28,7 @@ inline lut::Pipeline CreateFullscreenEffectPipeline(const lut::VulkanContext& co
         stages[i].stage = i ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT;
         stages[i].module = module; stages[i].pName = "main";
     }
+    stages[1].pSpecializationInfo = fragmentConstants;
     VkPipelineVertexInputStateCreateInfo vertex{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO}; assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO}; viewport.viewportCount = viewport.scissorCount = 1;

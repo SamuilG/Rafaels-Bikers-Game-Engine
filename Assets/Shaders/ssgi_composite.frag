@@ -17,6 +17,40 @@ layout(set = SSGI_SET, binding = 13) uniform sampler2D ssao;
 layout(set = SSGI_SET, binding = 14) uniform sampler2D gMaterial;
 layout(location = 0) out vec4 color;
 
+// Adjacent trace samples are two full pixels apart. A missing interior pixel
+// is exactly halfway between two samples (or two diagonal pairs). Reciprocal
+// view depth is affine on a perspective-projected plane, even at grazing angles.
+bool planePair(ivec2 a, ivec2 b, vec4 center, out vec4 light) {
+    vec4 left = texelFetch(geometryGuide, a, 0);
+    vec4 right = texelFetch(geometryGuide, b, 0);
+    vec2 limits = ssgi.viewAxes[2].xy;
+    if (min(left.w, right.w) <= 0.0 ||
+        min(dot(left.xyz, center.xyz), dot(right.xyz, center.xyz)) < limits.y ||
+        dot(left.xyz, right.xyz) < limits.y) return false;
+
+    vec2 ratio = center.w / vec2(left.w, right.w);
+    // Also bound the slope so unrelated foreground/background surfaces
+    // cannot compensate each other across an occluding edge.
+    if (max(abs(ratio.x - 1.0), abs(ratio.y - 1.0)) > 0.33334 ||
+        abs(0.5 * (ratio.x + ratio.y) - 1.0) > limits.x) return false;
+    light = 0.5 * (texelFetch(filteredIndirect, a, 0) + texelFetch(filteredIndirect, b, 0));
+    return true;
+}
+
+bool recoverPlane(ivec2 pixel, ivec2 origin, vec2 fraction, vec4 center, out vec4 light) {
+    // The clamped first row/column has no sample on the other side.
+    // ssgiHalfGrid maps the final odd-sized interval directly to its endpoints.
+    if (pixel.x == 0 || pixel.y == 0) return false;
+    ivec2 stepXY = ivec2(greaterThan(fraction, vec2(0.0)));
+    if (all(equal(stepXY, ivec2(0)))) return false;
+    bool first = planePair(origin, origin + stepXY, center, light);
+    if (stepXY.x * stepXY.y == 0) return first;
+    vec4 other;
+    if (!planePair(origin + ivec2(1, 0), origin + ivec2(0, 1), center, other)) return first;
+    light = first ? 0.5 * (light + other) : other;
+    return true;
+}
+
 vec4 upsample(ivec2 pixel, vec4 center) {
     if (rtgiNative()) return texelFetch(filteredIndirect, pixel, 0);
     ivec2 size = textureSize(filteredIndirect, 0);
@@ -25,6 +59,7 @@ vec4 upsample(ivec2 pixel, vec4 center) {
     vec2 fraction = fract(grid);
     vec4 sum = vec4(0.0), backup = vec4(0.0);
     float total = 0.0, support = 0.0;
+    vec2 slope = vec2(0.0);
     for (int y = 0; y <= 1; ++y) for (int x = 0; x <= 1; ++x) {
         ivec2 tap = clamp(origin + ivec2(x, y), ivec2(0), size - 1);
         vec2 bilinear = mix(1.0 - fraction, fraction, vec2(x, y));
@@ -34,6 +69,8 @@ vec4 upsample(ivec2 pixel, vec4 center) {
             // Give a close surface with a bevel or normal map a small vote
             // when none of the four samples matches the shading normal.
             float dz = abs(guide.w - center.w) / max(center.w, 0.25);
+            if (x == 1 && y == 0) slope.x = dz;
+            if (x == 0 && y == 1) slope.y = dz;
             match += 0.02 * (1.0 - smoothstep(0.015, 0.05, dz)) *
                 smoothstep(-0.2, 0.6, dot(guide.xyz, center.xyz));
         }
@@ -50,8 +87,30 @@ vec4 upsample(ivec2 pixel, vec4 center) {
     }
     // Missing support on a thin occluded silhouette must not inject open sky.
     if (usesRtgi()) {
-        if (total > 0.0001) return sum / total;
-        return support > 0.0001 ? backup / support : vec4(0, 0, 0, rtgiGuided() ? 0 : 1);
+        if (total > 0.0001) {
+            vec4 value = sum / total;
+            // On slopes the denoiser can lose an entire axis of neighbors.
+            // Stabilize the remaining isolated trace columns/rows with a
+            // symmetric pair. Never extend a pair across a clamped boundary.
+            slope *= 1.0 - 2.0 * fraction;
+            float steepness = max(slope.x, slope.y);
+            if (ssgi.viewAxes[2].x > 0.0 && steepness > 0.05) {
+                ivec2 axis = slope.x > slope.y ? ivec2(1,0) : ivec2(0,1);
+                ivec2 a = origin - axis;
+                ivec2 b = origin + axis + ivec2(2.0 * fraction);
+                vec4 pair;
+                if (all(greaterThanEqual(a, ivec2(0))) && all(lessThan(b, size)) &&
+                    all(equal(ssgiFullPixel(a) + ssgiFullPixel(b), 2 * pixel)) &&
+                    planePair(a, b, center, pair))
+                    value = mix(value, pair, 0.5 * smoothstep(0.05, 0.10, steepness));
+            }
+            return value;
+        }
+        if (support > 0.0001) return backup / support;
+        vec4 recovered;
+        if (ssgi.viewAxes[2].x > 0.0 && recoverPlane(pixel, origin, fraction, center, recovered))
+            return recovered;
+        return vec4(0, 0, 0, rtgiGuided() ? 0 : 1);
     }
     return sum / max(total, 0.05);
 }

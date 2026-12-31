@@ -2,11 +2,21 @@ param(
     [ValidateRange(1, 4096)][int] $TargetSamples = 256,
     [ValidateRange(1, 16384)][int] $Width = 1280,
     [ValidateRange(1, 16384)][int] $Height = 800,
-    [switch] $FallbackOnly
+    [switch] $FallbackOnly,
+    [switch] $ReferenceOnly,
+    [switch] $SceneMatch
 )
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $output = Join-Path $root 'Intermediate/Diagnostics/path-tracing'
+if (($ReferenceOnly -and $FallbackOnly) -or ($SceneMatch -and ($ReferenceOnly -or $FallbackOnly))) {
+    throw 'Select only one of -ReferenceOnly, -FallbackOnly, or -SceneMatch.'
+}
+if ($ReferenceOnly) { $output = Join-Path $output 'reference-capture' }
+if ($SceneMatch) {
+    $output = Join-Path $output 'scene-match'
+    if (-not $PSBoundParameters.ContainsKey('TargetSamples')) { $TargetSamples = 1024 }
+}
 $projectFile = Join-Path $root 'Intermediate/Projects/Editor.vcxproj'
 if (-not (Test-Path -LiteralPath $projectFile)) { throw 'Generate Visual Studio projects and build Release x64 first.' }
 New-Item -ItemType Directory -Force -Path $output | Out-Null
@@ -61,11 +71,15 @@ if (Test-Path -LiteralPath $dlss) { Copy-Item -LiteralPath $dlss -Destination $o
 
 # Ray-query support is selected before device creation, so use separate processes.
 $previous = $env:STEER_DISABLE_RAY_QUERY
+$previousReference = $env:STEER_PT_REFERENCE_TEST
+$previousSceneMatch = $env:STEER_PT_SCENE_MATCH_TEST
 try {
-    $modes = if ($FallbackOnly) { @('fallback') } else { @('hardware', 'fallback') }
+    $env:STEER_PT_REFERENCE_TEST = if ($ReferenceOnly) { '1' } else { $null }
+    $env:STEER_PT_SCENE_MATCH_TEST = if ($SceneMatch) { '1' } else { $null }
+    $modes = if ($ReferenceOnly -or $SceneMatch) { @('hardware') } elseif ($FallbackOnly) { @('fallback') } else { @('hardware', 'fallback') }
     foreach ($mode in $modes) {
         $env:STEER_DISABLE_RAY_QUERY = if ($mode -eq 'fallback') { '1' } else { $null }
-        $dir = Join-Path $output $mode
+        $dir = if ($SceneMatch) { $output } else { Join-Path $output $mode }
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
         $stdout = Join-Path $dir 'results.txt'
         $stderr = Join-Path $dir 'errors.txt'
@@ -80,8 +94,15 @@ try {
         }
     }
 }
-finally { $env:STEER_DISABLE_RAY_QUERY = $previous }
-if (-not $FallbackOnly -and (Get-Command node -ErrorAction SilentlyContinue)) {
+finally {
+    $env:STEER_DISABLE_RAY_QUERY = $previous
+    $env:STEER_PT_REFERENCE_TEST = $previousReference
+    $env:STEER_PT_SCENE_MATCH_TEST = $previousSceneMatch
+}
+if ($SceneMatch -and (Get-Command node -ErrorAction SilentlyContinue)) {
+    & node (Join-Path $PSScriptRoot 'scene-match-report.cjs') $output
+    if ($LASTEXITCODE) { throw 'Could not generate the Scene Match comparison report.' }
+} elseif (-not $ReferenceOnly -and -not $FallbackOnly -and (Get-Command node -ErrorAction SilentlyContinue)) {
     & node (Join-Path $PSScriptRoot 'path-tracing-report.cjs') (Join-Path $output 'hardware')
     if ($LASTEXITCODE) { throw 'Could not generate the path tracing comparison report.' }
 }

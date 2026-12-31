@@ -1167,6 +1167,8 @@ static void RtgiDocuments() {
         UsesRtgi(enabled) && !UsesDdgi(enabled) && UsesScreenSpaceGi(enabled),
         "partial RTGI configuration lost defaults or overwrote the original GI selection");
     const auto& defaults = enabled.rtgi;
+    Require(defaults.geometryUpsampling && defaults.planeTolerance == .0025f && defaults.upsampleNormalThreshold == .65f,
+        "Legacy RTGI settings lost the geometry upsampling defaults");
     Require(!defaults.hybridBounce && defaults.secondBounceBudget == 25 && defaults.secondBounceHistory == .90f &&
         defaults.secondBounceGain == 1.f && defaults.bounceView == RtgiBounceView::Combined,
         "Legacy RTGI configuration changed hybrid defaults");
@@ -1175,6 +1177,8 @@ static void RtgiDocuments() {
         defaults.cachePreviewEv == 0,
         "legacy RTGI settings did not use the disabled cache defaults");
     const auto saved = SerializeRenderSettings(enabled);
+    for (const auto* key : {"geometryUpsampling", "planeTolerance", "upsampleNormalThreshold"})
+        Require(!saved.at("rtgi").contains(key), "Default upsampling settings changed legacy RTGI documents");
     for (const auto* key : {"hybridBounce", "secondBounceBudget", "secondBounceHistory", "secondBounceGain", "bounceView"})
         Require(!saved.at("rtgi").contains(key), "Hybrid defaults changed legacy RTGI documents");
     for (const auto* key : {"ddgiCache", "cacheStrength", "cacheProbesPerFrame", "cacheRaysPerProbe", "cacheFeedback", "cacheOnly", "cachePreviewEv"})
@@ -1194,6 +1198,9 @@ static void RtgiDocuments() {
             .samples = upper ? 4 : 1, .maxDistance = upper ? 500.f : 1.f, .normalBias = upper ? 0.2f : 0.001f,
             .radianceClamp = upper ? 50.f : 0.1f, .historyWeight = upper ? 0.98f : 0.f};
         auto& rt = settings.rtgi;
+        rt.geometryUpsampling = upper;
+        rt.planeTolerance = upper ? .01f : .0005f;
+        rt.upsampleNormalThreshold = upper ? .95f : .25f;
         rt.technique = upper ? RtgiTechnique::VarianceGuided : RtgiTechnique::Classic;
         rt.varianceStrength = rt.poseResponse = upper ? 1.f : 0.f;
         rt.sampleEmitters = rt.skinnedOcclusion = rt.skinnedBounce = rt.adaptive = upper;
@@ -1208,6 +1215,9 @@ static void RtgiDocuments() {
         auto scene = Document();
         scene[kSceneRenderSettings] = SerializeRenderSettings(settings);
         const auto& block = scene.at(kSceneRenderSettings).at("rtgi");
+        Require(block.contains("geometryUpsampling") == !upper && block.at("planeTolerance") == rt.planeTolerance &&
+            block.at("upsampleNormalThreshold") == rt.upsampleNormalThreshold,
+            "Full-resolution RTGI lost the saved half-resolution upsampling preferences");
         Require(block.contains("ddgiCache") == upper && block.at("cacheStrength") == rt.cacheStrength &&
             block.at("cacheProbesPerFrame") == rt.cacheProbesPerFrame &&
             block.contains("cacheRaysPerProbe") == upper && (!upper || block.at("cacheRaysPerProbe") == rt.cacheRaysPerProbe) &&
@@ -1256,6 +1266,8 @@ static void RtgiDocuments() {
         Require(DeserializeRenderSettings(hybrid) == settings, "Loaded a viewport-only bounce view");
     }
     for (const auto& invalid : {Json(false), Json{{"enabled", 1}}, Json{{"fallback", "true"}},
+         Json{{"geometryUpsampling", 1}}, Json{{"planeTolerance", .0004}}, Json{{"planeTolerance", .011}},
+         Json{{"upsampleNormalThreshold", .24}}, Json{{"upsampleNormalThreshold", .96}},
          Json{{"halfResolution", 0}}, Json{{"sunShadows", nullptr}}, Json{{"samples", 1.5}},
          Json{{"samples", 0}}, Json{{"samples", 5}}, Json{{"maxDistance", 0.99}}, Json{{"maxDistance", 501}},
          Json{{"normalBias", 0.0009}}, Json{{"normalBias", 0.201}}, Json{{"radianceClamp", 0.09}},
@@ -1746,6 +1758,13 @@ static void PathTracingDocuments() {
         legacy.pathTracing == PathTracingSettings{4, 1, 256, 0, 0} && !SerializeRenderSettings(legacy).contains("pathTracing"),
         "Path tracing changed legacy defaults");
     legacy.path = RenderPath::Deferred;
+    auto match = legacy;
+    match.pathTracing.mode = PathTracingMode::SceneMatch;
+    const auto modeOnly = SerializeRenderSettings(match);
+    Require(modeOnly.at("pathTracing") == Json{{"mode", 1}} && DeserializeRenderSettings(modeOnly) == match,
+        "Inactive scene match mode did not round trip on its own");
+    match.pathTracing.mode = static_cast<PathTracingMode>(2);
+    Reject([&] { SerializeRenderSettings(match); }, "Saved an invalid path tracing mode");
     legacy.pathTracing.maxBounces = 0;
     Require(RequestedSceneSamples(legacy) == 1 && DeserializeRenderSettings(SerializeRenderSettings(legacy)) == legacy,
         "Deferred lost inactive path tracing settings");
@@ -1754,8 +1773,11 @@ static void PathTracingDocuments() {
         Require(settings.path == RenderPath::PathTracing && RequestedSceneSamples(settings) == 1,
             "Path tracing must use one scene sample");
         settings.pathTracing = {upper ? 8 : 0, upper ? 4 : 1, upper ? 4096 : 1, 4, 7};
+        if (upper) settings.pathTracing.mode = PathTracingMode::SceneMatch;
         auto saved = SerializeRenderSettings(settings);
         auto& pt = saved.at("pathTracing");
+        Require(pt.contains("mode") == upper && (upper || DeserializeRenderSettings(saved).pathTracing.mode == PathTracingMode::Reference),
+            "Legacy path tracing documents must omit mode and default to Reference");
         Require(!pt.contains("debugView") && !pt.contains("resetSequence"), "Saved transient path tracing state");
         pt["debugView"] = 4;
         pt["resetSequence"] = 7;
@@ -1765,7 +1787,8 @@ static void PathTracingDocuments() {
     }
     Reject([] { DeserializeRenderSettings({{"path", 3}}); }, "Accepted unknown render path");
     for (const auto& invalid : {Json{{"maxBounces", -1}}, Json{{"maxBounces", 9}}, Json{{"samplesPerFrame", 0}},
-        Json{{"samplesPerFrame", 5}}, Json{{"targetSamples", 0}}, Json{{"targetSamples", 4097}}})
+        Json{{"samplesPerFrame", 5}}, Json{{"targetSamples", 0}}, Json{{"targetSamples", 4097}},
+        Json{{"mode", -1}}, Json{{"mode", 2}}, Json{{"mode", 0.5}}, Json{{"mode", true}}})
         Reject([&] { DeserializeRenderSettings({{"pathTracing", invalid}}); }, "Accepted invalid path tracing settings");
 }
 

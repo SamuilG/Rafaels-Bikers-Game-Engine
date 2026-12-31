@@ -262,11 +262,13 @@ void VolumetricLighting::Configure(const lut::VulkanWindow& window, const lut::A
 
 void VolumetricLighting::Record(VkCommandBuffer cmd, VkDescriptorSet sceneSet, const glsl::SceneUniform& uniform,
     const VolumetricLightingSettings& settings, const ImageAndView& hdrScratch, VkImage shadowMap,
-    VkImageLayout depthLayout, bool editorBackdrop, FrameGraph* frameGraph, VolumetricLightSelection selection) const {
+    VkImageLayout depthLayout, bool editorBackdrop, FrameGraph* frameGraph, VolumetricLightSelection selection,
+    bool fromPathTracer) const {
     assert(mSet && hdrScratch.view);
     using Access = FrameGraph::Access;
     FrameGraphCapture graph(frameGraph);
     graph.Image(mScattering.image, "Volumetric scattering and ray depth", mHalfExtent);
+    if (fromPathTracer) graph.Image(hdrScratch.image, "HDR volume composition", mExtent);
 
     const auto spots = FindActiveSpots(uniform, selection.spotMask);
     const auto pc = VolumeParameters(uniform, settings, spots.mask, selection.directional, editorBackdrop);
@@ -280,9 +282,11 @@ void VolumetricLighting::Record(VkCommandBuffer cmd, VkDescriptorSet sceneSet, c
     graph.Use(hdrScratch.image, Access::Color);
     const VkImageMemoryBarrier2 compositeBarriers[]{
         ImageBarrier(mScattering.image, kColorOutput, kColorWrite, kColorAttachment, kFragment, kSampleRead, kSampled),
+        // PT publishes shader-readable HDR and skips the deferred scratch copy.
         ImageBarrier(mSceneColor.image, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
-            kColorAttachment, kFragment, kSampleRead, kSampled),
-        ImageBarrier(hdrScratch.image, kCopy, kCopyRead, kCopySource, kColorOutput, kColorWrite, kColorAttachment)
+            fromPathTracer ? kSampled : kColorAttachment, kFragment, kSampleRead, kSampled),
+        ImageBarrier(hdrScratch.image, kCopy, kCopyRead, fromPathTracer ? VK_IMAGE_LAYOUT_UNDEFINED : kCopySource,
+            kColorOutput, kColorWrite, kColorAttachment)
     };
     Sync(cmd, compositeBarriers);
     Draw(cmd, mLayout.handle, mComposite.handle, sceneSet, mSet, hdrScratch.view, mExtent, pc);

@@ -111,6 +111,7 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
     root.Choice("path", settings.path, RenderPath::PathTracing);
     if (const auto object = root.Object("pathTracing")) {
         auto& pt = settings.pathTracing;
+        object->Choice("mode", pt.mode, PathTracingMode::SceneMatch);
         object->Number("maxBounces", pt.maxBounces, 0, PathTracingSettings::kMaxBounces);
         object->Number("samplesPerFrame", pt.samplesPerFrame, 1, PathTracingSettings::kMaxSamplesPerFrame);
         object->Number("targetSamples", pt.targetSamples, 1, PathTracingSettings::kMaxTargetSamples);
@@ -408,6 +409,9 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
         block->Boolean("enabled", rtgi.enabled);
         block->Boolean("fallback", rtgi.fallback);
         block->Boolean("halfResolution", rtgi.halfResolution);
+        block->Boolean("geometryUpsampling", rtgi.geometryUpsampling);
+        block->Number("planeTolerance", rtgi.planeTolerance, R::kMinPlaneTolerance, R::kMaxPlaneTolerance);
+        block->Number("upsampleNormalThreshold", rtgi.upsampleNormalThreshold, R::kMinUpsampleNormal, R::kMaxUpsampleNormal);
         block->Boolean("sunShadows", rtgi.sunShadows);
         block->Number("samples", rtgi.samples, 1, R::kMaxSamples);
         block->Number("maxDistance", rtgi.maxDistance, R::kMinDistance, R::kMaxDistance);
@@ -665,6 +669,9 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
         };
         auto& block = value["rtgi"];
         const RtgiSettings defaults;
+        if (r.geometryUpsampling != defaults.geometryUpsampling) block["geometryUpsampling"] = r.geometryUpsampling;
+        if (r.planeTolerance != defaults.planeTolerance) block["planeTolerance"] = r.planeTolerance;
+        if (r.upsampleNormalThreshold != defaults.upsampleNormalThreshold) block["upsampleNormalThreshold"] = r.upsampleNormalThreshold;
         if (r.technique != defaults.technique) block["technique"] = static_cast<std::uint32_t>(r.technique);
         if (r.varianceStrength != defaults.varianceStrength) block["varianceStrength"] = r.varianceStrength;
         if (r.sampleEmitters != defaults.sampleEmitters) block["sampleEmitters"] = r.sampleEmitters;
@@ -729,6 +736,7 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
         value["pathTracing"] = {{"maxBounces", pt.maxBounces}, {"samplesPerFrame", pt.samplesPerFrame},
             {"targetSamples", pt.targetSamples}};
     }
+    if (pt.mode != ptDefaults.mode) value["pathTracing"]["mode"] = static_cast<uint32_t>(pt.mode);
     (void)DeserializeRenderSettings(value);
     return value;
 }

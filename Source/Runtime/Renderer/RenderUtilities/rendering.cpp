@@ -1797,8 +1797,8 @@ void record_commands(
     }
     graphView = "Main";
 	const auto& shadow = aSceneUniform.directionalShadow;
-	if (aPathTracer) {
-		// The integrator traces visibility itself. Portal views may still
+	if (aPathTracer && !aVolumetric) {
+		// Only the matched fog pass needs raster shadow maps in PT. Portal views may still
 		// have populated the shared shadow array before the main view.
 		for (auto& layer : aShadows.mainHistory) layer.valid = false;
 		if (directionalShadowLayout == VK_IMAGE_LAYOUT_UNDEFINED)
@@ -2034,7 +2034,7 @@ void record_commands(
 	if (aPathTracer) {
 		const float backgroundGain = !aEditorBackdrop && skyboxPipe ? std::exp2(backgroundEv) : 0.f;
 		aPathTracer->Record(aCmdBuff, aSceneDescriptors, aSceneUniform, aOffscreenColor, aBrightColor,
-			aDepthAttach, backgroundGain, graph);
+			aDepthAttach, skyboxDescSet, backgroundGain, graph);
 	} else {
 	const VkPipeline mainOpaquePipeline = deferred ? aDeferred->GeometryPipeline() : aGraphicsPipe;
 	const VkPipeline mainSkinnedPipeline = deferred ? aDeferred->SkinnedPipeline() : aSkinnedPipe;
@@ -2565,6 +2565,15 @@ void record_commands(
         depthRead(aDepthAttach, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         if (aDlss)
             aDlss->Record(aCmdBuff, aOffscreenColor, aDepthAttach, *aDlssTemporal, aFrameGraph);
+    } else if (aPathTracer && aVolumetric && aComposition) {
+        // Composite once on the displayed mean. Neither the linear history
+        // nor the EXR snapshot includes the display-space fog treatment.
+        aVolumetric->renderer.Record(aCmdBuff, aSceneDescriptors, aSceneUniform, aVolumetric->settings,
+            aComposition->HdrScratch(), aShadowMap.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            aEditorBackdrop, aFrameGraph, aVolumetric->lights, true);
+        lut::image_barrier(aCmdBuff, aOffscreenColor.image, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+            VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, range);
     }
     if (aRevealCapture) {
         const VkImage snapshot = aRevealCapture->target.image;

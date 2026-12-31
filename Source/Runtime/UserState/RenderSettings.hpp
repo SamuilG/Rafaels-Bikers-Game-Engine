@@ -16,6 +16,7 @@
 
 namespace engine {
 enum class RenderPath : uint32_t { Forward, Deferred, PathTracing = 2 };
+enum class PathTracingMode : uint32_t { Reference, SceneMatch };
 struct PathTracingSettings {
     static constexpr int kMaxBounces = 8, kMaxSamplesPerFrame = 4, kMaxTargetSamples = 4096;
     int maxBounces = 4; // Continuations after the first visible surface.
@@ -24,12 +25,17 @@ struct PathTracingSettings {
     // Viewport only: final, direct, indirect diffuse, indirect specular, emission and background.
     int debugView = 0;
     uint32_t resetSequence = 0; // Transient accumulation reset request.
+    PathTracingMode mode = PathTracingMode::Reference;
     bool operator==(const PathTracingSettings&) const = default;
 };
 struct PathTracingStatus {
     bool active = false;
     uint32_t samples = 0;
     std::string message;
+    // Runtime-only reference capture state. Never serialized with the scene.
+    uint32_t width = 0, height = 0;
+    bool exportPending = false;
+    std::string exportMessage, exportPath;
 };
 enum class AmbientOcclusionMode : uint32_t { Ssao, Gtao };
 enum class SuperResolution : uint32_t { Off, DlssQuality, Dlaa };
@@ -129,6 +135,8 @@ enum class RtgiBounceView : uint32_t { Combined, First, Second, Cache, Traced, B
 // Sampling density and temporal reuse are independent
 // of the unified quality preset used by the optional screen-space fallback.
 struct RtgiSettings {
+    static constexpr float kMinPlaneTolerance = .0005f, kMaxPlaneTolerance = .01f;
+    static constexpr float kMinUpsampleNormal = .25f, kMaxUpsampleNormal = .95f;
     static constexpr int kMaxSamples = 4;
     static constexpr float kMinDistance = 1.f, kMaxDistance = 500.f;
     static constexpr float kMinBias = .001f, kMaxBias = .2f;
@@ -137,6 +145,9 @@ struct RtgiSettings {
     bool enabled = false, fallback = true, halfResolution = true, sunShadows = true;
     int samples = 1;
     float maxDistance = 80.f, normalBias = .025f, radianceClamp = 8.f, historyWeight = .94f;
+    // Full-resolution composition only. These do not change the trace or its history.
+    bool geometryUpsampling = true;
+    float planeTolerance = .0025f, upsampleNormalThreshold = .65f;
     // Existing scenes keep their trace, filter and memory footprint. The
     // guided preset can be toggled without rewriting any of these controls.
     RtgiTechnique technique = RtgiTechnique::Classic;

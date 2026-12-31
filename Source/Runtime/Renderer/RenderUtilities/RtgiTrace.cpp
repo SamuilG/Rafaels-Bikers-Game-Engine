@@ -284,6 +284,9 @@ bool RtgiTrace::Prepare(const lut::VulkanWindow& window, const lut::Allocator& a
         auto last = rt.dispatch.settings;
         last.cachePreviewEv = settings.cachePreviewEv; // Display-only changes preserve accumulated light.
         last.bounceView = settings.bounceView;
+        last.geometryUpsampling = settings.geometryUpsampling;
+        last.planeTolerance = settings.planeTolerance;
+        last.upsampleNormalThreshold = settings.upsampleNormalThreshold;
         if (last.ddgiCache != settings.ddgiCache || last.technique != settings.technique || last.Hybrid() != settings.Hybrid())
             rt.cacheFailure.clear();
         // The direct pass owns all eligible sources, including the extra

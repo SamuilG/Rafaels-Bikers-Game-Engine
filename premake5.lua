@@ -485,6 +485,8 @@ workspace (player and playerName or "EngineWorkspace")
         filter "files:Assets/Shaders/rtgi_guided_restir_hybrid*.frag"
             buildinputs { "Assets/Shaders/rtgi_hybrid.glsl", "Assets/Shaders/rtgi_bounce_proposal.glsl", "Assets/Shaders/environment.glsl" }
         filter "files:Assets/Shaders/path_trace*.frag"
+            buildinputs { "Assets/Shaders/path_layers.glsl", "Assets/Shaders/pbr_sheen.glsl", "Assets/Shaders/sky_background.glsl",
+                "Assets/Shaders/sun_view.glsl", "Assets/Shaders/atmosphere.glsl" }
             buildinputs { "Assets/Shaders/path_trace.glsl", "Assets/Shaders/path_bsdf.glsl", "Assets/Shaders/pbr_common.glsl",
                 "Assets/Shaders/pbr_scene.glsl", "Assets/Shaders/pbr_specular_ibl.glsl", "Assets/Shaders/environment.glsl",
                 "Assets/Shaders/sky_clouds.glsl", "Assets/Shaders/ray_cutout.glsl", "Assets/Shaders/reflection_hit.glsl",
@@ -506,7 +508,7 @@ workspace (player and playerName or "EngineWorkspace")
         filter "files:Assets/Shaders/default.frag or files:Assets/Shaders/gbuffer.frag or files:Assets/Shaders/gbuffer_local.frag or files:Assets/Shaders/transparent.frag or files:Assets/Shaders/deferred_lighting.frag or files:Assets/Shaders/deferred_gi_lighting.frag or files:Assets/Shaders/deferred_contact*lighting.frag or files:Assets/Shaders/deferred_local*.frag"
             buildinputs { "Assets/Shaders/pbr_common.glsl", "Assets/Shaders/pbr_scene.glsl", "Assets/Shaders/sky_clouds.glsl",
                 "Assets/Shaders/pbr_fragment.glsl", "Assets/Shaders/pbr_lighting.glsl", "Assets/Shaders/pbr_specular_ibl.glsl",
-                "Assets/Shaders/pbr_layers.glsl", "Assets/Shaders/pbr_optics.glsl",
+                "Assets/Shaders/pbr_layers.glsl", "Assets/Shaders/pbr_sheen.glsl", "Assets/Shaders/pbr_optics.glsl",
                 "Assets/Shaders/shadow_sampling.glsl", "Assets/Shaders/environment.glsl",
                 "Assets/Shaders/tonemap.glsl", "Assets/Shaders/checkpoint_wave.glsl" }
         filter "files:Assets/Shaders/deferred_lighting.frag or files:Assets/Shaders/deferred_gi_lighting.frag or files:Assets/Shaders/deferred_contact*lighting.frag or files:Assets/Shaders/deferred_local*.frag"
@@ -565,6 +567,8 @@ workspace (player and playerName or "EngineWorkspace")
             buildinputs { "Assets/Shaders/portal_wave_mask.glsl" }
         filter "files:Assets/Shaders/portal.frag or files:Assets/Shaders/portal_backface.frag or files:Assets/Shaders/portal_backface.vert or files:Assets/Shaders/portal_backface_depth.frag"
             buildinputs { "Assets/Shaders/portal_aperture.glsl" }
+        filter "files:Assets/Shaders/skybox.frag"
+            buildinputs { "Assets/Shaders/sky_background.glsl" }
         filter "files:Assets/Shaders/skybox.frag or files:Assets/Shaders/atmosphere_cube.comp"
             buildinputs { "Assets/Shaders/atmosphere.glsl", "Assets/Shaders/sky_clouds.glsl" }
         filter "files:Assets/Shaders/skybox.frag or files:Assets/Shaders/composite.vert"

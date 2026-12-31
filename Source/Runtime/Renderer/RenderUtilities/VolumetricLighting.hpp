@@ -32,7 +32,8 @@ public:
     // its prior transfer-source use. Restore both layouts and the input depth layout.
     void Record(VkCommandBuffer, VkDescriptorSet sceneSet, const glsl::SceneUniform&,
         const VolumetricLightingSettings&, const ImageAndView& hdrScratch, VkImage shadowMap,
-        VkImageLayout depthLayout, bool editorBackdrop, FrameGraph*, VolumetricLightSelection = {}) const;
+        VkImageLayout depthLayout, bool editorBackdrop, FrameGraph*, VolumetricLightSelection = {},
+        bool fromPathTracer = false) const;
     // Integrate the selected headlights for the final restricted-view composite.
     // Restores the input depth layout and leaves Scattering() shader-readable.
     void RecordRestricted(VkCommandBuffer, VkDescriptorSet sceneSet, const glsl::SceneUniform&,

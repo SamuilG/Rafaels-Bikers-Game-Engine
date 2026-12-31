@@ -63,21 +63,21 @@
     {
       "camera": {
         "freeTransform": [
-          -0.13830503821372986,
+          0.6481760740280151,
           0.0,
-          -0.990300178527832,
+          0.7612285614013672,
           0.0,
-          -0.01980181410908699,
-          0.9996815323829651,
-          0.0027646988164633512,
+          0.27875033020973206,
+          0.9302659630775452,
+          -0.23734866082668304,
           0.0,
-          0.9899852275848389,
-          0.019996635615825653,
-          -0.1382564902305603,
+          -0.7081584930419922,
+          0.3661762773990631,
+          0.6029780507087708,
           0.0,
-          31.415786743164063,
-          3.263341188430786,
-          2.6519980430603027,
+          -10.830353736877441,
+          14.217852592468262,
+          1.1896711587905884,
           1.0
         ],
         "settings": {
@@ -105,21 +105,21 @@
         "visible": true
       },
       "transform": [
-        -0.13830503821372986,
+        0.6481760740280151,
         0.0,
-        -0.990300178527832,
+        0.7612285614013672,
         0.0,
-        -0.01980181410908699,
-        0.9996815323829651,
-        0.0027646988164633512,
+        0.27875033020973206,
+        0.9302659630775452,
+        -0.23734866082668304,
         0.0,
-        0.9899852275848389,
-        0.019996635615825653,
-        -0.1382564902305603,
+        -0.7081584930419922,
+        0.3661762773990631,
+        0.6029780507087708,
         0.0,
-        31.415786743164063,
-        3.263341188430786,
-        2.6519980430603027,
+        -10.830353736877441,
+        14.217852592468262,
+        1.1896711587905884,
         1.0
       ]
     },
@@ -139,7 +139,7 @@
           0.25916051864624023
         ],
         "innerCutOff": 12.5,
-        "intensity": 2.5,
+        "intensity": 50.0,
         "outerCutOff": 17.5,
         "primaryDirectional": true,
         "range": 0.0,
@@ -1070,11 +1070,11 @@
       "clamp": 5.0,
       "softKnee": 0.8399999737739563,
       "spread": 0.8700000047683716,
-      "threshold": 0.18000000715255737
+      "threshold": 2.569999933242798
     },
     "bloomEnabled": true,
-    "bloomExposure": 4.5,
-    "bloomStrength": 3.630000114440918,
+    "bloomExposure": 1.0,
+    "bloomStrength": 1.0,
     "clusterLodEnabled": true,
     "clusterLodPixelError": 0.25,
     "clusterStreamBudgetMiB": 40,
@@ -1096,7 +1096,7 @@
         8,
         12
       ],
-      "enabled": false,
+      "enabled": true,
       "fastResponse": true,
       "feedback": 0.8500000238418579,
       "hysteresis": 0.8999999761581421,
@@ -1143,7 +1143,7 @@
       "intensity": 4.0,
       "mode": 1,
       "multiBounce": true,
-      "quality": 1,
+      "quality": 2,
       "skyIntensity": 4.0
     },
     "gpuDrivenEnabled": true,
@@ -1160,17 +1160,27 @@
     "msaaSamples": 1,
     "particlesEnabled": true,
     "path": 1,
+    "pathTracing": {
+      "maxBounces": 8,
+      "mode": 1,
+      "samplesPerFrame": 4,
+      "targetSamples": 4096
+    },
     "rtgi": {
-      "enabled": true,
-      "fallback": true,
+      "cacheStrength": 1.0,
+      "ddgiCache": true,
+      "enabled": false,
+      "fallback": false,
       "halfResolution": true,
       "historyWeight": 0.9399999976158142,
       "maxDistance": 80.0,
       "normalBias": 0.02500000037252903,
       "radianceClamp": 8.0,
       "samples": 4,
+      "secondBounceBudget": 100,
+      "secondBounceGain": 2.0,
       "sunShadows": true,
-      "technique": 1
+      "technique": 2
     },
     "sceneScanner": {
       "gaussianCenterDensity": 0.3499999940395355,
@@ -1224,7 +1234,7 @@
       "density": 0.006000000052154064,
       "enabled": true,
       "maxDistance": 40.0,
-      "scatteringStrength": 0.8700000047683716,
+      "scatteringStrength": 0.11999999731779099,
       "stepCount": 16
     },
     "vsyncEnabled": false

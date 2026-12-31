@@ -1576,7 +1576,11 @@ namespace engine {
                 mDeferred.Configure(mWindow, mAllocator, mPipeLayout.handle, mSkinnedPipeLayout.handle,
                     mSceneLayout.handle, mSsrDescLayout.handle, mNormalImage.view, mDepthBuffer.view, mSceneExtent);
             }
-            if (mSceneTargetsDirty || mComposition.NeedsConfigure(mSceneExtent, mOffscreenImage.view, mState->render.path == RenderPath::Deferred)) {
+            const bool matchPath = mState->render.path == RenderPath::PathTracing &&
+                mState->render.pathTracing.mode == PathTracingMode::SceneMatch;
+            const bool hdrComposition = mState->render.path == RenderPath::Deferred ||
+                (matchPath && mState->render.pathTracing.debugView == 0 && mState->render.volumetricLighting.enabled);
+            if (mSceneTargetsDirty || mComposition.NeedsConfigure(mSceneExtent, mOffscreenImage.view, hdrComposition)) {
                 WaitForSceneResources(sceneResourcesIdle);
                 const SceneComposition::Views colors{{
                     {mOffscreenImage.image, mOffscreenImage.view}}};
@@ -1584,7 +1588,7 @@ namespace engine {
                     {mBrightImage.image, mBrightImage.view}}};
                 mComposition.Configure(mWindow, mAllocator, mSceneLayout.handle, mObjectLayout.handle,
                     mBoneLayout.handle, mDefaultGrayView.handle, colors, bright,
-                    {mSsrOutputImage.image, mSsrOutputImage.view}, {mSsaoRawImage.image, mSsaoRawImage.view}, mState->render.path == RenderPath::Deferred,
+                    {mSsrOutputImage.image, mSsrOutputImage.view}, {mSsaoRawImage.image, mSsaoRawImage.view}, hdrComposition,
                     mSceneExtent);
             }
             // Use one immutable snapshot for allocation, the ray worker,
@@ -2204,7 +2208,7 @@ namespace engine {
                     targets.dummyTexture = mDefaultGrayView.handle;
                 }
                 pathActive = mPathTracer.Prepare(mWindow, mAllocator, mFrameIndex, mCmdBuffers.size(),
-                    requestPath && rayQueryActive ? &mRayQueryScene : nullptr, render.pathTracing, mSceneLayout.handle,
+                    requestPath && rayQueryActive ? &mRayQueryScene : nullptr, render, mSceneLayout.handle, mSkyboxDescLayout.handle,
                     mSceneExtent, targets, mRayQueryGeometry, mModel, mDdgiTextures, caps.pathTracing);
                 if (pathSelected && !pathActive && caps.pathTracing.message.empty())
                     caps.pathTracing.message = !requestPath ? "Path tracing requires the default view." :
@@ -2271,7 +2275,7 @@ namespace engine {
                         mShadowMap.resolution, {mSceneExtent.width, mSceneExtent.height});
                 }
                 const auto& fog = mState->render.volumetricLighting;
-                const float fogDistance = fog.enabled && fog.density > 0 && mState->render.path == RenderPath::Deferred
+                const float fogDistance = fog.enabled && fog.density > 0 && hdrComposition
                     ? std::clamp(fog.maxDistance, fog.kMinDistance, fog.kMaxDistance) : 0.f;
                 // The view may be jittered on the platform thread during this
                 // query. Capture a stable projection and keep the guard band.
@@ -2601,7 +2605,7 @@ namespace engine {
             const auto& volumeSettings = mState->render.volumetricLighting;
             VolumetricLightingFrame volumeFrame{mVolumetricLighting, volumeSettings};
             if (restrictedPlayerView) volumeFrame.lights = {false, lighting.LightMask(headlightId)};
-            const bool volumeEnabled = (restrictedPlayerView || mState->render.path == RenderPath::Deferred) &&
+            const bool volumeEnabled = (restrictedPlayerView || (hdrComposition && (!matchPath || pathActive))) &&
                 defaultMode && !indirectOnly && volumeSettings.enabled && volumeSettings.density > 0.0f;
             const bool volumeActive = volumeEnabled && VolumetricLighting::HasLights(sceneUniforms, volumeFrame.lights);
             // Prepare the solar volume pipelines with the scene resources.
@@ -2780,7 +2784,8 @@ namespace engine {
                 frameGraph->Begin(std::string(mRenderingGameViewport ? "Game viewport" : "Scene viewport") +
                     (visible ? "" : " (tab hidden; retaining camera)"), mLastModelSubmission + 1);
                 auto& context = frameGraph->profileContext;
-                context.renderer = pathActive ? "Path tracing" : mState->render.path == RenderPath::Deferred ? "Deferred" : "Forward";
+                context.renderer = pathActive ? (matchPath ? "Scene Match PT" : "Reference PT") :
+                    mState->render.path == RenderPath::Deferred ? "Deferred" : "Forward";
                 context.device = mProfileDeviceName;
                 context.width = mSceneOutputExtent.width; context.height = mSceneOutputExtent.height;
                 context.samples = mState->capabilities.activeMsaaSamples; context.taa = temporalEnabled;
@@ -2797,6 +2802,7 @@ namespace engine {
                 configuration.Add(mRenderingGameViewport); configuration.Add(editorBackdrop);
                 configuration.Add(settings.ssrEnabled); configuration.Add(settings.ssaoEnabled);
                 if (pathActive) {
+                    configuration.Add(settings.pathTracing.mode);
                     configuration.Add(settings.pathTracing.maxBounces);
                     configuration.Add(settings.pathTracing.samplesPerFrame);
                     configuration.Add(settings.pathTracing.debugView);
@@ -2827,6 +2833,13 @@ namespace engine {
                 if (rtgiActive) {
                     const auto& rt = settings.rtgi;
                     configuration.Add(rt.samples); configuration.Add(rt.halfResolution);
+                    if (rt.halfResolution) {
+                        configuration.Add(rt.geometryUpsampling);
+                        if (rt.geometryUpsampling) {
+                            configuration.Add(rt.planeTolerance);
+                            configuration.Add(rt.upsampleNormalThreshold);
+                        }
+                    }
                     configuration.Add(rt.maxDistance); configuration.Add(rt.normalBias);
                     configuration.Add(rt.radianceClamp); configuration.Add(rt.historyWeight);
                     configuration.Add(rt.sunShadows);
@@ -3417,7 +3430,7 @@ namespace engine {
             mModelFrameSubmissions[mFrameIndex] = ++mLastModelSubmission;
             if (motionEnabled) mTemporalAa.Submitted();
             if (reflectionsActive) mRayReflections.Submitted();
-            if (pathActive) mPathTracer.Submitted(mState->capabilities.pathTracing);
+            if (pathActive) mPathTracer.Submitted(mWindow, mAllocator, mState->capabilities.pathTracing);
             for (size_t i = 0; i < mPortalTemporal.size(); ++i) if (portalTemporalEnabled[i]) mPortalTemporal[i].Submitted();
             mGpuTimer.Submitted(static_cast<uint32_t>(mFrameIndex));
             if (frameGraph) mPassTimer.Submitted(static_cast<uint32_t>(mFrameIndex));
@@ -3609,6 +3622,13 @@ namespace engine {
 
         void SetState(RendererStateView* state) { this->mState = state; }
         const RenderSettings& GetRenderSettings() const { return mState->render; }
+        bool RequestPathTracingReference(const std::filesystem::path& file) {
+            return mState->render.path == RenderPath::PathTracing &&
+                mPathTracer.RequestReference(file, mState->render.pathTracing, mState->capabilities.pathTracing);
+        }
+        void CancelPathTracingReference() {
+            mPathTracer.CancelReference(mState->capabilities.pathTracing);
+        }
         RenderSettings GetSaveRenderSettings() const { return SettingsForSave(mState->render, mState->capabilities.skybox); }
         void SetRenderSettings(const RenderSettings& settings) { mState->render = settings; }
         void SetAudioSystem(AudioSystem* audioSystem) {

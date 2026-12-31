@@ -5,7 +5,10 @@
 
 // SceneUniform contains the final world-space primary directional light,
 // including the physical atmosphere's spectral extinction when enabled.
-layout(set = 0, binding = SUN_VIEW_BINDING) uniform SunView {
+#ifndef SUN_VIEW_SET
+#define SUN_VIEW_SET 0
+#endif
+layout(set = SUN_VIEW_SET, binding = SUN_VIEW_BINDING) uniform SunView {
     layout(offset = 64) mat4 projection;
     layout(offset = 128) mat4 projCam;
     layout(offset = 192) vec4 cameraPos;

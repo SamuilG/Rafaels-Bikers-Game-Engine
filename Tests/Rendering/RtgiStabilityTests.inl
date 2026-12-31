@@ -104,4 +104,40 @@ void CheckRtgiStability(RenderSystem& renderer, const fs::path& output) {
     r.giLighting.skyIntensity=0;
     record("bounce",0,16);
     Require(stats.good() && stability.good(), "Writing RTGI stability data failed");
+    // At this angle a one-pixel step along the second-floor gallery wall
+    // exceeds the old depth limit. Count holes only on lit reference pixels.
+    r.giLighting.skyIntensity = 4.f;
+    r.rtgi.technique = RtgiTechnique::RestirGi;
+    r.rtgi.samples = 4;
+    r.rtgi.ddgiCache = true;
+    r.rtgi.cacheStrength = 1.f;
+    const glm::vec3 eye(-12.f,16.f,-17.10f);
+    const auto wall = glm::inverse(glm::lookAt(eye,eye+glm::vec3(1,0,-.0694f),glm::vec3(0,1,0)));
+    const CameraSettings lens{.mode=CameraMode::Free, .automaticFov=false, .fov=75.f};
+    Require(state.camera.ApplySettings(lens,wall,PlayerState{}), "Missing RTGI gallery camera");
+    auto captureWall = [&](const char* label, bool half, bool geometry) {
+        r.rtgi.halfResolution = half;
+        r.rtgi.geometryUpsampling = geometry;
+        ++state.editor.ddgiResetSequence;
+        renderer.ResetTemporalHistory();
+        for (int i=0; i<40; ++i) SunTick(renderer,wall);
+        CheckRtgiPath(renderer, "gallery", RtgiPath::Rtgi, false, size);
+        return RayQueryTestAccess::Read(renderer,output/label,size);
+    };
+    const auto legacy = captureWall("wall-legacy.png",true,false);
+    const auto plane = captureWall("wall-geometry.png",true,true);
+    const auto native = captureWall("wall-native.png",false,true);
+    unsigned lit=0, oldHoles=0, holes=0;
+    for (int y=-36; y<36; ++y) for (int x=-4; x<4; ++x) {
+        const size_t i = 3 * ((size.height/2 + y) * size.width + size.width/2 + x);
+        const auto luma = [i](const Capture& c) {
+            return .2126f*c.rgb[i]+.7152f*c.rgb[i+1]+.0722f*c.rgb[i+2];
+        };
+        if (luma(native) < 6.f) continue;
+        ++lit;
+        oldHoles += luma(legacy) < 3.f;
+        holes += luma(plane) < 3.f;
+    }
+    std::cout << "RTGI gallery lit=" << lit << " legacy holes=" << oldHoles << " plane holes=" << holes << std::endl;
+    Require(lit >= 200 && holes*10 < lit && holes*2 <= oldHoles, "RTGI grazing wall reconstruction regressed");
 }

@@ -5,6 +5,11 @@ struct Surface {
     vec3 albedo;
     vec4 fresnel;
     float roughness, alpha, specularProbability;
+#ifdef PATH_SCENE_MATCH
+    vec3 compensation;
+    float occlusion;
+    PathLayer layer;
+#endif
 };
 
 struct Scattering {
@@ -24,7 +29,13 @@ Surface makeSurface(vec3 n, vec3 geometric, vec3 v, vec4 base, vec4 dielectric, 
     float spec = luminanceOf(fresnelAt(f, dot(n, v)));
     float diff = luminanceOf(albedo);
     float p = diff <= 0. ? 1. : clamp(spec / (spec + diff), .08, .92);
+#ifdef PATH_SCENE_MATCH
+    vec2 dfg = textureLod(uBrdfLut, vec2(clamp(dot(n,v), 0., 1.), roughness), 0.).rg;
+    return Surface(n, geometric, v, albedo, f, roughness, pbrAlpha(roughness), p,
+        pbrEnergyCompensation(f.rgb, dfg), 1., pathLayerNone());
+#else
     return Surface(n, geometric, v, albedo, f, roughness, pbrAlpha(roughness), p);
+#endif
 }
 
 Scattering evaluateBsdf(Surface s, vec3 l) {
@@ -43,10 +54,22 @@ Scattering evaluateBsdf(Surface s, vec3 l) {
     // A visible GGX normal reflected about v gives D(h) G1(v) / (4 NoV).
     float a2 = s.alpha * s.alpha;
     float glossyPdf = .5 * d / (nv + sqrt(a2 + (1. - a2) * nv * nv));
+#ifdef PATH_SCENE_MATCH
+    float pdf = mix(nl / PBR_PI, glossyPdf, s.specularProbability);
+    specular *= s.compensation;
+    if (pathHasLayers) pathApplyLayers(s.layer, s.n, s.v, l, s.alpha, s.specularProbability, f * s.compensation,
+                    diffuse, specular, pdf);
+    return Scattering(diffuse, specular, pdf);
+#else
     return Scattering(diffuse, specular, mix(nl / PBR_PI, glossyPdf, s.specularProbability));
+#endif
 }
 
 vec3 scatterDirection(Surface s, vec3 xi) {
+#ifdef PATH_SCENE_MATCH
+    vec3 layered;
+    if (pathHasLayers && pathLayerDirection(s.layer, s.n, s.v, s.alpha, s.specularProbability, xi, layered)) return layered;
+#endif
     if (xi.z < s.specularProbability) {
         float unused;
         return glossyRay(s.v, s.n, s.alpha, xi.xy, unused);

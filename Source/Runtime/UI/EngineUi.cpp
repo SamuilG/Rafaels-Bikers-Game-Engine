@@ -33,6 +33,7 @@
 
 #include <cstdio>
 #include <cstdarg>
+#include <ctime>
 #include <cstdint>
 #include <cmath>
 
@@ -2967,6 +2968,21 @@ namespace engine {
         if (rt.Guided()) DrawRtgiGuidance(rt, render.independentEmitters);
         ImGui::Checkbox(_SL("Half-resolution RTGI"), &rt.halfResolution);
         ImGui::SetItemTooltip("%s", _SL("Trace at half width and height. Full resolution can use four times as many rays."));
+        if (rt.halfResolution) {
+            const char* modes[]{_SL("Bilateral (legacy)"), _SL("Geometry aware (11.5)")};
+            int mode = rt.geometryUpsampling ? 1 : 0;
+            if (ImGui::Combo(_SL("RTGI upsampling"), &mode, modes, IM_ARRAYSIZE(modes)))
+                rt.geometryUpsampling = mode == 1;
+            ImGui::SetItemTooltip("%s", _SL("Recover missing indirect light on grazing surfaces using pairs of samples on the same plane."));
+            if (rt.geometryUpsampling) {
+                numeric_edit::SliderFloat(_SL("Plane tolerance"), &rt.planeTolerance,
+                    R::kMinPlaneTolerance, R::kMaxPlaneTolerance, "%.4f", clamp);
+                ImGui::SetItemTooltip("%s", _SL("Relative inverse depth error. Lower values protect silhouettes. Higher values fill more gaps."));
+                numeric_edit::SliderFloat(_SL("Normal threshold"), &rt.upsampleNormalThreshold,
+                    R::kMinUpsampleNormal, R::kMaxUpsampleNormal, "%.2f", clamp);
+                ImGui::SetItemTooltip("%s", _SL("Minimum normal dot product. Raise it to limit light leaking around corners."));
+            }
+        }
         ImGui::Checkbox(_SL("Sun shadows at hits"), &rt.sunShadows);
         ImGui::SetItemTooltip("%s", _SL("Check the main sun at indirect hits. Extra shadow rays are outside the GI ray count."));
         numeric_edit::SliderInt(_SL("Samples per pixel"), &rt.samples, 1, R::kMaxSamples, "%d", clamp);
@@ -3271,10 +3287,38 @@ namespace engine {
         const char* hint;
     };
 
-    static void DrawPathTracingSettings(PathTracingSettings& pt, const PathTracingStatus& status) {
+    static fs::path ChooseReferenceFile() {
+        const auto suggested = "PT-" + std::to_string(std::time(nullptr)) + ".exr";
+#if defined(_WIN32)
+        wchar_t filename[32768]{};
+        std::copy(suggested.begin(), suggested.end(), filename);
+        OPENFILENAMEW dialog{};
+        dialog.lStructSize = sizeof(dialog);
+        dialog.hwndOwner = GetActiveWindow();
+        dialog.lpstrTitle = L"Save linear path tracing reference";
+        dialog.lpstrFilter = L"OpenEXR RGB float32\0*.exr\0\0";
+        dialog.lpstrDefExt = L"exr";
+        dialog.lpstrFile = filename;
+        dialog.nMaxFile = DWORD(std::size(filename));
+        dialog.Flags = OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+        if (GetSaveFileNameW(&dialog)) return fs::path(filename);
+        if (const auto error = CommDlgExtendedError())
+            EngineUi::LogPrintf("Could not open the EXR dialog (%lu)\n", error);
+        return {};
+#else
+        return fs::path(suggested);
+#endif
+    }
+
+    static void DrawPathTracingSettings(PathTracingSettings& pt, const PathTracingStatus& status, RenderSystem* renderer) {
         if (!status.message.empty()) ImGui::TextWrapped("%s", _SL(status.message.c_str()));
         else if (!status.active) ImGui::TextWrapped("%s", _SL("Path tracing is inactive."));
         ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.48f);
+        const char* modes[] = {_SL("Reference PT"), _SL("Scene Match PT")};
+        int mode = static_cast<int>(pt.mode);
+        if (ImGui::Combo(_SL("Path tracing mode"), &mode, modes, IM_ARRAYSIZE(modes)))
+            pt.mode = static_cast<PathTracingMode>(mode);
+        ImGui::SetItemTooltip("%s", _SL("Scene Match PT uses scene lighting gains and volumetric lighting. EXR is saved before post-processing."));
         constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
         numeric_edit::SliderInt(_SL("Max bounces"), &pt.maxBounces, 0, PathTracingSettings::kMaxBounces, "%d", clamp);
         ImGui::SetItemTooltip("%s", _SL("Bounces after the first visible surface."));
@@ -3284,12 +3328,48 @@ namespace engine {
             _SL("Indirect specular"), _SL("Emission and background")};
         ImGui::Combo(_SL("Path tracing view"), &pt.debugView, views, IM_ARRAYSIZE(views));
         ImGui::PopItemWidth();
-        ImGui::Text(_SL("Accumulated samples: %u / %d"), status.samples, pt.targetSamples);
+        const auto target = uint32_t(std::max(pt.targetSamples, 1));
+        const bool done = status.active && status.samples >= target;
+        const auto label = std::format("{} / {} SPP", status.samples, target);
+        ImGui::ProgressBar(std::min(1.f, float(status.samples) / target), ImVec2(-1.f, 0.f), label.c_str());
+        if (status.active) {
+            ImGui::Text("%u x %u   %s", status.width, status.height,
+                done ? _SL("Sample target reached") : _SL("Accumulating"));
+            if (!done && status.samples <= uint32_t(pt.samplesPerFrame))
+                ImGui::TextWrapped("%s", _SL("Keep the camera, lighting and scene still to accumulate samples."));
+        }
+        const auto preset = [&](const char* label, PathTracingMode presetMode) {
+            if (ImGui::Button(label)) {
+                pt.mode = presetMode;
+                pt.maxBounces = 4;
+                pt.targetSamples = 1024;
+                pt.debugView = 0;
+            }
+            ImGui::SetItemTooltip("%s", _SL("Uses the final view. Increasing the target keeps compatible samples."));
+        };
+        preset(_SL("Reference (4 bounces, 1024 SPP)"), PathTracingMode::Reference);
+        preset(_SL("Scene Match (4 bounces, 1024 SPP)"), PathTracingMode::SceneMatch);
         if (ImGui::Button(_SL("Reset accumulation"))) ++pt.resetSequence;
+        ImGui::BeginDisabled(!renderer || !status.active);
+        if (status.exportPending) {
+            if (ImGui::Button(_SL("Cancel EXR export"))) renderer->CancelPathTracingReference();
+        } else {
+            if (ImGui::Button(done ? _SL("Save EXR") : _SL("Save EXR at target"))) {
+                const auto path = ChooseReferenceFile();
+                if (!path.empty()) renderer->RequestPathTracingReference(path);
+            }
+            ImGui::SetItemTooltip("%s", _SL("Save this view as linear RGB32F before exposure, bloom and tone mapping. Choose a new filename."));
+        }
+        ImGui::EndDisabled();
+        if (!status.exportMessage.empty()) ImGui::TextWrapped("%s", _SL(status.exportMessage.c_str()));
+        if (!status.exportPath.empty()) {
+            ImGui::TextWrapped("%s", status.exportPath.c_str());
+            if (ImGui::Button(_SL("Copy EXR path"))) ImGui::SetClipboardText(status.exportPath.c_str());
+        }
     }
 
     static const RenderPageInfo& DrawRenderNavigation(RenderSettings& render, EditorState& editor,
-        const RenderCapabilities& capabilities) {
+        const RenderCapabilities& capabilities, RenderSystem* renderer) {
         ImGui::SetNextItemWidth(RenderSettingWidth(_SL("Renderer")));
         if (ImGui::BeginCombo(_SL("Renderer"), RenderPathLabel(render.path))) {
             for (const auto path : {RenderPath::Forward, RenderPath::Deferred, RenderPath::PathTracing}) {
@@ -3298,7 +3378,7 @@ namespace engine {
             ImGui::EndCombo();
         }
         ImGui::SetItemTooltip("%s", _SL("Render settings are included when saving the scene. Stop Play before saving."));
-        if (render.path == RenderPath::PathTracing) DrawPathTracingSettings(render.pathTracing, capabilities.pathTracing);
+        if (render.path == RenderPath::PathTracing) DrawPathTracingSettings(render.pathTracing, capabilities.pathTracing, renderer);
 
         static constexpr RenderPageInfo pages[] = {
             {RenderPage::Output, "Output", "RenderOutput", "Resolution, VSync, upscaling and anti-aliasing"},
@@ -3572,9 +3652,12 @@ namespace engine {
 
     static void DrawVolumetricSettings(RenderSettings& render, const RenderViewState& view) {
         auto& fog = render.volumetricLighting;
-        const bool fogAvailable = view.mode == view_mode::Default && render.path == RenderPath::Deferred && !view.indirectOnly;
+        const bool matchBeauty = render.path == RenderPath::PathTracing &&
+            render.pathTracing.mode == PathTracingMode::SceneMatch && render.pathTracing.debugView == 0;
+        const bool fogAvailable = view.mode == view_mode::Default &&
+            (render.path == RenderPath::Deferred || matchBeauty) && !view.indirectOnly;
         if (!fogAvailable)
-            ImGui::TextWrapped("%s", _SL("Requires Deferred and Default shading with GI and reflection diagnostics off."));
+            ImGui::TextWrapped("%s", _SL("Requires Deferred or Scene Match PT with Default shading and diagnostics off."));
         ImGui::BeginDisabled(!fogAvailable);
         ImGui::Checkbox(_SL("Volumetric Lighting"), &fog.enabled);
         ImGui::SetItemTooltip("%s", _SL("Scatters the primary directional light and spotlights through fog in the main view."));
@@ -3756,7 +3839,7 @@ namespace engine {
         const auto* saved = scene_numeric_baseline::Render();
         const numeric_edit::BaselineScope baseline(render, saved);
         if (ImGui::Begin(PanelTitle("Render Settings", "RenderSettings").c_str(), &editor.showRenderSettings)) {
-            const auto& page = DrawRenderNavigation(render, editor, capabilities);
+            const auto& page = DrawRenderNavigation(render, editor, capabilities, renderSys);
             const auto view = GetRenderViewState(render, editor, capabilities);
             if (view.mode != view_mode::Default) {
                 if (ImGui::Button(_SL("Return to Default shading"))) editor.renderMode = view_mode::Default;
