@@ -86,12 +86,11 @@ namespace engine {
             // 3. 根据对齐后的中心生成最终的 Light View
             lightView = glm::lookAt(center, center - normalizedLightDir, up);
 
-            // =========================================================
-            // 【终极修复 3】：暴力向后推远 Near Plane
-            // 完全保留防止大楼漏光、截断阴影的功能
-            // =========================================================
-            float zNear = -settings.casterPadding;
-            float zFar = radius + settings.depthPadding;
+            // Both planes are relative to the snapped slice centre. Reserve
+            // the whole receiver sphere before extending towards off-screen
+            // casters, or a turn away from the sun can clip a nearby roof.
+            const float zNear = -radius - settings.casterPadding;
+            const float zFar = radius + settings.depthPadding;
 
             // 注意这里的 x, y 边界全部换成了锁死的 radius，不再用动态的 minX/maxX
             glm::mat4 lightOrtho = glm::orthoRH_ZO(-radius, radius, -radius, radius, zNear, zFar);

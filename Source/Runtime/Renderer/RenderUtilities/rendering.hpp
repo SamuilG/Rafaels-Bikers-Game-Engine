@@ -16,6 +16,7 @@
 #include "AoTraceParameters.hpp"
 #include "VolumetricLighting.hpp"
 #include "PortalShadowCache.hpp"
+namespace engine { class PathTracer; }
 namespace engine { struct RigidInstancing; class RayQueryScene; class DdgiRenderer; class StaticEmitterRenderer; class SunGpuDraw; struct SunShadowStatistics; class RayReflections; }
 #include "../../Scene/PortalShardEmitter.hpp"
 #include "camera.hpp"
@@ -374,7 +375,8 @@ void record_commands(
 	engine::StaticEmitterRenderer* aEmitters = nullptr,
 	engine::UiRecording* aUi = nullptr,
 	engine::RayReflections* aReflections = nullptr,
-	const ScanDroneFrame* aDrone = nullptr
+	const ScanDroneFrame* aDrone = nullptr,
+	engine::PathTracer* aPathTracer = nullptr
 );
 
 

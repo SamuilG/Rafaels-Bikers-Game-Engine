@@ -7,7 +7,7 @@
 #include <memory>
 
 namespace engine {
-// A single diffuse path segment per sample. The guide, history, filtering
+// The first diffuse segment and optional hybrid continuation. The guide, history, filtering
 // and HDR targets are shared with the mutually exclusive screen-space pass.
 class RtgiTrace {
 public:
@@ -46,6 +46,8 @@ public:
         VkBuffer reservoirBuffer{};
         VkDeviceSize reservoirBytes{};
         bool relight{};
+        VkDeviceSize counterOffset{};
+        VkBuffer counterReadback{};
     };
     Dispatch Current() const;
 private:

@@ -1,4 +1,5 @@
 #include "RayReflections.hpp"
+#include "RayHitMaterials.hpp"
 #include "DdgiRenderer.hpp"
 #include "FullscreenEffectPipeline.hpp"
 #include "../FrameGraphCapture.hpp"
@@ -49,12 +50,7 @@ struct Targets {
     lut::ImageWithView metadata;
     History history[2];
 };
-struct Materials {
-    lut::Buffer entries, texels;
-    std::vector<VkDescriptorImageInfo> textures;
-    uint32_t textureCount{};
-    bool indexing{}, cutouts{};
-};
+using Materials = RayHitMaterials;
 struct Slot {
     VkDescriptorSet set{}, probes{};
     std::shared_ptr<Targets> targets;
@@ -83,7 +79,9 @@ struct alignas(16) HitMaterial {
 };
 static_assert(sizeof(HitMaterial) == 96 && offsetof(HitMaterial, maps) == 64);
 
-std::shared_ptr<Materials> PrepareMaterials(const lut::Allocator& allocator, VkDeviceSize limit,
+} // namespace
+
+std::shared_ptr<RayHitMaterials> BuildRayHitMaterials(const lut::Allocator& allocator, VkDeviceSize limit,
     const RayQueryScene::Inputs& rays, std::span<const RayQueryGeometry> geometry, const EngineModel& model,
     std::span<const DdgiTexture> textures, const RayReflections::Inputs& inputs,
     const ReflectionSettings& settings, uint32_t textureBudget) {
@@ -144,6 +142,7 @@ std::shared_ptr<Materials> PrepareMaterials(const lut::Allocator& allocator, VkD
     return result;
 }
 
+namespace {
 void Publish(VkCommandBuffer cmd, VkImage image) {
     lut::image_barrier(cmd, image, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
         VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -426,7 +425,7 @@ bool RayReflections::Prepare(const lut::VulkanWindow& window, const lut::Allocat
         if (!state.materials || rays.layoutChanged || rays.materialsChanged || advanced != state.Advanced() ||
             settings.skinned != state.settings.skinned || settings.normalMaps != state.settings.normalMaps ||
             settings.material != state.settings.material) {
-            state.materials = PrepareMaterials(allocator, state.limit, rays, geometry, model,
+            state.materials = BuildRayHitMaterials(allocator, state.limit, rays, geometry, model,
                 textures, inputs, settings, state.textureBudget);
         }
         if (!state.targets || state.targets->size.width != size.width || state.targets->size.height != size.height ||

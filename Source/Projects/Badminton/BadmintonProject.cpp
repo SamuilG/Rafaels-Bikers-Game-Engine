@@ -3,6 +3,7 @@
 #include "Runtime/Animation/AnimationSystem.hpp"
 #include "Runtime/AudioSystem/AudioSystem.hpp"
 #include "Runtime/Input/InputSystem.hpp"
+#include "Runtime/Project/SceneDocumentValidation.hpp"
 #include "Runtime/Scene/GameCameraEntity.hpp"
 #include "Runtime/Scene/GameScene.hpp"
 #include "Runtime/Scene/LightSerialization.hpp"
@@ -117,7 +118,10 @@ private:
     const bool startOnSecond;
     bool inClash=false;
     racket::Level clash;
-    std::vector<flecs::entity> depot,court,stands;
+    struct VenuePart { flecs::entity entity; bool authoredVisible; };
+    struct Placement { glm::mat4 world; bool visible; };
+    std::vector<VenuePart> depot,court,stands;
+    std::map<std::string, std::map<uint32_t, Placement>> otherLayout;
     std::vector<std::pair<flecs::entity,LightComponent>> courtLamps;
     std::map<std::string,LightComponent> otherVenueLights;
     flecs::entity net;
@@ -257,39 +261,66 @@ private:
         syncActors();
     }
 
-    void showVenuePart(std::vector<flecs::entity>& parts,const char* path,bool visible) {
+    // F2 shares the live players and match state. The other venue imports
+    // flat GLB parts, so apply the saved hierarchy once when it is loaded.
+    void readOtherVenue() {
+        std::ifstream file(startOnSecond ? "Scenes/Main.scene.json" : "Scenes/RacketClash.scene.json");
+        if (!file) return; // Single-level packages can rely on GLB defaults.
+        const auto doc=nlohmann::json::parse(file,nullptr,false);
+        if (!doc.contains("entities")) return;
+        ValidateSceneDocument(doc);
+        std::map<std::string,const nlohmann::json*> entries;
+        for (const auto& entry:doc["entities"]) {
+            entries.emplace(entry.at("id").get<std::string>(),&entry);
+            if (entry.contains("light"))
+                otherVenueLights.emplace(entry.at("id").get<std::string>(),DeserializeLight(entry["light"]));
+        }
+        for (const auto& entry:doc["entities"]) {
+            if (!entry.contains("model")) continue;
+            const auto& ref=entry.at("model");
+            const auto id=ref.at("instance").get<std::string>();
+            if (id!="Depot02" && id!="RacketHall" && id!="Court") continue;
+            Placement placement{glm::mat4(1.f),true};
+            for (const auto* node=&entry; ; ) {
+                placement.world=scene_document_detail::Matrix(node->at("transform"),"venue.transform")*placement.world;
+                placement.visible &= node->at("status").at("visible").get<bool>();
+                if (node->at("parent").is_null()) break;
+                node=entries.at(node->at("parent").get<std::string>());
+            }
+            otherLayout[id].emplace(ref.at("part").get<uint32_t>(),placement);
+        }
+    }
+
+    void showVenuePart(std::vector<VenuePart>& parts,const char* model,const char* path,bool visible) {
         if (visible && parts.empty()) {
             scene->LoadDocumentModel(renderer,path,ModelPhysicsType::Static,-1.f,glm::mat4(1.f));
             const auto id=scene->ModelImports().back().id;
+            const auto layout=otherLayout.find(model);
             scene->get_world().each([&](flecs::entity e,const ModelPartSource& part) {
-                if (part.instance==id) parts.push_back(e);
+                if (part.instance!=id) return;
+                bool authoredVisible=true;
+                if (layout!=otherLayout.end()) {
+                    const auto saved=layout->second.find(part.part);
+                    authoredVisible=saved!=layout->second.end() && saved->second.visible;
+                    if (saved!=layout->second.end()) scene->set_local_transform(e,saved->second.world);
+                }
+                parts.push_back({e,authoredVisible});
             });
         }
-        for (auto e:parts) e.set<EntityStatus>({visible,false});
+        for (auto [e,authoredVisible]:parts) e.set<EntityStatus>({visible && authoredVisible,false});
     }
 
     void showVenue(bool enabled) {
         // Depot02 includes its own floor. Legacy singles documents share Court.
         constexpr auto depotPath="Assets/Models/Depot02.glb";
         const bool useDepot=!enabled && (!depot.empty() || (startOnSecond && std::filesystem::is_regular_file(depotPath)));
-        showVenuePart(depot,depotPath,useDepot);
-        showVenuePart(court,"Assets/Models/Court.glb",!useDepot);
-        showVenuePart(stands,"Assets/Models/RacketHall.glb",enabled);
+        if (enabled && otherVenueLights.empty() && otherLayout.empty()) readOtherVenue();
+        showVenuePart(depot,"Depot02",depotPath,useDepot);
+        showVenuePart(court,"Court","Assets/Models/Court.glb",!useDepot);
+        showVenuePart(stands,"RacketHall","Assets/Models/RacketHall.glb",enabled);
         // Both venues reuse the same light entities. Only read the other rig
         // once, and leave the loaded document's authored lights intact.
         if (enabled) {
-            if (otherVenueLights.empty()) {
-                std::ifstream file(startOnSecond ? "Scenes/Main.scene.json" : "Scenes/RacketClash.scene.json");
-                if (file) {
-                    const auto doc=nlohmann::json::parse(file,nullptr,false);
-                    if (doc.contains("entities")) {
-                        for (const auto& entry:doc["entities"]) {
-                            if (entry.contains("light"))
-                                otherVenueLights.emplace(entry.at("id").get<std::string>(),DeserializeLight(entry["light"]));
-                        }
-                    }
-                }
-            }
             scene->get_world().each([&](flecs::entity e,const SceneEntityIdentity& id,LightComponent& lamp) {
                 const auto& n=id.value;
                 if (n!="key" && n!="fill" && n!="rim" && n!="top-Near" && n!="top-Far") return;
@@ -411,9 +442,10 @@ private:
             if (id.value=="Net") net=e;
         });
         ecs.each([&](flecs::entity e,const ModelPartSource& part) {
-            if (part.instance=="Depot02") depot.push_back(e);
-            if (part.instance=="Court") court.push_back(e);
-            if (part.instance=="RacketHall") stands.push_back(e);
+            const bool visible=e.get<EntityStatus>().should_render;
+            if (part.instance=="Depot02") depot.push_back({e,visible});
+            if (part.instance=="Court") court.push_back({e,visible});
+            if (part.instance=="RacketHall") stands.push_back({e,visible});
         });
         ecs.each([&](const ModelPartSource& source,const AnimatorComponent& animator) {
             if (source.instance=="Player_A") actors[0]=animator.instance;
@@ -899,6 +931,7 @@ private:
         stands.clear();
         courtLamps.clear();
         otherVenueLights.clear();
+        otherLayout.clear();
         clash=racket::Level{};
         online.reset();
         offline.reset();

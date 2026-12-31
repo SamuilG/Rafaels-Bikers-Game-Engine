@@ -147,8 +147,8 @@ public:
         if (!mScene) {
             return flecs::entity::null();
         }
-        return MousePicker::PickEntity(mouseX, mouseY, viewportWidth,
-            viewportHeight, camera2world, projection, mScene);
+        return scene_hierarchy::PickTarget(MousePicker::PickEntity(mouseX, mouseY, viewportWidth,
+            viewportHeight, camera2world, projection, mScene));
     }
 
     flecs::entity_t& Selection() { return mSelectedEntityId; }

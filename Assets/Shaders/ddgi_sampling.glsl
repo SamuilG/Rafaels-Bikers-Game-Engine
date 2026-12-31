@@ -1,6 +1,13 @@
 // Both surface receivers and hit-point feedback use the same visibility test.
 layout(std430, set = DDGI_PROBE_SET, binding = 3) readonly buffer ProbeData { ProbeTexel probes[]; };
 
+#ifdef RTGI_HYBRID
+// Keep one post-visibility probe for a directional proposal only. The
+// irradiance estimate below still interpolates all accepted probes.
+uint guideProbe;
+float guideProbeWeight;
+#endif
+
 // Mirror octahedral seams instead of sampling across unrelated atlas cells.
 uint address(uint id, ivec2 xy) {
     if (xy.x < 0 || xy.x > 7) xy = ivec2(clamp(xy.x, 0, 7), 7 - xy.y);
@@ -114,6 +121,12 @@ vec4 gatherLevel(vec3 world, vec3 n, vec3 towardEye, vec3 cells, bool detail, ou
         if (w < 0.00001) continue;
         vec4 value = irradiance(id, ivec2(floor(texel)), fract(texel));
         if (value.w <= 0.0) continue;
+#ifdef RTGI_HYBRID
+        if (w > guideProbeWeight) {
+            guideProbeWeight = w;
+            guideProbe = id;
+        }
+#endif
         sum += vec4(sqrt(value.rgb), 1.0) * w;
         if (traceSky()) {
             vec4 s = skyIrradiance(id, ivec2(floor(texel)), fract(texel));
@@ -137,9 +150,11 @@ vec4 gatherLevel(vec3 world, vec3 n, vec3 towardEye, vec3 cells, bool detail, ou
     return vec4(average * average, confidence);
 }
 
-vec3 gatherIrradiance(vec3 world, vec3 n, vec3 towardEye, bool allowDetail, out vec4 sky, out float coverage) {
+vec3 gatherIrradiance(vec3 world, vec3 n, vec3 towardEye, bool allowDetail, out vec4 sky, out float coverage,
+                      out float trust) {
     sky = vec4(0);
     coverage = 0.0;
+    trust = 0.0;
     vec3 p = gridVector(world);
     vec3 cells = (p - grid.origin.xyz) / grid.spacing.xyz;
     vec3 upper = vec3(grid.counts.xyz) - 1.0;
@@ -168,6 +183,7 @@ vec3 gatherIrradiance(vec3 world, vec3 n, vec3 towardEye, bool allowDetail, out 
             if (fade <= 0.0 || (local.a >= 0.9999 && (!traceSky() || localCoverage >= 0.9999))) {
                 sky = localSky;
                 float gain = largeScene() ? local.a : fade;
+                trust = min(gain, local.a);
                 coverage = gain * localCoverage;
                 return gain * local.rgb;
             }
@@ -175,6 +191,8 @@ vec3 gatherIrradiance(vec3 world, vec3 n, vec3 towardEye, bool allowDetail, out 
     }
     if (fade <= 0.0) return vec3(0);
     vec4 coarse = gatherLevel(world, n, towardEye, cells, false, sky, coverage);
+    // Unlike sky coverage, this includes post-visibility interpolation support.
+    trust = clamp(local.a + (1.0-local.a)*fade*coarse.a, 0.0, 1.0);
     if (largeScene()) {
         if (local.a <= 0.0) {
             coverage *= fade;
@@ -194,4 +212,9 @@ vec3 gatherIrradiance(vec3 world, vec3 n, vec3 towardEye, bool allowDetail, out 
     // They must never bring back unoccluded IBL on an indoor receiver.
     coverage = fade * max(coverage, localCoverage * local.a);
     return fade * mix(coarse.rgb, local.rgb, local.a);
+}
+
+vec3 gatherIrradiance(vec3 world, vec3 n, vec3 towardEye, bool allowDetail, out vec4 sky, out float coverage) {
+    float trust;
+    return gatherIrradiance(world,n,towardEye,allowDetail,sky,coverage,trust);
 }

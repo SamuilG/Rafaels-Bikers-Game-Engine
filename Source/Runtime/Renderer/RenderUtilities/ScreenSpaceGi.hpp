@@ -18,7 +18,7 @@ public:
         ImageAndView depth, normal, bright, albedo, emissiveMetallic, motion, color, ssao, material;
         const SsrDepthHierarchy* hierarchy{};
         VkDescriptorSetLayout sceneLayout{};
-        bool traced{}, fullResolution{}, guided{};
+        bool traced{}, fullResolution{}, guided{}, hybrid{};
     };
 
     // The guided trace reads the same immutable previous-frame set as resolve.
@@ -35,7 +35,7 @@ public:
 private:
     struct History {
         labut2::ImageWithView signal, guide, moments;
-        VkDescriptorSet trace{}, temporal{}, spatial{}, composite{};
+        VkDescriptorSet trace{}, temporal{}, spatial{}, composite{}, hybridComposite{};
     };
     struct Cascade {
         labut2::ImageWithView intervals;
@@ -58,7 +58,7 @@ private:
     int mCascadeCount{}, mProbeSpacing{}, mBaseDirections{};
     labut2::DescriptorSetLayout mSetLayout, mCompositeSetLayout;
     labut2::PipelineLayout mLayout, mCompositeLayout;
-    labut2::Pipeline mTrace, mTemporal, mGuidedTemporal, mSpatial, mComposite;
+    labut2::Pipeline mTrace, mTemporal, mGuidedTemporal, mSpatial, mComposite, mBounceResolve;
     labut2::Pipeline mRcTrace, mRcResolve;
     labut2::Sampler mSampler;
     labut2::DescriptorPool mPool;

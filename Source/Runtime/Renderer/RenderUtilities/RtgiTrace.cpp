@@ -43,12 +43,14 @@ struct Materials {
 };
 struct ReservoirPlanes {
     static constexpr VkDeviceSize bytesPerCell = 2 * 32; // Two std430 GiReservoir records.
+    static constexpr VkDeviceSize bounceBytesPerCell = 2 * 16; // Two independent uvec4 histories.
     lut::Buffer storage;
     VkDeviceAddress address{};
     VkDeviceSize bytes{};
+    VkDeviceSize bounceBytes{};
     std::vector<GpuLight> lights;
 
-    ReservoirPlanes(const lut::VulkanWindow& window, const lut::Allocator& allocator, VkDeviceSize cells) {
+    ReservoirPlanes(const lut::VulkanWindow& window, const lut::Allocator& allocator, VkDeviceSize cells, bool hybrid) {
         VkPhysicalDeviceFeatures features{};
         vkGetPhysicalDeviceFeatures(window.physicalDevice, &features);
         if (!features.fragmentStoresAndAtomics)
@@ -56,7 +58,10 @@ struct ReservoirPlanes {
         // Two frame planes of two 16-byte vectors per cell (rtgi_reservoir.glsl).
         // Device addresses avoid spending extra descriptor slots in the cache variant.
         bytes = cells * bytesPerCell;
-        storage = lut::create_buffer(allocator, bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+        bounceBytes = hybrid ? cells * bounceBytesPerCell : 0;
+        // One aligned trailing word is counted on the GPU and retired asynchronously.
+        const auto transfer = hybrid ? VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT : 0u;
+        storage = lut::create_buffer(allocator, bytes + bounceBytes + (hybrid ? 16 : 0), transfer | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
             VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, 0, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
         VkBufferDeviceAddressInfo info{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
         info.buffer = storage.buffer;
@@ -89,13 +94,15 @@ struct Slot {
     VkDescriptorSet set{}, cacheSet{};
     std::shared_ptr<const Materials> retained;
     std::shared_ptr<const ReservoirPlanes> reservoirs;
+    lut::Buffer counter;
+    uint64_t budget{};
 };
 }
 
 struct RtgiTrace::Impl {
     lut::DescriptorSetLayout setLayout, historyLayout, probeLayout;
     lut::PipelineLayout layout, cacheLayout;
-    lut::Pipeline pipeline, guided, restir, cached, cachedGuided, cachedRestir;
+    lut::Pipeline pipeline, guided, restir, cached, cachedGuided, cachedRestir, hybrid, cachedHybrid;
     std::string cacheFailure;
     lut::Sampler sampler;
     lut::DescriptorPool pool;
@@ -215,7 +222,17 @@ bool RtgiTrace::Prepare(const lut::VulkanWindow& window, const lut::Allocator& a
     // previous material table, even if the user just changed the GI method.
     if (mImpl && slot < mImpl->slots.size()) {
         mImpl->slots[slot].retained.reset();
-        mImpl->slots[slot].reservoirs.reset();
+        auto& old = mImpl->slots[slot];
+        const uint64_t w = settings.halfResolution ? (extent.width+1)/2 : extent.width;
+        const uint64_t h = settings.halfResolution ? (extent.height+1)/2 : extent.height;
+        if (requested && settings.Hybrid() && old.counter.buffer && old.reservoirs &&
+            old.reservoirs == mImpl->reservoirs && old.reservoirs->bounceBytes == w*h*ReservoirPlanes::bounceBytesPerCell &&
+            old.budget == w*h*std::clamp(settings.secondBounceBudget,0,100)/100) {
+            status.secondBounceCountValid = vmaCopyAllocationToMemory(allocator.allocator,old.counter.allocation,0,
+                &status.secondBounceRays,sizeof(uint32_t)) == VK_SUCCESS;
+        }
+        old.reservoirs.reset();
+        if (!requested || !settings.Hybrid()) old.counter = {};
     }
     if (!requested || !scene || !extent.width || !extent.height) {
         Invalidate();
@@ -247,20 +264,27 @@ bool RtgiTrace::Prepare(const lut::VulkanWindow& window, const lut::Allocator& a
         const auto width = settings.halfResolution ? (extent.width + 1) / 2 : extent.width;
         const auto height = settings.halfResolution ? (extent.height + 1) / 2 : extent.height;
         const uint64_t cells = uint64_t(width) * height;
-        const bool newPlanes = settings.Restir() && (!rt.reservoirs || rt.reservoirs->bytes != cells * ReservoirPlanes::bytesPerCell);
+        const bool newPlanes = settings.Restir() && (!rt.reservoirs || rt.reservoirs->bytes != cells * ReservoirPlanes::bytesPerCell ||
+            bool(rt.reservoirs->bounceBytes) != settings.Hybrid());
         if (!settings.Restir()) rt.reservoirs.reset();
         else {
-            if (newPlanes) rt.reservoirs = std::make_shared<ReservoirPlanes>(window, allocator, cells);
-            if (!rt.restir.handle)
-                rt.restir = CreateFullscreenEffectPipeline(window, rt.layout.handle,
+            if (newPlanes) rt.reservoirs = std::make_shared<ReservoirPlanes>(window, allocator, cells, settings.Hybrid());
+            auto& pipeline = settings.Hybrid() ? rt.hybrid : rt.restir;
+            if (!pipeline.handle)
+                pipeline = CreateFullscreenEffectPipeline(window, rt.layout.handle, settings.Hybrid() ?
+                    "Assets/Shaders/spirv/rtgi_guided_restir_hybrid.frag.spv" :
                     "Assets/Shaders/spirv/rtgi_guided_restir.frag.spv", VK_FORMAT_R16G16B16A16_SFLOAT);
+            if (settings.Hybrid() && !frame.counter.buffer)
+                frame.counter = lut::create_buffer(allocator, sizeof(uint32_t), VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                    VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT, VMA_MEMORY_USAGE_AUTO_PREFER_HOST);
         }
         if (settings.Guided() && !settings.Restir() && !rt.guided.handle)
             rt.guided = CreateFullscreenEffectPipeline(window, rt.layout.handle, "Assets/Shaders/spirv/rtgi_guided.frag.spv",
                 VK_FORMAT_R16G16B16A16_SFLOAT);
         auto last = rt.dispatch.settings;
         last.cachePreviewEv = settings.cachePreviewEv; // Display-only changes preserve accumulated light.
-        if (last.ddgiCache != settings.ddgiCache || last.technique != settings.technique)
+        last.bounceView = settings.bounceView;
+        if (last.ddgiCache != settings.ddgiCache || last.technique != settings.technique || last.Hybrid() != settings.Hybrid())
             rt.cacheFailure.clear();
         // The direct pass owns all eligible sources, including the extra
         // guided proposal. Other emission still comes from ordinary hits.
@@ -299,7 +323,7 @@ bool RtgiTrace::Prepare(const lut::VulkanWindow& window, const lut::Allocator& a
         }
         rt.Bind(window.device, frame, inputs, rays);
         const uint32_t guidedCount = rt.materials ? rt.materials->emitterCount : 0u;
-        rt.dispatch = {settings.Restir() ? rt.restir.handle : settings.Guided() ? rt.guided.handle : rt.pipeline.handle,
+        rt.dispatch = {settings.Hybrid() ? rt.hybrid.handle : settings.Restir() ? rt.restir.handle : settings.Guided() ? rt.guided.handle : rt.pipeline.handle,
             rt.layout.handle, frame.set,
             rays.cutouts, settings, uint32_t(rigid.batches.size()), poses.skinnedCount, guidedCount,
             poses.changedPoses};
@@ -312,6 +336,12 @@ bool RtgiTrace::Prepare(const lut::VulkanWindow& window, const lut::Allocator& a
             rt.dispatch.reservoirBuffer = rt.reservoirs->storage.buffer;
             rt.dispatch.reservoirBytes = status.reservoirBytes = rt.reservoirs->bytes;
             rt.dispatch.relight = rt.reservoirs->UpdateLights(inputs.lights);
+            if (settings.Hybrid()) {
+                status.secondBounceBytes = rt.reservoirs->bounceBytes;
+                frame.budget = status.secondBounceRayBudget = cells * std::clamp(settings.secondBounceBudget,0,100)/100;
+                rt.dispatch.counterOffset = rt.reservoirs->bytes + rt.reservoirs->bounceBytes;
+                rt.dispatch.counterReadback = frame.counter.buffer;
+            }
         }
         status.rayBudget = cells * std::clamp(settings.samples, 1, RtgiSettings::kMaxSamples);
         status.skinnedCount = poses.skinnedCount;
@@ -361,9 +391,11 @@ bool RtgiTrace::PrepareCache(const lut::VulkanWindow& window, VkDescriptorSetLay
         }
         const bool guided = rt.dispatch.settings.Guided();
         const bool restir = rt.dispatch.settings.Restir();
-        auto& pipeline = restir ? rt.cachedRestir : guided ? rt.cachedGuided : rt.cached;
+        const bool hybrid = rt.dispatch.settings.Hybrid();
+        auto& pipeline = hybrid ? rt.cachedHybrid : restir ? rt.cachedRestir : guided ? rt.cachedGuided : rt.cached;
         if (!pipeline.handle)
             pipeline = CreateFullscreenEffectPipeline(window, rt.cacheLayout.handle,
+                hybrid ? "Assets/Shaders/spirv/rtgi_guided_restir_hybrid_cache.frag.spv" :
                 restir ? "Assets/Shaders/spirv/rtgi_guided_restir_cache.frag.spv" :
                 guided ? "Assets/Shaders/spirv/rtgi_guided_cache.frag.spv" : "Assets/Shaders/spirv/rtgi_trace_cache.frag.spv",
                 VK_FORMAT_R16G16B16A16_SFLOAT);
@@ -402,7 +434,7 @@ void RtgiTrace::BindCache(VkDevice device, size_t slot, const DdgiRenderer& ddgi
             0, 1, probeBindings[i].descriptorType, nullptr, &buffers[i], nullptr};
     vkUpdateDescriptorSets(device, uint32_t(writes.size()), writes.data(), 0, nullptr);
     dispatch.layout = rt.cacheLayout.handle;
-    dispatch.pipeline = dispatch.settings.Restir() ? rt.cachedRestir.handle :
+    dispatch.pipeline = dispatch.settings.Hybrid() ? rt.cachedHybrid.handle : dispatch.settings.Restir() ? rt.cachedRestir.handle :
         dispatch.settings.Guided() ? rt.cachedGuided.handle : rt.cached.handle;
 }
 } // namespace engine

@@ -301,6 +301,7 @@ namespace engine {
         }
 
         const char* RenderPathLabel(RenderPath path) {
+            if (path == RenderPath::PathTracing) return _SL("Path tracing");
             return path == RenderPath::Deferred ? _SL("Deferred") : _SL("Forward");
         }
 
@@ -310,6 +311,7 @@ namespace engine {
 
         void SelectRenderPath(RenderSettings& render, EditorState& editor, RenderPath path) {
             render.path = path;
+            if (path == RenderPath::PathTracing) editor.showRenderSettings = true;
             if (IsSceneDiagnosticActive(editor)) editor.renderMode = view_mode::Default;
         }
 
@@ -2801,6 +2803,14 @@ namespace engine {
                         status.skinnedCount, status.emitterCount, static_cast<unsigned long long>(status.emitterRayBudget));
                     if (render.rtgi.Restir() && status.reservoirBytes)
                         ImGui::TextWrapped(_SL("ReSTIR GI reservoirs %.2f MiB"), double(status.reservoirBytes) / (1024. * 1024.));
+                    if (render.rtgi.Hybrid()) {
+                        ImGui::TextWrapped(_SL("Second bounce: up to %llu extra rays per frame, %.2f MiB VRAM"),
+                            static_cast<unsigned long long>(status.secondBounceRayBudget), double(status.secondBounceBytes) / (1024. * 1024.));
+                        if (status.secondBounceCountValid)
+                            ImGui::TextWrapped(_SL("Last completed GPU frame: %u second-bounce rays"), status.secondBounceRays);
+                        else
+                            ImGui::TextWrapped("%s", _SL("Waiting for the GPU second-bounce ray count."));
+                    }
                     if (status.emitterFallback)
                         ImGui::TextWrapped("%s", _SL("Light index unavailable. Using ordinary ray hits."));
                 }
@@ -2827,7 +2837,10 @@ namespace engine {
             _SL("Luminance variance"), _SL("History length"), _SL("Ray distribution"), _SL("Character hits")};
         static_assert(IM_ARRAYSIZE(views) == static_cast<int>(RtgiDebug::Characters) + 1);
         int debug = int(rt.debug);
-        if (ImGui::Combo(_SL("RTGI debug"), &debug, views, IM_ARRAYSIZE(views))) rt.debug = RtgiDebug(debug);
+        if (ImGui::Combo(_SL("RTGI debug"), &debug, views, IM_ARRAYSIZE(views))) {
+            rt.debug = RtgiDebug(debug);
+            if (rt.Inspecting()) rt.bounceView = RtgiBounceView::Combined;
+        }
         ImGui::SetItemTooltip("%s", _SL("Overrides GI debug for the active RTGI view only. Not saved."));
         if (rt.debug == RtgiDebug::Sampling)
             ImGui::TextWrapped("%s", _SL("Green traces GI. Blue reuses history. Cyan includes an emitter ray."));
@@ -2869,12 +2882,38 @@ namespace engine {
         ImGui::EndDisabled();
     }
 
+    static void DrawHybridBounce(RtgiSettings& rt) {
+        ImGui::Checkbox(_SL("Hybrid multi-bounce"), &rt.hybridBounce);
+        ImGui::SetItemTooltip("%s", _SL("Trace a second bounce and automatically use the DDGI world cache."));
+        if (!rt.Hybrid()) return;
+        rt.cacheOnly = false;
+        constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
+        PushRenderFieldWidth(_SL("Bounce 2 budget"));
+        numeric_edit::SliderInt(_SL("Bounce 2 budget"), &rt.secondBounceBudget, 0, 100, "%d%%", clamp);
+        ImGui::SetItemTooltip("%s", _SL("Percentage of trace pixels, independent of primary samples per pixel."));
+        numeric_edit::SliderFloat(_SL("Bounce 2 history"), &rt.secondBounceHistory, 0.f, RtgiSettings::kMaxHistoryWeight, "%.2f", clamp);
+        numeric_edit::SliderFloat(_SL("Bounce 2 gain"), &rt.secondBounceGain, 0.f, 2.f, "%.2f", clamp);
+        const char* views[]{_SL("Combined"), _SL("First bounce"), _SL("Second bounce"), _SL("Cached light"),
+            _SL("Traced light"), _SL("Ray budget"), _SL("Confidence"), _SL("History length")};
+        static_assert(IM_ARRAYSIZE(views) == static_cast<int>(RtgiBounceView::History) + 1);
+        int view = int(rt.bounceView);
+        if (ImGui::Combo(_SL("Bounce view"), &view, views, IM_ARRAYSIZE(views))) {
+            rt.bounceView = RtgiBounceView(view);
+            if (rt.BounceInspecting()) rt.debug = RtgiDebug::Off;
+        }
+        ImGui::PopItemWidth();
+    }
+
     static void DrawRtgiCache(RenderSettings& render, EditorState& editor, const DdgiStatus& cache) {
         auto& rt = render.rtgi;
         constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
-        ImGui::Checkbox(_SL("DDGI world cache"), &rt.ddgiCache);
-        ImGui::SetItemTooltip("%s", _SL("Look up indirect light at RTGI hits. The first bounce and primary sky stay with RTGI."));
-        if (!rt.ddgiCache) return;
+        if (rt.Hybrid()) {
+            ImGui::TextWrapped("%s", _SL("DDGI world cache (automatic)"));
+        } else {
+            ImGui::Checkbox(_SL("DDGI world cache"), &rt.ddgiCache);
+            ImGui::SetItemTooltip("%s", _SL("Look up indirect light at RTGI hits. The first bounce and primary sky stay with RTGI."));
+            if (!rt.ddgiCache) return;
+        }
         PushRenderFieldWidth(_SL("Probes per frame"));
         numeric_edit::SliderFloat(_SL("Cache strength"), &rt.cacheStrength, 0.f, 1.f, "%.2f", clamp);
         ImGui::SetItemTooltip("%s", _SL("Scales only the light returned by probes. Zero stops cache updates and lookups."));
@@ -2890,8 +2929,10 @@ namespace engine {
             ImGui::TextWrapped("%s", _SL("Cache paused. Raise cache strength and bounce gain to resume."));
             return;
         }
-        ImGui::Checkbox(_SL("Show cache only"), &rt.cacheOnly);
-        ImGui::SetItemTooltip("%s", _SL("Show light returned at RTGI hits after the usual filtering. Overrides other GI views until unchecked."));
+        if (!rt.Hybrid()) {
+            ImGui::Checkbox(_SL("Show cache only"), &rt.cacheOnly);
+            ImGui::SetItemTooltip("%s", _SL("Show light returned at RTGI hits after the usual filtering. Overrides other GI views until unchecked."));
+        }
         if (rt.cacheOnly) {
             PushRenderFieldWidth(_SL("Preview EV"));
             numeric_edit::SliderInt(_SL("Preview EV"), &rt.cachePreviewEv, 0, RtgiSettings::kMaxCachePreviewEv, "+%d", clamp);
@@ -2905,7 +2946,7 @@ namespace engine {
             ImGui::TextWrapped(_SL("Probes %u/%u   Updated %u   %.1f MiB"),
                 cache.valid, cache.probeCount, cache.updated, double(cache.bytes) / (1024.0 * 1024.0));
         else if (!cache.message.empty()) {
-            ImGui::TextWrapped("%s", _SL("Cache unavailable. Using single-bounce RTGI."));
+            ImGui::TextWrapped("%s", rt.Hybrid() ? _SL("DDGI cache unavailable.") : _SL("Cache unavailable. Using single-bounce RTGI."));
             ImGui::TextWrapped("%s", cache.message.c_str());
         }
     }
@@ -2938,6 +2979,7 @@ namespace engine {
         ImGui::SetItemTooltip("%s", rt.Guided()
             ? _SL("Base weight. Stable surfaces can use up to 0.036 more. Zero disables history and adaptive reuse.")
             : _SL("Higher weights smooth noise and delay the response to lighting changes."));
+        if (rt.Restir()) DrawHybridBounce(rt);
         DrawRtgiCache(render, editor, cache);
         if (ImGui::Button(_SL("Reset RTGI tracing"))) {
             const bool fallback = rt.fallback;
@@ -3229,15 +3271,34 @@ namespace engine {
         const char* hint;
     };
 
-    static const RenderPageInfo& DrawRenderNavigation(RenderSettings& render, EditorState& editor) {
+    static void DrawPathTracingSettings(PathTracingSettings& pt, const PathTracingStatus& status) {
+        if (!status.message.empty()) ImGui::TextWrapped("%s", _SL(status.message.c_str()));
+        else if (!status.active) ImGui::TextWrapped("%s", _SL("Path tracing is inactive."));
+        ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.48f);
+        constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
+        numeric_edit::SliderInt(_SL("Max bounces"), &pt.maxBounces, 0, PathTracingSettings::kMaxBounces, "%d", clamp);
+        ImGui::SetItemTooltip("%s", _SL("Bounces after the first visible surface."));
+        numeric_edit::SliderInt(_SL("Samples per frame"), &pt.samplesPerFrame, 1, PathTracingSettings::kMaxSamplesPerFrame, "%d", clamp);
+        numeric_edit::SliderInt(_SL("Target samples"), &pt.targetSamples, 1, PathTracingSettings::kMaxTargetSamples, "%d", clamp);
+        const char* views[] = {_SL("Final"), _SL("Direct lighting"), _SL("Indirect diffuse"),
+            _SL("Indirect specular"), _SL("Emission and background")};
+        ImGui::Combo(_SL("Path tracing view"), &pt.debugView, views, IM_ARRAYSIZE(views));
+        ImGui::PopItemWidth();
+        ImGui::Text(_SL("Accumulated samples: %u / %d"), status.samples, pt.targetSamples);
+        if (ImGui::Button(_SL("Reset accumulation"))) ++pt.resetSequence;
+    }
+
+    static const RenderPageInfo& DrawRenderNavigation(RenderSettings& render, EditorState& editor,
+        const RenderCapabilities& capabilities) {
         ImGui::SetNextItemWidth(RenderSettingWidth(_SL("Renderer")));
         if (ImGui::BeginCombo(_SL("Renderer"), RenderPathLabel(render.path))) {
-            for (const auto path : {RenderPath::Forward, RenderPath::Deferred}) {
+            for (const auto path : {RenderPath::Forward, RenderPath::Deferred, RenderPath::PathTracing}) {
                 if (ImGui::Selectable(RenderPathLabel(path), render.path == path)) SelectRenderPath(render, editor, path);
             }
             ImGui::EndCombo();
         }
         ImGui::SetItemTooltip("%s", _SL("Render settings are included when saving the scene. Stop Play before saving."));
+        if (render.path == RenderPath::PathTracing) DrawPathTracingSettings(render.pathTracing, capabilities.pathTracing);
 
         static constexpr RenderPageInfo pages[] = {
             {RenderPage::Output, "Output", "RenderOutput", "Resolution, VSync, upscaling and anti-aliasing"},
@@ -3305,7 +3366,9 @@ namespace engine {
             render.reflections.mode != ReflectionMode::Ssr && capabilities.reflections.active &&
             render.reflections.debug != ReflectionDebug::Off;
         const auto gi = ResolveGiLighting(render);
-        if (rtgi && capabilities.rtgi.cache.active && render.rtgi.cacheOnly)
+        if (rtgi && render.rtgi.BounceInspecting())
+            return {mode, reflectionDebug, true, true, render.rtgi.bounceView >= RtgiBounceView::Budget};
+        if (rtgi && capabilities.rtgi.cache.active && render.rtgi.cacheOnly && !render.rtgi.Hybrid())
             return {mode, reflectionDebug, true, true, false};
         if (rtgi && render.rtgi.Inspecting())
             return {mode, reflectionDebug, true, true, render.rtgi.UnitlessView()};
@@ -3693,7 +3756,7 @@ namespace engine {
         const auto* saved = scene_numeric_baseline::Render();
         const numeric_edit::BaselineScope baseline(render, saved);
         if (ImGui::Begin(PanelTitle("Render Settings", "RenderSettings").c_str(), &editor.showRenderSettings)) {
-            const auto& page = DrawRenderNavigation(render, editor);
+            const auto& page = DrawRenderNavigation(render, editor, capabilities);
             const auto view = GetRenderViewState(render, editor, capabilities);
             if (view.mode != view_mode::Default) {
                 if (ImGui::Button(_SL("Return to Default shading"))) editor.renderMode = view_mode::Default;
@@ -5023,7 +5086,7 @@ namespace engine {
         }
         const std::string rendererMenu = std::string(_SL("Renderer")) + " · " + RenderPathLabel(render.path) + "###RendererMenu";
         if (ImGui::BeginMenu(rendererMenu.c_str())) {
-            for (const auto path : {RenderPath::Forward, RenderPath::Deferred}) {
+            for (const auto path : {RenderPath::Forward, RenderPath::Deferred, RenderPath::PathTracing}) {
                 if (ImGui::MenuItem(RenderPathLabel(path), nullptr, render.path == path)) SelectRenderPath(render, editor, path);
             }
             if (IsSceneDiagnosticActive(editor))

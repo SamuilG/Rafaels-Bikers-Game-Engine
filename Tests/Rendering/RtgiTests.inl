@@ -65,6 +65,8 @@ void CheckRtgiPath(RenderSystem& renderer, const std::string& id, RtgiPath path,
             "Unexpected RTGI light index or sampling ceiling");
     }
     if (fallback) Require(!c.rayQueryEnabled && !c.rayQuery.bytes && !c.rayQuery.active &&
+        !rt.cache.active && !rt.secondBounceBytes && !rt.secondBounceRayBudget &&
+        !HasPass(g, "RTGI second bounce resolve") &&
         !HasPass(g, "DDGI trace") && !HasPass(g, "RT reflections trace") && !HasPass(g, kContactTrace),
         "Unavailable RTGI device retained RT work");
 }
@@ -265,7 +267,11 @@ void CheckRtgi(RenderSystem& renderer, const fs::path& root, const std::string& 
             probes ? "unified-ddgi" : traced ? "unified-rtgi" : "unified-ssgi";
         r = saved;
         ConfigureRtgiComparison(r, requested);
-        if (fallback && restirGiTest) r.rtgi.technique = RtgiTechnique::RestirGi;
+        if (fallback && restirGiTest) {
+            r.rtgi.technique = RtgiTechnique::RestirGi;
+            const auto* hybrid = std::getenv("STEER_HYBRID_GI_TEST");
+            r.rtgi.hybridBounce = hybrid && std::string(hybrid) == "1";
+        }
         else if (!guided) r.rtgi.technique = RtgiTechnique::Classic;
         if (probes) ++state.editor.ddgiResetSequence;
         const auto d = ResolveGiLighting(r).ddgi;

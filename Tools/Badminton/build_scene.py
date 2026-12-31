@@ -9,6 +9,7 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = ROOT / "Projects/Badminton/Badminton.steer"
+ASSEMBLIES = {"Court", "Net", "Player_A", "Player_B", "Shuttle"}
 sys.path.insert(0, str(ROOT / "Tools"))
 from PBRStudio.build_scene import IDENTITY, entity, light, node_matrix, unit
 from steer_assets import SHARED, collect_assets
@@ -100,6 +101,79 @@ def parts(gltf):
         yield from visit(root, IDENTITY)
 
 
+def venue_entities(model_id, gltf):
+    """Use object pivots for editing, retaining the loader's primitive order."""
+    roots = gltf["scenes"][gltf.get("scene", 0)]["nodes"]
+    if not any("editId" in gltf["nodes"][i].get("extras", {}) for i in roots):
+        # Pre-assembly assets are still valid inputs to --venue-only.
+        for i, (name, matrix) in enumerate(parts(gltf)):
+            yield entity(f"{model_id}-{i}", name, matrix, model_id, model=dict(instance=model_id, part=i))
+        return
+    sections = set()
+    ids = set()
+    part = 0
+    for index in roots:
+        node = gltf["nodes"][index]
+        if node.get("children") or "skin" in node:
+            raise ValueError("Venue nodes must be flat, static assemblies")
+        info = node["extras"]
+        section = info["section"]
+        parent = f"{model_id}-section-{section.split(' | ')[0]}"
+        if parent not in sections:
+            sections.add(parent)
+            yield entity(parent, section, IDENTITY, model_id)
+        key = f"{model_id}-{info['editId']}"
+        if key in ids:
+            raise ValueError(f"Duplicate venue ID {key}")
+        ids.add(key)
+        matrix = node_matrix(node)
+        primitives = gltf["meshes"][node["mesh"]]["primitives"]
+        if len(primitives) > 1:
+            yield entity(key, node["name"], matrix, parent, pickAsGroup=True)
+        for i, primitive in enumerate(primitives):
+            source = dict(instance=model_id, part=part)
+            if len(primitives) == 1:
+                yield entity(key, node["name"], matrix, parent, model=source)
+            else:
+                material = gltf["materials"][primitive["material"]]["name"]
+                yield entity(f"{key}-part-{i}", material, IDENTITY, key, model=source)
+            part += 1
+
+
+def refresh_venue(document, model_id, gltf):
+    """Replace generated parts only. Keep authored settings and unrelated entities."""
+    items = document["entities"]
+    old = {e["id"]: e for e in items}
+    generated = list(venue_entities(model_id, gltf))
+    for item in generated:
+        prior = old.get(item["id"])
+        if prior:
+            # A transform is local to its saved parent, including custom groups.
+            for field in ("name", "parent", "transform", "layer", "status", "materialInstance"):
+                if field in prior:
+                    item[field] = prior[field]
+    # Legacy assets used numeric part IDs. Regenerated assets have stable
+    # assembly IDs, while part indices can change as new objects are added.
+    def generated_part(item):
+        return (item.get("model", {}).get("instance") == model_id
+                or item["id"].startswith(f"{model_id}-section-")
+                or (item.get("pickAsGroup") and item["id"].startswith(model_id + "-")))
+
+    updated = []
+    for item in items:
+        if generated_part(item):
+            continue
+        updated.append(item)
+        if item["id"] == model_id:
+            updated.extend(generated)
+    ids = {e["id"] for e in updated}
+    if (model_id not in ids or len(ids) != len(updated)
+            or any(e["parent"] and e["parent"] not in ids for e in updated)
+            or len({(e["parent"], e["name"]) for e in updated}) != len(updated)):
+        raise ValueError(f"Inconsistent hierarchy after rebuilding {model_id}")
+    document["entities"] = updated
+
+
 def animator(gltf):
     clips = gltf["animations"]
     # Nine clips layer a direction onto movement or weight transfer.
@@ -156,7 +230,7 @@ def scene():
         if model_id.startswith("Player_"):
             model["animator"] = animator(gltf)
         models.append(model)
-        items.append(entity(model_id, name, placement))
+        items.append(entity(model_id, name, placement, pickAsGroup=True))
         for part, (label, transform) in enumerate(parts(gltf)):
             items.append(entity(f"{model_id}-{part}", label, transform, model_id,
                                 model=dict(instance=model_id, part=part)))
@@ -187,12 +261,10 @@ def singles_venue(document):
     model = next(m for m in document["models"] if m["id"] in ("Court","Depot02"))
     model.update(id="Depot02",asset=asset,transform=IDENTITY)
     items = [entity("Depot02","Depot 02 | Singles")]
-    for i,(name,matrix) in enumerate(parts(depot)):
-        items.append(entity(f"Depot02-{i}", name, matrix, "Depot02",
-                            model=dict(instance="Depot02",part=i)))
-    old = ("Court","Depot02")
-    items.extend(e for e in document["entities"] if e["id"] not in old and e["parent"] not in old)
+    items.extend(e for e in document["entities"] if e["id"] not in ("Court","Depot02") and e["parent"] != "Court")
     document["entities"] = items
+    refresh_venue(document, "Depot02", depot)
+    items = document["entities"]
     by_id = {e["id"]:e for e in items}
     key = by_id["key"]["light"]
     key.update(direction=unit([1,-.65,.48]),intensity=7.4,color=[1.,.671,.339],specularMultiplier=.95)
@@ -233,15 +305,29 @@ def racket_level(document):
     hall = Arena().build().write(PACKAGE / asset)
     level["models"].append(dict(id="RacketHall", asset=asset, transform=IDENTITY, physicsType=0, mass=-1))
     level["entities"].append(entity("RacketHall", "Racket hall", IDENTITY))
-    for i, (name, transform) in enumerate(parts(hall)):
-        level["entities"].append(entity(f"RacketHall-{i}", name, transform, "RacketHall",
-                                        model=dict(instance="RacketHall", part=i)))
+    level["entities"].extend(venue_entities("RacketHall", hall))
     return level
 
 
 if __name__ == "__main__":
     path = PACKAGE / "Scenes/Main.scene.json"
     clash = path.with_name("RacketClash.scene.json")
+    if "--refresh-venues" in sys.argv:
+        updates = {}
+        for dest, model_id in ((path, "Depot02"), (clash, "RacketHall")):
+            doc = json.loads(dest.read_text(encoding="utf-8"))
+            for entry in doc["entities"]:
+                if entry["id"] in ASSEMBLIES:
+                    entry["pickAsGroup"] = True
+            with (PACKAGE / f"Assets/Models/{model_id}.glb").open("rb") as f:
+                size = struct.unpack("<4sIII4s", f.read(20))[3]
+                refresh_venue(doc, model_id, json.loads(f.read(size)))
+            updates[dest] = model_id, (json.dumps(doc,indent=2,ensure_ascii=False,allow_nan=False)+"\n").encode()
+        for dest, (model_id, contents) in updates.items():
+            if contents != dest.read_bytes():
+                dest.write_bytes(contents)
+            print(f"Updated {model_id} in {dest}")
+        sys.exit(0)
     if "--venue-only" in sys.argv:
         document = singles_venue(json.loads(path.read_text(encoding="utf-8")))
         path.write_bytes((json.dumps(document,indent=2,ensure_ascii=False,allow_nan=False)+"\n").encode())

@@ -235,6 +235,41 @@ static void TestAtmosphereSun() {
     std::puts("PASS atmosphere primary substitution, shadow ownership, temporary sun and light budget");
 }
 
+static void TestIndoorCasterDepth() {
+    // A sideline receiver and its off-screen roof stay put as the camera pans.
+    // The receiver moves through the first split's blend into cascade 1.
+    DirectionalShadowSettings settings;
+    settings.firstSplit = 8;
+    settings.secondSplit = 23;
+    settings.distance = 42;
+    settings.casterPadding = 22;
+    settings.depthPadding = 15;
+    const glm::vec3 eye(0, 1.395f, -3.25f), floor(6.8f, 0, 1.65f);
+    const auto sun = glm::normalize(glm::vec3(-.778f, .506f, -.373f));
+    const auto roof = floor + 18.f * sun;
+    constexpr float aspect = 16.f / 9.f;
+    for (float degrees : {48.5f, 84.44f, 100.f}) {
+        const float fov = glm::radians(degrees);
+        const auto projection = glm::perspectiveRH_ZO(fov, aspect, .05f, 1000.f);
+        for (float yaw : {150.f, 135.f, 120.f, 105.f}) {
+            const float a = glm::radians(yaw);
+            const auto view = glm::lookAt(eye, eye + glm::vec3(std::sin(a), 0, -std::cos(a)), glm::vec3(0, 1, 0));
+            const auto csm = compute_csm_matrices(sun, view, fov, aspect, .05f, 1000.f, settings, 2048);
+            const float depth = -(view * glm::vec4(floor, 1)).z;
+            Require(depth > settings.firstSplit * (1 - settings.blendFraction) && depth < settings.secondSplit,
+                "Sideline must be sampled by the second cascade");
+            const auto& vp = csm.lightVP[1];
+            const auto caster = vp * glm::vec4(roof, 1);
+            const auto receiver = vp * glm::vec4(floor, 1);
+            Require(caster.z >= 0 && caster.z < receiver.z && receiver.z <= 1,
+                "Turning away from the sun clipped a roof casting onto an indoor receiver");
+            const auto volume = BuildDirectionalCasterVolume(vp, view, projection, settings.firstSplit,
+                settings.secondSplit, settings.blendFraction, settings.filterRadius, 2048, {1280, 720});
+            Require(volume.Intersects({roof, glm::vec3(.02f)}), "Off-screen roof must survive caster culling");
+        }
+    }
+}
+
 static void TestDirectionalCasterVolume() {
     const glm::mat4 view(1.0f);
     const auto projection = glm::perspectiveRH_ZO(glm::radians(90.0f), 1.0f, 0.1f, 1000.0f);
@@ -278,6 +313,7 @@ int main() {
     TestLinkedPointShadow();
     TestAtmosphereSun();
     TestDirectionalCasterVolume();
+    TestIndoorCasterDepth();
     LightComponent sun;
     sun.type = LightType::Directional; sun.range = 0; sun.primaryDirectional = true;
     sun.direction = NormalizeLightDirection({0.5f, -1, 0.3f});

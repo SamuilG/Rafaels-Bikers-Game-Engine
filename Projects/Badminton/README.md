@@ -431,6 +431,15 @@ GM 下按 **[** 降低、**]** 提高减速目标，每次调整 10 个百分点
 
 工程的 `runtimeModule` 选用静态编译的 `badminton` 模块。启动时从两名球员各自的骨架读取拍面中心和 `RacketContact` 标记。球路预测和实际飞行共用 120 Hz 固定步长的重力、二次阻力和过网计算。鼠标挥拍逐步检测球头相对玩家的运动线段与对应椭球是否相交，避免高速球穿过边缘时漏判。键盘、手柄预选和 AI 回球仍在动作触球时刻检查 23.5 厘米的拍距容差。挥空、下网和出界均可能丢分。实机录像使用脚本发送输入，画面来自 Steer 的 Vulkan 输出。
 
+## 单独调整场馆物件
+
+停止 Play，在场景视口单击物件，用变换工具或 Inspector 调整位置、旋转和缩放，然后按 **Ctrl+S** 保存当前关卡。点到灯罩会选中整盏灯。要单独改灯罩或材质，可在层级面板展开灯具并选中子项。
+
+- 第一关的 10 盏吊灯位于 `Depot 02 | Singles` → `07 | Enamel reflectors`，从 `Lamp 01` 到 `Lamp 10`。工具车、窗框、货箱等各有自己的变换。
+- 第二关的顶灯位于 `Racket hall` → `Lights`。看台按每组 16 个座位调整，过道、灯具、旗帜和展示板可以分别移动。相同物件复用网格。
+- 灯具模型和照明光源是独立实体。调整照明时另选 `Near overhead` 或 `Far overhead`。第一关地坪贴图中的烘焙阴影不会跟随道具移动。
+- 在单机比赛中用 **F2** 切换时会读取另一关保存的场馆位置和可见性。球员、球拍和羽毛球在比赛中受动画与玩法逻辑控制。
+
 ## 查看和试动作
 
 [正手优化前后对比，半速](Previews/BeforeAfter.mp4) · [第 41 帧随挥对比](Previews/BeforeAfter.png) · [快速平抽](Previews/Drive.mp4) · [Blender 演示](Previews/Exchange.mp4) · [独立模型](Badminton.steer/Assets/Models)
@@ -523,7 +532,9 @@ msbuild EngineWorkspace.sln /p:Configuration=Release /p:Platform=x64 /m:3
 
 只更新球员动画时，重建球员 GLB 后执行 `python -B Tools/Badminton/build_scene.py --animations-only`，保留两关已有的场景摆放与渲染设置。执行 `python -B Tools/Badminton/build_scene.py --level2-only` 可使用原版地板重新生成第二关。
 
-只更新厂房时，先依次运行下方的 `depot_maps.py` 和 `depot.py`，再执行 `python -B Tools/Badminton/build_scene.py --venue-only`。贴图脚本使用 Python 3、NumPy、Pillow、OpenCV，以及 Windows 的 Impact 和微软雅黑粗体。历史录像保留录制时的场地。
+更新厂房 GLB 时运行 `python -B Tools/Badminton/depot.py`，更新夜场 GLB 时运行 `python -B Tools/Badminton/arena.py`。随后用 `python -B Tools/Badminton/build_scene.py --refresh-venues` 同步两关的模型部件索引。这个选项按稳定 ID 保留已有物件的名称、父级、局部变换、可见性和材质覆盖，并保留场景中的相机、灯光和渲染设置。重新生成会补回已删除的预制部件，想持续移除某个物件时可隐藏它，或修改生成脚本。执行 `python -B Tests/Gameplay/test_badminton_venues.py` 校验部件绑定与刷新行为。
+
+需要重新制作厂房纹理时，先运行 `depot_maps.py`。贴图脚本使用 Python 3、NumPy、Pillow、OpenCV，以及 Windows 的 Impact 和微软雅黑粗体。历史录像保留录制时的场地。
 
 分支检出时，GLB 和 MP4 由 Git LFS 管理。下列命令在仓库根目录用 PowerShell 执行。重建会覆盖同名模型、场景、源文件和渲染图，请提前保留手动修改。
 

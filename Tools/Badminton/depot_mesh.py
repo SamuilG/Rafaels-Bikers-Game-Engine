@@ -1,6 +1,7 @@
 """Indexed batch geometry for the workshop. Coordinates in metres, glTF +Y up."""
 from collections import defaultdict
 from math import cos, sin, tau, sqrt
+import hashlib
 import json
 import struct
 import numpy as np
@@ -72,8 +73,24 @@ def tangents(vertices,triangles):
 
 class Mesh:
     def __init__(self):
-        self.section = 'Workshop'
         self.batches = defaultdict(lambda: defaultdict(lambda: ([],[])))
+        self.objects = {}
+
+    @property
+    def section(self):
+        return self._section
+
+    @section.setter
+    def section(self, name):
+        self._section = name
+        self.object('assembly', name.split(' | ')[-1])
+
+    def object(self, key, name, pivot=None):
+        """Start a movable assembly. Parts within it still batch by material."""
+        self.current = (self.section, key)
+        info = (name, pivot)
+        if self.objects.setdefault(self.current, info) != info:
+            raise ValueError(f'Conflicting part names or pivots for {self.current}')
 
     def face(self,m,pts,uv=None,normals=None,indices=None):
         if normals is None:
@@ -85,7 +102,7 @@ class Mesh:
             uv = [(0,1),(1,1),(1,0),(0,0)]
         if indices is None:
             indices = (0,1,2,0,2,3) if len(pts)==4 else (0,1,2)
-        rows,ids = self.batches[self.section][m]
+        rows,ids = self.batches[self.current][m]
         offset = len(rows)
         rows.extend((*p,*n,*t) for p,n,t in zip(pts,normals,uv))
         ids.extend(i+offset for i in indices)
@@ -255,27 +272,51 @@ class Mesh:
             return indices[key]
 
         total = 0
-        for section,batches in self.batches.items():
-            primitives = []
+        shared = {}
+        for (section, key),batches in self.batches.items():
+            name, pivot = self.objects[section, key]
+            if pivot is None:
+                xyz = np.concatenate([np.asarray(rows)[:, :3] for rows, _ in batches.values()])
+                pivot = (xyz.min(axis=0) + xyz.max(axis=0)) * .5
+            pivot = np.asarray(pivot, dtype=np.float64)
+            parts = []
+            digest = hashlib.sha256()
             for m,(rows,ids) in batches.items():
-                a = np.array(rows,dtype='<f')
+                a = np.array(rows,dtype=np.float64)
                 tri = np.asarray(ids,dtype='<u4').reshape(-1,3)
                 assert np.isfinite(a).all() and tri.max()<len(a), (section,m)
-                v = a[tri,:3]
+                v = a[tri,:3].astype('<f')
                 area = np.linalg.norm(np.cross(v[:,1]-v[:,0],v[:,2]-v[:,0]),axis=1)
                 tri = tri[area>1e-10]
                 if not len(tri):
                     continue
                 assert np.allclose(np.linalg.norm(a[:,3:6],axis=1),1,atol=1e-5), (section,m)
+                # Rebase before float32 conversion so translated copies match.
+                a[:,:3] = np.round(a[:,:3] - pivot, 10)
+                a = a.astype('<f')
+                a[a == 0] = 0
+                digest.update(struct.pack('<III',material(m),len(a),len(tri)))
+                digest.update(a)
+                digest.update(tri)
+                parts.append((m,a,tri))
+                total += len(tri)
+            if not parts:
+                raise ValueError(f'Empty assembly {section} / {key}')
+            fingerprint = digest.digest()
+            extras = dict(section=section, editId=f'{section[:2]}-{key}')
+            doc['scenes'][0]['nodes'].append(len(nodes))
+            nodes.append(dict(name=name,mesh=shared.setdefault(fingerprint,len(meshes)),
+                              translation=pivot.tolist(),extras=extras))
+            if nodes[-1]['mesh'] < len(meshes):
+                continue
+            primitives = []
+            for m,a,tri in parts:
                 attrs = dict(POSITION=array(a[:,:3],'VEC3',True),NORMAL=array(a[:,3:6],'VEC3'),
                              TEXCOORD_0=array(a[:,6:],'VEC2'))
                 if materials[m][5]:
                     attrs['TANGENT'] = array(tangents(a,tri),'VEC4')
                 primitives.append(dict(attributes=attrs,indices=array(tri.flatten(),'SCALAR'),material=material(m)))
-                total+=len(tri)
-            doc['scenes'][0]['nodes'].append(len(nodes))
-            nodes.append(dict(name=section,mesh=len(meshes)))
-            meshes.append(dict(name=section,primitives=primitives))
+            meshes.append(dict(name=name,primitives=primitives))
         doc['buffers'] = [dict(byteLength=len(blob))]
         head = json.dumps(doc,separators=(',',':'),allow_nan=False).encode()
         head+=b' '*(-len(head)%4)

@@ -58,6 +58,7 @@ def _table(g, z, paint):
 
 def _hurdles(g):
     for row, paint in enumerate(("red", "teal", "ochre", "red")):
+        g.object(f'hurdle-{row+1}', f'Hurdle {row+1}')
         x, z, h = 6.79 + row*.29, .504 + row*.059, .619 + row*.085
         g.box("cream", (x, h, z), (.034, .072, 1.165), bevel=.004)
         for side in (-1, 1):
@@ -235,11 +236,18 @@ def _lockers(g):
 
 
 def build(g):
+    g.object('table-navy', 'Folded table (navy)')
     _table(g, -2.613, "navy")
+    g.object('table-teal', 'Folded table (teal)')
     _table(g, -.966, "teal")
     _hurdles(g)
+    g.object('gym-bench', 'Gym bench')
     _bench(g)
+    g.object('rope-rack', 'Skipping rope rack')
     _ropes(g)
+    g.object('ball-cart', 'Ball cart')
     _cart(g)
+    g.object('vault', 'Vaulting box')
     _vault(g)
+    g.object('lockers', 'Locker bank')
     _lockers(g)

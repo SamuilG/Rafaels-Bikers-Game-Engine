@@ -66,6 +66,19 @@ them on subsequent runs. This fixture restores the camera, bike and rider
 matrices. Other gameplay state may still differ between launches.
 See [ReSTIR GI](../../Docs/RestirGi.md) for the measurement protocol.
 
+Run `Tests/Rendering/run-ray-reflection-integration-tests.ps1 -HybridGi`
+for the closed-room bounce checks, a four-way BackToLeeds replay and
+forced SSGI fallback with hybrid GI requested. The same ride fixture
+works for both suites. The replay compares ReSTIR GI alone, with DDGI
+and with hybrid secondary budgets of 25% and 100%. Each variant gets
+four rounds of 96 warm-up and 120 timed frames with rotated order.
+The `hybrid-gi-summary.csv` and source CSVs under
+`Intermediate/Diagnostics/rtgi/guided/hybrid-gi/phase111-level2/level2`
+cover GPU timing, retired secondary ray counts, 120 matched image pairs
+and eight fixed-pose measurements. Inspect `hybrid25-*.png` and
+`hybrid100-*.png` for the seven diagnostic views per budget.
+See [Hybrid GI](../../Docs/HybridGi.md) for settings and interpretation.
+
 Run `Tests/Rendering/run-ray-reflection-integration-tests.ps1 -RtgiLighting`
 to check local-light visibility at secondary hits, mixed lights, the shadow
 switch and tiny emissive triangles. The two charts write per-case GPU trace

@@ -21,15 +21,18 @@ layout(location = 0) out vec4 indirect;
 
 bool cacheOnly() { return (ssgi.flags & (1u << 24u)) != 0u; }
 
-vec3 cachedBounce(vec3 point, vec3 n, vec3 diffuse) {
+vec3 cachedBounce(vec3 point, vec3 n, vec3 diffuse, out float trust) {
     // Give the distributed scheduler one full sweep, then fade in over
     // the next. Missing cells contribute zero, never unoccluded IBL.
     float progress = float(grid.work.z) + float(grid.work.x) / float(gridSize());
-    float gain = grid.settings.w * smoothstep(1.0, 2.0, progress);
+    trust = 0.0;
+    float ramp = smoothstep(1.0, 2.0, progress);
+    float gain = grid.settings.w * ramp;
     if (gain <= 0.0 || !any(greaterThan(diffuse, vec3(0)))) return vec3(0);
     vec4 sky;
     float coverage;
-    vec3 light = gatherIrradiance(point, n, vec3(0), true, sky, coverage);
+    vec3 light = gatherIrradiance(point, n, vec3(0), true, sky, coverage, trust);
+    trust *= ramp;
     // Only a hit can reflect this sky lobe. A primary miss still goes
     // through RTGI visibility. Both probe lobes already include 1/pi.
     if (traceSky())
@@ -83,10 +86,11 @@ bool rtgiBlocked(vec3 origin, vec3 dir, float distanceToLight, uint casters) {
 vec3 outgoing(vec3 point, vec3 n, vec3 diffuse, vec3 emission, uint index) {
     vec3 radiance = emission;
     if (!any(greaterThan(diffuse, vec3(0.0)))) return radiance;
-#ifdef RTGI_CACHE
+#if defined(RTGI_CACHE) && !defined(RTGI_HYBRID)
     // Keep the direct sun, local lights and emission diagnostics isolated.
+    float trust;
     if (rtgiDebug() == 0u || rtgiDebug() >= 4u)
-        radiance += cachedBounce(point, n, diffuse);
+        radiance += cachedBounce(point, n, diffuse, trust);
     if (cacheOnly()) return radiance;
 #endif
     LocalBounce best = LocalBounce(vec3(0), 0u, 0.0);
@@ -129,6 +133,10 @@ vec3 outgoing(vec3 point, vec3 n, vec3 diffuse, vec3 emission, uint index) {
     }
     return radiance;
 }
+
+#ifdef RTGI_HYBRID
+#include "rtgi_hybrid.glsl"
+#endif
 
 vec4 traceBounce(vec3 origin, vec3 dir, float emissionWeight, uint sampleIndex) {
     rayQueryEXT ray;
@@ -176,6 +184,9 @@ vec4 traceBounce(vec3 origin, vec3 dir, float emissionWeight, uint sampleIndex) 
 #ifdef RTGI_RESTIR
     giOffer(point, n, dir, distanceToHit, id, index/3u, uv, reflected, sampleIndex);
 #endif
+#ifdef RTGI_HYBRID
+    hybridHit(point,n,diffuse,sampleIndex);
+#endif
     return vec4(glow * emissionWeight + reflected, 1);
 #else
     vec3 value = outgoing(point, n, diffuse, emission, sampleIndex);
@@ -212,6 +223,9 @@ void main() {
     vec3 geom = toWorld * cross(dFdx(v), dFdy(v));
     indirect = vec4(0);
     if (guide.w <= 0.0) {
+#ifdef RTGI_HYBRID
+        storeBounce(uvec4(0));
+#endif
 #ifdef RTGI_RESTIR
         giStore(giEmpty());
 #endif
@@ -223,8 +237,14 @@ void main() {
     if (dot(geom, n) < 0.75) geom = n;
     vec3 origin = uScene.cameraPos.xyz + toWorld * v + geom * ssgi.viewAxes[0].w;
     uint sampleFrame = ssgi.frame;
+#ifdef RTGI_HYBRID
+    hybridStart(pixel,guide);
+#endif
 #ifdef RTGI_GUIDED
     if (reuseSurface(pixel, guide, sampleFrame)) {
+#ifdef RTGI_HYBRID
+        hybridFinish(false);
+#endif
 #ifdef RTGI_RESTIR
         giCarry(pixel, guide);
 #endif
@@ -264,6 +284,9 @@ void main() {
 #endif
 #ifdef RTGI_GUIDED
     indirect.rgb += sampleEmission(origin, n, proposal, count);
+#ifdef RTGI_HYBRID
+    hybridFinish(true);
+#endif
     // Flags only travel across the raw pass. History stores unencoded sky.
     indirect.a += (animatedHit ? 2.0 : 0.0) + (emitterRay ? 4.0 : 0.0);
 #endif

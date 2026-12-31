@@ -21,6 +21,7 @@
 #include "RenderUtilities/RtgiTrace.hpp"
 #include "RenderUtilities/RayQueryScene.hpp"
 #include "RenderUtilities/RayReflections.hpp"
+#include "RenderUtilities/PathTracer.hpp"
 #include "RenderUtilities/DdgiRenderer.hpp"
 #include "RenderUtilities/SkyEnvironment.hpp"
 #include "RenderUtilities/AtmosphereLighting.hpp"
@@ -354,6 +355,7 @@ namespace engine {
         void ResetTemporalHistory() {
             mTemporalAa.ResetHistory();
             mRayReflections.ResetHistory();
+            mPathTracer.ResetHistory();
             for (auto& temporal : mPortalTemporal) temporal.ResetHistory();
             mBloom.ResetHistory();
         }
@@ -457,6 +459,7 @@ namespace engine {
             mDroneTerrainView.reset();
             mRayQueryScene.Invalidate();
             mRayReflections.Invalidate();
+            mPathTracer.Invalidate();
             mDdgi.Invalidate();
             mEmitters.Invalidate();
             mRtgi.Invalidate();
@@ -1868,6 +1871,7 @@ namespace engine {
             if (mSkyEnvironment.Update(SkyBindings(), mSkyboxPath, environment, mState->editor.skyboxReloadSequence,
                 mLastModelSubmission, mCompletedModelSubmission, skyStatus, liveSky)) {
                 mSceneDescriptors = mSkyEnvironment.Current().scene;
+                mPathTracer.ResetHistory();
                 // A new filtered snapshot of a running sky is continuous motion.
                 if (!wasDynamic || !skyStatus.dynamicSky) {
                     mTemporalAa.ResetHistory();
@@ -1947,6 +1951,9 @@ namespace engine {
             auto contacts = mState->render.contactShadows;
             const bool deferredRays = defaultMode && !restrictedPlayerView && mWindow.rayQueryEnabled &&
                 mState->render.path == RenderPath::Deferred;
+            const bool pathSelected = mState->render.path == RenderPath::PathTracing;
+            const bool requestPath = pathSelected && defaultMode && !restrictedPlayerView &&
+                mState->editor.rayQueryView == RayQueryView::Off;
             // The same primary light and shadow strength drive CSM and contacts,
             // including time-of-day changes. A disabled sun incurs no extra AS work.
             const auto& sun = sceneUniforms.lights[0];
@@ -1965,7 +1972,7 @@ namespace engine {
             const bool localCasters = deferredRays && lighting.localShadowMask && localDi.independentEmitters &&
                 localDi.unifiedDi && localDi.adaptiveUnifiedDi && localDi.enhancedEmitterDi &&
                 localDi.stableEmitterDi && localDi.localSpecularVisibility;
-            const bool useRaySkins = localCasters || (requestContacts && contacts.skinned) ||
+            const bool useRaySkins = requestPath || localCasters || (requestContacts && contacts.skinned) ||
                 (deferredRays && ddgiSelected && probes.skinnedOcclusion) ||
                 (deferredRays && rtgiSelected && mState->render.rtgi.UsesSkins()) ||
                 (deferredRays && reflections.skinned && mState->render.ssrEnabled && reflections.mode != ReflectionMode::Ssr);
@@ -2126,7 +2133,7 @@ namespace engine {
             const bool requestRtgi = rtgiSelected && defaultMode && !restrictedPlayerView && rayView == RayQueryView::Off;
             const bool requestEmitters = deferredRays && rayView == RayQueryView::Off &&
                 mState->render.independentEmitters;
-            const bool requestRayLighting = requestEmitters || requestDdgi || requestRtgi || requestReflections || requestContacts;
+            const bool requestRayLighting = requestPath || requestEmitters || requestDdgi || requestRtgi || requestReflections || requestContacts;
             std::uint64_t rayPlayer = 0;
             if (!raySkins.empty() && !mRestrictedPlayerPath.empty()) {
                 const auto player = mSceneManager->find_entity(mRestrictedPlayerPath.c_str());
@@ -2134,7 +2141,8 @@ namespace engine {
             }
             const RayQueryScene::Skins skinInputs{raySkins, temporalBones, boneFrame.address, rayPlayer,
                 static_cast<std::uint32_t>(std::clamp(reflections.skinnedBudget, ReflectionSettings::kMinSkinTriangles,
-                    ReflectionSettings::kMaxSkinTriangles)), reflections.refitTlas, requestReflections && reflections.skinned};
+                    ReflectionSettings::kMaxSkinTriangles)), reflections.refitTlas, requestPath || (requestReflections && reflections.skinned)};
+            bool pathActive = false;
             const auto& rigidChanges = mSceneManager ? mSceneManager->RigidChanges() : emptyChanges;
             bool rayQueryActive = false, ddgiActive = false, rtgiActive = false, reflectionsActive = false;
             bool cacheActive = false, emittersActive = false;
@@ -2146,7 +2154,7 @@ namespace engine {
                     mCmdBuffers.size(), mRayQueryGeometry, rigidCandidates, mModel.materials,
                     dlssActive ? mDlss.OutputExtent() : mSceneExtent, rayView,
                     profileProjection * lightingUniforms.camera, camPosWorld, mState->capabilities.rayQuery, requestRayLighting,
-                    rigidChanges, mRayQueryGeneration, skinInputs, mState->render.rayAlphaTest, mRayAlphaMaps, lighting.exclusion);
+                    rigidChanges, mRayQueryGeneration, skinInputs, requestPath || mState->render.rayAlphaTest, mRayAlphaMaps, lighting.exclusion);
                 auto& caps = mState->capabilities;
                 DdgiRenderer::Inputs ddgiInputs{};
                 if ((requestDdgi || requestEmitters || requestRtgi) && rayQueryActive) {
@@ -2187,9 +2195,20 @@ namespace engine {
                 cacheActive = cacheReady && probesReady;
                 if (cacheActive) {
                     mRtgi.BindCache(mWindow.device, mFrameIndex, mDdgi);
-                    if (mState->render.rtgi.cacheOnly) caps.rtgi.emitterRayBudget = 0;
+                    if (render.rtgi.cacheOnly && !render.rtgi.Hybrid()) caps.rtgi.emitterRayBudget = 0;
                 }
                 RayReflections::Inputs targets{};
+                if (requestPath && rayQueryActive) {
+                    targets.textures = mModelTextureViews;
+                    targets.textureSampler = mDefaultSampler.handle;
+                    targets.dummyTexture = mDefaultGrayView.handle;
+                }
+                pathActive = mPathTracer.Prepare(mWindow, mAllocator, mFrameIndex, mCmdBuffers.size(),
+                    requestPath && rayQueryActive ? &mRayQueryScene : nullptr, render.pathTracing, mSceneLayout.handle,
+                    mSceneExtent, targets, mRayQueryGeometry, mModel, mDdgiTextures, caps.pathTracing);
+                if (pathSelected && !pathActive && caps.pathTracing.message.empty())
+                    caps.pathTracing.message = !requestPath ? "Path tracing requires the default view." :
+                        "Path tracing unavailable. Using Forward. " + caps.rayQuery.message;
                 if (requestReflections && rayQueryActive) {
                     targets = {{mDepthBuffer.image, mDepthBuffer.view}, {mNormalImage.image, mNormalImage.view},
                         mDeferred.Albedo(), mDeferred.EmissiveMetallic(), mDeferred.Material(), ddgiActive ? &mDdgi : nullptr,
@@ -2425,7 +2444,10 @@ namespace engine {
             const bool giEnabled = rtgiActive || screenActive;
             // A trace diagnostic never changes the saved unified view or an
             // SSGI fallback. Route unitless outputs past exposure and bloom.
-            if (cacheActive && mState->render.rtgi.cacheOnly) {
+            if (rtgiActive && mState->render.rtgi.BounceInspecting()) {
+                screenGi.unifiedView = mState->render.rtgi.bounceView >= RtgiBounceView::Budget ?
+                    GiDebugView::Visibility : GiDebugView::Indirect;
+            } else if (cacheActive && mState->render.rtgi.cacheOnly && !mState->render.rtgi.Hybrid()) {
                 screenGi.unifiedView = GiDebugView::Indirect;
                 screenGi.skyIntensity = 0.f; // Isolate contributions at hits, excluding primary misses.
             } else if (rtgiActive && mState->render.rtgi.Inspecting())
@@ -2438,7 +2460,8 @@ namespace engine {
                     {motion.image, motion.view}, {mOffscreenImage.image, mOffscreenImage.view},
                     {mSsaoRawImage.image, mSsaoRawImage.view},
                     mDeferred.Material(), &mSsrDepthHierarchy, mSceneLayout.handle, rtgiActive,
-                    rtgiActive && !mState->render.rtgi.halfResolution, rtgiActive && mState->render.rtgi.Guided()};
+                    rtgiActive && !mState->render.rtgi.halfResolution, rtgiActive && mState->render.rtgi.Guided(),
+                    rtgiActive && mState->render.rtgi.Hybrid()};
                 const auto& gi = screenGi;
                 if (resetGiTargets || mScreenSpaceGi.NeedsConfigure(mSceneExtent, inputs, gi)) {
                     WaitForSceneResources(sceneResourcesIdle);
@@ -2507,7 +2530,7 @@ namespace engine {
                     mNormalImage.view, mSceneUBO.buffer);
                 mSsrSources[mFrameIndex] = ssrSource;
             }
-            const bool temporalEnabled = mState->render.taaEnabled && defaultMode && !dlssActive && !reflectionDebug;
+            const bool temporalEnabled = mState->render.taaEnabled && defaultMode && !dlssActive && !reflectionDebug && !pathActive;
             if (sunSettings.lensFlareEnabled && defaultMode && !restrictedPlayerView && !editorBackdrop &&
                 !indirectOnly && rayView == RayQueryView::Off && !(giEnabled && screenGi.CascadeDebugActive())) {
                 sceneUniforms.sunDisk.w = sunSettings.flareIntensity;
@@ -2757,7 +2780,7 @@ namespace engine {
                 frameGraph->Begin(std::string(mRenderingGameViewport ? "Game viewport" : "Scene viewport") +
                     (visible ? "" : " (tab hidden; retaining camera)"), mLastModelSubmission + 1);
                 auto& context = frameGraph->profileContext;
-                context.renderer = mState->render.path == RenderPath::Deferred ? "Deferred" : "Forward";
+                context.renderer = pathActive ? "Path tracing" : mState->render.path == RenderPath::Deferred ? "Deferred" : "Forward";
                 context.device = mProfileDeviceName;
                 context.width = mSceneOutputExtent.width; context.height = mSceneOutputExtent.height;
                 context.samples = mState->capabilities.activeMsaaSamples; context.taa = temporalEnabled;
@@ -2773,6 +2796,11 @@ namespace engine {
                 configuration.Add(mSceneExtent.width); configuration.Add(mSceneExtent.height);
                 configuration.Add(mRenderingGameViewport); configuration.Add(editorBackdrop);
                 configuration.Add(settings.ssrEnabled); configuration.Add(settings.ssaoEnabled);
+                if (pathActive) {
+                    configuration.Add(settings.pathTracing.maxBounces);
+                    configuration.Add(settings.pathTracing.samplesPerFrame);
+                    configuration.Add(settings.pathTracing.debugView);
+                }
                 configuration.Add(reflectionsActive);
                 configuration.Add(reflectionState.mode); configuration.Add(reflectionState.halfResolution);
                 configuration.Add(reflectionState.maxRoughness); configuration.Add(reflectionState.maxDistance);
@@ -2803,6 +2831,11 @@ namespace engine {
                     configuration.Add(rt.radianceClamp); configuration.Add(rt.historyWeight);
                     configuration.Add(rt.sunShadows);
                     configuration.Add(rt.technique);
+                    configuration.Add(rt.Hybrid());
+                    if (rt.Hybrid()) {
+                        configuration.Add(rt.secondBounceBudget); configuration.Add(rt.secondBounceHistory);
+                        configuration.Add(rt.secondBounceGain); configuration.Add(rt.bounceView);
+                    }
                     configuration.Add(cacheActive);
                     if (cacheActive) {
                         configuration.Add(rt.cacheStrength); configuration.Add(rt.cacheFeedback);
@@ -3104,7 +3137,8 @@ namespace engine {
                 mInputSystem->IsActionPressed("CaptureRestrictedViewFrustum")) {
                 revealCapture = AppendRestrictedViewSnapshot(sceneUniforms, profileProjection);
             }
-            const auto ssaoPass = PrepareSsaoPass(frameRenderMode, restrictedPlayerView, useGtao, aoParameters);
+            auto ssaoPass = PrepareSsaoPass(frameRenderMode, restrictedPlayerView, useGtao, aoParameters);
+            if (pathActive) ssaoPass.enabled = false;
             RestrictedPlayerView restrictedView{};
             std::vector<RenderBatch> playerRigid, playerSkinned;
             if (restrictedPlayerView) {
@@ -3248,7 +3282,7 @@ namespace engine {
                     mSsrDescriptors[mFrameIndex],                           // aSsrDS
                     // ==========================================================
                     ssaoPass,
-                    mState->render.ssrEnabled,
+                    mState->render.ssrEnabled && !pathActive,
                     // 【注意这里的变化】：
                     // 原本这里传的是 finalSceneTarget，现在 Composite 必须输出到 mCompositeOutputImage
                     ImageAndView{ mCompositeOutputImage.image, mCompositeOutputImage.view },
@@ -3346,7 +3380,8 @@ namespace engine {
                     restrictedPlayerView ? &restrictedView : nullptr, revealCapture.target.image ? &revealCapture : nullptr,
                     &instancing, rayQueryActive ? &mRayQueryScene : nullptr, ddgiActive ? &mDdgi : nullptr,
                     emittersActive || independent ? &mEmitters : nullptr, ui,
-                    reflectionsActive ? &mRayReflections : nullptr, drone.pipeline ? &drone : nullptr
+                    reflectionsActive ? &mRayReflections : nullptr, drone.pipeline ? &drone : nullptr,
+                    pathActive ? &mPathTracer : nullptr
                 );
                 stream.Flush(mAllocator);
                 submit_commands(mWindow,
@@ -3382,6 +3417,7 @@ namespace engine {
             mModelFrameSubmissions[mFrameIndex] = ++mLastModelSubmission;
             if (motionEnabled) mTemporalAa.Submitted();
             if (reflectionsActive) mRayReflections.Submitted();
+            if (pathActive) mPathTracer.Submitted(mState->capabilities.pathTracing);
             for (size_t i = 0; i < mPortalTemporal.size(); ++i) if (portalTemporalEnabled[i]) mPortalTemporal[i].Submitted();
             mGpuTimer.Submitted(static_cast<uint32_t>(mFrameIndex));
             if (frameGraph) mPassTimer.Submitted(static_cast<uint32_t>(mFrameIndex));
@@ -3406,6 +3442,7 @@ namespace engine {
             mEmitters.Shutdown();
             mRtgi.Shutdown();
             mRayReflections.Shutdown();
+            mPathTracer.Shutdown();
             mSkyEnvironment.Shutdown();
             mRayQueryScene.Shutdown();
             mPassTimer.Shutdown(); mPassGraphs.clear();
@@ -4795,6 +4832,7 @@ namespace engine {
         bool mRtgiWasActive{}, mCacheWasActive{};
         RayQueryScene mRayQueryScene;
         RayReflections mRayReflections;
+        PathTracer mPathTracer;
         // Inactive RT must differ from the default Hybrid settings, so that
         // toggling the master switch or falling back to SSR resets history.
         static constexpr ReflectionSettings kNoRayReflections{.mode = ReflectionMode::Ssr};

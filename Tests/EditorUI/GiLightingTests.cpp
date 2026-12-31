@@ -265,6 +265,11 @@ void CheckPanel(Language language) {
     auto reused = modified;
     reused.technique = RtgiTechnique::RestirGi;
     Require(rt == reused && rt.Restir() && rt.Guided(), "ReSTIR GI lost guided options");
+    edit("Show cache only");
+    edit("Hybrid multi-bounce");
+    Require(rt.Hybrid() && !rt.cacheOnly && rt.ddgiCache, "Hybrid retained the cache preview or lost the cache selection");
+    edit("Hybrid multi-bounce");
+    Require(rt == reused, "Hybrid did not restore the enabled cache preference");
     edit("RTGI technique", 0);
     Require(!rt.Guided() && !rt.Inspecting() && !rt.UsesSkins(), "Classic path retained guided work");
     edit("RTGI technique", 1);
@@ -276,6 +281,36 @@ void CheckPanel(Language language) {
     reset.technique = RtgiTechnique::VarianceGuided;
     Require(rt == reset && !ResolveRtgiCache(r).enabled && r.giLighting.intensity < 1,
         "Tracing reset left cache overrides or changed GI gains");
+    frame("Hybrid multi-bounce");
+    Require(body->NavRectRel[0].GetHeight() <= 0, "Guided RTGI exposed Hybrid");
+    edit("RTGI technique", 2);
+    io.DisplaySize.x = 304;
+    frame();
+    edit("Hybrid multi-bounce");
+    Require(rt.Hybrid() && !rt.ddgiCache && ResolveRtgiCache(r).enabled, "Hybrid did not automatically enable DDGI");
+    frame("Show cache only");
+    Require(body->NavRectRel[0].GetHeight() <= 0, "Hybrid exposed the old cache preview");
+    edit("Cache strength");
+    edit("Bounce 2 budget");
+    edit("Bounce 2 history");
+    edit("Bounce 2 gain");
+    Require(rt.cacheStrength < reset.cacheStrength && rt.secondBounceBudget < 25 && rt.secondBounceHistory < .90f &&
+        rt.secondBounceGain < 1.f, "Hybrid controls did not respond");
+    edit("RTGI debug", 1);
+    edit("Bounce view", 2);
+    Require(rt.bounceView == RtgiBounceView::Second && rt.BounceInspecting() && !rt.Inspecting(), "Bounce view did not override RTGI debug");
+    caps.rtgi.secondBounceCountValid = true;
+    caps.rtgi.secondBounceRays = 12345;
+    edit("RTGI debug", 3);
+    Require(rt.debug == RtgiDebug::Emission && rt.bounceView == RtgiBounceView::Combined, "RTGI debug retained bounce view");
+    Require(body->ContentSize.x <= body->InnerRect.GetWidth() + 1.f, "Hybrid overflowed narrow dock");
+    edit("Hybrid multi-bounce");
+    Require(!rt.Hybrid() && !rt.ddgiCache && !ResolveRtgiCache(r).enabled, "Hybrid left the automatic cache enabled");
+    io.DisplaySize.x = 360;
+    frame();
+    edit("RTGI technique", 1);
+    edit("Reset RTGI tracing");
+    Require(rt == reset, "Tracing reset retained hybrid tuning");
     Require(r.ddgi == standalone && r.ssgi == fallback, "Guided cache or tracing reset changed DDGI or SSGI");
     edit("Reset GI gains");
     Require(r.giLighting.intensity == 1 && r.giLighting.skyIntensity == 1 &&
@@ -723,6 +758,14 @@ void CheckPanel(Language language) {
     caps.reflections.active = false;
     toggle("Enable Bloom");
     Require(!r.bloomEnabled, "Inactive RT reflections blocked bloom on fallback");
+    r.giEnabled = r.rtgi.enabled = r.rtgi.hybridBounce = caps.rtgi.active = true;
+    r.rtgi.technique = RtgiTechnique::RestirGi;
+    r.rtgi.bounceView = RtgiBounceView::Budget;
+    toggle("Enable Bloom");
+    Require(!r.bloomEnabled, "Hybrid budget diagnostics enabled bloom edits");
+    r.rtgi.bounceView = RtgiBounceView::Combined;
+    toggle("Enable Bloom");
+    Require(r.bloomEnabled, "Combined GI output blocked bloom edits");
     editor.rayQueryView = RayQueryView::Distance;
     activate(panel->GetID(_SL("Turn off ray view")));
     Require(editor.rayQueryView == RayQueryView::Off, "Cannot exit ray diagnostics");

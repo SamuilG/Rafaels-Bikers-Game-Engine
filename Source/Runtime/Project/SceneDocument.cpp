@@ -10,6 +10,7 @@
 #include <unordered_set>
 #include "../Animation/AnimationSystem.hpp"
 #include "../Scene/SceneManager.hpp"
+#include "../Scene/SceneHierarchy.hpp"
 #include "../Scene/CameraSerialization.hpp"
 #include "../Physics/PhysicsSystem.hpp"
 #include "../Renderer/RenderSystem.hpp"
@@ -226,6 +227,7 @@ Json CaptureSceneDocument(SceneManager& scene, RenderSystem& renderer) {
             {"transform", Matrix(isCamera ? entity.get<GameCameraComponent>().freeTransform : entity.get<LocalTransform>().matrix)},
             {"status", {{"visible", status.should_render}, {"physics", status.has_physics && entity.has<PhysicsBody>()}}},
             {"layer", entity.has<LayerComponent>() ? static_cast<int>(entity.get<LayerComponent>().layer) : 0}};
+        if (entity.has<scene_hierarchy::PickAsGroup>()) value["pickAsGroup"] = true;
         if (entity.has<MeshComponent>()) {
             if (!entity.has<ModelPartSource>())
                 throw std::runtime_error("Cannot save mesh '" + name + "': no source model resource. Reimport it from Assets or use its native project.");
@@ -349,6 +351,7 @@ void InstantiateSceneDocument(const Json& document, SceneManager& scene, RenderS
         if (!name.empty()) entity.set_name(name.c_str());
         entity.set<SceneEntityIdentity>({value["id"].get<std::string>()});
         entity.set<LocalTransform>({ReadMatrix(value["transform"])});
+        if (value.value("pickAsGroup", false)) entity.add<scene_hierarchy::PickAsGroup>();
         entity.set<EntityStatus>({value["status"]["visible"].get<bool>(), value["status"]["physics"].get<bool>()});
         entity.set<LayerComponent>({static_cast<RenderLayer>(value["layer"].get<int>())});
         if (value.contains("materialInstance")) {

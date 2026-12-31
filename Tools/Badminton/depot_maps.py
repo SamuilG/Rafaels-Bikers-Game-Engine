@@ -262,7 +262,7 @@ def occlusion(mesh):
     """
     w,h = 2048,3776
     batches = []
-    for name,group in mesh.batches.items():
+    for (name,_),group in mesh.batches.items():
         if int(name[:2])<10:
             continue
         for rows,ids in group.values():

@@ -108,7 +108,13 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
     using render_settings_detail::Reader;
     const Reader root(value, kSceneRenderSettings);
     RenderSettings settings;
-    root.Choice("path", settings.path, RenderPath::Deferred);
+    root.Choice("path", settings.path, RenderPath::PathTracing);
+    if (const auto object = root.Object("pathTracing")) {
+        auto& pt = settings.pathTracing;
+        object->Number("maxBounces", pt.maxBounces, 0, PathTracingSettings::kMaxBounces);
+        object->Number("samplesPerFrame", pt.samplesPerFrame, 1, PathTracingSettings::kMaxSamplesPerFrame);
+        object->Number("targetSamples", pt.targetSamples, 1, PathTracingSettings::kMaxTargetSamples);
+    }
     root.Boolean("vsyncEnabled", settings.vsyncEnabled);
     root.Number("msaaSamples", settings.msaaSamples, 1u, 8u);
     if ((settings.msaaSamples & (settings.msaaSamples - 1)) != 0)
@@ -424,6 +430,10 @@ inline RenderSettings DeserializeRenderSettings(const nlohmann::json& value) {
         block->Number("cacheProbesPerFrame", rtgi.cacheProbesPerFrame, DdgiSettings::kMinBudget, R::kMaxCacheBudget);
         block->Number("cacheRaysPerProbe", rtgi.cacheRaysPerProbe, DdgiSettings::kMinRays, DdgiSettings::kMaxRays);
         block->Number("cacheFeedback", rtgi.cacheFeedback, 0.f, DdgiSettings::kMaxFeedback);
+        block->Boolean("hybridBounce", rtgi.hybridBounce);
+        block->Number("secondBounceBudget", rtgi.secondBounceBudget, 0, 100);
+        block->Number("secondBounceHistory", rtgi.secondBounceHistory, 0.f, R::kMaxHistoryWeight);
+        block->Number("secondBounceGain", rtgi.secondBounceGain, 0.f, 2.f);
     }
     if (const auto volumetricLighting = root.Object("volumetricLighting")) {
         auto& fog = settings.volumetricLighting;
@@ -644,6 +654,7 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
     if (ddgi.localRadius != DdgiSettings{}.localRadius) value["ddgi"]["localRadius"] = ddgi.localRadius;
     auto savedRtgi = settings.rtgi;
     savedRtgi.debug = RtgiDebug::Off;
+    savedRtgi.bounceView = RtgiBounceView::Combined;
     savedRtgi.cacheOnly = false;
     savedRtgi.cachePreviewEv = RtgiSettings{}.cachePreviewEv;
     if (const auto& r = savedRtgi; r != RtgiSettings{}) {
@@ -670,6 +681,10 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
         if (r.cacheProbesPerFrame != defaults.cacheProbesPerFrame) block["cacheProbesPerFrame"] = r.cacheProbesPerFrame;
         if (r.cacheRaysPerProbe != defaults.cacheRaysPerProbe) block["cacheRaysPerProbe"] = r.cacheRaysPerProbe;
         if (r.cacheFeedback != defaults.cacheFeedback) block["cacheFeedback"] = r.cacheFeedback;
+        if (r.hybridBounce != defaults.hybridBounce) block["hybridBounce"] = r.hybridBounce;
+        if (r.secondBounceBudget != defaults.secondBounceBudget) block["secondBounceBudget"] = r.secondBounceBudget;
+        if (r.secondBounceHistory != defaults.secondBounceHistory) block["secondBounceHistory"] = r.secondBounceHistory;
+        if (r.secondBounceGain != defaults.secondBounceGain) block["secondBounceGain"] = r.secondBounceGain;
     }
     // Leave the original document shape unchanged for legacy environments.
     if (env.backgroundEv != 0.0f) value["environment"]["backgroundEv"] = env.backgroundEv;
@@ -706,6 +721,13 @@ inline nlohmann::json SerializeRenderSettings(const RenderSettings& settings) {
         ssgi["skyMode"] = static_cast<std::uint32_t>(gi.skyMode);
         ssgi["skyIntensity"] = gi.skyIntensity;
         ssgi["skyContribution"] = gi.skyContribution;
+    }
+    const auto& pt = settings.pathTracing;
+    constexpr PathTracingSettings ptDefaults{};
+    if (settings.path == RenderPath::PathTracing || pt.maxBounces != ptDefaults.maxBounces ||
+        pt.samplesPerFrame != ptDefaults.samplesPerFrame || pt.targetSamples != ptDefaults.targetSamples) {
+        value["pathTracing"] = {{"maxBounces", pt.maxBounces}, {"samplesPerFrame", pt.samplesPerFrame},
+            {"targetSamples", pt.targetSamples}};
     }
     (void)DeserializeRenderSettings(value);
     return value;

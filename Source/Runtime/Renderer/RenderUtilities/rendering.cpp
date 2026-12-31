@@ -8,6 +8,7 @@
 #include "VolumetricLighting.hpp"
 #include "ScreenSpaceGi.hpp"
 #include "RayQueryScene.hpp"
+#include "PathTracer.hpp"
 #include "RayReflections.hpp"
 #include "DdgiRenderer.hpp"
 #include "SsrDepthHierarchy.hpp"
@@ -301,7 +302,8 @@ void record_commands(
 	engine::StaticEmitterRenderer* aEmitters,
 	engine::UiRecording* aUi,
 	engine::RayReflections* aReflections,
-	const ScanDroneFrame* aDrone
+	const ScanDroneFrame* aDrone,
+	engine::PathTracer* aPathTracer
 )
 {
 	// Begin command buffer
@@ -1795,7 +1797,13 @@ void record_commands(
     }
     graphView = "Main";
 	const auto& shadow = aSceneUniform.directionalShadow;
-	if (shadow.raster.z < 0.5f) {
+	if (aPathTracer) {
+		// The integrator traces visibility itself. Portal views may still
+		// have populated the shared shadow array before the main view.
+		for (auto& layer : aShadows.mainHistory) layer.valid = false;
+		if (directionalShadowLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+			initializeUnusedShadowLayers(directionalShadowRange);
+	} else if (shadow.raster.z < 0.5f) {
 		for (auto& layer : aShadows.mainHistory) layer.valid = false;
 		renderDirectionalShadows(aSceneUniform, aImageExtent);
 	} else {
@@ -2021,6 +2029,13 @@ void record_commands(
 	// shared TLAS build and consumed later by the RTGI trace in this frame.
 	if (auto* probes = aDdgi ? aDdgi : aGi ? aGi->cache : nullptr)
 		probes->RecordProbes(aCmdBuff, aSceneUniform.projCam, aFrameGraph);
+	const VkViewport vp{0.f, 0.f, float(aImageExtent.width), float(aImageExtent.height), 0.f, 1.f};
+	const VkRect2D scissor{{0,0}, aImageExtent};
+	if (aPathTracer) {
+		const float backgroundGain = !aEditorBackdrop && skyboxPipe ? std::exp2(backgroundEv) : 0.f;
+		aPathTracer->Record(aCmdBuff, aSceneDescriptors, aSceneUniform, aOffscreenColor, aBrightColor,
+			aDepthAttach, backgroundGain, graph);
+	} else {
 	const VkPipeline mainOpaquePipeline = deferred ? aDeferred->GeometryPipeline() : aGraphicsPipe;
 	const VkPipeline mainSkinnedPipeline = deferred ? aDeferred->SkinnedPipeline() : aSkinnedPipe;
 	if (deferred) {
@@ -2049,12 +2064,7 @@ void record_commands(
 	}
 
 	// Viewport / scissor
-	VkViewport vp{};
-	vp.x = 0.f; vp.y = 0.f;
-	vp.width = float(aImageExtent.width); vp.height = float(aImageExtent.height);
-	vp.minDepth = 0.f; vp.maxDepth = 1.f;
 	vkCmdSetViewport(aCmdBuff, 0, 1, &vp);
-	VkRect2D scissor{ {0,0}, aImageExtent };
 	vkCmdSetScissor(aCmdBuff, 0, 1, &scissor);
 
 	vkCmdBindDescriptorSets(aCmdBuff, VK_PIPELINE_BIND_POINT_GRAPHICS, aGraphicsLayout, 0, 1, &aSceneDescriptors, 0, nullptr);
@@ -2250,6 +2260,7 @@ void record_commands(
         drawTransparency(aSceneUniform, 0, aBatches, aDepthAttach, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
         depthRead(aDepthAttach, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
     }
+	} // Raster scene
 	VkImageSubresourceRange range{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
 	VkImageSubresourceRange depthRange{ VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 };
 
@@ -2597,7 +2608,7 @@ void record_commands(
 		VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 		VkImageSubresourceRange{ VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1 }
 	);
-	const bool screenEffectsApplied = deferred && aComposition;
+	const bool screenEffectsApplied = aPathTracer || (deferred && aComposition);
 	if (aEyeMeter)
 		aEyeMeter->Record(aCmdBuff, aGpuTimerSlot, aEditorBackdrop, !screenEffectsApplied, aFrameGraph);
 	if (aBloomStrength > 0.0f) {

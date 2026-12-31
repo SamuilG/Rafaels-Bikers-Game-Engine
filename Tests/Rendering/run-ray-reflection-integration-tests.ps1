@@ -14,6 +14,7 @@ param(
     [switch] $RtgiCacheCheck,
     [switch] $RtgiLighting,
     [switch] $RestirGi,
+    [switch] $HybridGi,
     [switch] $RestirDi,
     [switch] $IndependentEmitters,
     [switch] $UnifiedDi,
@@ -33,8 +34,9 @@ param(
     [ValidateRange(1, 24)][int] $ColdStarts = 1
 )
 $ErrorActionPreference = 'Stop'
+if ($HybridGi) { $RestirGi = $true }
 if ($RtgiSweep -or $RtgiCacheCheck -or $RtgiLighting -or $RestirGi) {
-    if ($PSBoundParameters.Count -ne 1) { throw 'Use -RtgiSweep, -RtgiCacheCheck, -RtgiLighting or -RestirGi independently.' }
+    if ($PSBoundParameters.Count -ne 1) { throw 'Use -RtgiSweep, -RtgiCacheCheck, -RtgiLighting, -RestirGi or -HybridGi independently.' }
     if ($RtgiSweep -or $RestirGi) { $Phase114 = $true; $Scene = 'level2' }
     elseif ($RtgiLighting) { $Phase114 = $true; $Scene = 'sponza' }
     else { $RtgiCache = $true; $Scene = 'sponza' }
@@ -139,7 +141,8 @@ if ($RtgiCache) { $outputDirectory = Join-Path $outputDirectory 'cache' }
 if ($RtgiSweep) { $outputDirectory = Join-Path $outputDirectory 'sweep' }
 if ($RtgiCacheCheck) { $outputDirectory = Join-Path $outputDirectory 'response' }
 if ($RtgiLighting) { $outputDirectory = Join-Path $outputDirectory 'lighting' }
-if ($RestirGi) { $outputDirectory = Join-Path $outputDirectory 'restir-gi' }
+if ($HybridGi) { $outputDirectory = Join-Path $outputDirectory 'hybrid-gi' }
+elseif ($RestirGi) { $outputDirectory = Join-Path $outputDirectory 'restir-gi' }
 if ($HybridStability) {
     if ($Quality -or $Skinned -or $Contacts -or $LocalDdgi -or $Phase10 -or $Phase11 -or $Phase111 -or $RtgiMemory -or $RtgiStability -or $Continuous) {
         throw 'Use -HybridStability independently.'
@@ -216,7 +219,9 @@ if ($LASTEXITCODE -ne 0) {
 # Device extensions are selected at device creation. Exercise both paths with
 # separate instances and keep the caller's environment unchanged.
 $previousDisable = $env:STEER_DISABLE_RAY_QUERY
+$previousHybridGi = $env:STEER_HYBRID_GI_TEST
 try {
+    $env:STEER_HYBRID_GI_TEST = if ($HybridGi) { '1' } else { $null }
     $modes = @('hardware', 'fallback')
     if ($HybridStability) {
         $modes = @()
@@ -320,6 +325,7 @@ try {
 }
 finally {
     $env:STEER_DISABLE_RAY_QUERY = $previousDisable
+    $env:STEER_HYBRID_GI_TEST = $previousHybridGi
 }
 
 # Compare frame totals, never a sum of percentiles for independent passes.
@@ -329,6 +335,39 @@ if ($RestirGi) {
     $frames = @(Import-Csv -LiteralPath (Join-Path $folder 'restir-gi-frames.csv'))
     $pairs = @(Import-Csv -LiteralPath (Join-Path $folder 'restir-gi-pairs.csv'))
     $static = @(Import-Csv -LiteralPath (Join-Path $folder 'restir-gi-static.csv'))
+    if ($HybridGi) {
+        $summary = foreach ($name in 'single','cache','hybrid25','hybrid100') {
+            $rows = @($frames | Where-Object mode -eq $name)
+            $motion = @($pairs | Where-Object { $_.mode -eq $name -and $_.view -eq 'indirect' })
+            $still = @($static | Where-Object { $_.mode -eq $name -and $_.view -eq 'indirect' })
+            $cap = switch ($name) { hybrid25 {57600} hybrid100 {230400} default {0} }
+            if ($rows.Count -ne 480 -or $motion.Count -ne 15 -or $still.Count -ne 1 -or
+                $pairs.Count -ne 120 -or $static.Count -ne 8 -or $frames.Count -ne 1920 -or
+                @($rows | Where-Object { [long]$_.second_budget -ne $cap -or [long]$_.second_rays -gt $cap -or
+                    ($cap -and [int]$_.second_valid -ne 1) }).Count) {
+                throw "Incomplete hybrid measurements or invalid ray counts in $folder ($name)"
+            }
+            $item = [ordered]@{ mode=$name }
+            foreach ($field in 'frame_ms','gi_ms','rtgi_ms','trace_ms','ddgi_ms','second_filter_ms') {
+                [double[]]$values = $rows.$field
+                [array]::Sort($values)
+                $item["median_$field"] = ($values[239] + $values[240]) * .5
+                $item["p95_$field"] = $values[455]
+            }
+            $rays = $rows | Measure-Object second_rays -Average -Maximum
+            $item['ray_budget'] = $cap
+            $item['mean_second_rays'] = $rays.Average
+            $item['max_second_rays'] = $rays.Maximum
+            $item['indirect_pair_mae_rgb8'] = ($motion | Measure-Object mae_rgb8 -Average).Average
+            $item['indirect_rms_rgb8'] = $still[0].temporal_rms_rgb8
+            $item['indirect_mean_rgb8'] = $still[0].mean_rgb8
+            [pscustomobject]$item
+        }
+        $summary | Export-Csv -NoTypeInformation -LiteralPath (Join-Path $folder 'hybrid-gi-summary.csv')
+        $summary | Format-Table mode,median_frame_ms,median_gi_ms,p95_gi_ms,mean_second_rays,indirect_rms_rgb8
+        $static | Format-Table mode,view,mean_rgb8,temporal_rms_rgb8,mean_image_mae_rgb8
+        return
+    }
     $summary = foreach ($name in 'classic','guided','restir') {
         $rows = @($frames | Where-Object mode -eq $name)
         $motion = @($pairs | Where-Object { $_.mode -eq $name -and $_.view -eq 'indirect' })

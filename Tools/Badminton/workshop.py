@@ -348,6 +348,7 @@ def build(g):
 
     def tyres():
         z = 5.601
+        g.object('tyre-stack', 'Stack of tyres')
         for j in range(3):
             d,y,t = .895+.036*j,.124+.248*j,z-.027*j
             cyl('rubber',(d,y-.086,t),(d,y+.086,t),.396,32)
@@ -358,6 +359,7 @@ def build(g):
                 a = i*tau/18
                 bar('black',(d+.395*cos(a),y-.052,t+.395*sin(a)),
                     (d+.395*cos(a+.067),y+.052,t+.395*sin(a+.067)),.015,.02)
+        g.object('spare-wheel', 'Spare wheel')
         for d in (1.549,1.647):
             ring('rubber',d,.413,z+.24,.333,.08,32)
         disc('steel',1.506,.413,z+.24,.269,.167,32)
@@ -369,6 +371,8 @@ def build(g):
             disc('brass',1.725,.413+.058*cos(a),z+.24+.058*sin(a),.012,.007,6)
 
     # Left wall. Crates for shipping, pooled test equipment, then the service bay.
+    # Keep the contents of each shelf or cart with its supporting frame.
+    g.object('left-shipping-rack', 'Left shipping rack')
     rack(-9.13,2,2.48,(.154,1.023,1.815,2.593))
     crate(.69,.154,-8.458,1.074,.721,.814)
     case(.702,.154,-7.297,1.037,.596,.753,28,target=True)
@@ -386,10 +390,15 @@ def build(g):
     for t in (-6.123,-5.408,-4.664):
         crate(.714,1.815,t,.656,.542,.651,2)
     crate(.68,2.593,-5.22,1.003,.52,.738)
+    g.object('case-39', 'Transport case 39')
     case(.858,0,-3.387,1.181,.636,.829,39,'olive')
+    g.object('case-31', 'Transport case 31')
     case(.799,.636,-3.459,.912,.473,.78,31,'iron',True)
+    g.object('console-crate', 'Crate by test console')
     crate(.944,0,-2.236,.892,.856,.804,2)
+    g.object('test-console', 'Test console')
     controls()
+    g.object('left-service-rack', 'Left service rack')
     rack(1.316,1,2.881,(.125,.978,1.879,2.664))
     crate(.685,.125,2.116,1.303,.722,.796,1)
     case(.711,.125,3.487,1.196,.641,.801,55)
@@ -399,15 +408,22 @@ def build(g):
     case(.731,1.879,3.262,1.532,.569,.713,58,target=True)
     case(.681,2.664,2.347,1.199,.446,.684,53,'olive',True)
     crate(.719,2.664,3.581,.888,.41,.702,2)
+    g.object('extractor-fan', 'Extractor fan')
     blower()
+    g.object('cable-spool', 'Cable spool')
     spool()
+    g.object('case-11', 'Transport case 11')
     case(1.032,0,7.252,1.43,.778,1.066,11,'olive',True)
+    g.object('case-16', 'Transport case 16')
     case(.977,.778,7.44,.992,.531,.835,16,'navy')
+    g.object('service-crate', 'Service bay crate')
     crate(1.09,0,8.511,.815,.797,.779,1)
+    g.object('case-07', 'Transport case 07')
     case(2.121,0,8.092,1.284,.628,.887,7,'iron',True)
 
     # Opposite aisle. Open sockets and spanners on top of the mobile chest.
     side = -1
+    g.object('right-shipping-rack', 'Right shipping rack')
     rack(-8.69,1,2.463,(.151,.932,1.861,2.681),'iron')
     case(.701,.151,-7.997,1.106,.571,.727,22,'teal')
     crate(.69,.151,-6.882,1.02,.61,.74)
@@ -417,9 +433,12 @@ def build(g):
     for i,col in enumerate(('olive','red','cream')):
         tin(.844,1.861,-7.12+i*.286,.123,.392-.021*i,col)
     crate(.702,2.681,-7.428,1.38,.447,.748,2)
+    g.object('tool-cart', 'Mobile tool chest')
     service_cart()
+    g.object('extinguisher', 'Fire extinguisher')
     extinguisher(.735,-4.028)
     tyres()
+    g.object('right-service-rack', 'Right service rack')
     rack(6.63,1,2.573,(.136,1.034,1.86,2.62))
     crate(.705,.136,7.395,1.323,.723,.742)
     case(.701,.136,8.637,.942,.538,.731,34)
@@ -428,6 +447,7 @@ def build(g):
     crate(.695,1.86,7.319,1.02,.593,.778,2)
     case(.702,1.86,8.574,1.02,.545,.701,26,'navy')
     case(.672,2.62,8.146,1.245,.463,.722,51)
+    g.object('case-74', 'Transport case 74')
     case(1.436,0,9.997,1.321,.847,.921,74,'olive',True)
     for y in (.907,1.022,1.137):
         g.torus('rubber',p(1.474,y,9.992),(0,1,0),.362,.058,30,8)

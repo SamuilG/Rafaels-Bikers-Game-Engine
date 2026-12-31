@@ -77,7 +77,7 @@ bool ScreenSpaceGi::NeedsConfigure(VkExtent2D extent, const Inputs& inputs, cons
             BaseDirections(rc) != mBaseDirections)) return true;
     return !mPool.handle || extent.width != mExtent.width || extent.height != mExtent.height ||
         inputs.traced != mInputs.traced || inputs.fullResolution != mInputs.fullResolution || inputs.guided != mInputs.guided ||
-        InputViews(inputs) != InputViews(mInputs);
+        inputs.hybrid != mInputs.hybrid || InputViews(inputs) != InputViews(mInputs);
 }
 
 void ScreenSpaceGi::Configure(const lut::VulkanWindow& window, const lut::Allocator& allocator, const Inputs& inputs,
@@ -130,6 +130,9 @@ void ScreenSpaceGi::Configure(const lut::VulkanWindow& window, const lut::Alloca
     if (inputs.guided && !mGuidedTemporal.handle)
         mGuidedTemporal = CreateFullscreenEffectPipeline(window, mLayout.handle, "Assets/Shaders/spirv/rtgi_temporal.frag.spv",
             kFormat, 15, 3);
+    if (inputs.hybrid && !mBounceResolve.handle)
+        mBounceResolve = CreateFullscreenEffectPipeline(window, mCompositeLayout.handle,
+            "Assets/Shaders/spirv/rtgi_guided_hybrid_resolve.frag.spv", kFormat);
     mPool = {};
     mInputs = inputs;
     mExtent = extent.width && extent.height ? extent : window.swapchainExtent;
@@ -164,10 +167,11 @@ void ScreenSpaceGi::Configure(const lut::VulkanWindow& window, const lut::Alloca
             ((mExtent.height + spacing - 1) / spacing) * rows};
         layer.intervals = create_offscreen_buffer(window, allocator, layer.extent, 0);
     }
-    constexpr uint32_t historySets = 2 * 4;
-    constexpr uint32_t maxSets = historySets + 2 * Rc::kMaxCascadeCount;
+    const uint32_t compositeSets = inputs.hybrid ? 4 : 2;
+    const uint32_t historySets = 6 + compositeSets;
+    constexpr uint32_t maxSets = 10 + 2 * Rc::kMaxCascadeCount;
     const uint32_t setCount = historySets + 2 * uint32_t(mCascadeCount);
-    const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, (setCount - 2) * 8 + 2 * 11};
+    const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, (setCount - compositeSets) * 8 + compositeSets * 11};
     VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     poolInfo.maxSets = setCount;
     poolInfo.poolSizeCount = 1;
@@ -178,6 +182,7 @@ void ScreenSpaceGi::Configure(const lut::VulkanWindow& window, const lut::Alloca
     std::array<VkDescriptorSetLayout, maxSets> layouts;
     layouts.fill(mSetLayout.handle);
     layouts[3] = layouts[7] = mCompositeSetLayout.handle;
+    if (inputs.hybrid) layouts[8] = layouts[9] = mCompositeSetLayout.handle;
     VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     allocate.descriptorPool = pool;
     allocate.descriptorSetCount = setCount;
@@ -229,9 +234,16 @@ void ScreenSpaceGi::Configure(const lut::VulkanWindow& window, const lut::Alloca
             {4, raw.view}, {5, inputs.motion.view}, {6, previous.signal.view}, {7, previous.guide.view}});
         update(current.spatial, {{0, inputs.depth.view}, {1, current.guide.view}, {3, stats},
             {4, current.signal.view}, {5, inputs.motion.view}, {6, current.signal.view}, {7, current.guide.view}});
-        update(current.composite, {{0, inputs.depth.view}, {1, inputs.normal.view}, {2, inputs.bright.view},
-            {7, current.guide.view}, {8, filtered.view}, {9, inputs.albedo.view}, {10, inputs.emissiveMetallic.view},
-            {11, inputs.color.view}, {13, inputs.ssao.view}, {14, inputs.material.view}});
+        const auto composite = [&](VkDescriptorSet set, VkImageView radiance) {
+            update(set, {{0, inputs.depth.view}, {1, inputs.normal.view}, {2, inputs.bright.view},
+                {7, current.guide.view}, {8, radiance}, {9, inputs.albedo.view}, {10, inputs.emissiveMetallic.view},
+                {11, inputs.color.view}, {13, inputs.ssao.view}, {14, inputs.material.view}});
+        };
+        composite(current.composite, filtered.view);
+        if (inputs.hybrid) {
+            current.hybridComposite = sets[8 + i];
+            composite(current.hybridComposite, previous.signal.view);
+        }
     }
     for (int i = 0; i < mCascadeCount; ++i) {
         auto& layer = mCascades[i];
@@ -299,14 +311,14 @@ void ScreenSpaceGi::Record(VkCommandBuffer cmd, const ImageAndView& output, cons
         const auto samples = uint32_t(std::clamp(rt.settings.samples, 1, RtgiSettings::kMaxSamples));
         samplingFlags = (1u << 30) | (mInputs.fullResolution ? 1u << 29 : 0u) |
             (samples << 8) | (rt.settings.sunShadows ? 1u << 16 : 0u);
-        const bool cacheOnly = rt.cacheSet && rt.settings.cacheOnly;
+        const bool cacheOnly = rt.cacheSet && rt.settings.cacheOnly && !rt.settings.Hybrid();
         if (cacheOnly) samplingFlags |= 1u << 24;
         if (rt.relight) samplingFlags |= 1u << 25;
         if (mInputs.guided) {
             const auto& r = rt.settings;
             samplingFlags |= (1u << 17) | (rt.skinnedCount ? 1u << 18 : 0u) |
                 (rt.skinnedCount && r.skinnedBounce ? 1u << 19 : 0u) |
-                (rt.emitterCount && !cacheOnly ? 1u << 20 : 0u) | (cacheOnly ? 0u : uint32_t(r.debug) << 21);
+                (rt.emitterCount && !cacheOnly ? 1u << 20 : 0u) | (cacheOnly || r.BounceInspecting() ? 0u : uint32_t(r.debug) << 21);
             if (r.adaptive && r.historyWeight > 0.f && r.stableRate < 4)
                 samplingFlags |= kAdaptiveSteps;
         }
@@ -345,8 +357,11 @@ void ScreenSpaceGi::Record(VkCommandBuffer cmd, const ImageAndView& output, cons
         using Limits = RtgiSettings;
         parameters.radius = std::clamp(rt.settings.maxDistance, Limits::kMinDistance, Limits::kMaxDistance);
         parameters.viewAxes[0].w = std::clamp(rt.settings.normalBias, Limits::kMinBias, Limits::kMaxBias);
+        // Apply the cache warmup / relighting cap only to the history that
+        // actually contains probe radiance.
+        const float cacheLimit = std::min(Limits::kMaxHistoryWeight, rt.cacheHistoryLimit);
         parameters.viewAxes[1].w = std::clamp(rt.settings.historyWeight, 0.f,
-            std::min(Limits::kMaxHistoryWeight, rt.cacheHistoryLimit));
+            rt.settings.Hybrid() ? Limits::kMaxHistoryWeight : cacheLimit);
         parameters.viewAxes[2].w = std::clamp(rt.settings.radianceClamp, Limits::kMinClamp, Limits::kMaxClamp);
         std::memcpy(&parameters.viewAxes[0].x, &rt.cutouts, sizeof(rt.cutouts));
         // The RTGI trace reconstructs positions from the scene descriptor.
@@ -363,6 +378,14 @@ void ScreenSpaceGi::Record(VkCommandBuffer cmd, const ImageAndView& output, cons
             std::memcpy(&parameters.projection[0].z, &rt.changedPoses, sizeof(rt.changedPoses));
             if (rt.reservoirs)
                 std::memcpy(&parameters.projection[1].z, &rt.reservoirs, sizeof(rt.reservoirs));
+            if (r.Hybrid()) {
+                // Leave projection[2..3].zw intact for guide reconstruction.
+                parameters.projection[0].x = float(r.bounceView);
+                parameters.projection[2].x = std::clamp(r.secondBounceHistory,0.f,cacheLimit);
+                parameters.projection[2].y = float(std::clamp(r.secondBounceBudget,0,100));
+                parameters.projection[3].x = std::clamp(r.secondBounceGain,0.f,2.f);
+                parameters.projection[3].y = settings.skyIntensity;
+            }
             parameters.viewAxes[1].x = std::clamp(r.varianceStrength, 0.f, 1.f);
             parameters.viewAxes[1].y = std::clamp(r.noiseThreshold, Limits::kMinNoise, Limits::kMaxNoise);
             parameters.viewAxes[1].z = std::clamp(r.poseResponse, 0.f, 1.f);
@@ -446,6 +469,14 @@ void ScreenSpaceGi::Record(VkCommandBuffer cmd, const ImageAndView& output, cons
         constexpr auto stage = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
         constexpr auto access = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
         lut::buffer_barrier(cmd, rt.reservoirBuffer, stage, access, stage, access);
+        if (rt.counterReadback) {
+            constexpr auto copy = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+            lut::buffer_barrier(cmd, rt.reservoirBuffer, copy, VK_ACCESS_2_TRANSFER_READ_BIT, copy,
+                VK_ACCESS_2_TRANSFER_WRITE_BIT, 4, rt.counterOffset);
+            vkCmdFillBuffer(cmd, rt.reservoirBuffer, rt.counterOffset, 4, 0);
+            lut::buffer_barrier(cmd, rt.reservoirBuffer, copy, VK_ACCESS_2_TRANSFER_WRITE_BIT, stage,
+                access, 4, rt.counterOffset);
+        }
     }
     Transition(cmd, raw.image, trace ? kSampled : VK_IMAGE_LAYOUT_UNDEFINED, kColor);
     if (trace) {
@@ -455,6 +486,16 @@ void ScreenSpaceGi::Record(VkCommandBuffer cmd, const ImageAndView& output, cons
         if (rt.relight) traceParameters.flags &= ~1u;
         Draw(cmd, rt.pipeline, rt.set, mTraceExtent, std::array{View(raw)}, &traceParameters, sceneSet, rt.layout,
             mInputs.guided ? current.temporal : VK_NULL_HANDLE, rt.cacheSet);
+        if (rt.counterReadback) {
+            constexpr auto copy = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+            constexpr auto frag = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            lut::buffer_barrier(cmd, rt.reservoirBuffer, frag, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                frag | copy, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT);
+            const VkBufferCopy region{rt.counterOffset, 0, sizeof(uint32_t)};
+            vkCmdCopyBuffer(cmd, rt.reservoirBuffer, rt.counterReadback, 1, &region);
+            lut::buffer_barrier(cmd, rt.counterReadback, copy, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+        }
     } else Draw(cmd, cascaded ? mRcResolve.handle : mTrace.handle, cascaded ? mCascades[resolveLevel].resolve : current.trace,
         mTraceExtent, std::array{View(raw)}, &parameters);
     Transition(cmd, raw.image, kColor, kSampled);
@@ -515,10 +556,24 @@ void ScreenSpaceGi::Record(VkCommandBuffer cmd, const ImageAndView& output, cons
     Draw(cmd, mSpatial.handle, trace ? current.trace : current.spatial, mTraceExtent, std::array{View(filtered)}, &parameters);
     Transition(cmd, filtered.image, kColor, kSampled);
 
+    // The previous signal's last reader was the vertical pass. Reuse it
+    // without feeding any higher-order energy into first-bounce history.
+    const bool combine = mInputs.hybrid && (!rt.settings.Inspecting() || rt.settings.BounceInspecting());
+    if (combine) {
+        graph.Pass("RTGI second bounce resolve", category);
+        graph.Viewport(mTraceExtent);
+        graph.Use(filtered.image, Access::Sample);
+        graph.Use(current.guide.image, Access::Sample);
+        graph.Use(previous.signal.image, Access::Color);
+        Transition(cmd, previous.signal.image, kSampled, kColor);
+        Draw(cmd, mBounceResolve.handle, current.composite, mTraceExtent, std::array{View(previous.signal)}, &parameters, sceneSet);
+        Transition(cmd, previous.signal.image, kColor, kSampled);
+        if (rt.settings.BounceInspecting()) parameters.flags |= (rt.settings.bounceView >= RtgiBounceView::Budget ? 4u : 1u) << 21;
+    }
     graph.Pass(trace ? "RTGI HDR composition" : "SSGI upsample / HDR composition", category);
     graph.Viewport(mExtent);
     for (auto guide : guides) graph.Use(guide, Access::Sample);
-    for (VkImage image : {VkImage(filtered.image), VkImage(current.guide.image),
+    for (VkImage image : {VkImage(combine ? previous.signal.image : filtered.image), VkImage(current.guide.image),
         mInputs.albedo.image, mInputs.emissiveMetallic.image, mInputs.color.image, mInputs.ssao.image,
         mInputs.material.image})
         graph.Use(image, Access::Sample);
@@ -530,9 +585,9 @@ void ScreenSpaceGi::Record(VkCommandBuffer cmd, const ImageAndView& output, cons
     parameters.viewAxes[1].w = settings.unifiedLighting ? 1.f : 0.f;
     // Only magnify the final diagnostic. Keep the probe atlas, RTGI
     // history, clamp, normal exposure and fallback at their authored gains.
-    if (rt.cacheSet && rt.settings.cacheOnly)
+    if (rt.cacheSet && rt.settings.cacheOnly && !rt.settings.Hybrid())
         parameters.strength *= std::exp2(float(std::clamp(rt.settings.cachePreviewEv, 0, RtgiSettings::kMaxCachePreviewEv)));
     parameters.frame = settings.DebugView();
-    Draw(cmd, mComposite.handle, current.composite, mExtent, std::array{output}, &parameters, sceneSet);
+    Draw(cmd, mComposite.handle, combine ? current.hybridComposite : current.composite, mExtent, std::array{output}, &parameters, sceneSet);
 }
 }

@@ -15,7 +15,22 @@
 #include "AtmosphereSettings.hpp"
 
 namespace engine {
-enum class RenderPath : uint32_t { Forward, Deferred };
+enum class RenderPath : uint32_t { Forward, Deferred, PathTracing = 2 };
+struct PathTracingSettings {
+    static constexpr int kMaxBounces = 8, kMaxSamplesPerFrame = 4, kMaxTargetSamples = 4096;
+    int maxBounces = 4; // Continuations after the first visible surface.
+    int samplesPerFrame = 1;
+    int targetSamples = 256;
+    // Viewport only: final, direct, indirect diffuse, indirect specular, emission and background.
+    int debugView = 0;
+    uint32_t resetSequence = 0; // Transient accumulation reset request.
+    bool operator==(const PathTracingSettings&) const = default;
+};
+struct PathTracingStatus {
+    bool active = false;
+    uint32_t samples = 0;
+    std::string message;
+};
 enum class AmbientOcclusionMode : uint32_t { Ssao, Gtao };
 enum class SuperResolution : uint32_t { Off, DlssQuality, Dlaa };
 constexpr const char* SuperResolutionLabel(SuperResolution mode) {
@@ -108,6 +123,7 @@ enum class GiLightingMode : uint32_t { Legacy, Unified };
 enum class GiQuality : uint32_t { Low, Balanced, High };
 enum class RtgiTechnique : uint32_t { Classic, VarianceGuided, RestirGi };
 enum class RtgiDebug : uint32_t { Off, Sun, LocalLights, Emission, Variance, History, Sampling, Characters };
+enum class RtgiBounceView : uint32_t { Combined, First, Second, Cache, Traced, Budget, Confidence, History };
 
 // Trace one diffuse segment, optionally continuing at the hit via probes.
 // Sampling density and temporal reuse are independent
@@ -138,6 +154,11 @@ struct RtgiSettings {
     float cacheStrength = .65f;
     int cacheProbesPerFrame = 96, cacheRaysPerProbe = 32;
     float cacheFeedback = .50f;
+    bool hybridBounce = false; // Opt in without changing the standalone cache selection.
+    int secondBounceBudget = 25; // Percentage of trace pixels, independent of primary SPP.
+    float secondBounceHistory = .90f;
+    float secondBounceGain = 1.f;
+    RtgiBounceView bounceView = RtgiBounceView::Combined; // Viewport only.
     bool cacheOnly = false; // Viewport only, never serialized.
     static constexpr int kMaxCachePreviewEv = 8;
     int cachePreviewEv = 0; // Cache-only display gain, applied after filtering.
@@ -145,6 +166,8 @@ struct RtgiSettings {
     static constexpr int kMaxCandidates = 8;
     static constexpr float kMinNoise = .01f, kMaxNoise = .5f;
     bool Restir() const { return technique == RtgiTechnique::RestirGi; }
+    bool Hybrid() const { return Restir() && hybridBounce; }
+    bool BounceInspecting() const { return Hybrid() && bounceView != RtgiBounceView::Combined; }
     bool Guided() const { return technique == RtgiTechnique::VarianceGuided || Restir(); }
     bool UsesSkins() const { return Guided() && skinnedOcclusion; }
     bool Inspecting() const { return Guided() && debug != RtgiDebug::Off; }
@@ -162,6 +185,9 @@ struct RtgiStatus {
     DdgiStatus cache; // Separate from the standalone DDGI compositing path.
     std::string message;
     uint64_t reservoirBytes{}; // Both GI reservoir planes, excluding direct lighting.
+    uint64_t secondBounceBytes{}, secondBounceRayBudget{};
+    uint32_t secondBounceRays{}; // Last retired GPU count.
+    bool secondBounceCountValid{};
 };
 
 struct GiLightingSettings {
@@ -352,6 +378,7 @@ struct RenderSettings {
     float bloomExposure = 4.5f;      // 合成阶段曝光（传给 composite shader）。
     float bloomStrength = 3.63f;
     SceneScannerSettings sceneScanner;
+    PathTracingSettings pathTracing;
     DdgiSettings IndependentEmitterSettings() const {
         auto sampler = ddgi;
         if (unifiedDi) sampler.restirDi = sampler.restirV2 = true;
@@ -437,7 +464,7 @@ inline bool UsesRtgi(const RenderSettings& settings) {
 inline DdgiSettings ResolveRtgiCache(const RenderSettings& settings) {
     const auto& rt = settings.rtgi;
     DdgiSettings d;
-    d.enabled = UsesRtgi(settings) && rt.ddgiCache && rt.cacheStrength > 0.f && settings.giLighting.intensity > 0.f;
+    d.enabled = UsesRtgi(settings) && (rt.ddgiCache || rt.Hybrid()) && rt.cacheStrength > 0.f && settings.giLighting.intensity > 0.f;
     d.unifiedLighting = true;
     d.intensity = std::clamp(rt.cacheStrength, 0.f, 1.f);
     d.probesPerFrame = std::clamp(rt.cacheProbesPerFrame, DdgiSettings::kMinBudget, RtgiSettings::kMaxCacheBudget);
@@ -456,7 +483,7 @@ inline bool UsesDdgi(const RenderSettings& settings) {
     return settings.path == RenderPath::Deferred && settings.giEnabled && !settings.rtgi.enabled && settings.ddgi.enabled;
 }
 inline uint32_t RequestedSceneSamples(const RenderSettings& settings) {
-    return settings.path == RenderPath::Deferred ? 1u : settings.msaaSamples;
+    return settings.path == RenderPath::Forward ? settings.msaaSamples : 1u;
 }
 struct SkyboxStatus {
     std::string activeAsset; // Actual source relative to Assets, including automatic selections.
@@ -493,6 +520,7 @@ struct RenderCapabilities {
     bool dlssAvailable = false;
     bool dlssActive = false; // The NGX DLSS Quality or DLAA pass is active.
     const char* dlssStatus = "DLSS capability is being checked";
+    PathTracingStatus pathTracing;
 };
 struct EyeAdaptationStatus {
     bool hasMeasurement = false;

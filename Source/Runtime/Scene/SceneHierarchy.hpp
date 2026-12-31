@@ -9,6 +9,18 @@
 #include <vector>
 
 namespace engine::scene_hierarchy {
+// An authored assembly has one viewport handle. Its children are still
+// selectable individually in the hierarchy for material and part edits.
+struct PickAsGroup {};
+
+inline flecs::entity PickTarget(flecs::entity hit) {
+    if (!IsEntityAlive(hit)) return flecs::entity::null();
+    for (auto parent = hit.parent(); IsEntityAlive(parent); parent = parent.parent()) {
+        if (parent.has<PickAsGroup>()) return parent;
+    }
+    return hit;
+}
+
 inline glm::mat4 World(flecs::entity entity) {
     glm::mat4 result(1.0f);
     unsigned depth = 0;

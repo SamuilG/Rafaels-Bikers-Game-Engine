@@ -284,6 +284,7 @@ def cover(g):
 
 def stores(g):
     # Keep the mat stack just clear of the swivelling caster and front rail.
+    g.object('mat-stack', 'Stacked mats and jumper cable')
     for i, (paint, yaw) in enumerate((('olive',.07),('cloth',.03),('olive',.115))):
         x,y,z=-3.386+.024*sin(i*5),.144+.324*i,-10.64+.056*cos(i*4)
         def p(a,b,c):
@@ -314,6 +315,7 @@ def stores(g):
     g.cyl('steel',coil[-2],coil[-1],.055,12)
     g.cyl('brass',coil[-1],(-2.824,.669,-10.475),.035,10)
     # A continuous thick hose coiled by the trolley.
+    g.object('coiled-hose', 'Coiled service hose')
     points=[]
     for i in range(137):
         t=i*tau/29
@@ -326,6 +328,7 @@ def stores(g):
 
 
 def build(g):
+    g.object('engine-trolley', 'Engine service trolley')
     cradle(g)
     bell(g)
     plumbing(g)

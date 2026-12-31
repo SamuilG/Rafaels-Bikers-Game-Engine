@@ -304,6 +304,40 @@ void RealHierarchyInteractions() {
     std::cout << "PASS expanded hierarchy scroll and Shift selection across clipped rows\n";
 }
 
+void PickWithoutBodies(Context& ctx, const std::string& modelPath) {
+    auto& scene = *ctx.scene;
+    scene.LoadDocumentModel(ctx.renderer, modelPath.c_str(), ModelPhysicsType::Static, -1.f, glm::mat4(1));
+    Check(scene.get_world().count<PhysicsBody>() == 0, "document fixture must start without bodies");
+    EditorSceneAdapter adapter(&scene);
+    auto part = flecs::entity::null();
+    scene.get_world().each([&](flecs::entity e, const ModelPartSource&) { part = e; });
+    Check(IsEntityAlive(part), "fixture has no renderable parts");
+    const auto root = adapter.GroupImportedModel(part.id());
+    const auto& mesh = scene.get_model().meshes.at(part.get<MeshComponent>().meshIndex);
+    const auto world = scene_hierarchy::World(part);
+    const auto point = [&](size_t i) { return glm::vec3(world * glm::vec4(mesh.positions[mesh.indices[i]], 1.f)); };
+    for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
+        const auto a = point(i), b = point(i+1), c = point(i+2);
+        const auto normal = glm::cross(b - a, c - a);
+        if (glm::length(normal) < 1e-7f) continue;
+        const auto center = (a+b+c) / 3.f;
+        const auto dir = glm::normalize(normal);
+        const auto up = std::abs(dir.y) < .9f ? glm::vec3(0,1,0) : glm::vec3(0,0,1);
+        const auto camera = glm::inverse(glm::lookAt(center + dir, center, up));
+        const auto projection = glm::perspectiveRH_ZO(glm::radians(60.f), 1.f, .01f, 100.f);
+        auto click = [&] { return adapter.Pick(100, 100, 200, 200, camera, projection); };
+        const auto hit = click();
+        Check(IsEntityAlive(hit) && hit.has<MeshComponent>() && hit.parent() == root, "mesh without a physics body must be selectable");
+        root.add<scene_hierarchy::PickAsGroup>();
+        Check(click() == root, "a viewport click should resolve the assembly");
+        Check(adapter.SetVisible(root.id(), false) && !IsEntityAlive(click()), "hidden assembly intercepted a click");
+        Check(adapter.SetVisible(root.id(), true) && click() == root, "unhidden assembly must be selectable again");
+        std::cout << "PASS no-body viewport picking, group and inherited visibility\n";
+        return;
+    }
+    throw std::runtime_error("Picking fixture needs a non-degenerate triangle");
+}
+
 Json ExerciseGroups(Context& ctx, const std::string& importedModel) {
     auto& scene = *ctx.scene; auto& renderer = *ctx.renderer;
     EditorSceneAdapter adapter(&scene);
@@ -362,6 +396,13 @@ Json ExerciseGroups(Context& ctx, const std::string& importedModel) {
     Near(scene_hierarchy::World(child), childWorld);
     const auto nested = adapter.CreateGroup({root.id(), mixed.id()}, "Environment");
     Check(IsEntityAlive(nested) && root.parent() == nested && mixed.parent() == nested, "nested grouping failed");
+    Check(scene_hierarchy::PickTarget(child) == child, "ordinary groups must preserve direct part selection");
+    nested.add<scene_hierarchy::PickAsGroup>();
+    Check(scene_hierarchy::PickTarget(child) == nested, "viewport must find a tagged ancestor");
+    mixed.add<scene_hierarchy::PickAsGroup>();
+    Check(scene_hierarchy::PickTarget(child) == mixed, "the closest tagged assembly must win");
+    adapter.Select(child.id());
+    Check(adapter.SelectedEntity() == child, "explicit hierarchy selection must still reach individual materials");
     Check(adapter.Rename(mixed.id(), "SelectedParts"), "group rename failed");
     glm::vec3 minimum, maximum;
     Check(adapter.WorldBounds(nested.id(), minimum, maximum) && glm::length(maximum - minimum) > 1, "group framing needs combined child bounds");
@@ -431,12 +472,16 @@ int main(int argc, char** argv) {
           EditorSceneAdapter adapter(ctx.scene);
           const auto group = ctx.scene->get_world().lookup("Environment");
           Check(IsEntityAlive(group), "saved group root was not restored");
+          const auto restored = group.lookup("SelectedParts");
+          Check(group.has<scene_hierarchy::PickAsGroup>() && IsEntityAlive(restored) && restored.has<scene_hierarchy::PickAsGroup>(),
+              "saved viewport selection targets were not restored");
           std::vector<uint32_t> bodies;
           const auto subtree = scene_hierarchy::Subtree(group);
           for (auto node : subtree) if (node.has<PhysicsBody>()) { BodyMatches(*ctx.scene, node); bodies.push_back(node.get<PhysicsBody>().bodyID); }
           Check(!bodies.empty() && adapter.Destroy(group.id()), "deleting a restored group failed");
           for (auto node : subtree) Check(!IsEntityAlive(node), "deleting a group must delete every child");
-          Check(ctx.scene->get_world().count<PhysicsBody>() == 0, "group deletion must release every child body"); }
+          Check(ctx.scene->get_world().count<PhysicsBody>() == 0, "group deletion must release every child body");
+          PickWithoutBodies(ctx, modelPath); }
         std::cout << "PASS saved hierarchy round trip, restored physics and recursive group deletion\n"
             << "PASS real external GLB import with a Unicode filename, renderable entity and closed/reopened scene\n"
             << "All entity grouping integration tests passed.\n";

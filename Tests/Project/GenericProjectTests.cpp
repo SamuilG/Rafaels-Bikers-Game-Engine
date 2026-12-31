@@ -1167,16 +1167,22 @@ static void RtgiDocuments() {
         UsesRtgi(enabled) && !UsesDdgi(enabled) && UsesScreenSpaceGi(enabled),
         "partial RTGI configuration lost defaults or overwrote the original GI selection");
     const auto& defaults = enabled.rtgi;
+    Require(!defaults.hybridBounce && defaults.secondBounceBudget == 25 && defaults.secondBounceHistory == .90f &&
+        defaults.secondBounceGain == 1.f && defaults.bounceView == RtgiBounceView::Combined,
+        "Legacy RTGI configuration changed hybrid defaults");
     Require(!defaults.ddgiCache && !defaults.cacheOnly && defaults.cacheStrength == .65f &&
         defaults.cacheProbesPerFrame == 96 && defaults.cacheRaysPerProbe == 32 && defaults.cacheFeedback == .5f &&
         defaults.cachePreviewEv == 0,
         "legacy RTGI settings did not use the disabled cache defaults");
     const auto saved = SerializeRenderSettings(enabled);
+    for (const auto* key : {"hybridBounce", "secondBounceBudget", "secondBounceHistory", "secondBounceGain", "bounceView"})
+        Require(!saved.at("rtgi").contains(key), "Hybrid defaults changed legacy RTGI documents");
     for (const auto* key : {"ddgiCache", "cacheStrength", "cacheProbesPerFrame", "cacheRaysPerProbe", "cacheFeedback", "cacheOnly", "cachePreviewEv"})
         Require(!saved.at("rtgi").contains(key), "default cache settings changed the RTGI document");
     auto diagnostic = legacy;
     diagnostic.rtgi.cacheOnly = true;
     diagnostic.rtgi.cachePreviewEv = 4;
+    diagnostic.rtgi.bounceView = RtgiBounceView::History;
     Require(!SerializeRenderSettings(diagnostic).contains("rtgi") &&
         !DeserializeRenderSettings({{"rtgi", {{"cacheOnly", true}}}}).rtgi.cacheOnly,
         "cache-only diagnosis created an RTGI block or loaded from a scene");
@@ -1234,6 +1240,20 @@ static void RtgiDocuments() {
         const auto reused = SerializeRenderSettings(settings);
         Require(reused.at("rtgi").at("technique") == 2 && DeserializeRenderSettings(reused) == settings,
             "ReSTIR GI did not preserve guided and cache settings");
+        rt.hybridBounce = true;
+        rt.secondBounceBudget = upper ? 100 : 0;
+        rt.secondBounceHistory = upper ? .98f : 0.f;
+        rt.secondBounceGain = upper ? 2.f : 0.f;
+        rt.bounceView = RtgiBounceView::Second;
+        auto hybrid = SerializeRenderSettings(settings);
+        auto& fields = hybrid.at("rtgi");
+        Require(fields.at("hybridBounce") == true && fields.at("secondBounceBudget") == rt.secondBounceBudget &&
+            fields.at("secondBounceHistory") == rt.secondBounceHistory && fields.at("secondBounceGain") == rt.secondBounceGain &&
+            !fields.contains("bounceView"), "Hybrid settings or viewport view encoded incorrectly");
+        rt.bounceView = RtgiBounceView::Combined;
+        Require(DeserializeRenderSettings(hybrid) == settings, "Hybrid bounds or cache preference lost on round trip");
+        fields["bounceView"] = 2;
+        Require(DeserializeRenderSettings(hybrid) == settings, "Loaded a viewport-only bounce view");
     }
     for (const auto& invalid : {Json(false), Json{{"enabled", 1}}, Json{{"fallback", "true"}},
          Json{{"halfResolution", 0}}, Json{{"sunShadows", nullptr}}, Json{{"samples", 1.5}},
@@ -1245,6 +1265,9 @@ static void RtgiDocuments() {
          Json{{"skinnedOcclusion", 1}}, Json{{"skinnedBounce", 0}}, Json{{"poseResponse", -0.1}},
          Json{{"adaptive", 1}}, Json{{"stableRate", 5}}, Json{{"noiseThreshold", .009}},
          Json{{"ddgiCache", 1}}, Json{{"cacheStrength", -.01}}, Json{{"cacheStrength", 1.01}},
+         Json{{"hybridBounce", 1}}, Json{{"secondBounceBudget", 1.5}}, Json{{"secondBounceBudget", -1}},
+         Json{{"secondBounceBudget", 101}}, Json{{"secondBounceHistory", -.01}}, Json{{"secondBounceHistory", .99}},
+         Json{{"secondBounceGain", -.01}}, Json{{"secondBounceGain", 2.01}},
          Json{{"cacheStrength", std::numeric_limits<double>::quiet_NaN()}},
          Json{{"cacheProbesPerFrame", 128.5}}, Json{{"cacheProbesPerFrame", DdgiSettings::kMinBudget - 1}},
          Json{{"cacheProbesPerFrame", RtgiSettings::kMaxCacheBudget + 1}},
@@ -1717,7 +1740,37 @@ static void RecentProjectHistory() {
     std::puts("PASS recent projects: persisted MRU, Unicode paths, live scene catalog, missing files and recovery");
 }
 
+static void PathTracingDocuments() {
+    auto legacy = DeserializeRenderSettings({{"path", 0}, {"msaaSamples", 4}});
+    Require(legacy.path == RenderPath::Forward && RequestedSceneSamples(legacy) == 4 &&
+        legacy.pathTracing == PathTracingSettings{4, 1, 256, 0, 0} && !SerializeRenderSettings(legacy).contains("pathTracing"),
+        "Path tracing changed legacy defaults");
+    legacy.path = RenderPath::Deferred;
+    legacy.pathTracing.maxBounces = 0;
+    Require(RequestedSceneSamples(legacy) == 1 && DeserializeRenderSettings(SerializeRenderSettings(legacy)) == legacy,
+        "Deferred lost inactive path tracing settings");
+    for (bool upper : {false, true}) {
+        auto settings = DeserializeRenderSettings({{"path", 2}, {"msaaSamples", 8}});
+        Require(settings.path == RenderPath::PathTracing && RequestedSceneSamples(settings) == 1,
+            "Path tracing must use one scene sample");
+        settings.pathTracing = {upper ? 8 : 0, upper ? 4 : 1, upper ? 4096 : 1, 4, 7};
+        auto saved = SerializeRenderSettings(settings);
+        auto& pt = saved.at("pathTracing");
+        Require(!pt.contains("debugView") && !pt.contains("resetSequence"), "Saved transient path tracing state");
+        pt["debugView"] = 4;
+        pt["resetSequence"] = 7;
+        settings.pathTracing.debugView = 0;
+        settings.pathTracing.resetSequence = 0;
+        Require(DeserializeRenderSettings(saved) == settings, "Path tracing bounds or transient state failed round trip");
+    }
+    Reject([] { DeserializeRenderSettings({{"path", 3}}); }, "Accepted unknown render path");
+    for (const auto& invalid : {Json{{"maxBounces", -1}}, Json{{"maxBounces", 9}}, Json{{"samplesPerFrame", 0}},
+        Json{{"samplesPerFrame", 5}}, Json{{"targetSamples", 0}}, Json{{"targetSamples", 4097}}})
+        Reject([&] { DeserializeRenderSettings({{"pathTracing", invalid}}); }, "Accepted invalid path tracing settings");
+}
+
 int main() try {
+    PathTracingDocuments();
     GiLightingDocuments();
     EmitterPolicyDocuments();
     IndependentEmitterDocuments();

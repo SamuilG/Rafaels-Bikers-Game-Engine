@@ -269,6 +269,11 @@ inline std::optional<RenderSettings> ValidateSceneDocument(const nlohmann::json&
         Object(entity["status"], "entity.status", {"visible", "physics"});
         Boolean(entity["status"]["visible"], "entity.status.visible");
         Boolean(entity["status"]["physics"], "entity.status.physics");
+        if (entity.contains("pickAsGroup")) {
+            Boolean(entity["pickAsGroup"], "entity.pickAsGroup");
+            if (entity["pickAsGroup"].get<bool>() && (entity.contains("model") || entity.contains("camera") || entity.contains("light")))
+                Invalid("entity.pickAsGroup", "only transform groups can be viewport selection targets");
+        }
         Integer(entity["layer"], "entity.layer", 0, 2);
         if (entity.contains("model")) {
             Object(entity["model"], "entity.model", {"instance", "part"});
